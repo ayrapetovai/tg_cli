@@ -1154,6 +1154,37 @@ def _agent_status(ctx, args, ui):
                 'inbox': str(p['inbox'])})
 
 
+def _agent_chats(ctx, args, ui):
+    """agent chats: inbox по чатам — какие чаты ждут и сколько в каждом.
+
+    Сгруппировать все сообщения inbox по chat_id: всего и непрочитано
+    (сверх cursor). Сортировка — по непрочитанным убыв. Маршрутизация при
+    нескольких чатах: прочитай chat_id сообщения и отправь в тот же чат
+    (agent send <chat_id> ...); agent wait --chat ID — ждать только его.
+    """
+    if args:
+        raise CommandError('У chats нет аргументов (см. help agent)')
+    p = _agent_paths(ctx)
+    lines = _inbox_lines(p['inbox']) if p['inbox'].exists() else []
+    read = min(_cursor_read(p['cursor']), len(lines))
+    by_chat = {}
+    for i, d in enumerate(lines):
+        cid = d.get('chat_id')
+        e = by_chat.setdefault(str(cid), {'chat_id': cid,
+                                          'title': d.get('chat') or '',
+                                          'total': 0, 'unread': 0})
+        e['total'] += 1
+        if not e['title'] and d.get('chat'):
+            e['title'] = d['chat']
+        if i >= read:
+            e['unread'] += 1
+    chats_list = sorted(by_chat.values(),
+                        key=lambda e: (-e['unread'], str(e['chat_id'])))
+    _agent_out({'ok': True,
+                'total_unread': sum(e['unread'] for e in chats_list),
+                'chats': chats_list})
+
+
 def _agent_stop(ctx, args, ui):
     """agent stop: попросить сессию остановиться (файл-сигнал, до ~2 сек)."""
     if args:
@@ -1261,13 +1292,14 @@ def _agent_send_media(ctx, sub, args, ui):
 
 
 @command('agent', 'agent <serve|poll|wait|send|send-photo|send-file|'
-          'send-voice|send-sticker|status|stop> [аргументы]',
+          'send-voice|send-sticker|chats|status|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'serve [chat_id] — сидеть в чате (входящие — в inbox сессии); '
          'poll — непрочитанные; wait [--timeout N] [--chat ID] — ждать '
          'новых; send <chat_id> <текст> — ответить текстом; '
          'send-photo|send-file|send-voice|send-sticker <chat> <источник> '
          '[подпись] [--reply-to ID] [--silent] — отправить медиа; '
+         'chats — inbox по чатам (какие ждут и сколько); '
          'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
@@ -1278,7 +1310,8 @@ def cmd_agent(ctx, args, ui):
                 'agent wait [--timeout N] [--chat ID] | '
                 'agent send <chat_id> <текст...> | '
                 'agent send-photo|send-file|send-voice|send-sticker '
-                '<chat> <источник> [подпись] | agent status | agent stop')
+                '<chat> <источник> [подпись] | agent chats | '
+                'agent status | agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
             _agent_serve(ctx, rest, ui)
@@ -1290,6 +1323,8 @@ def cmd_agent(ctx, args, ui):
             _agent_send(ctx, rest, ui)
         elif sub in ('send-photo', 'send-file', 'send-voice', 'send-sticker'):
             _agent_send_media(ctx, sub, rest, ui)
+        elif sub == 'chats':
+            _agent_chats(ctx, rest, ui)
         elif sub == 'status':
             _agent_status(ctx, rest, ui)
         elif sub == 'stop':
@@ -1298,7 +1333,7 @@ def cmd_agent(ctx, args, ui):
             raise CommandError(
                 f'Неизвестная субкоманда: {sub}. '
                 'Доступны: serve, poll, wait, send, send-photo, send-file, '
-                'send-voice, send-sticker, status, stop')
+                'send-voice, send-sticker, chats, status, stop')
     except (CommandError, TelegramError, UserApiError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
