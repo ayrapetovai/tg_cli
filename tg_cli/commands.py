@@ -1673,6 +1673,45 @@ def _agent_forward(ctx, args, ui, mode):
                 'date': resp.get('date')})
 
 
+def _agent_pin(ctx, args, ui, mode):
+    """agent pin <chat_id> <message_id> [--silent] |
+    agent unpin <chat_id> <message_id> | agent unpin <chat_id> --all.
+
+    Закрепить/открепить сообщение (pinChatMessage /
+    unpinChatMessage / unpinAllChatMessages). Только bot-режим:
+    демон в user-режиме честно отказывает. В личке с ботом
+    Telegram закрепление не принимает — ошибка API пройдёт наверх.
+    Квитанция: {ok, chat_id, message_id}; при --all: {ok,
+    chat_id, all}.
+    """
+    if mode == 'unpin' and '--all' in args:
+        if not args:
+            raise CommandError('Использование: agent unpin <chat_id> --all')
+        try:
+            chat = int(args[0])
+        except ValueError:
+            raise CommandError(f'chat_id должен быть целым числом: '
+                               f'{args[0]!r}') from None
+        op, params = 'unpin', {'chat': chat, 'all': True}
+    else:
+        if len(args) < 2:
+            raise CommandError(
+                f'Использование: agent {mode} <chat_id> <message_id>'
+                + ('' if mode == 'pin'
+                   else ' | agent unpin <chat_id> --all'))
+        chat = _int_arg(args, 0, 'chat_id')
+        mid = _int_arg(args, 1, 'message_id')
+        params = {'chat': chat, 'mid': mid}
+        if mode == 'pin' and '--silent' in args:
+            params['silent'] = True
+        op = mode
+    from . import agentd
+    resp = agentd.client_call(ctx.config, op, params)
+    _get_log().info('%s: chat=%s args=%s', op, params.get('chat'),
+                    params.get('mid'))
+    _agent_out(resp)
+
+
 def _agent_send_later(ctx, args, ui):
     """agent send-later <chat_id> <текст...> --in 10m [--reply-to ID]
     [--silent] [--md] [--no-md] [--buttons "Метка=данные;..."]
@@ -1956,7 +1995,8 @@ def _agent_msg_op(ctx, op, args, ui):
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
           'react|chats|flag|strangers|allow-stranger|export|status|tail|'
-          'forward|copy|download|search|batch|doctor|stop> [аргументы]',
+          'forward|copy|download|search|batch|doctor|pin|unpin|'
+          'stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'Сессия — демон (модуль agentd): состояние В ПАМЯТИ, команды '
          'agent poll/wait/send/... — тонкие сокет-клиенты (TCP '
@@ -2024,6 +2064,8 @@ def _agent_msg_op(ctx, op, args, ui):
           'у каждой операции своя квитанция, ошибки не фатальны); '
           'doctor — снимок здоровья одним вызовом (демон, токен, '
           'диск, лог, PyAV, voice, версия); '
+          'pin <chat_id> <message_id> [--silent] — закрепить '
+          'сообщение; unpin <chat_id> <message_id|--all> — открепить; '
           'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
@@ -2054,6 +2096,8 @@ def cmd_agent(ctx, args, ui):
                 '[--limit N] | '
                 'agent batch <json> | '
                 'agent doctor | '
+                'agent pin <chat_id> <message_id> [--silent] | '
+                'agent unpin <chat_id> <message_id|--all> | '
                 'agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
@@ -2098,6 +2142,8 @@ def cmd_agent(ctx, args, ui):
             _agent_doctor(ctx, rest, ui)
         elif sub in ('forward', 'copy'):
             _agent_forward(ctx, rest, ui, sub)
+        elif sub in ('pin', 'unpin'):
+            _agent_pin(ctx, rest, ui, sub)
         elif sub == 'stop':
             _agent_stop(ctx, rest, ui)
         else:
@@ -2107,7 +2153,7 @@ def cmd_agent(ctx, args, ui):
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
-                'download, search, batch, doctor, stop')
+                'download, search, batch, doctor, pin, unpin, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

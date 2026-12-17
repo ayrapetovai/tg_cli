@@ -62,7 +62,7 @@ BATCH_OPS = frozenset({
     'status', 'tail', 'download', 'search', 'send', 'send_later',
     'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
     'react', 'flag', 'allow_stranger', 'strangers', 'chats',
-    'export_records'})
+    'export_records', 'pin', 'unpin'})
 
 # Типы апдейтов, которые демон просит у Telegram явно: сообщения
 # (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
@@ -1072,6 +1072,43 @@ class AgentDaemon:
         return {'mode': mode, 'chat_id': to,
                 'message_id': resp.get('message_id'),
                 'date': resp.get('date')}
+
+    def op_pin(self, req):
+        """Закрепить сообщение (pinChatMessage).
+
+        В личке с ботом Telegram закрепление не принимает — ошибка
+        API пройдёт наверх честно; в группах нужен админ с правом
+        закрепления. user-режим честно отказывает. Квитанция:
+        {ok, chat_id, message_id}.
+        """
+        chat, mid = req.get('chat'), req.get('mid')
+        if chat is None or mid is None:
+            raise CommandError('pin: нужны chat и mid (номер сообщения)')
+        if not hasattr(self.api, 'pin_chat_message'):
+            raise CommandError('pin: только bot-режим (у user-API нет)')
+        self.api.pin_chat_message(chat, mid,
+                                  silent=bool(req.get('silent')))
+        return {'chat_id': chat, 'message_id': mid}
+
+    def op_unpin(self, req):
+        """Открепить: mid — конкретное сообщение, all — все
+        (unpinAllChatMessages). В личке Telegram тоже отказывает;
+        user-режим честно отказывает. Квитанция: {ok, chat_id,
+        message_id} или {ok, chat_id, all}."""
+        chat = req.get('chat')
+        if chat is None:
+            raise CommandError('unpin: нужен chat')
+        if not hasattr(self.api, 'unpin_chat_message'):
+            raise CommandError('unpin: только bot-режим (у user-API нет)')
+        if req.get('all'):
+            self.api.unpin_all_chat_messages(chat)
+            return {'chat_id': chat, 'all': True}
+        mid = req.get('mid')
+        if mid is None:
+            raise CommandError('unpin: нужен mid (номер сообщения) '
+                               'или all=true')
+        self.api.unpin_chat_message(chat, mid)
+        return {'chat_id': chat, 'message_id': mid}
 
     def op_send_later(self, req):
         rec = {'send_at': req['send_at'], 'chat': req['chat'],

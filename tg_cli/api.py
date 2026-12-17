@@ -219,6 +219,22 @@ class TelegramApi:
                          chat_id=chat_id, message_id=message_id,
                          disable_notification=bool(silent) or None)
 
+    def pin_chat_message(self, chat_id, message_id, silent=False):
+        # в личке с ботом Telegram закрепление не принимает —
+        # ошибка API пройдёт наверх честно
+        return self.call('pinChatMessage', chat_id=chat_id,
+                         message_id=message_id,
+                         disable_notification=bool(silent) or None)
+
+    def unpin_chat_message(self, chat_id, message_id=None):
+        params = {'chat_id': chat_id}
+        if message_id is not None:
+            params['message_id'] = message_id
+        return self.call('unpinChatMessage', **params)
+
+    def unpin_all_chat_messages(self, chat_id):
+        return self.call('unpinAllChatMessages', chat_id=chat_id)
+
     def get_chat(self, chat_id):
         return self.call('getChat', chat_id=chat_id)
 
