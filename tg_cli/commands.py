@@ -1245,6 +1245,46 @@ def _agent_download(ctx, args, ui):
     _agent_out(resp)
 
 
+def _agent_search(ctx, args, ui):
+    """agent search <запрос...> [--chat ID] [--author ID] [--limit N].
+
+    Регистронезависимый поиск по тексту inbox демона (включая
+    прочитанные записи): запрос — все аргументы вне ключей,
+    соединяются пробелом. Только в пределах жизни сессии демона
+    (inbox — ОЗУ, стирается при рестарте). Квитанция: {count, total,
+    matches:[{message_id, chat_id, date, author, text}]}.
+    """
+    parts, chat, author, limit = [], None, None, 20
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ('--chat', '--author', '--limit') and i + 1 < len(args):
+            i += 1
+            try:
+                v = int(args[i])
+            except ValueError:
+                raise CommandError(
+                    f'{a}: целый номер: {args[i]!r}') from None
+            if a == '--chat':
+                chat = v
+            elif a == '--author':
+                author = v
+            else:
+                limit = v
+        else:
+            parts.append(a)
+        i += 1
+    query = ' '.join(parts).strip()
+    if not query:
+        raise CommandError('Использование: agent search <запрос> '
+                           '[--chat ID] [--author ID] [--limit N]')
+    from . import agentd
+    resp = agentd.client_call(ctx.config, 'search',
+                              {'query': query, 'chat': chat,
+                               'author': author, 'limit': limit})
+    _agent_out(resp)
+
+
 def _agent_chats(ctx, args, ui):
     """agent chats: inbox по чатам — какие чаты ждут и сколько в каждом.
 
@@ -1828,7 +1868,7 @@ def _agent_msg_op(ctx, op, args, ui):
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
           'react|chats|flag|strangers|allow-stranger|export|status|tail|'
-          'forward|copy|download|stop> [аргументы]',
+          'forward|copy|download|search|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'Сессия — демон (модуль agentd): состояние В ПАМЯТИ, команды '
          'agent poll/wait/send/... — тонкие сокет-клиенты (TCP '
@@ -1890,6 +1930,8 @@ def _agent_msg_op(ctx, op, args, ui):
           'download <chat_id> <message_id> [папка] — скачать входящее '
           'медиа на диск (в inbox только file_id; папка по умолчанию — '
           'системная Downloads); '
+          'search <запрос> [--chat ID] [--author ID] [--limit N] — '
+          'поиск по тексту inbox (включая прочитанное); '
           'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
@@ -1916,6 +1958,8 @@ def cmd_agent(ctx, args, ui):
                 'agent chats | agent status | agent tail [N] | '
                 'agent forward|copy <куда> <откуда> <message_id> | '
                 'agent download <chat_id> <message_id> [папка] | '
+                'agent search <запрос> [--chat ID] [--author ID] '
+                '[--limit N] | '
                 'agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
@@ -1952,6 +1996,8 @@ def cmd_agent(ctx, args, ui):
             _agent_tail(ctx, rest, ui)
         elif sub == 'download':
             _agent_download(ctx, rest, ui)
+        elif sub == 'search':
+            _agent_search(ctx, rest, ui)
         elif sub in ('forward', 'copy'):
             _agent_forward(ctx, rest, ui, sub)
         elif sub == 'stop':
@@ -1963,7 +2009,7 @@ def cmd_agent(ctx, args, ui):
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
-                'download, stop')
+                'download, search, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

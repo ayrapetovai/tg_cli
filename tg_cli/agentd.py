@@ -883,6 +883,44 @@ class AgentDaemon:
         return {'ok': True, 'path': str(path),
                 'size': os.path.getsize(path)}
 
+    def op_search(self, req):
+        """Поиск по inbox: регистронезависимое вхождение подстроки.
+
+        query — искомая подстрока; фильтры chat/author (ID); limit —
+        сколько результатов (1..200, по умолчанию 20); total — всего
+        совпадений. Ищется по тексту записей (включая прочитанные);
+        в пределах жизни сессии демона (inbox — ОЗУ).
+        """
+        q = str(req.get('query') or '').strip().lower()
+        if not q:
+            raise CommandError('search: пустой запрос')
+        try:
+            limit = int(req.get('limit') or 20)
+        except (TypeError, ValueError):
+            raise CommandError('search: limit — целое число') from None
+        limit = max(1, min(limit, 200))
+        chat, author = req.get('chat'), req.get('author')
+        with self.lock:
+            inbox = list(self.inbox)
+        total = 0
+        matches = []
+        for r in inbox:
+            if chat is not None and r.get('chat_id') != chat:
+                continue
+            if author is not None and r.get('author_id') != author:
+                continue
+            if q not in (r.get('text') or '').lower():
+                continue
+            total += 1
+            if len(matches) < limit:
+                matches.append({'message_id': r.get('message_id'),
+                                'chat_id': r.get('chat_id'),
+                                'date': r.get('date'),
+                                'author': r.get('author'),
+                                'text': (r.get('text') or '')[:120]})
+        return {'count': len(matches), 'total': total,
+                'matches': matches}
+
     def op_poll(self, req):
         with self.lock:
             read = min(self.cursor, len(self.inbox))
