@@ -2356,13 +2356,16 @@ def _inchat_chat(ctx, chat, ui):
 
 def _fmt_member(u):
     """Одна строка участника: имя, @username, отметка бота, id."""
-    name = _sender_name(u) or f'id {u.get("id", "?")}'
+    name = _sender_name(u)
     parts = []
     if u.get('username'):
         parts.append('@' + str(u['username']))
     if u.get('is_bot'):
         parts.append('бот')
-    if u.get('id') is not None:
+    if name is None:
+        # без имени id используется как имя — в скобках не дублируем
+        name = f'id {u.get("id", "?")}'
+    elif u.get('id') is not None:
         parts.append(f'id {u["id"]}')
     return '  ' + name + (' (' + ', '.join(parts) + ')' if parts else '')
 
