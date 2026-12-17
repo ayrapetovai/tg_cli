@@ -527,6 +527,13 @@ class UserApi:
             retry_on_flood=True)
         return message_to_dict(msg, entity)
 
+    def edit_message_caption(self, chat_id, message_id, caption, **extra):
+        # Telethon правит подпись медиа тем же edit_message (message —
+        # новый текст/подпись). В живом тесте не проверено (Telethon в
+        # тестовом окружении отсутствует) — как у соседей.
+        return self.edit_message_text(chat_id, message_id, caption,
+                                      **extra)
+
     def delete_message(self, chat_id, message_id):
         entity = self._entity(chat_id)
         self._throttle()
@@ -905,6 +912,10 @@ class MockUserApi:
     def edit_message_text(self, chat_id, message_id, text, **extra):
         return {'message_id': message_id, 'chat': {'id': chat_id},
                 'text': text}
+
+    def edit_message_caption(self, chat_id, message_id, caption, **extra):
+        return {'message_id': message_id, 'chat': {'id': chat_id},
+                'caption': caption}
 
     def forward_message(self, from_chat_id, chat_id, message_id):
         return {'message_id': self._next_id(), 'chat': {'id': chat_id},

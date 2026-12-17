@@ -123,6 +123,19 @@ def _answer_cb(api, cq):
         pass
 
 
+def _looks_like_caption_error(e):
+    """«Текст не правится — это медиа»: нужен editMessageCaption.
+
+    editMessageText на сообщение с подписью Telegram отвергает
+    («there is no text in the message to edit», «message can't be
+    edited», «message is not a text message») — такие сообщения
+    правятся как подпись (caption).
+    """
+    s = str(getattr(e, 'description', None) or e).lower()
+    return ('no text in the message' in s or "can't be edited" in s
+            or 'cannot be edited' in s or 'not a text' in s)
+
+
 def _agent_reaction(u):
     """message_reaction → запись inbox (реакция на чужое сообщение).
 
@@ -926,9 +939,22 @@ class AgentDaemon:
                 'date': (msg or {}).get('date')}
 
     def op_edit(self, req):
+        """Правка отправленного: текст — editMessageText; медиа-сообщение
+        (фото/видео/документ с подписью) Telegram не даёт править как
+        текст («message can't be edited») — фолбэк на editMessageCaption
+        (править подпись). Прочие ошибки проходят наверх как есть."""
         chat, mid = req['chat'], req['mid']
-        msg = self.api.edit_message_text(chat, mid, req['text'],
-                                         **(req.get('kwargs') or {}))
+        kwargs = req.get('kwargs') or {}
+        try:
+            msg = self.api.edit_message_text(chat, mid, req['text'],
+                                             **kwargs)
+        except TelegramError as e:
+            if not _looks_like_caption_error(e):
+                raise
+            cap_kwargs = {k: v for k, v in kwargs.items()
+                          if k != 'reply_markup'}
+            msg = self.api.edit_message_caption(chat, mid, req['text'],
+                                                **cap_kwargs)
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id', mid),
                 'date': (msg or {}).get('date')}

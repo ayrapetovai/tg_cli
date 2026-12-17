@@ -191,6 +191,11 @@ class TelegramApi:
         return self.call('editMessageText', chat_id=chat_id,
                          message_id=message_id, text=text, **extra)
 
+    def edit_message_caption(self, chat_id, message_id, caption, **extra):
+        # подпись медиа-сообщения (фото/видео/документ); extra: parse_mode
+        return self.call('editMessageCaption', chat_id=chat_id,
+                         message_id=message_id, caption=caption, **extra)
+
     def delete_message(self, chat_id, message_id):
         return self.call('deleteMessage', chat_id=chat_id, message_id=message_id)
 

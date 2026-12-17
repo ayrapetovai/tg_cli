@@ -438,3 +438,16 @@ ReplyKeyboardButton нет callback_data — «данные» inline-кнопо�
 поддерживаются, после '=' берётся только метка); resize_keyboard всегда,
 one_time_keyboard по флагу. Парсер `_parse_reply_buttons`, тест 13e.
 (1.38.0)
+
+
+### 2026-12-17 — правка подписей медиа (edit → editMessageCaption)
+
+`agent edit` раньше правил только текст: медиа-сообщения Telegram
+отвергает («message can't be edited»). Теперь демон пробует
+editMessageText, а на конкретно эту ошибку (совпадение по описанию:
+«can't be edited» / «not a text») делает фолбэк на editMessageCaption —
+правит подпись. Stateless: не нужно помнить, какое сообщение медиа.
+Прочие ошибки (не найдено, нет прав) проходят наверх как есть.
+user-режим: Telethon правит подпись тем же edit_message
+(в живом тесте не проверено — Telethon в тестовом окружении
+отсутствует). Тест 13f. (1.39.0)
