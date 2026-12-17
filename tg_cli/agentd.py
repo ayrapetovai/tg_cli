@@ -380,20 +380,17 @@ class AgentDaemon:
 
     # ---- жизненный цикл ------------------------------------------------------
 
-    def start(self):
-        """Сокет-сервер на порту из конфига (клиенты знают адрес из того же
-        конфига — точки встречи нет)."""
-        self._server = server_socket(self.cfg)
-        threading.Thread(target=self._accept_loop, daemon=True).start()
-
     def run(self):
-        """Главный цикл: опрос + поддержание индикатора + очередь.
+        """Главный цикл: сокет-сервер на порту из конфига (клиенты знают
+        адрес из того же конфига — точки встречи нет) + опрос Telegram +
+        поддержание индикатора + очередь отложенной отправки.
 
         Печатает квитанцию (foreground; detached-дочка молчит — её stdout
         это /dev/null, квитанцию печатает родитель), затем крутится до
         остановки (agent stop / Ctrl+C / в демо — апдейты закончились).
         """
-        self.start()
+        self._server = server_socket(self.cfg)
+        threading.Thread(target=self._accept_loop, daemon=True).start()
         receipt = {'ok': True, 'serving': True, 'pid': os.getpid(),
                    'chat': self.filt_chat, 'mode': self.mode,
                    'detached': detached(), 'port': self.cfg.agent_port}
@@ -667,20 +664,6 @@ class AgentDaemon:
         with self.lock:
             self.sent_lines = len(self.inbox)
 
-    def _log_ban(self, author, thr, tail_limit):
-        """Событие бана в общий лог: строка бана + хвост последних
-        сообщений автора (каждое обрезано до 500 символов)."""
-        self.log.warning('промпт-хак: бан author=%s порог=%s', author, thr)
-        if tail_limit <= 0:
-            return
-        with self.lock:
-            tail = [m for m in reversed(self.inbox)
-                    if str(m.get('author_id')) == author][:tail_limit]
-        for m in reversed(tail):
-            text = str(m.get('text') or '')[:500]
-            self.log.warning('бан хвост: author=%s mid=%s текст=%r',
-                             author, m.get('message_id'), text)
-
     # ---- сокет: accept и обработчик соединения ---------------------------------
 
     def _accept_loop(self):
@@ -876,7 +859,20 @@ class AgentDaemon:
             if thr is not None and self.hacks[author] > thr \
                     and author not in self.banned:
                 self.banned.add(author)
-                self._log_ban(author, thr, self.cfg.ban_log_messages)
+                # Событие бана в общий лог: строка бана + хвост
+                # последних сообщений автора (обрезаны до 500 симв.)
+                self.log.warning('промпт-хак: бан author=%s порог=%s',
+                                 author, thr)
+                tail_limit = self.cfg.ban_log_messages
+                if tail_limit > 0:
+                    tail = [m for m in reversed(self.inbox)
+                            if str(m.get('author_id')) == author
+                            ][:tail_limit]
+                    for m in reversed(tail):
+                        text = str(m.get('text') or '')[:500]
+                        self.log.warning('бан хвост: author=%s mid=%s '
+                                         'текст=%r',
+                                         author, m.get('message_id'), text)
         return {'flagged': author, 'reason': reason}
 
     def op_allow_stranger(self, req):
