@@ -1,0 +1,158 @@
+"""Конфигурация tg-cli: токен, чат по умолчанию, offset поллинга, знакомые чаты.
+
+Файл: ~/.tg_cli/config.json (путь можно переопределить --config).
+Приоритет токена: --token (CLI) > переменная окружения TELEGRAM_BOT_TOKEN > файл.
+"""
+
+import json
+import os
+from pathlib import Path
+
+from . import security
+
+DEFAULT_PATH = Path.home() / '.tg_cli' / 'config.json'
+ENV_TOKEN = 'TELEGRAM_BOT_TOKEN'
+
+
+def mask_token(token):
+    """Маскировка токена для безопасного показа (status)."""
+    if not token:
+        return '(не задан)'
+    if len(token) <= 12:
+        return token[:3] + '…'
+    return token[:6] + '…' + token[-4:]
+
+
+class Config:
+    def __init__(self, path=None):
+        self.path = Path(path) if path else DEFAULT_PATH
+        self.data = {
+            'token': None,          # токен бота
+            'default_chat': None,   # chat_id по умолчанию
+            'last_offset': 0,       # offset для getUpdates (watch)
+            'chats': {},            # {chat_id: название} — знакомые чаты
+            'files': {},            # {file_id: подсказка} — знакомые файлы
+            'backend': 'bot',       # 'bot' | 'user' — активный бэкенд
+            'user_api_id': None,    # api_id приложения (my.telegram.org)
+            'user_api_hash': None,  # api_hash приложения
+            'user_phone': None,     # телефон для user-режима
+            'user_throttle_min': 0,  # анти-flood: мин. пауза между отправками, сек
+            'user_throttle_max': 0,  # анти-flood: макс. пауза (0 — выключено)
+            'msg_colors': True,      # текст сообщений: собеседник зелёный,
+                                     # своё красным (команда colors)
+        }
+        self.load()
+
+    # ---- чтение/запись ----------------------------------------------------
+    def load(self):
+        try:
+            # utf-8-sig: терпим BOM (файл мог быть сохранён Блокнотом/PowerShell)
+            with open(self.path, encoding='utf-8-sig') as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                self.data.update(
+                    {k: v for k, v in loaded.items() if k in self.data})
+        except FileNotFoundError:
+            pass
+        except (json.JSONDecodeError, OSError):
+            pass  # битый конфиг не должен ронять клиент
+
+    def save(self):
+        # каталог конфига создаём сразу приватным; файл (токен!) — 0600
+        security.create_private_dir(self.path.parent)
+        tmp = self.path.with_name(self.path.name + '.tmp')
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(self.data, f, ensure_ascii=False, indent=2)
+        security.harden_file(tmp)
+        tmp.replace(self.path)
+        security.harden_file(self.path)
+
+    # ---- токен --------------------------------------------------------------
+    @property
+    def token(self):
+        return os.environ.get(ENV_TOKEN) or self.data.get('token')
+
+    @property
+    def token_source(self):
+        if os.environ.get(ENV_TOKEN):
+            return f'env {ENV_TOKEN}'
+        if self.data.get('token'):
+            return 'config'
+        return None
+
+    def set_token(self, token):
+        self.data['token'] = token
+        self.save()
+
+    def clear_token(self):
+        self.data['token'] = None
+        self.save()
+
+    # ---- бэкенд и user-режим -------------------------------------------------
+    @property
+    def backend(self):
+        return self.data.get('backend') or 'bot'
+
+    def set_backend(self, backend):
+        self.data['backend'] = backend
+        self.save()
+
+    @property
+    def user_api_id(self):
+        return self.data.get('user_api_id')
+
+    @property
+    def user_api_hash(self):
+        return self.data.get('user_api_hash')
+
+    def set_user_api(self, api_id, api_hash):
+        self.data['user_api_id'] = api_id
+        self.data['user_api_hash'] = api_hash
+        self.save()
+
+    @property
+    def user_phone(self):
+        return self.data.get('user_phone')
+
+    def set_user_phone(self, phone):
+        self.data['user_phone'] = phone
+        self.save()
+
+    @property
+    def throttle(self):
+        """(min, max) анти-flood паузы в секундах; max=0 — выключено."""
+        return (float(self.data.get('user_throttle_min') or 0),
+                float(self.data.get('user_throttle_max') or 0))
+
+    def set_throttle(self, min_sec, max_sec):
+        """Анти-flood пауза между отправками (сек; 0 — выключить)."""
+        lo = max(0.0, float(min_sec))
+        hi = max(lo, float(max_sec))
+        self.data['user_throttle_min'] = lo
+        self.data['user_throttle_max'] = hi
+        self.save()
+
+    # ---- прочее ---------------------------------------------------------------
+    @property
+    def default_chat(self):
+        return self.data.get('default_chat')
+
+    def set_default_chat(self, chat_id):
+        self.data['default_chat'] = chat_id
+        self.save()
+
+    @property
+    def last_offset(self):
+        try:
+            return int(self.data.get('last_offset') or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def remember_chat(self, chat_id, title):
+        """Запомнить чат из обновления. Возвращает True, если были изменения."""
+        chats = self.data.setdefault('chats', {})
+        key = str(chat_id)
+        if chats.get(key) != title:
+            chats[key] = title
+            return True
+        return False

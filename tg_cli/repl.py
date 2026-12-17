@@ -1,0 +1,194 @@
+"""Интерактивный REPL-режим.
+
+Возможности ввода строки:
+  * readline (Unix или pyreadline3): история, стрелки, Tab-автодополнение;
+  * Windows без readline: свой мини-редактор на msvcrt (Tab, стрелки, история);
+  * piped stdin (тесты): обычный input() без редактирования.
+
+Автодополнение работает по первой команде строки: уникальное совпадение
+подставляется вместе с пробелом в конце, неоднозначное — показываются
+кандидаты (как в gdb). Префиксы команд (`snd` = `send`) распознаёт
+диспетчер команд (resolve_command) и в CLI-режиме тоже.
+"""
+
+import atexit
+import os
+import sys
+
+from . import __version__
+from .commands import (CHAT_ARG_CMDS, FILE_ARG_CMDS, complete_command_arg,
+                       complete_command_prefix, execute, resolve_command,
+                       tokenize)
+from .config import mask_token
+from .security import DEFAULT_HISTORY, create_private_dir, harden_file
+from .ui import Colors
+
+BANNER = (
+    'tg-cli v{version} — консольный клиент Telegram (Bot API / MTProto)\n'
+    'help — список команд, exit — выход. Tab — автодополнение команд, '
+    'чатов (send Али<Tab>) и файлов (file отчёт<Tab>); '
+    'префиксы работают (wh = whoami).'
+)
+
+HISTORY_PATH = DEFAULT_HISTORY
+_HISTORY = []  # для msvcrt-редактора (когда readline недоступен)
+
+
+# ---- история ------------------------------------------------------------------------
+def _load_history_into_list():
+    try:
+        if HISTORY_PATH.exists():
+            _HISTORY.extend(
+                ln.strip() for ln in
+                HISTORY_PATH.read_text(encoding='utf-8').splitlines()
+                if ln.strip())
+    except OSError:
+        pass
+
+
+def _save_history_list():
+    try:
+        create_private_dir(HISTORY_PATH.parent)
+        HISTORY_PATH.write_text('\n'.join(_HISTORY[-500:]) + '\n',
+                                encoding='utf-8')
+        harden_file(HISTORY_PATH)
+    except OSError:
+        pass
+
+
+# ---- автодополнение (общее для всех backend'ов) -------------------------------------
+def _command_matches(text):
+    """Кандидаты автодополнения для набранного префикса команды."""
+    return complete_command_prefix(text)
+
+
+# ---- backend 1: readline --------------------------------------------------------------
+def _setup_readline(config):
+    """Подключить readline/pyreadline3: история + Tab-автодополнение."""
+    readline = None
+    try:
+        import readline  # Unix
+    except ImportError:
+        try:
+            import pyreadline3 as readline  # Windows (необязательная зависимость)
+        except ImportError:
+            return None
+
+    def completer(text, state):
+        # Первое слово — команда; аргументы чат-команд — чаты 'имя/id',
+        # аргумент file — файлы 'подсказка/file_id'.
+        buf = readline.get_line_buffer()
+        before = buf[:max(0, len(buf) - len(text))]
+        words = before.split()
+        if words:
+            if len(words) >= 2:
+                return None  # дальше первого аргумента не дополняем
+            matches = complete_command_arg(config, words[0], text)
+        else:
+            matches = _command_matches(text)
+        if not matches:
+            return None
+        if state == 0 and len(matches) == 1:
+            return matches[0] + ' '  # уникальное совпадение → кандидат + пробел
+        return matches[state] if state < len(matches) else None
+
+    readline.set_completer(completer)
+    try:
+        readline.parse_and_bind('tab: complete')
+    except Exception:
+        pass
+
+    try:
+        create_private_dir(HISTORY_PATH.parent)
+        readline.read_history_file(str(HISTORY_PATH))
+    except Exception:
+        pass
+
+    def _save():
+        try:
+            readline.write_history_file(str(HISTORY_PATH))
+            harden_file(HISTORY_PATH)
+        except Exception:
+            pass
+    atexit.register(_save)
+    return readline
+
+
+# ---- backend 2: Windows без readline (msvcrt-мини-редактор) ---------------------------
+def _read_line_msvcrt(prompt, config):
+    """Строка ввода с Tab/стрелками/историей через msvcrt (editor.py).
+
+    Колбэк дополнения: первое слово — команды; аргумент чат-команд —
+    знакомые чаты ('имя/chat_id'), аргумент file — знакомые файлы
+    ('подсказка/file_id'); дальше первого аргумента не дополняем.
+    """
+    from .editor import MsvcrtEditor
+
+    def completer(before, word):
+        prev_words = before.split()
+        if prev_words:
+            if len(prev_words) >= 2:
+                return None  # дальше первого аргумента не дополняем
+            matches = complete_command_arg(config, prev_words[0], word)
+            if matches:
+                return matches
+            # пустой реестр: вместо тишины подсказка, откуда берутся данные
+            cmd, _amb = resolve_command(prev_words[0])
+            if cmd is None:
+                return None
+            if (cmd.name in FILE_ARG_CMDS
+                    and not (config.data.get('files') or {})):
+                return ([], 'Знакомых файлов нет: копятся из updates/'
+                            'watch/chatting, фото чатов и photo/doc '
+                            '(список — files)')
+            if (cmd.name in CHAT_ARG_CMDS
+                    and not (config.data.get('chats') or {})):
+                return ([], 'Знакомых чатов нет: копятся из updates/watch/'
+                            'chatting')
+            return None
+        if ' ' in before:
+            return None      # ведущие пробелы (' send…') — не дополняем
+        return _command_matches(word)
+
+    return MsvcrtEditor().read_line(prompt, completer=completer,
+                                    history=_HISTORY)
+
+# ---- REPL ------------------------------------------------------------------------------
+def run_repl(ctx, ui):
+    ui.print(BANNER.format(version=__version__), Colors.CYAN, Colors.BOLD)
+    mode = 'демо (офлайн)' if ctx.demo else 'боевой'
+    backend = 'user (MTProto)' if ctx.backend == 'user' else 'bot (Bot API)'
+    token = ctx.token_override or ctx.config.token
+    if not ctx.demo and not token and ctx.backend != 'user':
+        ui.warn('Токен не задан: login <токен>, user login <телефон> '
+                'или demo on (офлайн-режим)')
+    elif not ctx.demo and ctx.backend != 'user' and token:
+        src = 'CLI --token' if ctx.token_override else ctx.config.token_source
+        ui.print(f'Токен загружен ({src}): {mask_token(token)} — '
+                 'вход выполнен, login <токен> не нужен')
+    ui.dim(f'Конфиг: {ctx.config.path} | режим: {mode} | бэкенд: {backend}')
+
+    readline = _setup_readline(ctx.config)
+    # Мини-редактор на msvcrt — только Windows + живая консоль (не pipe).
+    use_msvcrt = (readline is None and os.name == 'nt'
+                  and sys.stdin.isatty() and sys.stdout.isatty())
+    if use_msvcrt:
+        _load_history_into_list()
+        atexit.register(_save_history_list)
+
+    while True:
+        prompt = 'tg(demo)> ' if ctx.demo else 'tg> '
+        try:
+            line = (_read_line_msvcrt(prompt, ctx.config) if use_msvcrt
+                    else input(prompt))
+        except EOFError:
+            ui.print('\nПока!')
+            break
+        except KeyboardInterrupt:
+            ui.print('^C  (exit — выход)')
+            continue
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if not execute(ctx, tokenize(line), ui):
+            break

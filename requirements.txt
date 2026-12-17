@@ -1,0 +1,5 @@
+# tg-cli: внешних зависимостей нет — только стандартная библиотека.
+#
+# Опционально:
+#   pip install pyreadline3   # история/стрелки в REPL на Windows без msvcrt-редактора
+#   pip install telethon      # user-режим: вход под аккаунтом (MTProto)

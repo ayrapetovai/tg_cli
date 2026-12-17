@@ -1,0 +1,387 @@
+"""Клиент Telegram Bot API на чистой стандартной библиотеке (urllib).
+
+Плюс MockApi — офлайн-симуляция для demo-режима (работает без токена
+и без сети, возвращает правдоподобные фейковые данные).
+"""
+
+import json
+import mimetypes
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+API_BASE = 'https://api.telegram.org'
+USER_AGENT = 'tg-cli/1.0 (console client)'
+
+
+class TelegramError(Exception):
+    """Ошибка Telegram API или проблемы сети."""
+
+    def __init__(self, description, error_code=None):
+        super().__init__(description)
+        self.description = str(description)
+        self.error_code = error_code
+        self.is_timeout = False  # сетевой таймаут (не ошибка API)
+
+
+def _guess_type(filename):
+    ctype, _ = mimetypes.guess_type(str(filename))
+    return ctype or 'application/octet-stream'
+
+
+class TelegramApi:
+    """Тонкая обёртка над Bot API: call() + удобные методы."""
+
+    def __init__(self, token, timeout=30.0):
+        token = (token or '').strip()
+        if not token:
+            raise TelegramError('Пустой токен бота')
+        self.token = token
+        self.timeout = timeout
+        self.base_url = f'{API_BASE}/bot{token}'
+
+    # ---- транспорт ---------------------------------------------------------
+    def call(self, method, socket_timeout=None, **params):
+        """POST form-data вызов метода API.
+
+        socket_timeout — таймаут сокета отдельно от self.timeout (нужен
+        watch для коротких чанков поллинга).
+        """
+        params = {k: v for k, v in params.items() if v is not None}
+        body = urllib.parse.urlencode(params).encode('utf-8')
+        req = urllib.request.Request(f'{self.base_url}/{method}', data=body)
+        req.add_header('User-Agent', USER_AGENT)
+        return self._parse(self._open(req, socket_timeout))
+
+    def call_multipart(self, method, fields, files):
+        """POST multipart/form-data (загрузка файлов).
+
+        files: {имя_поля: (имя_файла, bytes, content_type)}
+        """
+        boundary = '----tgcliboundary' + os.urandom(8).hex()
+        body = bytearray()
+        for name, value in fields.items():
+            if value is None:
+                continue
+            body += (f'--{boundary}\r\n'
+                     f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                     f'{value}\r\n').encode('utf-8')
+        for name, (filename, content, ctype) in files.items():
+            body += (f'--{boundary}\r\n'
+                     f'Content-Disposition: form-data; name="{name}"; '
+                     f'filename="{filename}"\r\n'
+                     f'Content-Type: {ctype}\r\n\r\n').encode('utf-8')
+            body += content
+            body += b'\r\n'
+        body += f'--{boundary}--\r\n'.encode('utf-8')
+
+        req = urllib.request.Request(f'{self.base_url}/{method}',
+                                     data=bytes(body))
+        req.add_header('Content-Type', f'multipart/form-data; boundary={boundary}')
+        req.add_header('User-Agent', USER_AGENT)
+        return self._parse(self._open(req))
+
+    def _open(self, req, socket_timeout=None):
+        timeout = self.timeout if socket_timeout is None else socket_timeout
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode('utf-8', 'replace')
+            try:
+                payload = json.loads(raw)
+                raise TelegramError(payload.get('description', raw[:200]),
+                                    payload.get('error_code')) from None
+            except (json.JSONDecodeError, ValueError):
+                raise TelegramError(f'HTTP {e.code}: {raw[:200]}') from None
+        except urllib.error.URLError as e:
+            err = TelegramError(f'Ошибка сети: {e.reason}')
+            err.is_timeout = isinstance(getattr(e, 'reason', None), TimeoutError)
+            raise err from None
+        except (TimeoutError, OSError) as e:
+            err = TelegramError(f'Таймаут/сбой соединения: {e}')
+            err.is_timeout = True
+            raise err from None
+
+    def _parse(self, payload):
+        if not payload.get('ok'):
+            raise TelegramError(payload.get('description', 'Неизвестная ошибка'),
+                                payload.get('error_code'))
+        return payload.get('result')
+
+    # ---- методы Bot API ------------------------------------------------------
+    def get_me(self):
+        return self.call('getMe')
+
+    def get_updates(self, offset=None, timeout=0, limit=100,
+                    socket_timeout=None):
+        return self.call('getUpdates', offset=offset,
+                         timeout=timeout or None, limit=limit,
+                         socket_timeout=socket_timeout)
+
+    def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
+        return self.call('sendMessage', chat_id=chat_id, text=text,
+                         reply_to_message_id=reply_to,
+                         disable_notification=silent or None, **extra)
+
+    def send_photo(self, chat_id, photo, caption=None):
+        return self._send_media('sendPhoto', 'photo', chat_id, photo, caption)
+
+    def send_document(self, chat_id, doc, caption=None):
+        return self._send_media('sendDocument', 'document', chat_id, doc, caption)
+
+    def _send_media(self, method, field, chat_id, source, caption):
+        """source: URL, file_id или локальный путь (тогда загружаем байты)."""
+        source = str(source)
+        if os.path.exists(source):
+            content = Path(source).read_bytes()
+            return self.call_multipart(
+                method,
+                {'chat_id': chat_id, 'caption': caption},
+                {field: (Path(source).name, content, _guess_type(source))})
+        return self.call(method, chat_id=chat_id, **{field: source},
+                         caption=caption)
+
+    def edit_message_text(self, chat_id, message_id, text):
+        return self.call('editMessageText', chat_id=chat_id,
+                         message_id=message_id, text=text)
+
+    def delete_message(self, chat_id, message_id):
+        return self.call('deleteMessage', chat_id=chat_id, message_id=message_id)
+
+    def forward_message(self, from_chat_id, chat_id, message_id):
+        return self.call('forwardMessage', from_chat_id=from_chat_id,
+                         chat_id=chat_id, message_id=message_id)
+
+    def get_chat(self, chat_id):
+        return self.call('getChat', chat_id=chat_id)
+
+    def get_chat_member_count(self, chat_id):
+        return self.call('getChatMemberCount', chat_id=chat_id)
+
+    def send_chat_action(self, chat_id, action='typing'):
+        return self.call('sendChatAction', chat_id=chat_id, action=action)
+
+    def pin_chat_message(self, chat_id, message_id):
+        return self.call('pinChatMessage', chat_id=chat_id, message_id=message_id)
+
+    def unpin_chat_message(self, chat_id, message_id=None):
+        return self.call('unpinChatMessage', chat_id=chat_id, message_id=message_id)
+
+    def leave_chat(self, chat_id):
+        return self.call('leaveChat', chat_id=chat_id)
+
+    def get_user_profile_photos(self, user_id, offset=None, limit=100):
+        params = {'user_id': user_id, 'limit': limit}
+        if offset is not None:
+            params['offset'] = offset
+        return self.call('getUserProfilePhotos', **params)
+
+    def get_file(self, file_id):
+        return self.call('getFile', file_id=file_id)
+
+    def set_my_commands(self, commands):
+        return self.call('setMyCommands',
+                         commands=json.dumps(commands, ensure_ascii=False))
+
+    def download_file(self, file_id, dest_dir='.'):
+        """getFile + скачивание по file_path. Возвращает (Path, info)."""
+        info = self.get_file(file_id)
+        url = f"{API_BASE}/file/bot{self.token}/{info['file_path']}"
+        req = urllib.request.Request(url)
+        req.add_header('User-Agent', USER_AGENT)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout * 2) as resp:
+                content = resp.read()
+        except urllib.error.HTTPError as e:
+            raise TelegramError(f'Не удалось скачать файл: HTTP {e.code}') from None
+        except urllib.error.URLError as e:
+            raise TelegramError(f'Ошибка сети: {e.reason}') from None
+        dest = Path(dest_dir) / Path(info['file_path']).name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+        return dest, info
+
+
+class MockApi(TelegramApi):
+    """Демо-режим: все методы возвращают фейковые данные, сеть не трогается."""
+
+    # Фейковые ответы на отправку (чтобы режим chatting в демо был живым)
+    _DEMO_REPLIES = (
+        'Как дела? (демо-ответ)',
+        'Понятно, продолжай! (демо)',
+        'Интересно, расскажи подробнее. (демо)',
+        'Согласен! (демо-ответ)',
+    )
+
+    def __init__(self):
+        self.token = 'DEMO:123456789:abcdefghijklmnopqrstuvwxyz'
+        self.base_url = 'https://demo.invalid'
+        self.timeout = 5.0
+        self._message_id = 500
+        self._reply_id = 1000
+        self._update_id = 200
+        self._reply_n = 0
+        now = int(time.time())
+        self._pending = [
+            {'update_id': 100, 'date': now, 'message': {
+                'message_id': 1, 'date': now,
+                'chat': {'id': 111111111, 'type': 'private',
+                         'first_name': 'Алиса'},
+                'from': {'id': 111111111, 'first_name': 'Алиса',
+                         'username': 'alice_demo'},
+                'text': 'Привет! Это демо-режим tg-cli — сеть не используется.'}},
+            {'update_id': 101, 'date': now, 'message': {
+                'message_id': 2, 'date': now,
+                'chat': {'id': -1001234567890, 'type': 'supergroup',
+                         'title': 'Демо-группа'},
+                'from': {'id': 222222222, 'first_name': 'Борис'},
+                'photo': [{'file_id': 'AgACdemo_pic', 'file_unique_id': 'x',
+                           'width': 800, 'height': 600}],
+                'caption': 'Смотри фото!'}},
+            {'update_id': 102, 'date': now, 'message': {
+                'message_id': 3, 'date': now,
+                'chat': {'id': -1001234567890, 'type': 'supergroup',
+                         'title': 'Демо-группа'},
+                'from': {'id': 333333333, 'first_name': 'Сара',
+                         'username': 'sara_demo'},
+                'document': {'file_id': 'BwACdemo_doc',
+                             'file_name': 'notes.txt',
+                             'mime_type': 'text/plain'}}},
+        ]
+
+    def _schedule_reply(self, chat_id, text):
+        """Фейковый входящий ответ в чат (для живого демо-chatting)."""
+        self._reply_n += 1
+        self._reply_id += 1
+        self._update_id += 1
+        cid = str(chat_id)
+        if cid == '111111111':
+            chat = {'id': 111111111, 'type': 'private',
+                    'first_name': 'Алиса'}
+            sender = {'id': 111111111, 'first_name': 'Алиса',
+                      'username': 'alice_demo'}
+        elif cid == '-1001234567890':
+            # в группе отвечают по очереди Борис и Сара
+            boris = self._reply_n % 2 == 1
+            chat = {'id': -1001234567890, 'type': 'supergroup',
+                    'title': 'Демо-группа'}
+            sender = ({'id': 222222222, 'first_name': 'Борис'} if boris
+                      else {'id': 333333333, 'first_name': 'Сара',
+                            'username': 'sara_demo'})
+        else:
+            cidv = int(cid) if cid.lstrip('-').isdigit() else cid
+            chat = {'id': cidv, 'type': 'private',
+                    'first_name': f'Чат {cid}'}
+            sender = {'id': 999000111, 'first_name': 'Собеседник'}
+        self._pending.append({
+            'update_id': self._update_id, 'date': int(time.time()),
+            'message': {
+                'message_id': self._reply_id, 'date': int(time.time()),
+                'chat': chat, 'from': sender,
+                'text': f'{self._DEMO_REPLIES[self._reply_n % 4]} '
+                        f'→ «{str(text)[:40]}»'}})
+
+    def call(self, method, socket_timeout=None, **params):
+        return self._fake(method, params)
+
+    def call_multipart(self, method, fields, files):
+        return self._fake(method, dict(fields))
+
+    def download_file(self, file_id, dest_dir='.'):
+        info = self._fake('getFile', {'file_id': file_id})
+        dest = Path(dest_dir) / 'demo_file.txt'
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text('Это демо-файл, созданный MockApi в demo-режиме tg-cli.\n',
+                        encoding='utf-8')
+        return dest, info
+
+    def _fake(self, method, params):
+        if method == 'getMe':
+            return {'id': 777000111, 'is_bot': True,
+                    'first_name': 'Демо-бот', 'username': 'demo_bot',
+                    'can_join_groups': True,
+                    'can_read_all_group_messages': False,
+                    'supports_inline_queries': False}
+
+        if method == 'sendMessage':
+            self._message_id += 1
+            self._schedule_reply(params.get('chat_id'),
+                                 params.get('text', ''))
+            return {'message_id': self._message_id, 'date': int(time.time()),
+                    'chat': {'id': params.get('chat_id'), 'type': 'private',
+                             'first_name': f'Чат {params.get("chat_id")}'},
+                    'text': params.get('text', '')}
+
+        if method in ('sendPhoto', 'sendDocument'):
+            self._message_id += 1
+            field = 'photo' if method == 'sendPhoto' else 'document'
+            media = ([{'file_id': 'DEMOMEDIA', 'file_unique_id': 'demo'}]
+                     if field == 'photo'
+                     else {'file_id': 'DEMOMEDIA', 'file_name': 'demo_file'})
+            return {'message_id': self._message_id, 'date': int(time.time()),
+                    'chat': {'id': params.get('chat_id'), 'type': 'private',
+                             'first_name': f'Чат {params.get("chat_id")}'},
+                    field: media, 'caption': params.get('caption')}
+
+        if method == 'getUpdates':
+            # Дренаж накопившихся апдейтов (начальные + автоответы)
+            out, self._pending = self._pending, []
+            return out
+
+        if method == 'getChat':
+            cid = params.get('chat_id')
+            known = {
+                111111111: {'id': 111111111, 'type': 'private',
+                            'first_name': 'Алиса',
+                            # как в реальном Bot API: getChat -> ChatPhoto
+                            'photo': {'small_file_id': 'AQADdemo_alice_s',
+                                      'small_photo_file_id':
+                                          'AQADdemo_alice_b'}},
+                -1001234567890: {'id': -1001234567890, 'type': 'supergroup',
+                                 'title': 'Демо-группа'},
+            }
+            s = str(cid)
+            if s.lstrip('-').isdigit() and int(s) in known:
+                return dict(known[int(s)])
+            if s.startswith('@'):
+                return {'id': 0, 'type': 'private', 'username': s.lstrip('@'),
+                        'first_name': f'Чат {s}'}
+            return {'id': cid, 'type': 'private',
+                    'first_name': f'Чат {cid}'}
+
+        if method == 'getChatMemberCount':
+            return 42
+
+        if method == 'getUserProfilePhotos':
+            if str(params.get('user_id')) == '111111111':
+                return {'total_count': 1, 'photos': [[{
+                    'file_id': 'AQADdemo_profile_alice',
+                    'file_unique_id': 'demo', 'width': 640, 'height': 640}]]}
+            return {'total_count': 0, 'photos': []}
+
+        if method == 'getFile':
+            return {'file_id': params.get('file_id'),
+                    'file_unique_id': 'demofile', 'file_size': 57,
+                    'file_path': 'documents/demo_file.txt'}
+
+        if method == 'editMessageText':
+            return {'message_id': params.get('message_id'),
+                    'date': int(time.time()),
+                    'chat': {'id': params.get('chat_id')},
+                    'text': params.get('text')}
+
+        if method == 'forwardMessage':
+            self._message_id += 1
+            return {'message_id': self._message_id, 'date': int(time.time()),
+                    'forward_origin': {'type': 'hidden_user'},
+                    'chat': {'id': params.get('chat_id')}, 'text': '(демо)'}
+
+        if method in ('sendChatAction', 'deleteMessage', 'pinChatMessage',
+                      'unpinChatMessage', 'leaveChat', 'setMyCommands'):
+            return True
+
+        return True

@@ -1,0 +1,287 @@
+"""Консольный вывод: цвета, таблицы, форматирование объектов Telegram."""
+
+import os
+import sys
+import threading
+import time
+
+
+class Colors:
+    RESET = '\033[0m'
+    BOLD = '\033[1m'
+    DIM = '\033[2m'
+    RED = '\033[31m'
+    GREEN = '\033[32m'
+    YELLOW = '\033[33m'
+    BLUE = '\033[34m'
+    MAGENTA = '\033[35m'
+    CYAN = '\033[36m'
+    GRAY = '\033[90m'
+
+
+def _update_date(update):
+    """Unix-время апдейта для отображения.
+
+    Приоритет:
+      1. update['date'] — время приёма события (ставит user-режим, _push);
+      2. время самого сообщения — у апдейтов Bot API верхнеуровневого
+         date нет, раньше из-за этого все сообщения показывались как
+         03:00:00 (epoch 0 в местном времени);
+      3. текущее время — если дат нет вовсе.
+    """
+    d = update.get('date') or 0
+    if not d:
+        m = (update.get('message') or update.get('edited_message')
+             or update.get('channel_post') or {})
+        d = m.get('edit_date') or m.get('date') or 0
+    return d or time.time()
+
+
+class UI:
+    def __init__(self, force_color=None):
+        # Включаем ANSI-escape-коды в консоли Windows 10+
+        if os.name == 'nt':
+            os.system('')
+        if force_color is None:
+            self.color = sys.stdout.isatty() and not os.environ.get('NO_COLOR')
+        else:
+            self.color = force_color
+        # Вывод из нескольких потоков (режим chatting: приёмник + ввод)
+        self._lock = threading.Lock()
+        # раскраска текста сообщений: собеседник зелёный, свой красный
+        # (конфиг msg_colors, переключается командой colors)
+        self.msg_colors = True
+
+    # ---- базовый вывод ---------------------------------------------------
+    def print(self, text='', *codes):
+        with self._lock:
+            if codes and self.color:
+                print(''.join(codes) + str(text) + Colors.RESET)
+            else:
+                print(text)
+
+    def bold(self, text):
+        return Colors.BOLD + str(text) + Colors.RESET if self.color else str(text)
+
+    def paint(self, text, color, msg_color=False):
+        """Обернуть текст в цвет (если раскраска вообще включена).
+
+        msg_color=True — красить только при настройке msg_colors
+        (текст сообщений); обычные цвета (подсказки, статусы) работают
+        всегда при включённом цвете.
+        """
+        text = str(text)
+        if not self.color or (msg_color and not self.msg_colors):
+            return text
+        return color + text + Colors.RESET
+
+    def info(self, text):
+        self.print(text, Colors.CYAN)
+
+    def success(self, text):
+        self.print(text, Colors.GREEN)
+
+    def warn(self, text):
+        self.print(text, Colors.YELLOW)
+
+    def dim(self, text):
+        self.print(text, Colors.GRAY)
+
+    def error(self, text):
+        line = 'ошибка: ' + str(text)
+        with self._lock:
+            if self.color:
+                print(Colors.RED + Colors.BOLD + line + Colors.RESET,
+                      file=sys.stderr)
+            else:
+                print(line, file=sys.stderr)
+
+    def header(self, text):
+        self.print(text, Colors.BOLD, Colors.MAGENTA)
+
+    def table(self, headers, rows, max_width=64):
+        """Простая таблица с выравниванием по ширине."""
+        headers = [str(h) for h in headers]
+        rows = [[str(c) for c in row] for row in rows]
+        if not headers:
+            for row in rows:
+                self.print('  '.join(row).rstrip())
+            return
+        widths = [len(h) for h in headers]
+        for row in rows:
+            for i, cell in enumerate(row[:len(headers)]):
+                widths[i] = max(widths[i], min(len(cell), max_width))
+
+        def fmt(cells):
+            parts = []
+            for i, w in enumerate(widths):
+                cell = cells[i] if i < len(cells) else ''
+                if len(cell) > w:
+                    cell = cell[:w - 1] + '…'
+                parts.append(cell.ljust(w))
+            return '  '.join(parts).rstrip()
+
+        self.print(self.bold(fmt(headers)))
+        for row in rows:
+            self.print(fmt(row))
+
+    # ---- форматирование данных Telegram -----------------------------------
+    def render_update(self, update):
+        ts = time.strftime('%H:%M:%S', time.localtime(_update_date(update)))
+        uid = update.get('update_id', '?')
+        if 'message' in update:
+            return self._render_message(ts, uid, 'сообщ.', update['message'])
+        if 'edited_message' in update:
+            return self._render_message(ts, uid, 'правк.', update['edited_message'])
+        if 'channel_post' in update:
+            return self._render_message(ts, uid, 'канал', update['channel_post'])
+        if 'callback_query' in update:
+            cq = update['callback_query']
+            frm = ((cq.get('from') or {}).get('username')
+                   or (cq.get('from') or {}).get('first_name') or '?')
+            return f'[{ts}] #{uid} callback от {frm}: {cq.get("data", "")}'
+        if 'inline_query' in update:
+            iq = update['inline_query']
+            return f'[{ts}] #{uid} inline-запрос: {iq.get("query", "")}'
+        keys = ','.join(k for k in update if k not in ('update_id', 'date'))
+        return f'[{ts}] #{uid} обновление: {keys}'
+
+    def render_chat_message(self, update):
+        """Компактная строка для режима chatting: время + имя + текст.
+
+        После времени печатается имя: в группах — автор сообщения,
+        в личном чате — собеседник, у своих — «Вы»; если имя взять
+        неоткуда, строка остаётся без имени. None — если это не
+        сообщение (другой тип апдейта).
+
+        Вся строка красится целиком (msg_colors): входящее — зелёным,
+        своё — красным; время и имя входят в раскраску.
+        """
+        kind = 'message' if 'message' in update else 'edited_message'
+        if kind not in update:
+            return None
+        m = update[kind]
+        ts = time.strftime('%H:%M:%S', time.localtime(_update_date(update)))
+        chat = m.get('chat') or {}
+        sender = m.get('from') or m.get('sender_chat') or {}
+        if m.get('out'):
+            name = 'Вы: '          # своё сообщение помечаем явно
+        elif chat.get('type') in ('group', 'supergroup', 'channel'):
+            name = ((sender.get('first_name') or sender.get('username')
+                     or sender.get('title') or '?') + ': ')
+        else:
+            # личный чат: собеседник (из сообщения или из названия чата)
+            who = (sender.get('first_name') or sender.get('username')
+                   or chat.get('first_name') or chat.get('title') or '')
+            name = (who + ': ') if who else ''
+        mark = 'правка: ' if kind == 'edited_message' else ''
+        line = f'[{ts}] {mark}{name}{self._content_plain(m)}'
+        color = Colors.RED if m.get('out') else Colors.GREEN
+        return self.paint(line, color, msg_color=True)
+
+    def _render_message(self, ts, uid, kind, m):
+        chat = m.get('chat') or {}
+        cid = chat.get('id', '?')
+        title = (chat.get('title') or chat.get('first_name')
+                 or chat.get('username') or '')
+        sender = m.get('from') or m.get('sender_chat') or {}
+        sname = (sender.get('username') or sender.get('first_name')
+                 or sender.get('title') or '—')
+        title_part = f' «{title}»' if title else ''
+        # message_id нужен для filemsg — показываем рядом с update_id
+        mid = m.get('message_id')
+        uid_part = f'#{uid}' + (f' (msg {mid})' if mid is not None else '')
+        return (f'[{ts}] {uid_part} {kind} | чат {cid}{title_part} | '
+                f'{sname}: {self.render_content(m)}')
+
+    def render_content(self, m):
+        """Содержимое сообщения: собеседник — зелёным, своё — красным.
+
+        Цвет текста зависит от настройки msg_colors (команда colors);
+        флаг 'out' ставит user-режим (MTProto отдаёт и свои сообщения).
+        """
+        plain = self._content_plain(m)
+        if not plain:
+            return plain
+        color = Colors.RED if m.get('out') else Colors.GREEN
+        return self.paint(plain, color, msg_color=True)
+
+    def _content_plain(self, m):
+        if 'text' in m:
+            return m['text'].replace('\n', ' / ')
+        if 'photo' in m:
+            return ('[фото] ' + (m.get('caption') or '')).rstrip()
+        if 'document' in m:
+            name = (m['document'] or {}).get('file_name', '')
+            cap = m.get('caption')
+            return '[документ] ' + name + (f' — {cap}' if cap else '')
+        labels = {'animation': 'анимация', 'sticker': 'стикер',
+                  'voice': 'голосовое', 'video': 'видео',
+                  'video_note': 'видеокружок', 'audio': 'аудио',
+                  'location': 'геолокация', 'contact': 'контакт',
+                  'venue': 'место', 'dice': 'кубик', 'poll': 'опрос',
+                  'game': 'игра'}
+        for key, label in labels.items():
+            if key in m:
+                extra = m.get('caption') or ''
+                if key == 'poll' and isinstance(m[key], dict):
+                    extra = m[key].get('question', '')
+                return f'[{label}]' + (f' {extra}' if extra else '')
+        if m.get('forward_from') or m.get('forward_origin') or m.get('forward_sender_name'):
+            return '[пересланное сообщение]'
+        if 'new_chat_members' in m:
+            names = ', '.join(u.get('first_name', '?')
+                              for u in m['new_chat_members'])
+            return f'[сервис] пришли: {names}'
+        if 'left_chat_member' in m:
+            return '[сервис] вышел: ' + (m['left_chat_member'] or {}).get('first_name', '?')
+        skip = {'message_id', 'date', 'chat', 'from', 'sender_chat',
+                'forward_date', 'edit_date', 'out'}
+        keys = [k for k in m if k not in skip]
+        return '[' + (keys[0] if keys else 'пусто') + ']'
+
+    def render_user(self, u):
+        lines = [
+            f'ID:       {u.get("id")}',
+            f'Имя:      {(u.get("first_name") or "") + (" " + u["last_name"] if u.get("last_name") else "")}'.rstrip(),
+            f'Username: @{u.get("username")}' if u.get('username') else 'Username: —',
+            f'Бот:      {"да" if u.get("is_bot") else "нет"}',
+        ]
+        extras = []
+        if u.get('can_join_groups') is not None:
+            extras.append(f'в groups: {"да" if u["can_join_groups"] else "нет"}')
+        if u.get('supports_inline_queries'):
+            extras.append('inline-режим: да')
+        if extras:
+            lines.append('Особое:   ' + ', '.join(extras))
+        return '\n'.join(lines)
+
+    def render_chat(self, c):
+        lines = [
+            f'ID:        {c.get("id")}',
+            f'Тип:       {c.get("type", "?")}',
+        ]
+        title = c.get('title') or c.get('first_name') or ''
+        if title:
+            lines.append(f'Название:  {title}')
+        if c.get('username'):
+            lines.append(f'Username:  @{c["username"]}')
+        if c.get('description'):
+            lines.append(f'Описание:  {c["description"]}')
+        if c.get('bio'):
+            lines.append(f'Био:       {c["bio"]}')
+        pc = c.get('photo')
+        fid = (pc.get('small_file_id') or pc.get('file_id')
+               if isinstance(pc, dict) else None)
+        if fid:
+            # полный id: его можно скопировать в `file <id>`
+            lines.append('Фото:      есть (file_id: ' + str(fid) + ')')
+        return '\n'.join(lines)
+
+    def render_file(self, f):
+        lines = [
+            f'File ID:   {f.get("file_id")}',
+            f'Размер:    {f.get("file_size", "?")} байт',
+            f'Путь:      {f.get("file_path", "?")}',
+        ]
+        return '\n'.join(lines)

@@ -1,0 +1,1339 @@
+"""Команды tg-cli: реестр, контекст, обработчики и диспетчер.
+
+Один и тот же диспетчер используется и в CLI-режиме (аргументы из argv),
+и в REPL (аргументы из строки ввода) — поведение команд идентично.
+"""
+
+import os
+import queue
+import shlex
+import shutil
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .api import MockApi, TelegramApi, TelegramError
+from .config import mask_token
+from .ui import Colors
+from .user_api import MockUserApi, UserApi, UserApiError
+
+
+class CommandError(Exception):
+    """Понятная ошибка пользователя (не баг)."""
+
+
+@dataclass
+class Command:
+    name: str
+    handler: object
+    usage: str = ''
+    description: str = ''
+    aliases: tuple = ()
+    hidden: bool = False
+
+
+class Registry:
+    def __init__(self):
+        self.commands = {}  # name -> Command
+        self.aliases = {}   # alias -> Command
+
+    def add(self, cmd):
+        self.commands[cmd.name.lower()] = cmd
+        for alias in cmd.aliases:
+            self.aliases[alias.lower()] = cmd
+
+    def get(self, name):
+        key = name.lower()
+        return self.commands.get(key) or self.aliases.get(key)
+
+    def visible(self):
+        return sorted((c for c in self.commands.values() if not c.hidden),
+                      key=lambda c: c.name)
+
+
+registry = Registry()
+
+
+def command(name, usage='', description='', aliases=(), hidden=False):
+    def deco(fn):
+        registry.add(Command(name, fn, usage, description, tuple(aliases), hidden))
+        return fn
+    return deco
+
+
+class Context:
+    """Состояние сессии: конфиг, режим, ленивый клиент API."""
+
+    def __init__(self, config):
+        self.config = config
+        self.demo = False
+        self.token_override = None  # --token из CLI
+        self.backend = config.backend  # 'bot' | 'user'
+        self.ui = None             # UI для сообщений анти-flood (ставит cli)
+        self._api = None
+
+    @property
+    def api(self):
+        if self._api is None:
+            if self.demo:
+                self._api = (MockUserApi() if self.backend == 'user'
+                             else MockApi())
+            elif self.backend == 'user':
+                self._api = self._make_user_api()
+            else:
+                token = self.token_override or self.config.token
+                if not token:
+                    raise CommandError(
+                        'Токен бота не задан. Сделай "login <токен>" '
+                        '(получить: @BotFather), запусти с --demo, '
+                        'или включи user-режим: user login')
+                self._api = TelegramApi(token)
+        return self._api
+
+    def _make_user_api(self):
+        if not self.config.user_api_id or not self.config.user_api_hash:
+            raise CommandError(
+                'User-режим: не заданы api_id/api_hash. Получи их на '
+                'https://my.telegram.org и сохрани: user api <api_id> <api_hash>')
+        notify = None
+        if self.ui is not None:
+            notify = lambda text: self.ui.dim(f'анти-flood: {text}')
+        return _new_user_api(self, notify=notify)
+
+    def set_backend(self, backend):
+        """Переключить бэкенд ('bot' | 'user') и сохранить выбор."""
+        self.backend = backend
+        self._api = None
+        self.config.set_backend(backend)
+
+    def use_demo(self, on):
+        self.demo = bool(on)
+        self._api = None
+
+
+def _new_user_api(ctx, notify=None):
+    """UserApi с анти-flood настройками из конфига (user throttle)."""
+    session = ctx.config.path.parent / 'user.session'
+    api = UserApi(session, ctx.config.user_api_id,
+                  ctx.config.user_api_hash, notify=notify)
+    api.throttle_min, api.throttle_max = ctx.config.throttle
+    return api
+
+
+# ---- вспомогательные функции -------------------------------------------------
+def _int_arg(args, pos, name, default=None):
+    if pos >= len(args):
+        if default is not None:
+            return default
+        raise CommandError(f'Не указан аргумент: {name}')
+    try:
+        return int(args[pos])
+    except ValueError:
+        raise CommandError(f'{name} должен быть целым числом, '
+                           f'получено: {args[pos]!r}') from None
+
+
+def _looks_like_chat(token):
+    t = token.lstrip('-')
+    return t.isdigit() or token.startswith('@')
+
+
+def _chat_and_rest(ctx, args):
+    """Отделить chat_id от остального; fallback — чат по умолчанию."""
+    if args and _looks_like_chat(args[0]):
+        return args[0], args[1:]
+    if ctx.config.default_chat is not None:
+        return str(ctx.config.default_chat), args
+    raise CommandError(
+        'Не понятен chat_id. Укажи его первым аргументом '
+        'или задай чат по умолчанию: setchat <chat_id>')
+
+
+def _pop_flag(args, names):
+    found = False
+    rest = []
+    for a in args:
+        if a in names:
+            found = True
+        else:
+            rest.append(a)
+    return rest, found
+
+
+def _can_use_editor():
+    """Живая консоль Windows: редактор строки с перерисовкой (chatting)."""
+    return os.name == 'nt' and sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _remember_chats(ctx, updates):
+    changed = False
+    for u in updates:
+        m = (u.get('message') or u.get('edited_message')
+             or u.get('channel_post') or {})
+        chat = m.get('chat') or {}
+        if 'id' in chat:
+            title = (chat.get('title') or chat.get('first_name')
+                     or chat.get('username') or str(chat['id']))
+            changed |= ctx.config.remember_chat(chat['id'], title)
+    if changed:
+        ctx.config.save()
+
+
+# Подсказки для автодополнения file_id по типу медиа
+_FILE_LABELS = {'video': 'видео', 'video_note': 'видеокружок',
+                'voice': 'голосовое', 'audio': 'аудио',
+                'animation': 'гифка', 'sticker': 'стикер'}
+
+
+def _put_file(files, file_id, hint):
+    if files.get(file_id) == hint:
+        return False
+    files[file_id] = hint
+    return True
+
+
+def _remember_files(ctx, updates):
+    """Запомнить file_id из сообщений (для дополнения команды file).
+
+    Подсказка: имя файла (документы) или тип медиа; при наличии — обрезанный
+    caption, чтобы различать похожие файлы.
+    """
+    files = ctx.config.data.setdefault('files', {})
+    changed = False
+    for u in updates:
+        m = (u.get('message') or u.get('edited_message')
+             or u.get('channel_post') or {})
+        caption = (m.get('caption') or '').strip()[:40]
+        doc = m.get('document')
+        if isinstance(doc, dict) and doc.get('file_id'):
+            hint = doc.get('file_name') or 'документ'
+            if caption:
+                hint += f' — {caption}'
+            changed |= _put_file(files, doc['file_id'], hint)
+        photo = m.get('photo')
+        if isinstance(photo, list) and photo:
+            biggest = photo[-1] if isinstance(photo[-1], dict) else None
+            if biggest and biggest.get('file_id'):
+                hint = 'фото' + (f' — {caption}' if caption else '')
+                changed |= _put_file(files, biggest['file_id'], hint)
+        for key, label in _FILE_LABELS.items():
+            media = m.get(key)
+            if isinstance(media, dict) and media.get('file_id'):
+                hint = label + (f' — {caption}' if caption else '')
+                changed |= _put_file(files, media['file_id'], hint)
+    if changed:
+        ctx.config.save()
+
+
+CHAT_ACTIONS = {'typing', 'upload_photo', 'record_video', 'upload_video',
+                'record_voice', 'upload_voice', 'upload_document',
+                'choose_sticker', 'find_location', 'record_video_note',
+                'upload_video_note'}
+
+# Команды, где аргумент — chat_id: для них Tab дополняет названия знакомых
+# чатов в формате 'имя/chat_id' (разбор обратной записи — resolve_chat_ref)
+CHAT_ARG_CMDS = frozenset({
+    'send', 'reply', 'photo', 'doc', 'forward', 'edit', 'delete', 'pin',
+    'unpin', 'typing', 'leave', 'chat', 'members', 'setchat', 'filemsg',
+    'chatting',
+})
+CHAT_SECOND_ARG_CMDS = frozenset({'forward'})  # forward <откуда> <куда> <id>
+# Команды, где аргумент — file_id: Tab дополняет знакомые файлы в формате
+# 'подсказка/file_id' (разбор обратной записи — resolve_file_ref)
+FILE_ARG_CMDS = frozenset({'file'})
+
+
+# ---- команды: сессия ---------------------------------------------------------
+@command('login', 'login [токен]',
+         'Сохранить токен бота и проверить его (getMe). '
+         'Без аргумента — войти по уже сохранённому токену',
+         aliases=('set-token',))
+def cmd_login(ctx, args, ui):
+    if not args:
+        # Повторный вход без ввода токена: он уже есть в env или конфиге
+        token = ctx.token_override or ctx.config.token
+        if not token:
+            raise CommandError(
+                'Сохранённого токена нет. Использование: login <токен> '
+                '(токен выдаёт @BotFather)')
+        who = ctx.api.get_me()  # бросит TelegramError при невалидном токене
+        src = 'CLI --token' if ctx.token_override else ctx.config.token_source
+        ui.success(f'Уже залогинен: {who.get("first_name", "?")} '
+                   f'(@{who.get("username", "?")}), токен {mask_token(token)} '
+                   f'(источник: {src})')
+        return
+    token = args[0]
+    if ctx.demo:
+        who = {'username': 'demo_bot', 'first_name': 'Демо-бот'}
+    else:
+        api = TelegramApi(token)  # бросит TelegramError при неверном токене
+        who = api.get_me()
+    ctx.config.set_token(token)
+    ctx._api = None
+    ui.success(f'Токен сохранён ({mask_token(token)}, источник: '
+               f'{ctx.config.token_source}). '
+               f'Бот: {who.get("first_name", "?")} (@{who.get("username", "?")})')
+
+
+@command('logout', 'logout', 'Удалить сохранённый токен')
+def cmd_logout(ctx, args, ui):
+    if not ctx.config.data.get('token'):
+        ui.warn('Токен в конфиге и так не задан')
+    else:
+        ctx.config.clear_token()
+        ui.success('Токен удалён из конфига')
+
+
+@command('status', 'status', 'Текущие настройки сессии')
+def cmd_status(ctx, args, ui):
+    token = ctx.token_override or ctx.config.token
+    src = 'CLI --token' if ctx.token_override else ctx.config.token_source
+    backend = 'user (MTProto/Telethon)' if ctx.backend == 'user' \
+        else 'bot (Telegram Bot API)'
+    ui.print(f'Конфиг:      {ctx.config.path}')
+    ui.print(f'Бэкенд:      {backend}')
+    if ctx.backend != 'user':
+        ui.print(f'Токен:       {mask_token(token)}'
+                 + (f'  ({src})' if src else ''))
+    ui.print(f'Режим:       {"демо (офлайн-симуляция)" if ctx.demo else "боевой"}')
+    ui.print(f'Чат по умолчанию: {ctx.config.default_chat or "(не задан)"}')
+    ui.print(f'Offset поллинга:  {ctx.config.last_offset}')
+    ui.print(f'Знакомых чатов:   {len(ctx.config.data.get("chats", {}))}')
+
+
+@command('setchat', 'setchat [chat_id]',
+         'Задать/показать чат по умолчанию (без аргумента — показать)')
+def cmd_setchat(ctx, args, ui):
+    if not args:
+        ui.print(f'Чат по умолчанию: {ctx.config.default_chat or "(не задан)"}')
+        return
+    ctx.config.set_default_chat(args[0])
+    ui.success(f'Чат по умолчанию: {args[0]}')
+
+
+@command('demo', 'demo [on|off]',
+         'Демо-режим: офлайн-симуляция API без токена и сети')
+def cmd_demo(ctx, args, ui):
+    if not args:
+        ui.print(f'Демо-режим: {"включён" if ctx.demo else "выключен"}')
+        return
+    v = args[0].lower()
+    if v in ('on', '1', 'true', 'вкл'):
+        ctx.use_demo(True)
+        ui.success('Демо-режим включён: команды выполняются офлайн на фейковых данных')
+    elif v in ('off', '0', 'false', 'выкл'):
+        ctx.use_demo(False)
+        ui.print('Демо-режим выключен')
+    else:
+        raise CommandError('Использование: demo on|off')
+
+
+# ---- команды: user-режим (MTProto) ----------------------------------------------
+@command('user', 'user <status|api|login|logout|on|off|throttle>',
+         'User-режим: вход под аккаунтом (MTProto/Telethon), а не ботом; '
+         'throttle — анти-flood пауза между отправками',
+         aliases=('acct',))
+def cmd_user(ctx, args, ui):
+    import getpass
+
+    sub = (args[0] if args else 'status').lower()
+
+    if sub in ('on', 'вкл', 'true', '1'):
+        ctx.set_backend('user')
+        ui.success('User-режим включён (MTProto). Если ещё не входил — '
+                   'user login <+79991234567>')
+        return
+    if sub in ('off', 'выкл', 'false', '0'):
+        ctx.set_backend('bot')
+        ui.print('User-режим выключен: активен Bot API')
+        return
+
+    if sub == 'api':
+        if len(args) < 3:
+            raise CommandError(
+                'Использование: user api <api_id> <api_hash>\n'
+                '   api_id/api_hash бесплатны: https://my.telegram.org '
+                '→ API development tools')
+        try:
+            api_id = int(args[1])
+        except ValueError:
+            raise CommandError('api_id должен быть целым числом') from None
+        ctx.config.set_user_api(args[1], args[2])
+        ui.success(f'API-реквизиты сохранены (api_id={api_id})')
+        return
+
+    if sub == 'status':
+        session = ctx.config.path.parent / 'user.session'
+        backend = 'user (MTProto)' if ctx.backend == 'user' else 'bot (Bot API)'
+        ui.print(f'Бэкенд:       {backend}'
+                 + (' [демо]' if ctx.demo else ''))
+        if ctx.config.user_api_id:
+            ui.print(f'API:          api_id={ctx.config.user_api_id} '
+                     '(api_hash сохранён)')
+        else:
+            ui.print('API:          не задан — user api <api_id> <api_hash>')
+        ui.print(f'Сессия:       {session} '
+                 + ('(есть)' if session.exists() else '(не создана)'))
+        if ctx.config.user_phone:
+            ui.print(f'Телефон:      {ctx.config.user_phone}')
+        tmin, tmax = ctx.config.throttle
+        if tmax > 0:
+            ui.print(f'Анти-flood:   пауза {tmin:g}–{tmax:g} сек между '
+                     'отправками')
+        else:
+            ui.print('Анти-flood:   выключен — user throttle <мин> [макс] '
+                     '(напр. 3 10)')
+        if ctx.backend == 'user' and not ctx.demo:
+            try:
+                api = ctx.api
+                if api.connect():
+                    ui.print('Авторизован: да (сессия валидна)')
+                else:
+                    ui.print('Авторизован: нет — выполни user login')
+            except (CommandError, TelegramError) as e:
+                ui.print(f'Авторизован: ? ({e})')
+        return
+
+    if sub == 'login':
+        if ctx.demo:
+            ctx.set_backend('user')
+            ui.success('Демо: user-режим «вошёл» (Демо-Пользователь, офлайн)')
+            return
+        if not ctx.config.user_api_id or not ctx.config.user_api_hash:
+            raise CommandError(
+                'Сначала сохрани API-реквизиты: user api <api_id> <api_hash>\n'
+                '   (бесплатно на https://my.telegram.org)')
+        phone = args[1] if len(args) > 1 else ctx.config.user_phone
+        if not phone:
+            if not sys.stdin.isatty():
+                raise CommandError('Использование: user login <телефон> '
+                                   '(в интерактивном режиме телефон '
+                                   'можно не указывать)')
+            phone = input('Телефон (+79991234567): ').strip()
+        if not phone:
+            raise CommandError('Телефон не указан: user login <+79991234567>')
+
+        api = _new_user_api(ctx, notify=lambda t: ui.dim(f'анти-flood: {t}'))
+
+        def prompt_code(sent):
+            ui.info(f'Код отправлен ({getattr(sent, "type", "?")}). '
+                    'Проверь Telegram на устройстве.')
+            return input('Код: ')
+
+        def prompt_password():
+            return getpass.getpass('Облачный пароль (2FA): ')
+
+        try:
+            me = api.login(phone, prompt_code, prompt_password)
+        except Exception:
+            api.close()
+            raise
+        ctx._api = api  # сохранить подключённый клиент
+        ctx.config.set_user_phone(phone)
+        ctx.set_backend('user')
+        ui.success(f'Вход выполнен: {me.get("first_name", "")} '
+                   f'{me.get("last_name", "")}'.rstrip()
+                   + (f' (@{me["username"]})' if me.get('username') else '')
+                   + f', id {me.get("id")}. Бэкенд: user')
+        return
+
+    if sub == 'logout':
+        api = ctx._api
+        if api is not None and hasattr(api, 'close'):
+            api.close()
+        ctx._api = None
+        session = ctx.config.path.parent / 'user.session'
+        removed = False
+        for p in (session,
+                  session.with_name(session.name + '-journal'),
+                  session.with_name(session.name + '.session-journal')):
+            try:
+                if p.exists():
+                    p.unlink()
+                    removed = True
+            except OSError:
+                pass
+        ctx.set_backend('bot')
+        ui.success('User-сессия удалена'
+                   + ('' if removed else ' (файл не найден)')
+                   + '; активен Bot API')
+        return
+
+    if sub == 'throttle':
+        vals = args[1:]
+        if not vals:
+            tmin, tmax = ctx.config.throttle
+            if tmax > 0:
+                ui.print(f'Анти-flood пауза (user-режим): {tmin:g}–{tmax:g} сек')
+            else:
+                ui.print('Анти-flood пауза: выключена')
+            ui.dim('   user throttle <мин> [макс] — случайная пауза между '
+                   'отправками (напр. 3 10); user throttle off — выключить')
+            return
+        if vals[0].lower() in ('off', '0', 'выкл'):
+            ctx.config.set_throttle(0, 0)
+            ui.success('Анти-flood пауза выключена')
+            return
+        try:
+            tmin = float(vals[0])
+            tmax = float(vals[1]) if len(vals) > 1 else tmin
+            if tmin < 0 or tmax < tmin:
+                raise ValueError
+        except ValueError:
+            raise CommandError(
+                'Использование: user throttle <мин_сек> [макс_сек] '
+                '(напр. user throttle 3 10) или user throttle off')
+        ctx.config.set_throttle(tmin, tmax)
+        ui.success(f'Анти-flood пауза: {tmin:g}–{tmax:g} сек между отправками '
+                   '(user-режим)')
+        ui.dim('   Совет: первые дни — немного сообщений, только в свои чаты; '
+               'не пиши незнакомцам (см. README, «Анти-flood»)')
+        return
+
+    raise CommandError('Использование: user status|api <id> <hash>|'
+                       'login [телефон]|logout|on|off|throttle [мин] [макс]')
+
+
+# ---- команды: бот ----------------------------------------------------------------
+@command('whoami', 'whoami', 'Информация о боте (getMe)', aliases=('me',))
+def cmd_whoami(ctx, args, ui):
+    me = ctx.api.get_me()
+    ui.print(ui.render_user(me))
+
+
+@command('setcommands', 'setcommands',
+         'Отправить список команд в меню бота (setMyCommands)')
+def cmd_setcommands(ctx, args, ui):
+    cmds = []
+    for c in registry.visible():
+        name = c.name.replace('-', '_')[:32]
+        desc = (c.description or c.usage)[:256]
+        cmds.append({'command': name, 'description': desc})
+    cmds = cmds[:100]
+    ctx.api.set_my_commands(cmds)
+    ui.success(f'В меню бота отправлено команд: {len(cmds)}')
+
+
+# ---- команды: сообщения -----------------------------------------------------------
+@command('send', 'send [chat_id] <текст...>',
+         'Отправить текст. Флаги: --silent. Без chat_id — чат по умолчанию',
+         aliases=('msg',))
+def cmd_send(ctx, args, ui):
+    args, silent = _pop_flag(args, ('--silent', '-s'))
+    chat, rest = _chat_and_rest(ctx, args)
+    text = ' '.join(rest)
+    if not text:
+        raise CommandError('Пустой текст сообщения')
+    msg = ctx.api.send_message(chat, text, silent=silent)
+    ui.success(f'Отправлено: message_id={msg.get("message_id")} → чат {chat}'
+               + (' (без звука)' if silent else ''))
+
+
+@command('reply', 'reply <chat_id> <message_id> <текст...>',
+         'Ответить на сообщение (reply_to_message_id)')
+def cmd_reply(ctx, args, ui):
+    if len(args) < 3:
+        raise CommandError('Использование: reply <chat_id> <message_id> <текст...>')
+    chat, mid_s = args[0], args[1]
+    text = ' '.join(args[2:])
+    if not text:
+        raise CommandError('Пустой текст сообщения')
+    msg = ctx.api.send_message(chat, text, reply_to=_int_arg([mid_s], 0, 'message_id'))
+    ui.success(f'Ответ отправлен: message_id={msg.get("message_id")}')
+
+
+@command('photo', 'photo <chat_id> <url|file_id|путь> [подпись...]',
+         'Отправить фото (URL, file_id или локальный файл)')
+def cmd_photo(ctx, args, ui):
+    if len(args) < 2:
+        raise CommandError('Использование: photo <chat_id> <url|file_id|путь> [подпись...]')
+    chat, source = args[0], args[1]
+    caption = ' '.join(args[2:]) or None
+    msg = ctx.api.send_photo(chat, source, caption)
+    ui.success(f'Фото отправлено: message_id={msg.get("message_id")}'
+               + (f' (загружен файл: {source})' if os.path.exists(source) else ''))
+    if msg.get('photo'):
+        _remember_files(ctx, [{'message': msg}])
+
+
+@command('doc', 'doc <chat_id> <путь|url|file_id> [подпись...]',
+         'Отправить документ (локальный файл загружается multipart)',
+         aliases=('document', 'upload'))
+def cmd_doc(ctx, args, ui):
+    if len(args) < 2:
+        raise CommandError('Использование: doc <chat_id> <путь|url|file_id> [подпись...]')
+    chat, source = args[0], args[1]
+    caption = ' '.join(args[2:]) or None
+    msg = ctx.api.send_document(chat, source, caption)
+    ui.success(f'Документ отправлен: message_id={msg.get("message_id")}'
+               + (f' (загружен файл: {source})' if os.path.exists(source) else ''))
+    if msg.get('document'):
+        _remember_files(ctx, [{'message': msg}])
+
+
+@command('forward', 'forward <откуда_chat_id> <куда_chat_id> <message_id>',
+         'Переслать сообщение')
+def cmd_forward(ctx, args, ui):
+    if len(args) < 3:
+        raise CommandError('Использование: forward <откуда> <куда> <message_id>')
+    msg = ctx.api.forward_message(args[0], args[1], _int_arg(args, 2, 'message_id'))
+    ui.success(f'Переслано: message_id={msg.get("message_id")}')
+
+
+@command('edit', 'edit <chat_id> <message_id> <новый текст...>',
+         'Редактировать текст сообщения')
+def cmd_edit(ctx, args, ui):
+    if len(args) < 3:
+        raise CommandError('Использование: edit <chat_id> <message_id> <текст...>')
+    mid = _int_arg(args, 1, 'message_id')
+    msg = ctx.api.edit_message_text(args[0], mid, ' '.join(args[2:]))
+    ui.success(f'Отредактировано: message_id={msg.get("message_id", mid)}')
+
+
+@command('delete', 'delete <chat_id> <message_id>', 'Удалить сообщение',
+         aliases=('rm', 'del'))
+def cmd_delete(ctx, args, ui):
+    if len(args) < 2:
+        raise CommandError('Использование: delete <chat_id> <message_id>')
+    ctx.api.delete_message(args[0], _int_arg(args, 1, 'message_id'))
+    ui.success('Сообщение удалено')
+
+
+@command('pin', 'pin <chat_id> <message_id>', 'Закрепить сообщение')
+def cmd_pin(ctx, args, ui):
+    if len(args) < 2:
+        raise CommandError('Использование: pin <chat_id> <message_id>')
+    ctx.api.pin_chat_message(args[0], _int_arg(args, 1, 'message_id'))
+    ui.success('Сообщение закреплено')
+
+
+@command('unpin', 'unpin [chat_id] [message_id]',
+         'Открепить сообщение (без message_id — последнее закреплённое)')
+def cmd_unpin(ctx, args, ui):
+    chat, rest = _chat_and_rest(ctx, args)
+    mid = _int_arg(rest, 0, 'message_id', default=None) if rest else None
+    ctx.api.unpin_chat_message(chat, mid)
+    ui.success('Откреплено' + (f': message_id={mid}' if mid else ''))
+
+
+def _remember_chat_photo(ctx, info):
+    """Фото чата (getChat) -> знакомые файлы.
+
+    Bot API: getChat отдаёт ChatPhoto ({small_file_id,
+    small_photo_file_id}); фото в сообщениях — список PhotoSize
+    ({file_id}). В реестр кладём все идентификаторы.
+    """
+    title = (info.get('title') or info.get('first_name')
+             or str(info.get('id', '?')))
+    photo = info.get('photo')
+    ids = []
+    if isinstance(photo, dict):
+        ids = [photo.get('small_file_id'), photo.get('small_photo_file_id'),
+               photo.get('file_id')]
+    elif isinstance(photo, list) and photo and isinstance(photo[-1], dict):
+        ids = [photo[-1].get('file_id')]
+    files = ctx.config.data.setdefault('files', {})
+    changed = False
+    for fid in ids:
+        if fid:
+            changed |= _put_file(files, fid, f'фото чата {title}')
+    if changed:
+        ctx.config.save()
+
+
+# ---- команды: чаты --------------------------------------------------------------------
+@command('chat', 'chat <chat_id>',
+         'Информация о чате (getChat); фото чата запоминается для file')
+def cmd_chat(ctx, args, ui):
+    if not args:
+        raise CommandError('Использование: chat <chat_id>')
+    info = ctx.api.get_chat(args[0])
+    ui.print(ui.render_chat(info))
+    _remember_chat_photo(ctx, info)
+
+
+@command('members', 'members <chat_id>', 'Количество участников чата')
+def cmd_members(ctx, args, ui):
+    if not args:
+        raise CommandError('Использование: members <chat_id>')
+    count = ctx.api.get_chat_member_count(args[0])
+    ui.print(f'Участников в чате {args[0]}: {count}')
+
+
+@command('typing', 'typing <chat_id> [действие]',
+         'Показать статус в чате (typing, record_voice, upload_photo, ...)')
+def cmd_typing(ctx, args, ui):
+    if not args:
+        raise CommandError('Использование: typing <chat_id> [действие]')
+    action = args[1] if len(args) > 1 else 'typing'
+    if action not in CHAT_ACTIONS:
+        raise CommandError(f'Неизвестное действие: {action}. '
+                           f'Доступные: {", ".join(sorted(CHAT_ACTIONS))}')
+    ctx.api.send_chat_action(args[0], action)
+    ui.success(f'Действие «{action}» отправлено в чат {args[0]}')
+
+
+@command('leave', 'leave <chat_id>', 'Покинуть чат (бот выходит из группы)')
+def cmd_leave(ctx, args, ui):
+    if not args:
+        raise CommandError('Использование: leave <chat_id>')
+    ctx.api.leave_chat(args[0])
+    ui.success(f'Бот покинул чат {args[0]}')
+
+
+@command('userphoto', 'userphoto <chat_id>',
+         'Фото профиля пользователя (getUserProfilePhotos, Bot API): '
+         'id фото уходят в реестр для команды file')
+def cmd_userphoto(ctx, args, ui):
+    if not args:
+        raise CommandError('Использование: userphoto <chat_id>')
+    if not hasattr(ctx.api, 'get_user_profile_photos'):
+        raise CommandError('userphoto доступен только в режиме Bot API '
+                           '(в user-режиме фото чата — через Telethon)')
+    uid = resolve_chat_ref(ctx.config, args[0])
+    data = ctx.api.get_user_profile_photos(uid)
+    photos = [p for group in (data.get('photos') or [])
+              for p in group if isinstance(p, dict)]
+    if not photos:
+        ui.warn(f'Фото профиля не найдены (или чат не личный): {uid}')
+        return
+    name = ''
+    try:
+        info = ctx.api.get_chat(uid)
+        name = info.get('title') or info.get('first_name') or ''
+    except Exception:
+        pass
+    files = ctx.config.data.setdefault('files', {})
+    for p in photos:
+        if p.get('file_id'):
+            size = f" {p.get('width', '?')}x{p.get('height', '?')}"
+            _put_file(files, p['file_id'],
+                      (f'фото профиля {name}' if name
+                       else 'фото профиля').strip() + size)
+    ctx.config.save()
+    ui.success(f'Фото профиля: {len(photos)} шт — id в реестре файлов '
+               '(Tab у file, список — files)')
+
+
+@command('files', 'files', 'Список знакомых файлов (для Tab у команды file)',
+         aliases=('lsf',))
+def cmd_files(ctx, args, ui):
+    files = ctx.config.data.get('files', {})
+    if not files:
+        ui.warn('Пока нет знакомых файлов — копятся из updates/watch/'
+                'chatting, фото чатов и отправленных photo/doc')
+        return
+    ui.print(f'Знакомых файлов: {len(files)}')
+    for fid, hint in sorted(files.items(), key=lambda kv: str(kv[1])):
+        ui.print(f'  {hint}  →  {fid}')
+
+
+@command('chats', 'chats', 'Список знакомых чатов (из полученных updates)',
+         aliases=('ls',))
+def cmd_chats(ctx, args, ui):
+    chats = ctx.config.data.get('chats', {})
+    if not chats:
+        ui.warn('Пока нет знакомых чатов — выполни "updates" или "watch"')
+        return
+
+    def sort_key(kv):
+        try:
+            return (0, int(kv[0]))
+        except ValueError:
+            return (1, kv[0])
+
+    ui.table(['chat_id', 'Название'], sorted(chats.items(), key=sort_key))
+
+
+# ---- команды: updates -------------------------------------------------------------------
+@command('updates', 'updates [limit]',
+         'Показать новые апдейты (без потребления offset)', aliases=('inbox',))
+def cmd_updates(ctx, args, ui):
+    limit = _int_arg(args, 0, 'limit', default=20)
+    updates = ctx.api.get_updates(offset=None, timeout=0, limit=limit)
+    if not updates:
+        ui.print('Новых апдейтов нет')
+        return
+    _remember_chats(ctx, updates)
+    _remember_files(ctx, updates)
+    for u in updates:
+        ui.print(ui.render_update(u))
+    ui.dim(f'— всего: {len(updates)}')
+
+
+@command('watch', 'watch [interval_sec]',
+         'Получать сообщения в реальном времени (Ctrl+C — стоп, срабатывает '
+         'сразу; поллинг дробится на чанки ≤2 сек)',
+         aliases=('listen',))
+def cmd_watch(ctx, args, ui):
+    interval = max(1, min(_int_arg(args, 0, 'interval', default=2), 60))
+    # Короткие чанки: блокирующий recv короче 2 сек → Ctrl+C interrupt'ит
+    # интерпретатор между чанками почти мгновенно.
+    chunk = min(interval, 2)
+    offset = ctx.config.last_offset or None
+    ui.info(f'Слушаю апдейты (Ctrl+C — остановка, чанк {chunk}c)...')
+    count = 0
+    empty_polls = 0
+    try:
+        while True:
+            try:
+                updates = ctx.api.get_updates(offset=offset, timeout=chunk,
+                                              socket_timeout=chunk + 3)
+            except TelegramError as e:
+                # Сетевой таймаут — не конец света, продолжаем поллинг
+                if getattr(e, 'is_timeout', False):
+                    ui.dim('(сеть молчит, продолжаю...)')
+                    continue
+                raise
+            for u in updates:
+                ui.print(ui.render_update(u))
+                offset = u.get('update_id', 0) + 1
+                count += 1
+            if updates:
+                empty_polls = 0
+                ctx.config.data['last_offset'] = offset
+                _remember_chats(ctx, updates)
+                _remember_files(ctx, updates)
+                ctx.config.save()
+            else:
+                empty_polls += 1
+                if ctx.demo and empty_polls >= 2:
+                    ui.dim('(демо-режим: фейковые апдейты закончились, стоп)')
+                    break
+    except KeyboardInterrupt:
+        ui.warn(f'\nОстановка. Получено апдейтов: {count}. '
+                f'Offset сохранён: {offset}')
+        ctx.config.data['last_offset'] = offset
+        ctx.config.save()
+
+
+@command('chatting', 'chatting [chat_id]',
+         'Живой чат: входящие сообщения появляются сразу, каждая набранная '
+         'строка уходит собеседнику. Выход: Ctrl+C или пустая строка',
+         aliases=('talk',))
+def cmd_chatting(ctx, args, ui):
+    if args:
+        chat = args[0]
+    elif ctx.config.default_chat is not None:
+        chat = str(ctx.config.default_chat)
+    else:
+        raise CommandError(
+            'Нужен чат: укажи chatting <chat_id> или задай чат по '
+            'умолчанию: setchat <chat_id>')
+    api = ctx.api
+
+    # Название чата (баннер) и свой id (фильтр эха своих сообщений)
+    title = ''
+    my_id = None
+    try:
+        info = api.get_chat(chat)
+        title = info.get('title') or info.get('first_name') or ''
+    except (TelegramError, UserApiError):
+        pass
+    try:
+        my_id = (api.get_me() or {}).get('id')
+    except (TelegramError, UserApiError):
+        pass
+
+    ctx.config.remember_chat(chat, title or str(chat))
+    ctx.config.save()
+
+    # Поток-приёмник: апдейты печатаются по мере поступления, пока основной
+    # поток ждёт ввода. Чужие чаты и своё эхо отфильтровываются.
+    stop = threading.Event()
+    received = [0]
+    pending = queue.Queue()   # отрендеренные строки для redraw ввода
+    hist = []                 # история сообщений этой сессии chatting
+    sent_msgs = {}            # message_id -> время отправки (сек)
+    read_shown = set()        # уже показанные отметки «прочитано»
+    sent_lock = threading.Lock()   # sent_msgs правит main, читает приёмник
+
+    def on_read(chat_id, max_id):
+        """Собеседник прочитал наши сообщения до max_id (только MTProto)."""
+        if str(chat_id) != str(chat):
+            return
+        ts = time.strftime('%H:%M:%S', time.localtime())
+        with sent_lock:
+            items = sorted(sent_msgs)
+        for mid in items:
+            if mid <= max_id and mid not in read_shown:
+                read_shown.add(mid)
+                pending.put(f'[{ts}] прочитано (сообщ. #{mid})')
+
+    if hasattr(api, 'read_notify'):
+        api.read_notify = on_read
+
+    def receiver():
+        offset = None
+        learned = []   # апдейты целевого чата для реестра файлов
+        while not stop.is_set():
+            t0 = time.monotonic()
+            try:
+                updates = api.get_updates(offset=offset, timeout=2,
+                                          limit=100, socket_timeout=5)
+            except (TelegramError, UserApiError) as e:
+                # сетевая ошибка не фатальна: сообщаем и повторяем
+                pending.put(f'(ошибка updates: {e} — повторяю...)')
+                stop.wait(2)
+                continue
+            for u in updates:
+                offset = u.get('update_id', offset or 0) + 1
+                if stop.is_set():
+                    break
+                m = u.get('message') or u.get('edited_message')
+                if not m or str((m.get('chat') or {}).get('id')) != str(chat):
+                    continue  # сообщения других чатов не показываем
+                if m.get('out'):
+                    continue  # своё исходящее (эхо MTProto)
+                frm = m.get('from') or {}
+                if my_id is not None and frm.get('id') == my_id:
+                    continue
+                received[0] += 1
+                learned.append(u)   # файл из целевого чата — в реестр
+                line = ui.render_chat_message(u)
+                if line:
+                    pending.put(line)
+            if learned:
+                _remember_files(ctx, learned)  # конфиг пишет только приёмник
+            # Мок-режимы отвечают мгновенно — не крутим CPU впустую
+            if not updates and time.monotonic() - t0 < 0.5:
+                stop.wait(0.25)
+
+    thread = threading.Thread(target=receiver, name='tg-chatting',
+                              daemon=True)
+    thread.start()
+
+    ui.info(f'chatting: чат {chat}' + (f' «{title}»' if title else '')
+            + '. Набранная строка уходит сразу; '
+              'Ctrl+C или пустая строка — выход.')
+    if hasattr(api, 'read_notify'):
+        ui.dim('   Отправленные сообщения помечаются временем отправки '
+               'и отметкой «прочитано» (MTProto).')
+    else:
+        ui.dim('   Примечание: Bot API не передаёт факт прочтения — '
+               'отметок «прочитано» не будет (в user-режиме есть).')
+
+    def drain():
+        """Показать накопленные строки (fallback без редактора)."""
+        while True:
+            try:
+                ui.print(pending.get_nowait())
+            except queue.Empty:
+                return
+
+    editor = None
+    if _can_use_editor():
+        from .editor import MsvcrtEditor
+        editor = MsvcrtEditor()
+
+    sent = 0
+    try:
+        while True:
+            try:
+                if editor is not None:
+                    # строка перерисовывается: сообщение собеседника →
+                    # строка стирается, сообщение печатается, промпт и
+                    # набранный текст возвращаются; erase_on_enter —
+                    # отправленная строка стирается, и строка «Вы: ...»
+                    # встаёт на её место (чат-лента вместо эха ввода)
+                    line = editor.read_line('→ ', history=hist,
+                                            pending=pending,
+                                            erase_on_enter=True)
+                else:
+                    line = input('→ ')
+            except EOFError:
+                sys.stdout.write('\n')
+                break
+            except KeyboardInterrupt:
+                sys.stdout.write('\n')
+                break
+            text = line.strip()
+            if not text or text.lower() in ('exit', 'quit', '/exit',
+                                            '/quit'):
+                break
+            try:
+                msg = api.send_message(chat, text)
+                sent += 1
+                mid = msg.get('message_id')
+                sent_at = msg.get('date') or time.time()
+                if mid is not None:
+                    with sent_lock:
+                        sent_msgs[mid] = sent_at
+                ts = time.strftime('%H:%M:%S', time.localtime(sent_at))
+                # эхо набранной строки стирается — сообщение встаёт на его
+                # место (в редакторе это делает erase_on_enter, здесь — вручную)
+                if editor is None:
+                    _erase_last_input_line(line)
+                # своё сообщение — красным, хвост приглушённый; оба цвета
+                # зависят от msg_colors (colors off — строка полностью
+                # обычный текст)
+                ui.print(ui.paint(f'[{ts}] Вы: {text}', Colors.RED,
+                                  msg_color=True)
+                         + ui.paint(f' (отправлено '
+                                    f'#{mid if mid is not None else "?"})',
+                                    Colors.GRAY, msg_color=True))
+                if editor is None:
+                    drain()
+            except KeyboardInterrupt:
+                sys.stdout.write('\n')
+                break
+            except (TelegramError, UserApiError) as e:
+                ui.error(e)
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
+    drain()
+    ui.success(f'Выход из chatting: отправлено {sent}, '
+               f'получено {received[0]}.')
+
+
+def _erase_last_input_line(typed):
+    """Стереть последнюю эхо-строку ввода (фолбэк без msvcrt-редактора).
+
+    input() уже перевёл строку — поднимаемся на одну вверх и стираем её;
+    затем вывод отправленного сообщения встаёт на её место. Делается
+    только в живом терминале и только если строка точно умещается в
+    одну физическую (перенос строки сломал бы «подъём наверх»).
+    """
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    width = shutil.get_terminal_size().columns
+    if len('→ ') + len(typed) >= width:
+        return
+    sys.stdout.write('\x1b[1A\r\x1b[K')
+    sys.stdout.flush()
+
+
+def _downloads_from_registry():
+    """Windows: папка Downloads из реестра (User Shell Folders)."""
+    import winreg
+    key = winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER,
+        r'Software\Microsoft\Windows\CurrentVersion\Explorer'
+        r'\User Shell Folders')
+    try:
+        # GUID 'Downloads' из User Shell Folders (может быть REG_EXPAND_SZ)
+        val, _ = winreg.QueryValueEx(
+            key, '{374DE290-123F-4565-9164-39C4925E467B}')
+    finally:
+        winreg.CloseKey(key)
+    return Path(os.path.expandvars(str(val)))
+
+
+def _downloads_from_xdg():
+    """Linux/macOS: XDG_DOWNLOAD_DIR из ~/.config/user-dirs.dirs."""
+    path = Path.home() / '.config' / 'user-dirs.dirs'
+    for ln in path.read_text(encoding='utf-8').splitlines():
+        ln = ln.strip()
+        if ln.startswith('XDG_DOWNLOAD_DIR='):
+            raw = ln.split('=', 1)[1].strip().strip('"')
+            return Path(os.path.expandvars(os.path.expanduser(raw)))
+    raise OSError('XDG_DOWNLOAD_DIR не задан')
+
+
+def default_download_dir():
+    """Папка загрузки по умолчанию: системный Downloads пользователя.
+
+    Порядок: реестр (Windows) / XDG (Linux/macOS) -> ~/Downloads -> ~.
+    Ошибки чтения глотаются — источник считается непригодным.
+    """
+    for getter in (_downloads_from_registry, _downloads_from_xdg):
+        try:
+            p = getter()
+        except (OSError, ImportError, ValueError):
+            p = None
+        if p is not None and p.is_dir():
+            return p
+    fallback = Path.home() / 'Downloads'
+    return fallback if fallback.is_dir() else Path.home()
+
+
+@command('file', 'file <file_id> [папка]',
+         'Скачать файл по file_id (getFile; лимит Bot API ~20 МБ); '
+         'без папки — системный Downloads; Tab дополняет знакомые файлы: '
+         'имя_файла/file_id')
+def cmd_file(ctx, args, ui):
+    if not args:
+        raise CommandError(
+            'Использование: file <file_id> [папка]. Знакомые файлы (Tab) '
+            'копятся из updates/watch/chatting, фото чатов и photo/doc; '
+            'список — команда files')
+    # без явной папки — системная папка загрузок пользователя
+    dest_dir = args[1] if len(args) > 1 else str(default_download_dir())
+    path, info = ctx.api.download_file(args[0], dest_dir)
+    ui.success(f'Сохранено: {path} ({info.get("file_size", "?")} байт)')
+
+
+@command('filemsg', 'filemsg <chat_id> <message_id> [папка]',
+         'Скачать медиа из сообщения чата (user-режим)',
+         aliases=('dl',))
+def cmd_filemsg(ctx, args, ui):
+    if len(args) < 2:
+        raise CommandError(
+            'Использование: filemsg <chat_id> <message_id> [папка]')
+    api = ctx.api
+    if not hasattr(api, 'download_message'):
+        raise CommandError('filemsg доступен только в user-режиме '
+                           '(user on / user login)')
+    dest_dir = args[2] if len(args) > 2 else '.'
+    path, info = api.download_message(args[0], args[1], dest_dir)
+    ui.success(f'Сохранено: {path} ({info.get("file_size", "?")} байт)')
+
+
+# ---- служебные ---------------------------------------------------------------------------
+@command('colors', 'colors [on|off]',
+         'Раскраска текста сообщений: собеседник — зелёный, своё — '
+         'красное; без аргумента — текущее состояние',
+         aliases=('clr',))
+def cmd_colors(ctx, args, ui):
+    arg = args[0].lower() if args else ''
+    if not arg:
+        state = ('включена (зелёный/красный)'
+                 if ctx.config.data.get('msg_colors') else 'выключена')
+        ui.print(f'Раскраска сообщений: {state}. '
+                 'Переключение: colors on | colors off')
+        return
+    if arg in ('on', 'вкл', 'yes', 'да', '1', '+'):
+        val = True
+    elif arg in ('off', 'выкл', 'no', 'нет', '0', '-'):
+        val = False
+    else:
+        raise CommandError('Использование: colors on|off')
+    ctx.config.data['msg_colors'] = val
+    ctx.config.save()
+    ui.msg_colors = val
+    ui.success('Раскраска сообщений: ' + ('включена' if val else 'выключена'))
+
+
+@command('clear', 'clear', 'Очистить экран', aliases=('cls',), hidden=True)
+def cmd_clear(ctx, args, ui):
+    os.system('cls' if os.name == 'nt' else 'clear')
+
+
+@command('help', 'help [команда]', 'Справка по командам', aliases=('h', '?'))
+def cmd_help(ctx, args, ui):
+    if args:
+        cmd = registry.get(args[0])
+        if cmd is None:
+            raise CommandError(f'Неизвестная команда: {args[0]}')
+        ui.print(f'{ui.bold(cmd.name)} — {cmd.description}')
+        ui.print(f'   Использование: {cmd.usage}')
+        if cmd.aliases:
+            ui.dim('   Алиасы: ' + ', '.join(cmd.aliases))
+        return
+    ui.header('tg-cli — команды:')
+    rows = [(c.name, c.usage, c.description) for c in registry.visible()]
+    ui.table(['команда', 'использование', 'описание'], rows, max_width=52)
+    ui.dim('\nПриёмы: кавычки для текста со пробелами; --demo для офлайн-режима; '
+           'setchat <id> — чат по умолчанию.\n       Tab дополняет команды, '
+           'знакомые чаты и файлы: send Али<Tab> → send Алиса/111111111, '
+           'file notes<Tab> → file notes.txt/BwACdemo_doc\n       (знакомые '
+           'чаты и файлы копятся из updates/watch/chatting)')
+
+
+@command('exit', 'exit', 'Выход из REPL', aliases=('quit', 'q'), hidden=True)
+def cmd_exit(ctx, args, ui):
+    ui.print('Пока!')
+    return False
+
+
+# ---- токенизация -----------------------------------------------------------------------
+def _strip_quotes(token):
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
+        return token[1:-1]
+    return token
+
+
+def tokenize(line):
+    """Разбить строку ввода на аргументы (учитывая кавычки и пути Windows)."""
+    try:
+        if os.name == 'nt':
+            # posix=False сохраняет обратные слеши в путях C:\...
+            tokens = shlex.split(line, posix=False)
+            return [_strip_quotes(t) for t in tokens if t and t.strip()]
+        return shlex.split(line)
+    except ValueError:
+        return line.split()
+
+
+# ---- диспетчер ------------------------------------------------------------------------
+def all_command_names():
+    """Все имена команд и алиасы (в нижнем регистре, отсортированы)."""
+    names = set(registry.commands)
+    for cmd in registry.commands.values():
+        names.update(a.lower() for a in cmd.aliases)
+    return sorted(names)
+
+
+def complete_command_prefix(prefix):
+    """Кандидаты для автодополнения: команды, начинающиеся с prefix."""
+    prefix = prefix.lower()
+    return [n for n in all_command_names() if n.startswith(prefix)]
+
+
+def resolve_command(name):
+    """Поиск команды: точное имя/алиас, иначе уникальный префикс (как в gdb).
+
+    Возвращает (cmd, ambiguous): cmd — найденная команда или None;
+    ambiguous — список команд-кандидатов при неоднозначном префиксе.
+    """
+    cmd = registry.get(name)
+    if cmd is not None:
+        return cmd, []
+    matches = complete_command_prefix(name)
+    by_cmd = {}
+    for m in matches:
+        by_cmd.setdefault(registry.get(m).name, []).append(m)
+    if len(by_cmd) == 1:
+        return registry.commands[next(iter(by_cmd))], []
+    if len(by_cmd) > 1:
+        return None, sorted(by_cmd)
+    return None, []
+
+
+# ---- автодополнение чатов (формат 'имя/chat_id') --------------------------------
+def _chat_display_name(title, cid):
+    """Отображаемое имя чата для автодополнения (пробелы в названии -> '_')."""
+    return str(title or cid).replace(' ', '_')
+
+
+def chat_completions(chats, prefix):
+    """Кандидаты 'имя/chat_id' по префиксу.
+
+    Префикс сопоставляется с началом названия (без учёта регистра; пробелы
+    в названии уже заменены на '_') или с началом chat_id. Пустой префикс —
+    все знакомые чаты; при нескольких совпадениях показываются кандидаты.
+    """
+    p = prefix.lstrip('"\'').lower()
+    out = []
+    for cid, title in (chats or {}).items():
+        disp = _chat_display_name(title, cid)
+        if disp.lower().startswith(p) or str(cid).startswith(p):
+            out.append(f'{disp}/{cid}')
+    return sorted(out)
+
+
+def resolve_chat_ref(config, value):
+    """Из формата автодополнения 'имя/chat_id' извлечь chat_id.
+
+    Имя сверяется со знакомыми чатами (пробелы в названии -> '_'), поэтому
+    случайный текст вида 'отчёт/2024' chat_id'ом не становится. Прочие
+    формы (@username, голый id) возвращаются без изменений.
+    """
+    if '/' not in value:
+        return value
+    head, _, tail = value.rpartition('/')
+    tail = tail.strip()
+    if not head or not _looks_like_chat(tail):
+        return value
+    for cid, title in (config.data.get('chats') or {}).items():
+        if _chat_display_name(title, cid).lower() == head.lower():
+            return tail
+    return value
+
+
+def complete_chat_arg(config, first_word, token):
+    """Кандидаты чатов для аргумента команды first_word.
+
+    None — команда не принимает chat_id (автодополнение не нужно).
+    """
+    cmd, _amb = resolve_command(first_word)
+    if cmd is None or cmd.name not in CHAT_ARG_CMDS:
+        return None
+    return chat_completions(config.data.get('chats') or {}, token)
+
+
+# ---- автодополнение файлов (формат 'подсказка/file_id') --------------------------
+def _file_display_name(hint, fid):
+    """Отображаемая подсказка файла (пробелы в имени -> '_')."""
+    return str(hint or fid).replace(' ', '_')
+
+
+def file_completions(files, prefix):
+    """Кандидаты 'подсказка/file_id' по префиксу.
+
+    Префикс сопоставляется с началом подсказки (имя файла/тип медиа, без
+    учёта регистра; пробелы -> '_') или с началом file_id. Пустой префикс —
+    все знакомые файлы; при нескольких совпадениях показываются кандидаты.
+    """
+    p = prefix.lstrip('"\'').lower()
+    out = []
+    for fid, hint in (files or {}).items():
+        disp = _file_display_name(hint, fid)
+        if disp.lower().startswith(p) or str(fid).lower().startswith(p):
+            out.append(f'{disp}/{fid}')
+    return sorted(out)
+
+
+def resolve_file_ref(config, value):
+    """Из формата автодополнения 'подсказка/file_id' извлечь file_id.
+
+    Подсказка сверяется со знакомыми файлами (пробелы в имени -> '_'),
+    поэтому случайный текст вида 'отчёт/2024' file_id'ом не становится.
+    Голый file_id (без '/') возвращается без изменений.
+    """
+    if '/' not in value:
+        return value
+    head, _, tail = value.rpartition('/')
+    tail = tail.strip()
+    if not head or not tail or ' ' in tail:
+        return value
+    for fid, hint in (config.data.get('files') or {}).items():
+        if _file_display_name(hint, fid).lower() == head.lower():
+            return tail
+    return value
+
+
+def complete_command_arg(config, first_word, token):
+    """Кандидаты для аргумента команды first_word.
+
+    Чат-команды — знакомые чаты ('имя/chat_id'); команды с file_id —
+    знакомые файлы ('подсказка/file_id'); None — аргумент не дополняется.
+    """
+    cmd, _amb = resolve_command(first_word)
+    if cmd is None:
+        return None
+    if cmd.name in CHAT_ARG_CMDS:
+        return chat_completions(config.data.get('chats') or {}, token)
+    if cmd.name in FILE_ARG_CMDS:
+        return file_completions(config.data.get('files') or {}, token)
+    return None
+
+
+def execute(ctx, tokens, ui):
+    """Выполнить команду по списку токенов. False → выйти из REPL."""
+    if not tokens:
+        return True
+    word = tokens[0]
+    cmd, ambiguous = resolve_command(word)
+    if cmd is None:
+        if ambiguous:
+            ui.error(f'Неоднозначная команда "{word}": '
+                     f'кандидаты: {", ".join(ambiguous)}')
+        else:
+            ui.error(f'Неизвестная команда: {word}. Введи "help"')
+        return True
+    args = tokens[1:]
+    if args and cmd.name in CHAT_ARG_CMDS:
+        # формат автодополнения 'имя/chat_id' -> голый chat_id
+        args[0] = resolve_chat_ref(ctx.config, args[0])
+        if cmd.name in CHAT_SECOND_ARG_CMDS and len(args) > 1:
+            args[1] = resolve_chat_ref(ctx.config, args[1])
+    elif args and cmd.name in FILE_ARG_CMDS:
+        # формат автодополнения 'подсказка/file_id' -> голый file_id
+        args[0] = resolve_file_ref(ctx.config, args[0])
+    result = None
+    try:
+        result = cmd.handler(ctx, args, ui)
+    except CommandError as e:
+        ui.error(e)
+        if cmd.usage:
+            ui.dim(f'   {cmd.usage}')
+    except TelegramError as e:
+        code = f' (код {e.error_code})' if e.error_code else ''
+        ui.error(f'Telegram API: {e.description}{code}')
+    except KeyboardInterrupt:
+        ui.warn('Прервано пользователем')
+    return result is not False
