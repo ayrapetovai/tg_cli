@@ -498,6 +498,24 @@ class UserApi:
             parse_mode=parse_mode), retry_on_flood=True)
         return message_to_dict(msg, entity)
 
+    def send_chat_action(self, chat_id, action='typing'):
+        """Индикатор «печатает…» (user-режим): разовый SetTypingRequest.
+
+        Индикатор виден несколько секунд (зависит от клиента); продлить —
+        повторным вызовом. Семантика: вызывается при взятии сообщения в
+        работу (команда agent typing), wait/poll его не поднимают.
+        Вживую не проверено (Telethon в тестовом окружении отсутствует).
+        """
+        _, _, functions, types, _ = _telethon()
+        entity = self._entity(chat_id)
+        self._throttle()
+        act = (types.SendMessageCancelAction() if action == 'cancel'
+               else types.SendMessageTypingAction())
+        return self._tl_call(
+            lambda: self._client(
+                functions.messages.SetTypingRequest(entity, act)),
+            retry_on_flood=True)
+
     def edit_message_text(self, chat_id, message_id, text):
         entity = self._entity(chat_id)
         self._throttle()
@@ -759,6 +777,9 @@ class MockUserApi:
         return {'message_id': mid, 'date': int(time.time()),
                 'chat': {'id': chat_id, 'type': 'private',
                          'first_name': f'Чат {chat_id}'}, 'text': text}
+
+    def send_chat_action(self, chat_id, action='typing'):
+        return True
 
     def _fire_read(self):
         """Срабатывает из get_updates: «прочтение» по истечении задержки."""

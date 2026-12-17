@@ -127,6 +127,11 @@ class TelegramApi:
                          reply_to_message_id=reply_to,
                          disable_notification=silent or None, **extra)
 
+    def send_chat_action(self, chat_id, action='typing'):
+        # sendChatAction: индикатор «печатает…» виден ~5 секунд;
+        # обновление — повторным вызовом (команда agent typing)
+        return self.call('sendChatAction', chat_id=chat_id, action=action)
+
     def send_photo(self, chat_id, photo, caption=None, reply_to=None,
                    silent=False):
         return self._send_media('sendPhoto', 'photo', chat_id, photo, caption,

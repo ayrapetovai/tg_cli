@@ -1423,6 +1423,22 @@ def md_to_html(text):
     return re.sub(r'\x00(\d+)\x00', lambda m: blocks[int(m.group(1))], text)
 
 
+def _agent_typing(ctx, args, ui):
+    """agent typing <chat> — индикатор «печатает…».
+
+    Вызывается при взятии сообщения в работу (пока LLM генерирует
+    ответ): индикатор виден несколько секунд, при затянувшейся
+    обработке — повторным вызовом. Нет вызова — нет индикатора;
+    wait/poll его никогда не поднимают (решение владельца, 2026-12-17).
+    """
+    chat, rest = _chat_and_rest(ctx, args)
+    if rest:
+        raise CommandError('typing не принимает лишних аргументов')
+    ctx.api.send_chat_action(chat)
+    _agent_out({'ok': True, 'chat_id': chat, 'action': 'typing',
+                'note': 'индикатор виден несколько секунд'})
+
+
 def _agent_send(ctx, args, ui):
     """agent send <chat_id> <текст...> [--reply-to ID] [--silent] [--md]."""
     args, silent = _pop_flag(args, ('--silent',))
@@ -1593,6 +1609,7 @@ def cmd_agent(ctx, args, ui):
                 'Использование: agent serve [chat_id] | agent poll | '
                 'agent wait [--timeout N] [--chat ID] | '
                 'agent send <chat_id> <текст...> [--md] | '
+                'agent typing <chat> | '
                 'agent send-photo|send-file|send-voice|send-sticker '
                 '<chat> <источник> [подпись] | '
                 'agent edit|delete|react <chat> <message_id> [...] | '
@@ -1604,6 +1621,8 @@ def cmd_agent(ctx, args, ui):
             _agent_poll(ctx, rest, ui)
         elif sub == 'wait':
             _agent_wait(ctx, rest, ui)
+        elif sub == 'typing':
+            _agent_typing(ctx, rest, ui)
         elif sub == 'send':
             _agent_send(ctx, rest, ui)
         elif sub in ('send-photo', 'send-file', 'send-voice', 'send-sticker'):
@@ -1619,9 +1638,9 @@ def cmd_agent(ctx, args, ui):
         else:
             raise CommandError(
                 f'Неизвестная субкоманда: {sub}. '
-                'Доступны: serve, poll, wait, send, send-photo, send-file, '
-                'send-voice, send-sticker, edit, delete, react, chats, '
-                'status, stop')
+                'Доступны: serve, poll, wait, send, typing, send-photo, '
+                'send-file, send-voice, send-sticker, edit, delete, react, '
+                'chats, status, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
