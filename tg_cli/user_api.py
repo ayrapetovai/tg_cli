@@ -659,6 +659,55 @@ class UserApi:
                 'file_size': path.stat().st_size if path.exists() else 0}
         return path, info
 
+    def export_history(self, chat_id, limit=None):
+        """Полная история чата (user-режим): Telethon iter_messages.
+
+        Возвращает список записей в формате inbox: message_id, date
+        (epoch), out, author, author_id, text, media, file_name,
+        reply_to. limit=None — вся история (итерация идёт порциями,
+        FloodWait при длинной выгрузке отрабатывается как на отправке).
+        Вживую не проверено (Telethon в тестовом окружении отсутствует).
+        """
+        entity = self._entity(chat_id)
+        self._throttle()
+
+        async def _gather():
+            res = []
+            async for m in self._client.iter_messages(entity, limit=limit):
+                res.append(message_to_dict(m, entity))
+            return res
+
+        dicts = self._tl_call(_gather, timeout=self.timeout * 4,
+                              retry_on_flood=True)
+        out = []
+        for d in dicts:
+            sender = d.get('from') or {}
+            media = file_name = None
+            for key in ('photo', 'document', 'video_note', 'video',
+                        'voice', 'audio', 'animation', 'sticker'):
+                if key in d:
+                    media = key
+                    v = d[key]
+                    if isinstance(v, dict) and v.get('file_name'):
+                        file_name = v['file_name']
+                    break
+            out.append({
+                'message_id': d.get('message_id'),
+                'date': d.get('date'),
+                'out': bool(d.get('out')),
+                'author': (' '.join(x for x in (sender.get('first_name'),
+                                                sender.get('last_name'))
+                                    if x)
+                           or sender.get('username')),
+                'author_id': sender.get('id'),
+                'text': d.get('text') or d.get('caption') or '',
+                'media': media,
+                'file_name': file_name,
+                'reply_to': (d.get('reply_to_message') or {}).get(
+                    'message_id'),
+            })
+        return out
+
     def set_my_commands(self, commands):
         raise UserApiError('setcommands доступен только в режиме Bot API')
 
@@ -873,6 +922,24 @@ class MockUserApi:
         dest.write_text('Демо-медиа из user-режима.\n', encoding='utf-8')
         return dest, {'file_id': str(message_id),
                       'file_size': dest.stat().st_size}
+
+    def export_history(self, chat_id, limit=None):
+        now = int(time.time())
+        demo = [
+            {'message_id': 1, 'date': now - 3600, 'out': False,
+             'author': 'Демо-друг', 'author_id': 333333333,
+             'text': 'Первое демо-сообщение (история user-режима)',
+             'media': None, 'file_name': None, 'reply_to': None},
+            {'message_id': 2, 'date': now - 1800, 'out': True,
+             'author': 'Демо', 'author_id': 555000111,
+             'text': 'Мой ответ (демо)', 'media': None,
+             'file_name': None, 'reply_to': 1},
+            {'message_id': 3, 'date': now - 60, 'out': False,
+             'author': 'Демо-друг', 'author_id': 333333333,
+             'text': '', 'media': 'photo', 'file_name': None,
+             'reply_to': None},
+        ]
+        return demo[:limit] if limit else demo
 
     def set_my_commands(self, commands):
         raise UserApiError('setcommands доступен только в режиме Bot API')

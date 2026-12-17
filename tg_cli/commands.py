@@ -1808,6 +1808,100 @@ def _agent_send_later(ctx, args, ui):
                 'note': 'сообщение в очереди отложенной отправки'})
 
 
+def _export_md(records, chat):
+    """Записи (inbox-формат) → читаемый markdown: дата, автор, текст.
+
+    Помечает медиа, расшифровки голосовых, нажатия кнопок и ответы —
+    то, что в text не выражается.
+    """
+    n = len(records)
+    if n % 10 == 1 and n % 100 != 11:
+        word = 'сообщение'
+    elif n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        word = 'сообщения'
+    else:
+        word = 'сообщений'
+    lines = [f'# История чата {chat} ({n} {word})']
+    for d in records:
+        date = d.get('date')
+        ts = (time.strftime('%Y-%m-%d %H:%M', time.localtime(date))
+              if date else 'без даты')
+        who = d.get('author') or d.get('author_id') or '?'
+        if d.get('out'):
+            who += ' (моё)'
+        head = f'## {ts} — {who}'
+        if d.get('message_id'):
+            head += f' (#{d["message_id"]})'
+        lines.append('')
+        lines.append(head)
+        if d.get('type') == 'callback':
+            lines.append('')
+            lines.append(f'*Нажатие кнопки: {d.get("data")}*')
+        text = (d.get('text') or '').strip()
+        if text:
+            lines.append('')
+            lines.append(text)
+        if d.get('transcript'):
+            lines.append('')
+            lines.append(f'*Расшифровка голосового: {d["transcript"]}*')
+        if d.get('media'):
+            fn = f': {d["file_name"]}' if d.get('file_name') else ''
+            lines.append('')
+            lines.append(f'*[{d["media"]}{fn}]*')
+        if d.get('reply_to'):
+            frag = d.get('reply_text')
+            rt = f' → #{d["reply_to"]}'
+            if frag:
+                rt += f' («{frag[:60]}»)'
+            lines.append('')
+            lines.append(f'*Ответ{rt}*')
+    return '\n'.join(lines) + '\n'
+
+
+def _agent_export(ctx, args, ui):
+    """agent export <chat_id> <путь> [--format json|md].
+
+    Экспорт истории чата в файл (решение 2026-12-17, пункт 11).
+    Bot-режим: НАКОПЛЕННОЕ сессией — входящие из inbox.jsonl (у Bot API
+    нет метода «вся история»: getUpdates отдаёт только новые апдейты;
+    исходящие бот локально не хранит). User-режим: полная история с
+    серверов Telegram (Telethon iter_messages — вживую не проверено,
+    Telethon в тестовом окружении отсутствует). Формат: md (читаемый,
+    по умолчанию) или json (машинный). Квитанция: {ok, path, count}.
+    """
+    args, fmt = _pop_opt(args, '--format')
+    fmt = (fmt or 'md').strip().lower()
+    if fmt not in ('json', 'md'):
+        raise CommandError('--format: только json или md')
+    chat, rest = _chat_and_rest(ctx, args)
+    if len(rest) != 1:
+        raise CommandError('Использование: agent export <chat_id> <путь> '
+                           '[--format json|md]')
+    dest = Path(rest[0])
+    if hasattr(ctx.api, 'download_message'):
+        recs = ctx.api.export_history(chat)
+        source = 'telethon'
+        note = 'полная история чата с серверов (user-режим)'
+    else:
+        p = _agent_paths(ctx)
+        all_recs = _inbox_lines(p['inbox']) if p['inbox'].exists() else []
+        recs = [d for d in all_recs
+                if str(d.get('chat_id')) == str(chat)]
+        source = 'inbox'
+        note = ('накопленное сессией: входящие inbox с момента запуска '
+                '(Bot API не отдаёт старую историю)')
+    content = (_export_md(recs, chat) if fmt == 'md'
+               else json.dumps(recs, ensure_ascii=False, indent=1))
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding='utf-8')
+    except OSError as e:
+        raise CommandError(f'Не удалось записать {dest}: {e}') from None
+    _agent_out({'ok': True, 'chat_id': chat, 'path': str(dest),
+                'format': fmt, 'count': len(recs), 'source': source,
+                'note': note})
+
+
 # Лимиты размера отправляемого медиа (Bot API); в user-режиме не применяем
 _MEDIA_LIMITS = {'send-photo': 10 * 1024 * 1024,
                  'send-file': 50 * 1024 * 1024,
@@ -1935,7 +2029,7 @@ def _agent_msg_op(ctx, op, args, ui):
 
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
-          'react|chats|status|stop> [аргументы]',
+          'react|chats|export|status|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'serve [chat_id] — сидеть в чате (входящие — в inbox сессии); '
          'poll/wait — непрочитанные/ждать новых ([--typing] — поднять '
@@ -1947,6 +2041,9 @@ def _agent_msg_op(ctx, op, args, ui):
          'нажатия приходят в inbox записью type=callback); '
          'send-later <chat_id> <текст> --in 30s|10m|2h — отложенная '
          'отправка (нужен живой serve; отправит по наступлении времени); '
+         'export <chat_id> <путь> [--format md|json] — выгрузить историю '
+         'чата в файл (bot: накопленное сессией; user: вся история с '
+         'серверов); '
          'send-photo|send-file|send-voice|send-sticker <chat> <источник> '
          '[подпись] [--reply-to ID] [--silent] — отправить медиа '
          '(send-voice: --tts «текст» — синтез речи вместо файла); '
@@ -1970,6 +2067,7 @@ def cmd_agent(ctx, args, ui):
                 'agent send-photo|send-file|send-voice|send-sticker '
                 '<chat> <источник> [подпись] | '
                 'agent edit|delete|react <chat> <message_id> [...] | '
+                'agent export <chat_id> <путь> [--format md|json] | '
                 'agent chats | agent status | agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
@@ -1992,6 +2090,8 @@ def cmd_agent(ctx, args, ui):
             _agent_msg_op(ctx, sub, rest, ui)
         elif sub == 'chats':
             _agent_chats(ctx, rest, ui)
+        elif sub == 'export':
+            _agent_export(ctx, rest, ui)
         elif sub == 'status':
             _agent_status(ctx, rest, ui)
         elif sub == 'stop':
@@ -2001,7 +2101,7 @@ def cmd_agent(ctx, args, ui):
                 f'Неизвестная субкоманда: {sub}. '
                 'Доступны: serve, poll, wait, send, send-later, typing, '
                 'skip, send-photo, send-file, send-voice, send-sticker, '
-                'edit, delete, react, chats, status, stop')
+                'edit, delete, react, chats, export, status, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
