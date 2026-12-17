@@ -42,6 +42,12 @@ REPLY_TEXT_LIMIT = 200
 # Потолок одной JSON-строки протокола (export — большая выгрузка)
 MAX_LINE = 64 * 1024 * 1024
 
+# Типы апдейтов, которые демон просит у Telegram явно: сообщения
+# (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
+# Telegram отдаёт только при явном списке (Bot API 7.0+).
+ALLOWED_UPDATES = ['message', 'edited_message', 'channel_post',
+                   'callback_query', 'message_reaction']
+
 # Поддержание «печатает…» в демоне (вариант Б, решение 2026-12-17): окно
 # «взято в работу, но ещё не отвечено» (cursor прошёл сообщения после
 # метки ответа) — индикатор продлевается каждые REFRESH секунд; потолок
@@ -114,15 +120,17 @@ def _answer_cb(api, cq):
 def _agent_reaction(u):
     """message_reaction → запись inbox (реакция на чужое сообщение).
 
-    Приходит отдельным апдейтом (не message): кто (user) поставил на
-    какое сообщение (message_id) какие реакции (new_reactions — полный
-    текущий набор реакций этого пользователя на сообщение; пустой
-    список — все снял).
+    Приходит отдельным апдейтом (не message): кто (user; при анонимных
+    реакциях — actor_chat) изменил реакции на сообщение (message_id).
+    new_reaction — полный НОВЫЙ набор реакций пользователя на это
+    сообщение (пустой — все снял); old_reaction — прежний.
+    Поля типа: new_reaction/old_reaction (Bot API, единственное число).
     """
     r = u.get('message_reaction') or {}
     chat = r.get('chat') or {}
     user = r.get('user') or {}
-    emoji = [x.get('emoji') for x in (r.get('new_reactions') or [])
+    actor = r.get('actor_chat') or {}
+    emoji = [x.get('emoji') for x in (r.get('new_reaction') or [])
              if x.get('type') == 'emoji' and x.get('emoji')]
     return {
         'type': 'reaction',
@@ -132,6 +140,7 @@ def _agent_reaction(u):
         'message_id': r.get('message_id'),
         'date': r.get('date'),
         'author': (_sender_name(user)
+                   or (actor.get('title') or actor.get('first_name'))
                    or (str(user['id'])
                        if user.get('id') is not None else None)),
         'author_id': user.get('id'),
@@ -460,7 +469,8 @@ class AgentDaemon:
                 err = None
                 try:
                     ups = self.api.get_updates(offset=self.offset, timeout=2,
-                                               limit=100, socket_timeout=5)
+                                               limit=100, socket_timeout=5,
+                                               allowed_updates=ALLOWED_UPDATES)
                 except TelegramError as e:
                     if getattr(e, 'is_timeout', False):
                         ups = []       # сеть молчит — продолжаем сидеть

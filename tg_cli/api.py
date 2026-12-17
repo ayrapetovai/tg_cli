@@ -117,10 +117,15 @@ class TelegramApi:
         return self.call('getMe')
 
     def get_updates(self, offset=None, timeout=0, limit=100,
-                    socket_timeout=None):
+                    socket_timeout=None, allowed_updates=None):
+        # allowed_updates: список типов апдейтов (JSON-строкой — Telegram
+        # принимает её в form-теле); message_reaction нужен явный список
+        if allowed_updates is not None:
+            allowed_updates = json.dumps(allowed_updates)
         return self.call('getUpdates', offset=offset,
                          timeout=timeout or None, limit=limit,
-                         socket_timeout=socket_timeout)
+                         socket_timeout=socket_timeout,
+                         allowed_updates=allowed_updates)
 
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
         return self.call('sendMessage', chat_id=chat_id, text=text,

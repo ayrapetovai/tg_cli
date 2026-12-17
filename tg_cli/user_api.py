@@ -720,10 +720,12 @@ class UserApi:
                            'filemsg <chat_id> <message_id>')
 
     def get_updates(self, offset=None, timeout=0, limit=100,
-                    socket_timeout=None):
+                    socket_timeout=None, allowed_updates=None):
         """Забрать апдейты из очереди событий.
 
-        MTProto пушит события сам (реальное время), offset не нужен.
+        MTProto пушит события сам (реальное время), offset не нужен;
+        allowed_updates игнорируется (фильтр на стороне Telegram —
+        MTProto отдаёт всё).
         timeout>0 — ждать первое событие не дольше timeout секунд
         (используется watch для отзывчивого Ctrl+C).
         """
@@ -953,7 +955,7 @@ class MockUserApi:
                            'filemsg <chat_id> <message_id>')
 
     def get_updates(self, offset=None, timeout=0, limit=100,
-                    socket_timeout=None):
+                    socket_timeout=None, allowed_updates=None):
         self._fire_read()
         # Дренаж накопившихся апдейтов (начальные + автоответы на отправку)
         out, self._pending = self._pending, []
