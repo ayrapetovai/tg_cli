@@ -364,7 +364,7 @@ Ctrl+C или пустая строка — выход.
 | `agent send-photo <chat> <путь\|file_id\|URL> [подпись] [--reply-to ID] [--silent]` | отправить фото (лимит Bot API ~10 МБ) |
 | `agent send-file <chat> <путь\|file_id> [подпись] [--type doc\|audio] [--reply-to ID] [--silent]` | отправить файл документом (лимит ~50 МБ); `--type audio` — как аудио |
 | `agent send-voice <chat> <путь\|file_id\|--tts «текст»> [--reply-to ID] [--silent]` | отправить голосовое/аудио: готовый файл или синтез речи через `--tts «текст»` (нужен разовый `tts setup`; текст автоматически становится подписью — остаётся в истории) |
-| `agent send-sticker <chat> <file_id\|эмодзи> [--reply-to ID] [--silent]` | отправить стикер (bot: file_id или эмодзи; user: путь к .webp) |
+| `agent send-sticker <chat> <file_id\|путь.webp> [--reply-to ID] [--silent]` | отправить стикер (bot: file_id или путь к .webp/.tgs/.webm; user: путь к .webp; эмодзи Bot API не принимает — понятный отказ) |
 | `agent edit <chat> <message_id> <новый текст...> [--md\|--no-md]` | редактировать текст отправленного сообщения, квитанция `{ok, chat_id, message_id, date}`; разметка как у `agent send` (по умолчанию конвертация, `send_md`) |
 | `agent delete <chat> <message_id>` | удалить отправленное сообщение, квитанция `{ok, chat_id, message_id}` |
 | `agent react <chat> <message_id> <эмодзи>` | поставить реакцию на сообщение, квитанция `{ok, chat_id, message_id, reaction}` |

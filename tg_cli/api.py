@@ -154,7 +154,15 @@ class TelegramApi:
                                 reply_to, silent)
 
     def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
-        # sticker: file_id, эмодзи (Bot вернёт случайный) или путь к .webp
+        # sticker: file_id или путь к .webp/.tgs/.webm. Эмодзи Bot API НЕ
+        # принимает (sticker — только file_id/URL/загрузка): не-ASCII
+        # строка — эмодзи, отказываем понятно, а не «wrong remote file
+        # identifier» от Telegram.
+        sticker = str(sticker)
+        if not os.path.exists(sticker) and not sticker.isascii():
+            raise TelegramError(
+                'Bot API не принимает эмодзи как стикер — укажи file_id '
+                'или путь к .webp-файлу')
         return self._send_media('sendSticker', 'sticker', chat_id, sticker,
                                 None, reply_to, silent)
 

@@ -1628,6 +1628,11 @@ def _agent_send_media(ctx, sub, args, ui):
                 raise CommandError(
                     'стикер по эмодзи/file_id в user-режиме недоступен — '
                     'укажи путь к .webp-файлу')
+            if not os.path.exists(src) and not src.isascii():
+                # эмодзи: Bot API не принимает (только file_id/URL/загрузка)
+                raise CommandError(
+                    'Bot API не принимает эмодзи как стикер — '
+                    'укажи file_id или путь к .webp-файлу')
             kind = 'sticker'
         else:  # send-file
             if mtype == 'audio':
