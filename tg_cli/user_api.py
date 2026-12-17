@@ -501,6 +501,20 @@ class UserApi:
             entity, [int(message_id)]), retry_on_flood=True)
         return True
 
+    def set_message_reaction(self, chat_id, message_id, emoji):
+        # MTProto: messages.sendReaction с ReactionEmoji(emoticon=...).
+        # Доступно не всем чатам (в каналах/группах — зависит от прав и
+        # доступных реакций); ошибка Telethon пройдёт как UserApiError.
+        _, _, functions, types, _ = _telethon()
+        entity = self._entity(chat_id)
+        self._throttle()
+        self._tl_call(lambda: self._client(
+            functions.messages.SendReactionRequest(
+                peer=entity, msg_id=int(message_id),
+                reaction=[types.ReactionEmoji(emoticon=str(emoji))])),
+            retry_on_flood=True)
+        return True
+
     def forward_message(self, from_chat_id, chat_id, message_id):
         src, dst = self._entity(from_chat_id), self._entity(chat_id)
         self._throttle()
@@ -806,6 +820,9 @@ class MockUserApi:
         return True
 
     def delete_message(self, chat_id, message_id):
+        return True
+
+    def set_message_reaction(self, chat_id, message_id, emoji):
         return True
 
     def pin_chat_message(self, chat_id, message_id):

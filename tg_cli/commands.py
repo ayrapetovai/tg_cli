@@ -1291,14 +1291,52 @@ def _agent_send_media(ctx, sub, args, ui):
                 'date': msg.get('date')})
 
 
+def _agent_msg_op(ctx, op, args, ui):
+    """agent edit|delete|react — операции над отправленным сообщением.
+
+    edit <chat> <message_id> <новый текст...>   — изменить текст;
+    delete <chat> <message_id>                  — удалить;
+    react <chat> <message_id> <эмодзи>          — поставить реакцию.
+    Работают только на своих сообщениях (право Telegram). Квитанция:
+    {"ok": true, "chat_id", "message_id", ...}; ошибки — rc=1.
+    """
+    api = ctx.api
+    chat, rest = _chat_and_rest(ctx, args)
+    if not rest:
+        raise CommandError(f'{op}: не указан message_id')
+    mid = _int_arg(rest, 0, 'message_id')
+    tail = rest[1:]
+    if op == 'edit':
+        text = ' '.join(tail).strip()
+        if not text:
+            raise CommandError('edit: пустой новый текст сообщения')
+        msg = api.edit_message_text(chat, mid, text)
+        _agent_out({'ok': True, 'chat_id': chat,
+                    'message_id': (msg or {}).get('message_id', mid),
+                    'date': (msg or {}).get('date')})
+    elif op == 'delete':
+        api.delete_message(chat, mid)
+        _agent_out({'ok': True, 'chat_id': chat, 'message_id': mid})
+    else:  # react
+        if not tail:
+            raise CommandError('react: не указан эмодзи реакции')
+        emoji = tail[0]
+        api.set_message_reaction(chat, mid, emoji)
+        _agent_out({'ok': True, 'chat_id': chat,
+                    'message_id': mid, 'reaction': emoji})
+
+
 @command('agent', 'agent <serve|poll|wait|send|send-photo|send-file|'
-          'send-voice|send-sticker|chats|status|stop> [аргументы]',
+          'send-voice|send-sticker|edit|delete|react|chats|status|stop> '
+          '[аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'serve [chat_id] — сидеть в чате (входящие — в inbox сессии); '
          'poll — непрочитанные; wait [--timeout N] [--chat ID] — ждать '
          'новых; send <chat_id> <текст> — ответить текстом; '
          'send-photo|send-file|send-voice|send-sticker <chat> <источник> '
          '[подпись] [--reply-to ID] [--silent] — отправить медиа; '
+         'edit|delete|react <chat> <message_id> [...] — операция над '
+         'отправленным (текст/удалить/реакция); '
          'chats — inbox по чатам (какие ждут и сколько); '
          'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
@@ -1310,8 +1348,9 @@ def cmd_agent(ctx, args, ui):
                 'agent wait [--timeout N] [--chat ID] | '
                 'agent send <chat_id> <текст...> | '
                 'agent send-photo|send-file|send-voice|send-sticker '
-                '<chat> <источник> [подпись] | agent chats | '
-                'agent status | agent stop')
+                '<chat> <источник> [подпись] | '
+                'agent edit|delete|react <chat> <message_id> [...] | '
+                'agent chats | agent status | agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
             _agent_serve(ctx, rest, ui)
@@ -1323,6 +1362,8 @@ def cmd_agent(ctx, args, ui):
             _agent_send(ctx, rest, ui)
         elif sub in ('send-photo', 'send-file', 'send-voice', 'send-sticker'):
             _agent_send_media(ctx, sub, rest, ui)
+        elif sub in ('edit', 'delete', 'react'):
+            _agent_msg_op(ctx, sub, rest, ui)
         elif sub == 'chats':
             _agent_chats(ctx, rest, ui)
         elif sub == 'status':
@@ -1333,7 +1374,8 @@ def cmd_agent(ctx, args, ui):
             raise CommandError(
                 f'Неизвестная субкоманда: {sub}. '
                 'Доступны: serve, poll, wait, send, send-photo, send-file, '
-                'send-voice, send-sticker, chats, status, stop')
+                'send-voice, send-sticker, edit, delete, react, chats, '
+                'status, stop')
     except (CommandError, TelegramError, UserApiError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
@@ -1343,7 +1385,7 @@ def cmd_agent(ctx, args, ui):
 # обрабатываются клиентом и НЕ уходят собеседнику; имя можно набирать не
 # полностью — уникальный префикс, как в основном режиме (resolve_command)
 INCHAT_COMMANDS = ('download', 'history', 'quit', 'exit', 'help',
-                   'chat', 'members', 'photo')
+                   'chat', 'members', 'photo', 'edit', 'delete', 'react')
 
 # короткая подсказка в баннере chatting: перечисление команд — задача /help
 INCHAT_BANNER = ('В чате есть команды — справка: /help, выход: /exit.')
@@ -1568,6 +1610,47 @@ def _inchat_members(ctx, chat, args, ui, buf):
     _members_report(ctx.api, chat, limit, ui, buf)
 
 
+def _inchat_edit(ctx, chat, args, ui):
+    """/edit <message_id> <новый текст...>: изменить своё сообщение.
+
+    message_id берётся из ленты chatting или /history. Править можно только
+    свои сообщения (право Telegram); чужое — ошибка API.
+    """
+    if not args:
+        raise CommandError('Использование: /edit <message_id> <текст...>')
+    mid = _int_arg(args, 0, 'message_id')
+    text = ' '.join(args[1:]).strip()
+    if not text:
+        raise CommandError('/edit: пустой новый текст сообщения')
+    ctx.api.edit_message_text(chat, mid, text)
+    ui.success(f'Отредактировано: сообщение #{mid}')
+
+
+def _inchat_delete(ctx, chat, args, ui):
+    """/delete <message_id>: удалить своё сообщение."""
+    if not args:
+        raise CommandError('Использование: /delete <message_id>')
+    mid = _int_arg(args, 0, 'message_id')
+    ctx.api.delete_message(chat, mid)
+    ui.success(f'Сообщение #{mid} удалено')
+
+
+def _inchat_react(ctx, chat, args, ui):
+    """/react <message_id> <эмодзи>: поставить реакцию на сообщение.
+
+    В личном чате бот реакцию поставить не может (ограничение Bot API);
+    в группах/каналах — зависит от доступных реакций и прав.
+    """
+    if not args:
+        raise CommandError('Использование: /react <message_id> <эмодзи>')
+    mid = _int_arg(args, 0, 'message_id')
+    if len(args) < 2:
+        raise CommandError('/react: не указан эмодзи реакции')
+    emoji = args[1]
+    ctx.api.set_message_reaction(chat, mid, emoji)
+    ui.success(f'Реакция {emoji} на сообщение #{mid} поставлена')
+
+
 INCHAT_HELP_LINES = (
     'Команды чата (строка с / не уходит собеседнику):',
     '  /download [папка] — скачать последний файл из истории чата:',
@@ -1585,12 +1668,19 @@ INCHAT_HELP_LINES = (
     '  /members [N] — участники: число + список до N человек (N по',
     '     умолчанию 20). User-режим берёт список из Telegram; Bot API',
     '     его не отдаёт — покажет знакомых из этой сессии',
+    '  /edit <message_id> <новый текст...> — отредактировать своё',
+    '     сообщение (id — в ленте или /history). Пример: /edit 123 текст',
+    '  /delete <message_id> — удалить своё сообщение.',
+    '     Пример: /delete 123',
+    '  /react <message_id> <эмодзи> — поставить реакцию на сообщение.',
+    '     Пример: /react 123 👍 (в личном чате бот реакцию не ставит)',
     '  /help — эта справка',
     '  /quit, /exit — выйти из chatting (пустая строка и Ctrl+C — тоже)',
     '',
     'Имя команды можно не набирать полностью — работает уникальный',
-    'префикс, как в основном режиме: /d, /p, /c, /m, /q, /e, /he (help),',
-    '/hi (history). Неоднозначный префикс показывает кандидатов,',
+    'префикс, как в основном режиме: /p, /c, /m, /q, /he (help), /hi',
+    '(history), /r (react), /del (delete), /ed (edit). /d (download/',
+    'delete) и /e (edit/exit) — неоднозначны, клиент покажет кандидатов;',
     'голый "/" — весь список команд.',
 )
 
@@ -1605,8 +1695,8 @@ def _inchat_help(ui):
          'Живой чат: входящие сообщения появляются сразу, каждая набранная '
          'строка уходит собеседнику. Выход: Ctrl+C, пустая строка или '
          '/quit. Команды чата: /download [папка], /photo [папка], '
-         '/history [N], /chat, /members, /help, /quit, /exit (имя можно '
-         'не набирать полностью)',
+         '/history [N], /chat, /members, /edit, /delete, /react, /help, '
+         '/quit, /exit (имя можно не набирать полностью)',
          aliases=('talk',))
 def cmd_chatting(ctx, args, ui):
     if args:
@@ -1793,6 +1883,12 @@ def cmd_chatting(ctx, args, ui):
                         _inchat_chat(ctx, chat, ui)
                     elif name == 'members':
                         _inchat_members(ctx, chat, toks[1:], ui, buf)
+                    elif name == 'edit':
+                        _inchat_edit(ctx, chat, toks[1:], ui)
+                    elif name == 'delete':
+                        _inchat_delete(ctx, chat, toks[1:], ui)
+                    elif name == 'react':
+                        _inchat_react(ctx, chat, toks[1:], ui)
                     elif name == 'help':
                         _inchat_help(ui)
                     else:

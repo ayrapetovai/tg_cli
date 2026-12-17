@@ -169,6 +169,14 @@ class TelegramApi:
     def delete_message(self, chat_id, message_id):
         return self.call('deleteMessage', chat_id=chat_id, message_id=message_id)
 
+    def set_message_reaction(self, chat_id, message_id, emoji):
+        # ReactionType emoji: [{"type":"emoji","emoji":"👍"}]; в личном чате
+        # бот reaction поставить не может — ошибка Bot API пройдёт наверх.
+        reaction = json.dumps([{'type': 'emoji', 'emoji': str(emoji)}],
+                              ensure_ascii=False)
+        return self.call('setMessageReaction', chat_id=chat_id,
+                         message_id=message_id, reaction=reaction)
+
     def forward_message(self, from_chat_id, chat_id, message_id):
         return self.call('forwardMessage', from_chat_id=from_chat_id,
                          chat_id=chat_id, message_id=message_id)
@@ -408,7 +416,8 @@ class MockApi(TelegramApi):
                     'chat': {'id': params.get('chat_id')}, 'text': '(демо)'}
 
         if method in ('sendChatAction', 'deleteMessage', 'pinChatMessage',
-                      'unpinChatMessage', 'leaveChat', 'setMyCommands'):
+                      'unpinChatMessage', 'leaveChat', 'setMyCommands',
+                      'setMessageReaction'):
             return True
 
         return True
