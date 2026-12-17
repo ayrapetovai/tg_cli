@@ -1084,14 +1084,60 @@ def _agent_flag(ctx, args, ui):
     _agent_out({'ok': True, 'flagged': author, 'reason': reason})
 
 
+def _agent_allow_stranger(ctx, args, ui):
+    """agent allow-stranger <author_id>: разрешить незнакомцу писать.
+
+    Незнакомец — автор, чьё сообщение отбросил белый список (в inbox не
+    попадает; автор один раз запомнен в списке незнакомцев — в памяти
+    serve). Команда разрешает автору писать до конца сессии — как будто
+    он в белом списке. Судья — LLM (клиент семантику не понимает):
+    разрешение живёт В ПАМЯТИ serve и сбрасывается при перезапуске.
+    Связь CLI → serve — через сигнальный файл stranger_allow.jsonl (тот
+    же механизм, что у agent flag/stop), сессия потребляет его каждый
+    виток. Бан сильнее разрешения: забаненного автора allow-stranger не
+    спасает.
+    """
+    if not args or not args[0].lstrip('-').isdigit():
+        raise CommandError('Использование: agent allow-stranger '
+                           '<author_id> (см. help agent)')
+    author = args[0].strip()
+    h = _serve_health(ctx)
+    if not h['alive']:
+        raise CommandError('Сессия не запущена: разрешения живут в памяти '
+                           'serve — сначала agent serve')
+    p = _agent_paths(ctx)
+    rec = {'author': author, 'ts': time.time()}
+    with open(p['stranger_allow'], 'a', encoding='utf-8') as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    _agent_out({'ok': True, 'allowed': author})
+
+
+def _agent_strangers(ctx, args, ui):
+    """agent strangers: список незнакомцев сессии.
+
+    Незнакомец — автор, чьё сообщение отбросил белый список (в inbox не
+    попадает). Список живёт в памяти serve (сбрасывается при
+    перезапуске): author_id, имя, момент первого замечания. Поле
+    allowed — кто временно разрешён писать до конца сессии (команда
+    agent allow-stranger). Счётчика сообщений и фрагментов нет
+    (решение владельца, 2026-12-17).
+    """
+    if args:
+        raise CommandError('У strangers нет аргументов (см. help agent)')
+    st = _serve_health(ctx)['state']
+    _agent_out({'ok': True, 'strangers': st.get('strangers', []),
+                'allowed': st.get('stranger_ok', [])})
+
+
 def _agent_paths(ctx):
     """Файлы агент-сессии: inbox, состояние, cursor, stop, метка, очередь,
-    сигнальный файл промпт-хаков (CLI → serve)."""
+    сигнальный файл промпт-хаков и разрешений незнакомцев (CLI → serve)."""
     d = Path(ctx.config.path).parent / 'agent'
     return {'dir': d, 'inbox': d / 'inbox.jsonl', 'serve': d / 'serve.json',
             'cursor': d / 'cursor.json', 'stop': d / 'stop',
             'sent': d / 'sent.json', 'queue': d / 'queue.jsonl',
-            'flags': d / 'hack_flags.jsonl'}
+            'flags': d / 'hack_flags.jsonl',
+            'stranger_allow': d / 'stranger_allow.jsonl'}
 
 
 def _hack_log_tail(inbox_f, author, limit):
@@ -1466,6 +1512,15 @@ def _agent_serve(ctx, args, ui):
     ≤0 — выключен); сообщения забаненных авторов не записываются,
     админы не банятся.
 
+    Незнакомцы (решение владельца, 2026-12-17): сообщение от автора не из
+    белого списка (в режиме allow) не записывается в inbox, а автор один
+    раз запоминается в списке незнакомцев (id + имя) — В ПАМЯТИ сессии,
+    без счётчика сообщений и фрагментов; список виден командой agent
+    strangers. Админы в список не попадают (фильтр пропускает их всегда).
+    Команда agent allow-stranger <author_id> разрешает незнакомцу писать
+    до конца сессии (как будто он в белом списке; в памяти, приоритет у
+    бана).
+
     Offset свой (serve.json) — чужие команды не затрагиваются; heartbeat
     обновляется каждый виток (agent status/stop по нему видят живость).
     Останов: agent stop (файл-сигнал), Ctrl+C, или в демо — когда фейковые
@@ -1518,6 +1573,7 @@ def _agent_serve(ctx, args, ui):
     p['dir'].mkdir(parents=True, exist_ok=True)
     p['stop'].unlink(missing_ok=True)
     p['flags'].unlink(missing_ok=True)   # чистая доска: бан «до перезапуска»
+    p['stranger_allow'].unlink(missing_ok=True)   # разрешения — до перезапуска
     api = ctx.api
     offset = st.get('offset')      # продолжить с прошлого, если сессия была
     received = empty = 0
@@ -1533,6 +1589,10 @@ def _agent_serve(ctx, args, ui):
     hacks = {}                      # author_id (строка) → число попыток
     banned = set()                  # author_id, превысившие порог
     banned_drops = 0                # сообщений от баннутых отброшено
+    # Незнакомцы (решение владельца, 2026-12-17): список и разрешения живут
+    # В ПАМЯТИ сессии и сбрасываются при перезапуске (как баны)
+    strangers = {}                  # author_id → {'name', 'first_seen'}
+    stranger_ok = set()             # автор_id, разрешённый до конца сессии
     state = {'pid': os.getpid(), 'chat': chat, 'started': time.time(),
              'received': 0, 'offset': offset, 'fails': 0,
              'last_error': None, 'dropped': 0, 'mode': mode}
@@ -1551,6 +1611,10 @@ def _agent_serve(ctx, args, ui):
         state['hacks'] = dict(hacks)
         state['banned'] = sorted(banned)
         state['banned_drops'] = banned_drops
+        state['strangers'] = [
+            {'author_id': aid, 'name': e['name'], 'first_seen': e['first_seen']}
+            for aid, e in strangers.items()]
+        state['stranger_ok'] = sorted(stranger_ok)
         p['serve'].write_text(json.dumps(state, ensure_ascii=False),
                               encoding='utf-8')
 
@@ -1600,6 +1664,22 @@ def _agent_serve(ctx, args, ui):
                         # Общий лог: событие бана + хвост последних
                         # сообщений автора (что привело к бану)
                         _log_ban(p, a, thr, n_tail)
+            # Разрешения незнакомцев (agent allow-stranger): потребовать
+            # сигнальный файл — автор добавляется в белый список до конца
+            # сессии (в памяти); приоритет у бана (фильтр банов ниже)
+            if p['stranger_allow'].exists():
+                try:
+                    sa = [json.loads(ln)
+                          for ln in p['stranger_allow'].read_text(
+                              encoding='utf-8').splitlines() if ln.strip()]
+                except (OSError, ValueError):
+                    sa = []
+                p['stranger_allow'].unlink(missing_ok=True)
+                for r in sa:
+                    a = str(r.get('author') or '').strip()
+                    if a and a not in stranger_ok:
+                        stranger_ok.add(a)
+                        log.info('незнакомец разрешён: author=%s', a)
             err = None
             try:
                 ups = api.get_updates(offset=offset, timeout=2,
@@ -1636,10 +1716,30 @@ def _agent_serve(ctx, args, ui):
                             aid_s = (str(d['author_id'])
                                      if d.get('author_id') is not None
                                      else None)
+                            # Админы (admins_set) и временно разрешённые
+                            # незнакомцы (agent allow-stranger) проходят
+                            # белый список всегда — поэтому админ не может
+                            # попасть в список незнакомцев: запись ниже
+                            # до админов не доходит
                             if not ((cid_s is not None
                                      and cid_s in filt_allow)
                                     or (aid_s is not None
-                                        and aid_s in filt_allow)):
+                                        and aid_s in filt_allow)
+                                    or (aid_s is not None
+                                        and aid_s in admins_set)
+                                    or (aid_s is not None
+                                        and aid_s in stranger_ok)):
+                                # Незнакомец (решение владельца, 2026-12-17):
+                                # сообщение не записывается в inbox; автор
+                                # один раз запоминается (id + имя) в памяти
+                                # сессии — без счётчика и фрагментов
+                                if aid_s is not None \
+                                        and aid_s not in strangers:
+                                    strangers[aid_s] = {
+                                        'name': d.get('author'),
+                                        'first_seen': time.time()}
+                                    log.info('незнакомец: author=%s имя=%r',
+                                             aid_s, d.get('author'))
                                 continue   # нет в белом списке
                         # Бан за промпт-хаки (решение владельца,
                         # 2026-12-17): сообщения автора, превысившего
@@ -1711,10 +1811,11 @@ def _agent_serve(ctx, args, ui):
     finally:
         p['serve'].unlink(missing_ok=True)
         p['stop'].unlink(missing_ok=True)
-    log.info('сессия: стоп received=%s dropped=%s banned_drops=%s',
-             received, dropped, banned_drops)
+    log.info('сессия: стоп received=%s dropped=%s banned_drops=%s '
+             'strangers=%s', received, dropped, banned_drops, len(strangers))
     _agent_out({'ok': True, 'stopped': True, 'received': received,
-                'dropped': dropped, 'banned_drops': banned_drops})
+                'dropped': dropped, 'banned_drops': banned_drops,
+                'strangers': len(strangers)})
 
 
 def _agent_status(ctx, args, ui):
@@ -1728,7 +1829,9 @@ def _agent_status(ctx, args, ui):
     ID администраторов (чьим командам можно доверять; маркер admin в inbox);
     hacks/banned/banned_drops — промпт-хаки: счётчики попыток по авторам,
     бан-лист (превысили порог) и сколько сообщений от них отброшено
-    (счётчики живут в памяти сессии, сбрасываются при перезапуске).
+    (счётчики живут в памяти сессии, сбрасываются при перезапуске);
+    strangers — сколько незнакомцев запомнено (подробности — команда
+    agent strangers), stranger_ok — кто временно разрешён писать.
     """
     if args:
         raise CommandError('У status нет аргументов (см. help agent)')
@@ -1763,6 +1866,13 @@ def _agent_status(ctx, args, ui):
         out['hacks'] = st['hacks']
     if st.get('banned_drops'):
         out['banned_drops'] = st['banned_drops']
+    if st.get('strangers'):
+        # Список незнакомцев (в памяти сессии): сколько запомнено;
+        # подробности (id/имя/разрешения) — команда agent strangers
+        out['strangers'] = len(st['strangers'])
+    if st.get('stranger_ok'):
+        # Временно разрешённые незнакомцы (agent allow-stranger)
+        out['stranger_ok'] = st['stranger_ok']
     if fails:
         out['fails'] = fails
         out['last_error'] = st.get('last_error')
@@ -2358,7 +2468,8 @@ def _agent_msg_op(ctx, op, args, ui):
 
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
-          'react|chats|flag|export|status|stop> [аргументы]',
+          'react|chats|flag|strangers|allow-stranger|export|status|stop> '
+          '[аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'serve [chat_id] [--allow ID1,ID2] [--open] — сидеть в чате '
          '(входящие — в inbox сессии; белый список: один чат, список '
@@ -2394,6 +2505,12 @@ def _agent_msg_op(ctx, op, args, ui):
          'события флагов и баны пишутся в общий лог client.log — '
          'у бана хвост последних сообщений автора, ban_log_messages '
          'по умолчанию 10); '
+         'strangers — список незнакомцев, чьи сообщения отбросил белый '
+         'список (в inbox не попадают; автор один раз запомнен: id и имя, '
+         'в памяти сессии, сбрасывается при перезапуске); '
+         'allow-stranger <author_id> — разрешить незнакомцу писать до '
+         'конца сессии (как будто он в белом списке; в памяти сессии, '
+         'приоритет у бана); '
          'chats — inbox по чатам (какие ждут и сколько); '
          'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
@@ -2414,6 +2531,8 @@ def cmd_agent(ctx, args, ui):
                 '<chat> <источник> [подпись] | '
                 'agent edit|delete|react <chat> <message_id> [...] | '
                 'agent flag <author_id> [причина] | '
+                'agent strangers | '
+                'agent allow-stranger <author_id> | '
                 'agent export <chat_id> <путь> [--format md|json] | '
                 'agent chats | agent status | agent stop')
         sub, rest = args[0].lower(), args[1:]
@@ -2439,6 +2558,10 @@ def cmd_agent(ctx, args, ui):
             _agent_chats(ctx, rest, ui)
         elif sub == 'flag':
             _agent_flag(ctx, rest, ui)
+        elif sub == 'strangers':
+            _agent_strangers(ctx, rest, ui)
+        elif sub == 'allow-stranger':
+            _agent_allow_stranger(ctx, rest, ui)
         elif sub == 'export':
             _agent_export(ctx, rest, ui)
         elif sub == 'status':
@@ -2450,7 +2573,8 @@ def cmd_agent(ctx, args, ui):
                 f'Неизвестная субкоманда: {sub}. '
                 'Доступны: serve, poll, wait, send, send-later, typing, '
                 'skip, send-photo, send-file, send-voice, send-sticker, '
-                'edit, delete, react, chats, flag, export, status, stop')
+                'edit, delete, react, chats, flag, strangers, '
+                'allow-stranger, export, status, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
