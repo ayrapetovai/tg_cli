@@ -109,6 +109,14 @@ def message_to_dict(m, chat=None):
     d['out'] = bool(getattr(m, 'out', False))
     d['date'] = (int(m.date.timestamp()) if getattr(m, 'date', None)
                  else int(time.time()))
+    # Ответ: в MTProto-событии есть только номер цитируемого сообщения
+    # (reply_to_msg_id); его текст требовал бы дополнительного запроса
+    # Telethon (get_reply_message) — не делаем, inbox получает хотя бы
+    # факт и номер ответа. У Bot API цитируемое сообщение приходит с
+    # текстом — фрагмент там разбирает _agent_msg.
+    rtid = getattr(m, 'reply_to_msg_id', None)
+    if rtid:
+        d['reply_to_message'] = {'message_id': int(rtid)}
     if chat is not None:
         d['chat'] = chat_to_dict(chat)
     try:

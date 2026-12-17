@@ -856,9 +856,30 @@ AGENT_HEARTBEAT = 15.0    # сек: serve не обновлял serve.json — �
 AGENT_BACKOFF_BASE = 1.0
 AGENT_BACKOFF_CAP = 8.0
 
+# Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
+# полный текст сообщения может быть длинным (до 4096), для контекста
+# достаточно начала; обрезка помечается многоточием.
+REPLY_TEXT_LIMIT = 200
+
 def _agent_out(obj):
     """Один JSON-документ в stdout (компактно, кириллица читаемой)."""
     print(json.dumps(obj, ensure_ascii=False, separators=(',', ':')))
+
+
+def _reply_fragment(rt):
+    """Фрагмент текста цитируемого сообщения (None — текста нет).
+
+    Цитируемое сообщение (Bot API reply_to_message) приходит вместе с
+    апдейтом: текст или подпись. В user-режиме текста нет — только номер
+    (см. message_to_dict).
+    """
+    rt = rt or {}
+    frag = (rt.get('text') or rt.get('caption') or '').strip()
+    if not frag:
+        return None
+    if len(frag) > REPLY_TEXT_LIMIT:
+        return frag[:REPLY_TEXT_LIMIT] + '…'
+    return frag
 
 
 def _agent_msg(u):
@@ -866,7 +887,9 @@ def _agent_msg(u):
 
     Свои сообщения (out=True — эхо в user-режиме) отсеиваются: агенту
     нужны входящие. Медиа: photo — file_id самого большого размера,
-    у документов — имя файла.
+    у документов — имя файла. Ответ: reply_to — номер цитируемого
+    сообщения, reply_text — его текстовый фрагмент (bot-режим;
+    user-режим — только номер).
     """
     m = _upd_msg(u)
     if not m or m.get('out'):
@@ -891,6 +914,7 @@ def _agent_msg(u):
                 file_id = v.get('file_id')
                 file_name = v.get('file_name')
                 break
+    rt = m.get('reply_to_message') or {}
     return {
         'chat_id': chat.get('id'),
         'chat': (chat.get('title') or chat.get('first_name')
@@ -901,8 +925,8 @@ def _agent_msg(u):
         'author_id': sender.get('id'),
         'text': m.get('text') or m.get('caption') or '',
         'media': media, 'file_name': file_name, 'file_id': file_id,
-        'reply_to': ((m.get('reply_to_message') or {})
-                     .get('message_id')),
+        'reply_to': rt.get('message_id'),
+        'reply_text': _reply_fragment(rt),
     }
 
 

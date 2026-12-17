@@ -415,7 +415,9 @@ Piper (та же схема: разовый `tts setup [голос]` стави�
 
 Сообщение в inbox — словарь: `chat_id`, `chat`, `message_id`, `date`
 (epoch), `author`, `author_id`, `text` (или caption), `media`
-(`photo`/`document`/…), `file_name`, `file_id`, `reply_to`. Свои эхо
+(`photo`/`document`/…), `file_name`, `file_id`, `reply_to`, `reply_text`
+(фрагмент текста цитируемого сообщения — контекст ответа; в bot-режиме
+номер и фрагмент, в user-режиме — только номер). Свои эхо
 user-режима в inbox не попадают. Пример цикла «посидеть и ответить»:
 
 ```bash
