@@ -46,6 +46,8 @@ class Config:
             'history_max_messages': 10000,  # ... сообщений
             'inbox_max_mb': 100,          # inbox агент-сессии, МБ
             'inbox_max_messages': 10000,  # ... сообщений
+            'agent_allow': None,       # белый список агент-сессии: ID
+                                       # чатов/авторов (список)
         }
         self.load()
 
@@ -175,6 +177,21 @@ class Config:
         except (TypeError, ValueError):
             return 100.0
         return v if v > 0 else 0.0
+
+    # ---- белый список агент-сессии -------------------------------------------
+    @property
+    def agent_allow(self):
+        """Белый список агент-сессии: ID чатов/авторов (строки);
+        None — не задан (ключ отсутствует, пуст или не список)."""
+        v = self.data.get('agent_allow')
+        if not isinstance(v, list):
+            return None
+        out = []
+        for x in v:
+            s = str(x).strip()
+            if s and s not in out:
+                out.append(s)
+        return out or None
 
     # ---- прочее ---------------------------------------------------------------
     @property

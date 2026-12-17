@@ -1028,6 +1028,30 @@ def _pop_opt(args, name, default=None):
     return rest, val
 
 
+def _agent_allow_parse(spec):
+    """--allow «id1,id2,...» → список ID (строки), без дублей.
+
+    ID — числа (chat_id/author_id; группы могут быть отрицательными).
+    Пустые пробелы пропускаются; нечисловой токен или пустой список —
+    ошибка. Порядок сохранения.
+    """
+    out = []
+    for tok in str(spec).split(','):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            int(tok)
+        except ValueError:
+            raise CommandError(
+                f'--allow: ID должен быть числом: {tok!r}') from None
+        if tok not in out:
+            out.append(tok)
+    if not out:
+        raise CommandError('--allow: пустой список ID')
+    return out
+
+
 def _agent_paths(ctx):
     """Файлы агент-сессии: inbox, состояние, cursor, stop, метка, очередь."""
     d = Path(ctx.config.path).parent / 'agent'
@@ -1348,7 +1372,18 @@ def _agent_wait(ctx, args, ui):
 
 
 def _agent_serve(ctx, args, ui):
-    """agent serve [chat_id]: постоянная сессия — непрерывный приём в inbox.
+    """agent serve [chat_id] [--allow ID1,ID2] [--open]: постоянная
+    сессия — непрерывный приём в inbox.
+
+    Белый список (решение владельца, 2026-12-17) — три режима:
+      * позиционный chat_id — только один чат (старая форма);
+      * --allow ID1,ID2 (или agent_allow в конфиге) — список: чат или
+        автор сообщения в списке (CLI перекрывает конфиг);
+      * --open — для всех, без фильтра.
+    Пустой запуск (ничего не задано) — ошибка: клиент не должен
+    случайно обрабатывать сообщения незнакомцев (fail-closed).
+    Нажатия inline-кнопок сессия отвечает всегда (иначе «крутилка»
+    вечная); запись нажатия в inbox — только из разрешённых чатов.
 
     Offset свой (serve.json) — чужие команды не затрагиваются; heartbeat
     обновляется каждый виток (agent status/stop по нему видят живость).
@@ -1366,10 +1401,31 @@ def _agent_serve(ctx, args, ui):
     agent send после успешной отправки ставит метку — индикатор гаснет.
     Потолок AGENT_TYPING_CAP страхует от вечного тления без ответа.
     """
+    args, allow_spec = _pop_opt(args, '--allow')
+    args, open_flag = _pop_flag(args, ('--open',))
     if len(args) > 1 or (args and not _looks_like_chat(args[0])):
         raise CommandError('У serve может быть только chat_id '
                            '(см. help agent)')
     chat = args[0] if args else None
+    allow = (_agent_allow_parse(allow_spec)
+             if allow_spec is not None else None)
+    if open_flag and (allow or chat or ctx.config.agent_allow):
+        raise CommandError('--open несовместим со списком/чатом — '
+                           'выбери один режим запуска')
+    if chat and allow:
+        raise CommandError('Укажи одно: позиционный chat_id или --allow')
+    filt_chat = str(chat) if chat else None
+    filt_allow = None
+    if allow:
+        filt_allow = set(allow)
+    elif ctx.config.agent_allow:
+        filt_allow = set(ctx.config.agent_allow)
+    if not (open_flag or filt_chat or filt_allow):
+        raise CommandError(
+            'Белый список не задан: укажи --allow ID1,ID2 (список чатов/'
+            'авторов) или --open (для всех), либо agent_allow в конфиге')
+    mode = ('open' if open_flag
+            else 'chat' if filt_chat else 'allow')
     p = _agent_paths(ctx)
     alive, st = _agent_serving(ctx)
     if alive:
@@ -1384,12 +1440,15 @@ def _agent_serve(ctx, args, ui):
     inbox_total = (len(_inbox_lines(p['inbox']))
                    if p['inbox'].exists() else 0)   # строк в inbox сейчас
     dropped = 0                    # отброшено сверх лимита inbox
-    fails = 0                      # подряд сбоях опроса (0 = сессия здорова)
+    fails = 0                      # счётчик подряд шедших сбоев (0 = здорова)
     last_error = None              # текст последней ошибки (для agent status)
     tk = {'last_fire': 0.0, 'since': None}   # поддержание «печатает…»
     state = {'pid': os.getpid(), 'chat': chat, 'started': time.time(),
              'received': 0, 'offset': offset, 'fails': 0,
-             'last_error': None, 'dropped': 0}
+             'last_error': None, 'dropped': 0, 'mode': mode}
+    if filt_allow:
+        state['allow'] = (allow if allow is not None
+                          else ctx.config.agent_allow) or []
 
     def _beat():
         state['offset'] = offset
@@ -1401,15 +1460,18 @@ def _agent_serve(ctx, args, ui):
                               encoding='utf-8')
 
     _beat()
-    _agent_out({'ok': True, 'serving': True, 'pid': state['pid'],
-                'chat': chat, 'inbox': str(p['inbox'])})
+    receipt = {'ok': True, 'serving': True, 'pid': state['pid'],
+               'chat': chat, 'mode': mode, 'inbox': str(p['inbox'])}
+    if filt_allow:
+        receipt['allow'] = state['allow']
+    _agent_out(receipt)
     sys.stdout.flush()
     try:
         while True:
             if p['stop'].exists():
                 break
             # Поддержание «печатает…»: окно «взято в работу, но не
-            # отвечено» — индикатор тлит, пока LLM думает (вариант Б)
+            # отвечено» — индикатор тлеет, пока LLM думает (вариант Б)
             _typing_tick(api, p, tk)
             # Отложенная отправка: если пришло время — отправить
             _queue_tick(api, p)
@@ -1436,9 +1498,24 @@ def _agent_serve(ctx, args, ui):
                         d = _agent_msg(u)
                         if d is None:
                             continue   # не сообщение или своё эхо
-                        if chat is not None and str(
-                                d.get('chat_id')) != str(chat):
-                            continue   # чужой чат сессии
+                        # Белый список (решение владельца, 2026-12-17):
+                        # filt_chat — только один чат (позиционный
+                        # аргумент); filt_allow — чат ИЛИ автор в
+                        # списке; --open — без фильтра
+                        cid_s = (str(d['chat_id'])
+                                 if d.get('chat_id') is not None else None)
+                        if filt_chat is not None:
+                            if cid_s != filt_chat:
+                                continue   # чужой чат сессии
+                        elif filt_allow is not None:
+                            aid_s = (str(d['author_id'])
+                                     if d.get('author_id') is not None
+                                     else None)
+                            if not ((cid_s is not None
+                                     and cid_s in filt_allow)
+                                    or (aid_s is not None
+                                        and aid_s in filt_allow)):
+                                continue   # нет в белом списке
                         # Жёсткий потолок inbox (решение владельца,
                         # 2026-12-17; см. _inbox_room): достигли
                         # лимита непрочитанных или сообщение не
@@ -1502,7 +1579,8 @@ def _agent_status(ctx, args, ui):
     Помимо running отдаёт stale (сессия мертва — отметка устарела) и beat_age
     (сколько секунд назад последняя отметка); для живой, но больной сессии —
     degraded/fails/last_error (подряд шедшие сбои опроса); dropped —
-    сообщения, отброшенные сверх лимита inbox (пока сессия жива).
+    сообщения, отброшенные сверх лимита inbox (пока сессия жива); mode/allow —
+    режим белого списка сессии (chat/allow/open, список ID).
     """
     if args:
         raise CommandError('У status нет аргументов (см. help agent)')
@@ -1520,6 +1598,12 @@ def _agent_status(ctx, args, ui):
            'inbox': str(p['inbox'])}
     if h['beat_age'] is not None:
         out['beat_age'] = round(h['beat_age'])
+    if st.get('mode'):
+        # Режим белого списка сессии: chat (один чат) / allow (список) /
+        # open (для всех) — виден, пока сессия жива
+        out['mode'] = st['mode']
+    if st.get('allow'):
+        out['allow'] = st['allow']
     if fails:
         out['fails'] = fails
         out['last_error'] = st.get('last_error')
@@ -2088,7 +2172,9 @@ def _agent_msg_op(ctx, op, args, ui):
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
           'react|chats|export|status|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
-         'serve [chat_id] — сидеть в чате (входящие — в inbox сессии); '
+         'serve [chat_id] [--allow ID1,ID2] [--open] — сидеть в чате '
+         '(входящие — в inbox сессии; белый список: один чат, список '
+         'ID или для всех; пустой запуск — ошибка); '
          'poll/wait — непрочитанные/ждать новых ([--typing] — поднять '
          '«печатает…» при возврате сообщений); '
          'typing <chat> — индикатор «печатает…» (продление при долгой '
@@ -2113,7 +2199,8 @@ def cmd_agent(ctx, args, ui):
     try:
         if not args:
             raise CommandError(
-                'Использование: agent serve [chat_id] | '
+                'Использование: agent serve [chat_id] [--allow ID1,ID2] '
+                '[--open] | '
                 'agent poll [--typing] | '
                 'agent wait [--timeout N] [--chat ID] [--typing] | '
                 'agent send <chat_id> <текст...> [--md] '
