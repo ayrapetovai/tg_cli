@@ -1305,6 +1305,68 @@ def _agent_batch(ctx, args, ui):
     _agent_out(resp)
 
 
+def _agent_doctor(ctx, args, ui):
+    """agent doctor: полный снимок здоровья одним вызовом.
+
+    Демон (живость, счётчики, inbox, токен через getMe) + клиент:
+    размер лога, свободное место на диске, ffmpeg, voice-модель,
+    версия. Квитанция: {ok, version, checks:[{name, ok, detail}]}.
+    Демон мёртв — соединение не устанавливается, клиент честно
+    скажет «демон не отвечает» (ошибка подключения).
+    """
+    import shutil
+    from pathlib import Path
+    from . import __version__
+    from . import agentd
+    from . import voice as voice_mod
+    from .logging_setup import LOG_FILENAME
+
+    snap = agentd.client_call(ctx.config, 'doctor', {})
+    tok = snap.get('token') or {}
+    log_path = Path(ctx.config.path).parent / LOG_FILENAME
+    try:
+        log_size = log_path.stat().st_size if log_path.is_file() else 0
+    except OSError:
+        log_size = 0
+    try:
+        free_gb = shutil.disk_usage(str(Path(ctx.config.path).parent))
+        free_gb = free_gb.free / (1024 ** 3)
+    except OSError:
+        free_gb = None
+    try:
+        voice_ok = bool(voice_mod.model_installed(ctx.config))
+    except Exception:
+        voice_ok = False
+    ffmpeg = shutil.which('ffmpeg')
+    checks = [
+        ('daemon', True,
+         f'pid {snap.get("pid")}, аптайм {snap.get("uptime")} с, '
+         f'режим {snap.get("mode")}, в очереди {snap.get("queued")}'),
+        ('token', bool(tok.get('ok')),
+         (f'@{tok.get("username")}' if tok.get('ok')
+          else f'ошибка: {tok.get("error")}')),
+        ('inbox', True,
+         f'{snap.get("inbox_count")} записей / '
+         f'{snap.get("inbox_bytes")} байт'),
+        ('counters', not snap.get('fails'),
+         f'получено {snap.get("received")}, отброшено '
+         f'{snap.get("dropped")}, сбоев {snap.get("fails")}'),
+        ('log', True, f'{log_size} байт ({LOG_FILENAME})'),
+        ('disk', free_gb is None or free_gb > 1,
+         (f'{free_gb:.1f} ГБ свободно' if free_gb is not None
+          else 'диск не проверить')),
+        ('ffmpeg', bool(ffmpeg),
+         'найден' if ffmpeg else 'нет (нужен для части медиа)'),
+        ('voice', voice_ok,
+         'установлена' if voice_ok else 'нет (установка: voice setup)'),
+    ]
+    if snap.get('last_error'):
+        checks.append(('last_error', False, str(snap['last_error'])))
+    _agent_out({'ok': True, 'version': __version__,
+                'checks': [{'name': n, 'ok': o, 'detail': d}
+                           for n, o, d in checks]})
+
+
 def _agent_chats(ctx, args, ui):
     """agent chats: inbox по чатам — какие чаты ждут и сколько в каждом.
 
@@ -1888,7 +1950,7 @@ def _agent_msg_op(ctx, op, args, ui):
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
           'react|chats|flag|strangers|allow-stranger|export|status|tail|'
-          'forward|copy|download|search|batch|stop> [аргументы]',
+          'forward|copy|download|search|batch|doctor|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'Сессия — демон (модуль agentd): состояние В ПАМЯТИ, команды '
          'agent poll/wait/send/... — тонкие сокет-клиенты (TCP '
@@ -1954,6 +2016,8 @@ def _agent_msg_op(ctx, op, args, ui):
           'поиск по тексту inbox (включая прочитанное); '
           'batch <json> — пачка операций одним вызовом (JSON-массив, '
           'у каждой операции своя квитанция, ошибки не фатальны); '
+          'doctor — снимок здоровья одним вызовом (демон, токен, '
+          'диск, лог, ffmpeg, voice, версия); '
           'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
@@ -1983,6 +2047,7 @@ def cmd_agent(ctx, args, ui):
                 'agent search <запрос> [--chat ID] [--author ID] '
                 '[--limit N] | '
                 'agent batch <json> | '
+                'agent doctor | '
                 'agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
@@ -2023,6 +2088,8 @@ def cmd_agent(ctx, args, ui):
             _agent_search(ctx, rest, ui)
         elif sub == 'batch':
             _agent_batch(ctx, rest, ui)
+        elif sub == 'doctor':
+            _agent_doctor(ctx, rest, ui)
         elif sub in ('forward', 'copy'):
             _agent_forward(ctx, rest, ui, sub)
         elif sub == 'stop':
@@ -2034,7 +2101,7 @@ def cmd_agent(ctx, args, ui):
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
-                'download, search, batch, stop')
+                'download, search, batch, doctor, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

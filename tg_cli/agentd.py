@@ -845,6 +845,32 @@ class AgentDaemon:
                 out['hacks'] = dict(self.hacks)
         return out
 
+    def op_doctor(self, req):
+        """Снимок демона для agent doctor: живость + токен + inbox.
+
+        Демон возвращает то, что знает только он (счётчики, очередь,
+        размер inbox) и проверку токена через getMe; остальное
+        (диск, лог, ffmpeg, voice-модель, версия) клиент собирает
+        сам. Токен отозван/невалиден — отдельный чек с ошибкой.
+        """
+        with self.lock:
+            snap = {'pid': os.getpid(),
+                    'uptime': int(time.time() - self.started),
+                    'mode': self.mode, 'received': self.received,
+                    'dropped': self.dropped, 'fails': self.fails,
+                    'last_error': self.last_error,
+                    'inbox_count': len(self.inbox),
+                    'inbox_bytes': self.inbox_bytes,
+                    'queued': sum(1 for r in self.queue
+                                  if not r.get('error'))}
+        try:
+            me = self.api.get_me() or {}
+            snap['token'] = {'ok': True, 'username': me.get('username'),
+                             'id': me.get('id')}
+        except TelegramError as e:
+            snap['token'] = {'ok': False, 'error': str(e)}
+        return snap
+
     def op_tail(self, req):
         """Хвост кольца сырых апдейтов: диагностика «почему не дошло».
 
