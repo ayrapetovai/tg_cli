@@ -843,13 +843,16 @@ def cmd_watch(ctx, args, ui):
 
 
 # ---- режим agent: постоянная сессия в чате для LLM и скриптов ---------------------
-# Клиент-сессия (agent serve) непрерывно сидит в чате: входящие в реальном
-# времени пишутся JSON-строками в inbox сессии (<каталог конфига>/agent/).
-# LLM подключается к живому потоку: poll — снять непрочитанное, wait — ждать
-# новых, send — ответить; status/stop — управление сессией. Offset у сессии
-# свой (в serve.json) — updates/watch/chatting не затрагиваются. Каждый ответ
-# команд — один JSON-конверт {"ok": true, ...} / {"ok": false, "error": ...}
-# (при ошибке код возврата 1). Свои эхо user-режима в inbox не попадают.
+# Архитектура (решение владельца, 2026-12-17): сессия — detached-демон
+# (модуль agentd): опрос Telegram, ВЕСЁ состояние (inbox, cursor, метка
+# ответа, очередь отложенной отправки, hacks/баны, незнакомцы) — В ПАМЯТИ.
+# Команды agent poll/wait/send/... — тонкие СОКЕТ-клиенты демона
+# (AF_UNIX на POSIX, TCP 127.0.0.1 на Windows): данные сообщений не ходят
+# через файлы; serve.json — только точка встречи (pid, heartbeat,
+# транспорт, auth). Offset у сессии свой — updates/watch/chatting не
+# затрагиваются. Каждый ответ команд — один JSON-конверт {"ok": true, ...} /
+# {"ok": false, "error": ...} (при ошибке код возврата 1). Свои эхо
+# user-режима в inbox не попадают. REPL для человека — как был.
 
 AGENT_HEARTBEAT = 15.0    # сек: serve не обновлял serve.json — процесс мёртв
 # Поддержание «печатает…» в serve (вариант Б, решение 2026-12-17): окно
@@ -864,150 +867,9 @@ AGENT_TYPING_CAP = 120.0
 AGENT_BACKOFF_BASE = 1.0
 AGENT_BACKOFF_CAP = 8.0
 
-# Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
-# полный текст сообщения может быть длинным (до 4096), для контекста
-# достаточно начала; обрезка помечается многоточием.
-REPLY_TEXT_LIMIT = 200
-
 def _agent_out(obj):
     """Один JSON-документ в stdout (компактно, кириллица читаемой)."""
     print(json.dumps(obj, ensure_ascii=False, separators=(',', ':')))
-
-
-def _reply_fragment(rt):
-    """Фрагмент текста цитируемого сообщения (None — текста нет).
-
-    Цитируемое сообщение (Bot API reply_to_message) приходит вместе с
-    апдейтом: текст или подпись. В user-режиме текста нет — только номер
-    (см. message_to_dict).
-    """
-    rt = rt or {}
-    frag = (rt.get('text') or rt.get('caption') or '').strip()
-    if not frag:
-        return None
-    if len(frag) > REPLY_TEXT_LIMIT:
-        return frag[:REPLY_TEXT_LIMIT] + '…'
-    return frag
-
-
-def _agent_callback(cq):
-    """callback_query → запись inbox (нажатие inline-кнопки).
-
-    Bot API в нажатии не отдаёт текст кнопки — только её данные (data);
-    message — сообщение с кнопками (контекст); callback_id — для
-    answerCallbackQuery (гасит «крутилку» на нажатой кнопке).
-    """
-    m = cq.get('message') or {}
-    chat = m.get('chat') or {}
-    sender = cq.get('from') or {}
-    return {
-        'type': 'callback',
-        'chat_id': chat.get('id'),
-        'chat': (chat.get('title') or chat.get('first_name')
-                 or chat.get('username')),
-        'message_id': m.get('message_id'),
-        'callback_id': cq.get('id'),
-        'date': m.get('date'),
-        'author': (_sender_name(sender)
-                   or (str(sender['id'])
-                       if sender.get('id') is not None else None)),
-        'author_id': sender.get('id'),
-        'data': cq.get('data'),
-        'text': m.get('text') or '',
-    }
-
-
-def _answer_cb(api, cq):
-    """answerCallbackQuery по best-effort: убирает «крутилку» кнопки."""
-    try:
-        api.answer_callback_query(cq.get('id'))
-    except TelegramError:
-        pass
-
-
-def _agent_msg(u):
-    """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
-
-    Свои сообщения (out=True — эхо в user-режиме) отсеиваются: агенту
-    нужны входящие. Медиа: photo — file_id самого большого размера,
-    у документов — имя файла. Ответ: reply_to — номер цитируемого
-    сообщения, reply_text — его текстовый фрагмент (bot-режим;
-    user-режим — только номер). Нажатие кнопки — запись type=callback.
-    """
-    cq = u.get('callback_query')
-    if cq:
-        return _agent_callback(cq)
-    m = _upd_msg(u)
-    if not m or m.get('out'):
-        return None
-    chat = m.get('chat') or {}
-    sender = m.get('from') or {}
-    author = (_sender_name(sender)
-              or (str(sender['id']) if sender.get('id') is not None
-                  else None))
-    media = file_name = file_id = None
-    photo = m.get('photo')
-    if isinstance(photo, list) and photo:
-        media = 'photo'
-        big = photo[-1] if isinstance(photo[-1], dict) else {}
-        file_id = big.get('file_id')
-    else:
-        for key in ('document', 'video', 'video_note', 'voice', 'audio',
-                    'animation', 'sticker'):
-            v = m.get(key)
-            if isinstance(v, dict):
-                media = key
-                file_id = v.get('file_id')
-                file_name = v.get('file_name')
-                break
-    rt = m.get('reply_to_message') or {}
-    return {
-        'chat_id': chat.get('id'),
-        'chat': (chat.get('title') or chat.get('first_name')
-                 or chat.get('username')),
-        'message_id': m.get('message_id'),
-        'date': m.get('date'),
-        'author': author,
-        'author_id': sender.get('id'),
-        'text': m.get('text') or m.get('caption') or '',
-        'media': media, 'file_name': file_name, 'file_id': file_id,
-        'reply_to': rt.get('message_id'),
-        'reply_text': _reply_fragment(rt),
-    }
-
-
-def _agent_voice_transcript(ctx, d):
-    """Голосовое сообщение → {'text': ...} либо {'error': ...} (None — не голос).
-
-    Авто-разбор включён только после явной установки модели (voice
-    setup): без неё в ответе ошибка — клиент сам ничего не качает.
-    bot: getFile + download_file по file_id; user-режим: download_message
-    (chat, message_id). Сбой распознавания сессию не рвёт: ошибка уходит
-    в поле transcript_error записи inbox.
-    """
-    from . import voice as voice_mod
-    try:
-        if not voice_mod.engine_installed():
-            return {'error': 'движок распознавания не установлен — '
-                             'voice setup'}
-        if not voice_mod.model_installed(ctx.config):
-            return {'error': 'модель распознавания не установлена — '
-                             'voice setup [модель]'}
-        api = ctx.api
-        with tempfile.TemporaryDirectory(prefix='tgcli_voice_') as tdir:
-            if hasattr(api, 'download_message'):      # user-режим (MTProto)
-                if d.get('chat_id') is None or d.get('message_id') is None:
-                    return None
-                path, _info = api.download_message(d['chat_id'],
-                                                   d['message_id'], tdir)
-            elif d.get('file_id'):                    # bot: по file_id
-                path, _info = api.download_file(d['file_id'], tdir)
-            else:
-                return None
-            res = voice_mod.transcribe(ctx.config, path)
-            return {'text': res.get('text') or None}
-    except Exception as e:      # noqa: BLE001 — сбой движка/сети: сессия живёт
-        return {'error': f'{type(e).__name__}: {e}'}
 
 
 def _pop_opt(args, name, default=None):
@@ -1057,31 +919,26 @@ def _agent_flag(ctx, args, ui):
     """agent flag <author_id> [причина]: регистрация попытки промпт-хака.
 
     Судья — LLM (клиент семантику не понимает): команда регистрирует
-    зафиксированную попытку, а счётчики и бан ведёт serve (решение
-    владельца, 2026-12-17): счётчики и бан живут В ПАМЯТИ сессии и
+    зафиксированную попытку, а счётчики и бан ведёт демон (решение
+    владельца, 2026-12-17): счётчики и бан живут В ПАМЯТИ демона и
     сбрасываются при перезапуске; «бан до перезапуска клиента».
-    Связь CLI → serve — через сигнальный файл hack_flags.jsonl (тот же
-    механизм, что у agent stop), сессия потребляет его каждый виток.
-    Бан при ПРЕВЫШЕНИИ порога (count > hack_ban_threshold, по умолчанию
-    3; ≤0 — бан выключен). Админов не флагую: у них нет права на хак.
+    Связь CLI → демон — сокет (модуль agentd). Бан при ПРЕВЫШЕНИИ
+    порога (count > hack_ban_threshold, по умолчанию 3; ≤0 — бан
+    выключен). Админов не флагую: у них нет права на хак.
     """
     if not args or not args[0].lstrip('-').isdigit():
         raise CommandError('Использование: agent flag <author_id> '
                            '[причина] (см. help agent)')
     author = args[0].strip()
     reason = ' '.join(args[1:]).strip() or None
-    h = _serve_health(ctx)
-    if not h['alive']:
-        raise CommandError('Сессия не запущена: счётчики живут в памяти '
-                           'serve — сначала agent serve')
     admins = ctx.config.admins or []
     if author in admins:
         raise CommandError(f'{author} — администратор: флаг не ставится')
-    p = _agent_paths(ctx)
-    rec = {'author': author, 'reason': reason, 'ts': time.time()}
-    with open(p['flags'], 'a', encoding='utf-8') as fh:
-        fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
-    _agent_out({'ok': True, 'flagged': author, 'reason': reason})
+    from . import agentd
+    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'flag',
+                              {'author': author, 'reason': reason})
+    _agent_out({'ok': True, 'flagged': resp.get('flagged', author),
+                'reason': resp.get('reason')})
 
 
 def _agent_allow_stranger(ctx, args, ui):
@@ -1089,26 +946,19 @@ def _agent_allow_stranger(ctx, args, ui):
 
     Незнакомец — автор, чьё сообщение отбросил белый список (в inbox не
     попадает; автор один раз запомнен в списке незнакомцев — в памяти
-    serve). Команда разрешает автору писать до конца сессии — как будто
+    демона). Команда разрешает автору писать до конца сессии — как будто
     он в белом списке. Судья — LLM (клиент семантику не понимает):
-    разрешение живёт В ПАМЯТИ serve и сбрасывается при перезапуске.
-    Связь CLI → serve — через сигнальный файл stranger_allow.jsonl (тот
-    же механизм, что у agent flag/stop), сессия потребляет его каждый
-    виток. Бан сильнее разрешения: забаненного автора allow-stranger не
-    спасает.
+    разрешение живёт В ПАМЯТИ демона и сбрасывается при перезапуске.
+    Связь CLI → демон — сокет (модуль agentd). Бан сильнее разрешения:
+    забаненного автора allow-stranger не спасает.
     """
     if not args or not args[0].lstrip('-').isdigit():
         raise CommandError('Использование: agent allow-stranger '
                            '<author_id> (см. help agent)')
     author = args[0].strip()
-    h = _serve_health(ctx)
-    if not h['alive']:
-        raise CommandError('Сессия не запущена: разрешения живут в памяти '
-                           'serve — сначала agent serve')
-    p = _agent_paths(ctx)
-    rec = {'author': author, 'ts': time.time()}
-    with open(p['stranger_allow'], 'a', encoding='utf-8') as fh:
-        fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    from . import agentd
+    agentd.client_call(_agent_paths(ctx)['serve'], 'allow_stranger',
+                       {'author': author})
     _agent_out({'ok': True, 'allowed': author})
 
 
@@ -1116,7 +966,7 @@ def _agent_strangers(ctx, args, ui):
     """agent strangers: список незнакомцев сессии.
 
     Незнакомец — автор, чьё сообщение отбросил белый список (в inbox не
-    попадает). Список живёт в памяти serve (сбрасывается при
+    попадает). Список живёт в памяти демона (сбрасывается при
     перезапуске): author_id, имя, момент первого замечания. Поле
     allowed — кто временно разрешён писать до конца сессии (команда
     agent allow-stranger). Счётчика сообщений и фрагментов нет
@@ -1124,59 +974,29 @@ def _agent_strangers(ctx, args, ui):
     """
     if args:
         raise CommandError('У strangers нет аргументов (см. help agent)')
-    st = _serve_health(ctx)['state']
-    _agent_out({'ok': True, 'strangers': st.get('strangers', []),
-                'allowed': st.get('stranger_ok', [])})
+    from . import agentd
+    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'strangers')
+    _agent_out({'ok': True, 'strangers': resp.get('strangers', []),
+                'allowed': resp.get('allowed', [])})
 
 
 def _agent_paths(ctx):
-    """Файлы агент-сессии: inbox, состояние, cursor, stop, метка, очередь,
-    сигнальный файл промпт-хаков и разрешений незнакомцев (CLI → serve)."""
+    """Файлы агент-сессии: каталог и serve.json (точка встречи).
+
+    Данные сообщений через файлы НЕ ходят: inbox/cursor/метка/очередь —
+    в памяти демона (модуль agentd). serve.json — pid, heartbeat,
+    транспорт (сокет) и auth-токен. Старый файловый набор (inbox.jsonl,
+    cursor.json, sent.json, queue.jsonl, stop, hack_flags.jsonl,
+    stranger_allow.jsonl) больше не используется.
+    """
     d = Path(ctx.config.path).parent / 'agent'
-    return {'dir': d, 'inbox': d / 'inbox.jsonl', 'serve': d / 'serve.json',
-            'cursor': d / 'cursor.json', 'stop': d / 'stop',
-            'sent': d / 'sent.json', 'queue': d / 'queue.jsonl',
-            'flags': d / 'hack_flags.jsonl',
-            'stranger_allow': d / 'stranger_allow.jsonl'}
-
-
-def _hack_log_tail(inbox_f, author, limit):
-    """Последние limit сообщений автора из inbox — хвост для лога бана
-    (что привело к бану, решение владельца, 2026-12-17)."""
-    if limit <= 0 or not inbox_f.exists():
-        return []
-    try:
-        lines = inbox_f.read_text(encoding='utf-8').splitlines()
-    except OSError:
-        return []
-    out = []
-    for ln in reversed(lines):
-        if len(out) >= limit:
-            break
-        try:
-            d = json.loads(ln)
-        except ValueError:
-            continue
-        if str(d.get('author_id')) == author:
-            out.append(d)
-    out.reverse()
-    return out
-
-
-def _log_ban(p, author, thr, tail_limit):
-    """Событие бана в общий лог: строка бана + хвост последних
-    сообщений автора (каждое обрезано до 500 символов)."""
-    log = _get_log()
-    log.warning('промпт-хак: бан author=%s порог=%s', author, thr)
-    for m in _hack_log_tail(p['inbox'], author, tail_limit):
-        text = str(m.get('text') or '')[:500]
-        log.warning('бан хвост: author=%s mid=%s текст=%r',
-                    author, m.get('message_id'), text)
+    return {'dir': d, 'serve': d / 'serve.json'}
 
 
 def _serve_state(serve_f):
     try:
-        return json.loads(serve_f.read_text(encoding='utf-8')) or {}
+        # utf-8-sig: терпим BOM (файл мог быть тронут внешними инструментами)
+        return json.loads(serve_f.read_text(encoding='utf-8-sig')) or {}
     except (OSError, ValueError):
         return {}
 
@@ -1230,195 +1050,28 @@ def _agent_stale_warn(h):
             f'нужен перезапуск agent serve')
 
 
-def _agent_backoff_wait(stop_file, fails, beat):
-    """Пауза перед повтором сбоя: экспоненциальный backoff от BASE до CAP.
-
-    Дробится на шаги ≤0.5с, на каждом шаге обновляется heartbeat (beat()) —
-    живость сессии не тает, пока она щадит сеть. Возвращает True, если пришёл
-    сигнал остановки (пора завершаться).
-    """
-    delay = min(AGENT_BACKOFF_CAP, AGENT_BACKOFF_BASE * 2 ** (fails - 1))
-    slept = 0.0
-    while slept < delay:
-        if stop_file.exists():
-            return True
-        step = min(0.5, delay - slept)
-        time.sleep(step)
-        slept += step
-        beat()
-    return stop_file.exists()
-
-
-def _cursor_read(cursor_f):
-    try:
-        return int(json.loads(cursor_f.read_text(encoding='utf-8'))
-                   .get('read', 0))
-    except (OSError, ValueError, TypeError):
-        return 0
-
-
-def _inbox_lines(inbox_f):
-    """Все строки inbox как словари (битые строки пропускаются)."""
-    try:
-        raw = inbox_f.read_text(encoding='utf-8').splitlines()
-    except OSError:
-        return []
-    out = []
-    for ln in raw:
-        ln = ln.strip()
-        if not ln:
-            continue
-        try:
-            out.append(json.loads(ln))
-        except ValueError:
-            continue
-    return out
-
-
-def _inbox_room(cfg, p, inbox_total, line_b):
-    """Есть ли место в inbox для нового сообщения (жёсткий потолок).
-
-    Решение владельца (2026-12-17): лимит inbox — не скользящее окно, а
-    потолок для входящих:
-      * count-лимит (inbox_max_messages) — по НЕПРОЧИТАННЫМ (inbox_total
-        минус cursor): достигли — новое не записывается, старые
-        сохраняются;
-      * МБ-лимит (inbox_max_mb) — по размеру файла + новое сообщение:
-        не влезает — не записывается.
-    ≤0 — соответствующий лимит выключен.
-    """
-    cnt_lim = cfg.inbox_max_messages
-    mb_lim = cfg.inbox_max_mb
-    if not (cnt_lim or mb_lim):
-        return True
-    if cnt_lim:
-        unread = max(0, inbox_total - _cursor_read(p['cursor']))
-        if unread >= cnt_lim:
-            return False
-    if mb_lim:
-        size = (os.path.getsize(p['inbox'])
-                if p['inbox'].exists() else 0)
-        if size + line_b > mb_lim * 1024 * 1024:
-            return False
-    return True
-
-
-def _agent_serving(ctx):
-    """Есть ли живая сессия: (alive, состояние или {})."""
-    h = _serve_health(ctx)
-    return h['alive'], h['state']
-
-
-def _typing_raise(ctx, msgs):
-    """Best-effort «печатает…» для чатов из сообщений (wait/poll --typing).
-
-    Индикатор поднимается только по явному флагу вызывающей стороны:
-    сообщение принято в работу. Ошибка sendChatAction не фатальна для
-    квитанции — счётчик поднятого попадает в квитанцию (typing).
-    """
-    raised = 0
-    for cid in dict.fromkeys(m.get('chat_id') for m in msgs
-                             if m.get('chat_id') is not None):
-        try:
-            ctx.api.send_chat_action(cid)
-            raised += 1
-        except TelegramError:
-            pass
-    return raised
-
-
-def _sent_lines(p):
-    """Номер строки inbox на момент последнего ответа (метка agent send)."""
-    try:
-        return int(json.loads(p['sent'].read_text(encoding='utf-8'))
-                   .get('lines', 0))
-    except (OSError, ValueError, TypeError):
-        return 0
-
-
-def _typing_window(p):
-    """Окно «взято в работу, но ещё не отвечено» для поддержания индикатора.
-
-    Возвращает (active, chats): active — есть сообщения после метки
-    последнего ответа (sent.json) И их прочитали (cursor прошёл метку —
-    wait/poll взял в работу); chats — чаты этих сообщений (уникальные,
-    в порядке появления). Нет метки/новых сообщений — не активно.
-    """
-    lines = _inbox_lines(p['inbox'])
-    sent = _sent_lines(p)
-    if len(lines) <= sent or _cursor_read(p['cursor']) <= sent:
-        return False, []
-    chats = []
-    for m in lines[sent:]:
-        cid = m.get('chat_id')
-        if cid is not None and cid not in chats:
-            chats.append(cid)
-    return True, chats
-
-
-def _typing_tick(api, p, tk):
-    """Поддержание «печатает…» для цикла serve (вызывается каждый виток).
-
-    Пока окно активно — продлевает индикатор раз в AGENT_TYPING_REFRESH
-    секунд (клиенту видны ~5); потолок AGENT_TYPING_CAP страхует от
-    вечного тления, если ответа не будет. Состояние времени — в tk.
-    """
-    active, chats = _typing_window(p)
-    now = time.time()
-    if not active:
-        tk['since'] = None
-        return
-    if tk['since'] is None:
-        tk['since'] = now
-    if now - tk['since'] >= AGENT_TYPING_CAP:
-        return
-    if now - tk['last_fire'] < AGENT_TYPING_REFRESH:
-        return
-    tk['last_fire'] = now
-    for cid in chats:
-        try:
-            api.send_chat_action(cid)
-        except TelegramError:
-            pass
-
-
-def _agent_mark_sent(ctx):
-    """Метка ответа: serve по ней гасит поддержание индикатора.
-
-    Пишется после успешной отправки (send/send-*): сколько строк inbox
-    было на момент отправки — всё до этой строки «отвечено».
-    """
-    p = _agent_paths(ctx)
-    n = len(_inbox_lines(p['inbox']))
-    p['dir'].mkdir(parents=True, exist_ok=True)
-    p['sent'].write_text(json.dumps({'sent': time.time(), 'lines': n}),
-                         encoding='utf-8')
-
-
 def _agent_poll(ctx, args, ui):
     """agent poll [--typing]: непрочитанные сообщения сессии (cursor движется).
 
+    Тонкий сокет-клиент демона (архитектура 2026-12-17): данные берутся
+    из памяти сессии через сокет, а не из файлов.
     --typing: поднять «печатает…» для чатов пришедших сообщений (решение
     владельца: индикатор меньше зависит от ручной работы LLM-стороны).
     """
+    from . import agentd
     args, typing_flag = _pop_flag(args, ('--typing',))
     if args:
         raise CommandError('У poll нет позиционных аргументов '
                            '(см. help agent)')
-    p = _agent_paths(ctx)
-    lines = _inbox_lines(p['inbox'])
-    read = min(_cursor_read(p['cursor']), len(lines))
-    fresh = lines[read:]
-    if fresh:
-        p['dir'].mkdir(parents=True, exist_ok=True)
-        p['cursor'].write_text(json.dumps({'read': len(lines)}),
-                               encoding='utf-8')
+    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'poll',
+                              {'typing': typing_flag})
     h = _serve_health(ctx)
-    out = {'ok': True, 'count': len(fresh), 'messages': fresh,
+    out = {'ok': True, 'count': resp.get('count', 0),
+           'messages': resp.get('messages', []),
            'serving': h['alive'], 'chat': h['state'].get('chat'),
            'stale': h['stale']}
-    if typing_flag and fresh:
-        out['typing'] = _typing_raise(ctx, fresh)
+    if 'typing' in resp:
+        out['typing'] = resp['typing']
     warn = _agent_stale_warn(h)
     if warn:
         out['warning'] = warn
@@ -1428,12 +1081,13 @@ def _agent_poll(ctx, args, ui):
 def _agent_wait(ctx, args, ui):
     """agent wait [--timeout 60] [--chat ID] [--typing]: ждать новых.
 
-    Отсчёт — от cursor (непрочитанного): если непрочитанные уже есть и
-    подходят под --chat, ответ сразу; иначе ждём, пока inbox дорастёт.
-    Останов: подходящая строка, таймаут, или сессия мертва (устаревшая
-    отметка) — тогда не висим до таймаута, а в ответ — warning с тревогой.
+    Ожидание — на стороне демона (блокировка на сокете до сообщения или
+    таймаута): если непрочитанные уже есть и подходят под --chat, ответ
+    сразу; иначе ждём, пока inbox дорастёт. Останов: подходящее
+    сообщение, таймаут, или остановка сессии.
     --typing: поднять «печатает…» для чатов пришедших сообщений (см. poll).
     """
+    from . import agentd
     args, tmo = _pop_opt(args, '--timeout')
     args, chat = _pop_opt(args, '--chat')
     args, typing_flag = _pop_flag(args, ('--typing',))
@@ -1449,36 +1103,19 @@ def _agent_wait(ctx, args, ui):
                 f'--timeout должен быть числом: {tmo!r}') from None
         if not 0 < timeout <= 3600:
             raise CommandError('--timeout должен быть от 0 до 3600 секунд')
-    p = _agent_paths(ctx)
-    start = min(_cursor_read(p['cursor']), len(_inbox_lines(p['inbox'])))
-    deadline = time.time() + timeout
-    timed_out = True
-    while True:
-        lines = _inbox_lines(p['inbox'])
-        if len(lines) > start and (
-                chat is None
-                or any(str(d.get('chat_id')) == str(chat)
-                       for d in lines[start:])):
-            timed_out = False
-            break
-        if time.time() >= deadline:
-            break
-        # сессия мертва — новых сообщений не появится; не висим до таймаута
-        if p['serve'].exists() and not _serve_alive(p['serve']):
-            break
-        time.sleep(0.3)
-    lines = _inbox_lines(p['inbox'])
-    fresh = lines[start:]
-    if fresh:
-        p['dir'].mkdir(parents=True, exist_ok=True)
-        p['cursor'].write_text(json.dumps({'read': len(lines)}),
-                               encoding='utf-8')
+    # Сокет живёт дольше, чем ждёт демон (у демона свой дедлайн)
+    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'wait',
+                              {'timeout': timeout, 'chat': chat,
+                               'typing': typing_flag},
+                              timeout=timeout + 15.0)
     h = _serve_health(ctx)
-    out = {'ok': True, 'timed_out': timed_out, 'count': len(fresh),
-           'messages': fresh, 'serving': h['alive'],
-           'chat': h['state'].get('chat'), 'stale': h['stale']}
-    if typing_flag and fresh:
-        out['typing'] = _typing_raise(ctx, fresh)
+    out = {'ok': True, 'timed_out': resp.get('timed_out', True),
+           'count': resp.get('count', 0),
+           'messages': resp.get('messages', []),
+           'serving': h['alive'], 'chat': h['state'].get('chat'),
+           'stale': h['stale']}
+    if 'typing' in resp:
+        out['typing'] = resp['typing']
     warn = _agent_stale_warn(h)
     if warn:
         out['warning'] = warn
@@ -1486,8 +1123,15 @@ def _agent_wait(ctx, args, ui):
 
 
 def _agent_serve(ctx, args, ui):
-    """agent serve [chat_id] [--allow ID1,ID2] [--open]: постоянная
-    сессия — непрерывный приём в inbox.
+    """agent serve [chat_id] [--allow ID1,ID2] [--open] [--detach]:
+    постоянная сессия — непрерывный приём сообщений.
+
+    Архитектура (решение владельца, 2026-12-17): сессия — демон (модуль
+    agentd): опрос Telegram, состояние В ПАМЯТИ, сокет-канал для
+    клиентов. --detach — запустить detached-демон (переживает закрытие
+    вызывающей консоли; Windows — DETACHED_PROCESS, Unix — новая
+    сессия) и вернуться; без флага сессия работает в вызывающем
+    процессе (foreground, останов — Ctrl+C или agent stop).
 
     Белый список (решение владельца, 2026-12-17) — три режима:
       * позиционный chat_id — только один чат (старая форма);
@@ -1507,36 +1151,33 @@ def _agent_serve(ctx, args, ui):
 
     Промпт-хаки (решение владельца, 2026-12-17): LLM регистрирует попытки
     командой agent flag; счётчики попыток и бан-лист живут В ПАМЯТИ
-    сессии и сбрасываются при перезапуске («бан до перезапуска»). Бан
+    демона и сбрасываются при перезапуске («бан до перезапуска»). Бан
     при превышении порога (count > hack_ban_threshold, по умолчанию 3;
     ≤0 — выключен); сообщения забаненных авторов не записываются,
     админы не банятся.
 
     Незнакомцы (решение владельца, 2026-12-17): сообщение от автора не из
     белого списка (в режиме allow) не записывается в inbox, а автор один
-    раз запоминается в списке незнакомцев (id + имя) — В ПАМЯТИ сессии,
+    раз запоминается в списке незнакомцев (id + имя) — В ПАМЯТИ демона,
     без счётчика сообщений и фрагментов; список виден командой agent
     strangers. Админы в список не попадают (фильтр пропускает их всегда).
     Команда agent allow-stranger <author_id> разрешает незнакомцу писать
     до конца сессии (как будто он в белом списке; в памяти, приоритет у
     бана).
 
-    Offset свой (serve.json) — чужие команды не затрагиваются; heartbeat
-    обновляется каждый виток (agent status/stop по нему видят живость).
-    Останов: agent stop (файл-сигнал), Ctrl+C, или в демо — когда фейковые
+    Offset свой — чужие команды не затрагиваются; heartbeat пишется
+    каждый виток (agent status/stop по нему видят живость). Останов:
+    agent stop (сокет-команда), Ctrl+C, или в демо — когда фейковые
     апдейты закончились.
 
-    Устойчивость: сбойный опрос (сеть/API/обработка) не роняет сессию — цикл
-    копит паузу (backoff) и повторяет, обновляя heartbeat; счётчик отказов и
-    последняя ошибка пишутся в serve.json и видны в agent status. Умершую
-    сессию (устаревшая отметка) status/poll/wait помечают флагом stale.
-
-    Поддержание «печатает…» (вариант Б): пока есть сообщения «взяты в
-    работу, но ещё не отвечено» (cursor прошёл их, метка ответа sent.json —
-    нет), цикл продлевает индикатор каждые AGENT_TYPING_REFRESH секунд;
-    agent send после успешной отправки ставит метку — индикатор гаснет.
-    Потолок AGENT_TYPING_CAP страхует от вечного тления без ответа.
+    Устойчивость: сбойный опрос (сеть/API/обработка) не роняет сессию —
+    цикл копит паузу (backoff) и повторяет, обновляя heartbeat; счётчик
+    отказов и последняя ошибка видны в agent status.
     """
+    from . import agentd
+    serve_args = list(args)   # для detached-дочки (REPL-запуск)
+    args, detach = _pop_flag(args, ('--detach',))
+    args, resume = _pop_opt(args, '--resume-offset')
     args, allow_spec = _pop_opt(args, '--allow')
     args, open_flag = _pop_flag(args, ('--open',))
     if len(args) > 1 or (args and not _looks_like_chat(args[0])):
@@ -1562,340 +1203,127 @@ def _agent_serve(ctx, args, ui):
             'авторов) или --open (для всех), либо agent_allow в конфиге')
     mode = ('open' if open_flag
             else 'chat' if filt_chat else 'allow')
-    admins = ctx.config.admins or []    # ID админов (marкер admin в inbox)
-    admins_set = set(admins)
+    admins = ctx.config.admins or []    # ID админов (маркер admin в inbox)
     p = _agent_paths(ctx)
-    alive, st = _agent_serving(ctx)
-    if alive:
+    st = _serve_state(p['serve'])
+    if _serve_alive(p['serve']):
         raise CommandError(
             f'Агент-сессия уже работает (pid {st.get("pid")}, чат '
             f'{st.get("chat") or "все"}) — сначала agent stop')
-    p['dir'].mkdir(parents=True, exist_ok=True)
-    p['stop'].unlink(missing_ok=True)
-    p['flags'].unlink(missing_ok=True)   # чистая доска: бан «до перезапуска»
-    p['stranger_allow'].unlink(missing_ok=True)   # разрешения — до перезапуска
-    api = ctx.api
-    offset = st.get('offset')      # продолжить с прошлого, если сессия была
-    received = empty = 0
-    inbox_total = (len(_inbox_lines(p['inbox']))
-                   if p['inbox'].exists() else 0)   # строк в inbox сейчас
-    dropped = 0                    # отброшено сверх лимита inbox
-    fails = 0                      # счётчик подряд шедших сбоев (0 = здорова)
-    last_error = None              # текст последней ошибки (для agent status)
-    tk = {'last_fire': 0.0, 'since': None}   # поддержание «печатает…»
-    # Промпт-хаки (решение владельца, 2026-12-17): счётчики попыток и бан-лист
-    # живут В ПАМЯТИ сессии и сбрасываются при перезапуске; CLI шлёт флаги
-    # сигнальным файлом (agent flag), сессия потребляет их каждый виток
-    hacks = {}                      # author_id (строка) → число попыток
-    banned = set()                  # author_id, превысившие порог
-    banned_drops = 0                # сообщений от баннутых отброшено
-    # Незнакомцы (решение владельца, 2026-12-17): список и разрешения живут
-    # В ПАМЯТИ сессии и сбрасываются при перезапуске (как баны)
-    strangers = {}                  # author_id → {'name', 'first_seen'}
-    stranger_ok = set()             # автор_id, разрешённый до конца сессии
-    state = {'pid': os.getpid(), 'chat': chat, 'started': time.time(),
-             'received': 0, 'offset': offset, 'fails': 0,
-             'last_error': None, 'dropped': 0, 'mode': mode}
-    if filt_allow:
-        state['allow'] = (allow if allow is not None
-                          else ctx.config.agent_allow) or []
-    if admins:
-        state['admins'] = admins
-
-    def _beat():
-        state['offset'] = offset
-        state['received'] = received
-        state['fails'] = fails
-        state['last_error'] = last_error
-        state['dropped'] = dropped
-        state['hacks'] = dict(hacks)
-        state['banned'] = sorted(banned)
-        state['banned_drops'] = banned_drops
-        state['strangers'] = [
-            {'author_id': aid, 'name': e['name'], 'first_seen': e['first_seen']}
-            for aid, e in strangers.items()]
-        state['stranger_ok'] = sorted(stranger_ok)
-        p['serve'].write_text(json.dumps(state, ensure_ascii=False),
-                              encoding='utf-8')
-
-    _beat()
-    receipt = {'ok': True, 'serving': True, 'pid': state['pid'],
-               'chat': chat, 'mode': mode, 'inbox': str(p['inbox'])}
-    if filt_allow:
-        receipt['allow'] = state['allow']
-    if admins:
-        receipt['admins'] = admins
-    _agent_out(receipt)
-    sys.stdout.flush()
-    log = _get_log()
-    log.info('сессия: старт pid=%s mode=%s chat=%s allow=%s admins=%s',
-             state['pid'], mode, chat, state.get('allow'), admins or None)
-    try:
-        while True:
-            if p['stop'].exists():
-                break
-            # Поддержание «печатает…»: окно «взято в работу, но не
-            # отвечено» — индикатор тлеет, пока LLM думает (вариант Б)
-            _typing_tick(api, p, tk)
-            # Отложенная отправка: если пришло время — отправить
-            _queue_tick(api, p)
-            # Промпт-хаки: потребовать сигнальный файл (agent flag) —
-            # счётчики/бан в памяти; бан при превышении порога
-            if p['flags'].exists():
+    # Offset: продолжить с прошлого serve.json, если он был; --resume-offset
+    # (скрытый) — при миграции с файловой сессии
+    offset = st.get('offset')
+    if resume is not None:
+        try:
+            offset = int(resume)
+        except ValueError:
+            raise CommandError(
+                f'--resume-offset должен быть числом: {resume!r}') from None
+    # Токен/бэкенд проверяем ЗДЕСЬ (в родителе): ошибка конфига — сразу,
+    # а не «демон не стартовал» в detached-режиме
+    ctx.api
+    if detach and not agentd.detached():
+        # Detached-демон: копия себя с флагом окружения и флагами
+        # отвязки от консоли (Windows: DETACHED_PROCESS; Unix: новая
+        # сессия). Ждём, пока демон поднимет сокет и запишет serve.json.
+        proc = agentd.spawn_detached(serve_args, ctx)
+        deadline = time.time() + 15.0
+        st = {}
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise CommandError(
+                    f'демон не запустился (код возврата '
+                    f'{proc.returncode}) — см. client.log')
+            st = _serve_state(p['serve'])
+            if st.get('transport'):
                 try:
-                    fl = [json.loads(ln)
-                          for ln in p['flags'].read_text(encoding='utf-8')
-                          .splitlines() if ln.strip()]
-                except (OSError, ValueError):
-                    fl = []
-                p['flags'].unlink(missing_ok=True)
-                thr = ctx.config.hack_ban_threshold
-                n_tail = ctx.config.ban_log_messages
-                for r in fl:
-                    a = str(r.get('author') or '').strip()
-                    if not a or a in admins_set:
-                        continue    # админов не баню (решение владельца)
-                    log.info('промпт-хак: флаг author=%s причина=%r',
-                             a, r.get('reason'))
-                    hacks[a] = hacks.get(a, 0) + 1
-                    if thr is not None and hacks[a] > thr \
-                            and a not in banned:
-                        banned.add(a)
-                        # Общий лог: событие бана + хвост последних
-                        # сообщений автора (что привело к бану)
-                        _log_ban(p, a, thr, n_tail)
-            # Разрешения незнакомцев (agent allow-stranger): потребовать
-            # сигнальный файл — автор добавляется в белый список до конца
-            # сессии (в памяти); приоритет у бана (фильтр банов ниже)
-            if p['stranger_allow'].exists():
-                try:
-                    sa = [json.loads(ln)
-                          for ln in p['stranger_allow'].read_text(
-                              encoding='utf-8').splitlines() if ln.strip()]
-                except (OSError, ValueError):
-                    sa = []
-                p['stranger_allow'].unlink(missing_ok=True)
-                for r in sa:
-                    a = str(r.get('author') or '').strip()
-                    if a and a not in stranger_ok:
-                        stranger_ok.add(a)
-                        log.info('незнакомец разрешён: author=%s', a)
-            err = None
-            try:
-                ups = api.get_updates(offset=offset, timeout=2,
-                                      limit=100, socket_timeout=5)
-            except TelegramError as e:
-                if getattr(e, 'is_timeout', False):
-                    ups = []       # сеть молчит — продолжаем сидеть
-                else:
-                    ups, err = None, e   # сбой API — к обработчику ниже
-            if ups is not None:
-                try:
-                    new = 0
-                    for u in ups:
-                        offset = u.get('update_id', offset or 0) + 1
-                        new += 1
-                        if u.get('callback_query'):
-                            # нажатие кнопки отвечаем всегда (даже
-                            # если чат отфильтрован сессией) — иначе
-                            # «крутилка» на кнопке крутится вечно
-                            _answer_cb(api, u['callback_query'])
-                        d = _agent_msg(u)
-                        if d is None:
-                            continue   # не сообщение или своё эхо
-                        # Белый список (решение владельца, 2026-12-17):
-                        # filt_chat — только один чат (позиционный
-                        # аргумент); filt_allow — чат ИЛИ автор в
-                        # списке; --open — без фильтра
-                        cid_s = (str(d['chat_id'])
-                                 if d.get('chat_id') is not None else None)
-                        if filt_chat is not None:
-                            if cid_s != filt_chat:
-                                continue   # чужой чат сессии
-                        elif filt_allow is not None:
-                            aid_s = (str(d['author_id'])
-                                     if d.get('author_id') is not None
-                                     else None)
-                            # Админы (admins_set) и временно разрешённые
-                            # незнакомцы (agent allow-stranger) проходят
-                            # белый список всегда — поэтому админ не может
-                            # попасть в список незнакомцев: запись ниже
-                            # до админов не доходит
-                            if not ((cid_s is not None
-                                     and cid_s in filt_allow)
-                                    or (aid_s is not None
-                                        and aid_s in filt_allow)
-                                    or (aid_s is not None
-                                        and aid_s in admins_set)
-                                    or (aid_s is not None
-                                        and aid_s in stranger_ok)):
-                                # Незнакомец (решение владельца, 2026-12-17):
-                                # сообщение не записывается в inbox; автор
-                                # один раз запоминается (id + имя) в памяти
-                                # сессии — без счётчика и фрагментов
-                                if aid_s is not None \
-                                        and aid_s not in strangers:
-                                    strangers[aid_s] = {
-                                        'name': d.get('author'),
-                                        'first_seen': time.time()}
-                                    log.info('незнакомец: author=%s имя=%r',
-                                             aid_s, d.get('author'))
-                                continue   # нет в белом списке
-                        # Бан за промпт-хаки (решение владельца,
-                        # 2026-12-17): сообщения автора, превысившего
-                        # порог попыток, не записываются (нажатия его
-                        # кнопок отвечаем — «крутилку» гасим, — но
-                        # запись отбрасываем)
-                        aid_s = (str(d['author_id'])
-                                 if d.get('author_id') is not None
-                                 else None)
-                        if aid_s is not None and aid_s in banned:
-                            banned_drops += 1
-                            continue
-                        # Жёсткий потолок inbox (решение владельца,
-                        # 2026-12-17; см. _inbox_room): достигли
-                        # лимита непрочитанных или сообщение не
-                        # влезает в МБ-лимит — не записываем
-                        # (старые сохраняются). Счётчик отброшенных
-                        # — в agent status (dropped, пока сессия жива).
-                        # Проверка ДО транскрипции: отброшенное
-                        # голосовое не тратит скачивание/распознавание.
-                        line_b = len(json.dumps(
-                            d, ensure_ascii=False).encode('utf-8')) + 1
-                        if not _inbox_room(ctx.config, p, inbox_total,
-                                           line_b):
-                            dropped += 1
-                            continue
-                        # Администраторы (решение владельца, 2026-12-17):
-                        # машинно-проверяемый маркер автора — author_id
-                        # приходит из Telegram (в тексте подделать нельзя);
-                        # LLM исполняет команды только по admin:true
-                        d['admin'] = aid_s in admins_set
-                        if d.get('media') == 'voice':
-                            res = _agent_voice_transcript(ctx, d)
-                            if res:
-                                if res.get('text'):
-                                    d['transcript'] = res['text']
-                                if res.get('error'):
-                                    d['transcript_error'] = res['error']
-                        # Открытие на каждое сообщение: файл закрывается
-                        # сразу (без постоянного хендла) — на Windows
-                        # это позволяет атомарно заменять файл другими
-                        # инструментами (чистка извне)
-                        with open(p['inbox'], 'a', encoding='utf-8') as fh:
-                            fh.write(json.dumps(d, ensure_ascii=False)
-                                     + '\n')
-                        received += 1
-                        inbox_total += 1
-                    if new:
-                        empty = 0
-                    else:
-                        empty += 1
-                        if ctx.demo and empty >= 2:
-                            break      # демо: апдейты закончились
-                    fails, last_error = 0, None
-                    _beat()
-                    continue
-                except Exception as e:   # сбой обработки — тоже переживаем
-                    err = e
-            # сбой (сеть/API/обработка) не роняет сессию: пауза с backoff
-            # и повтор; состояние отказа видно в agent status (fails/error)
-            fails += 1
-            last_error = f'{type(err).__name__}: {err}'
-            _get_log().error('сессия: сбой #%s: %s', fails, last_error)
-            _beat()
-            if _agent_backoff_wait(p['stop'], fails, _beat):
-                break
-    except KeyboardInterrupt:
-        pass
-    finally:
-        p['serve'].unlink(missing_ok=True)
-        p['stop'].unlink(missing_ok=True)
-    log.info('сессия: стоп received=%s dropped=%s banned_drops=%s '
-             'strangers=%s', received, dropped, banned_drops, len(strangers))
-    _agent_out({'ok': True, 'stopped': True, 'received': received,
-                'dropped': dropped, 'banned_drops': banned_drops,
-                'strangers': len(strangers)})
+                    age = time.time() - p['serve'].stat().st_mtime
+                except OSError:
+                    age = AGENT_HEARTBEAT
+                if age < AGENT_HEARTBEAT:
+                    break
+            time.sleep(0.2)
+        else:
+            raise CommandError('демон не ответил за 15 секунд — '
+                               'см. client.log')
+        receipt = {'ok': True, 'serving': True, 'pid': st.get('pid'),
+                   'chat': chat, 'mode': mode, 'detached': True,
+                   'transport': st.get('transport')}
+        if filt_allow:
+            receipt['allow'] = (allow if allow is not None
+                                else ctx.config.agent_allow) or []
+        if admins:
+            receipt['admins'] = admins
+        _agent_out(receipt)
+        return
+    # Foreground (или detached-дочка): демон в вызывающем процессе
+    agentd.AgentDaemon(ctx, filt_chat, filt_allow, mode,
+                       offset=offset).run()
 
 
 def _agent_status(ctx, args, ui):
     """agent status: живость сессии, чат, непрочитанные.
 
-    Помимо running отдаёт stale (сессия мертва — отметка устарела) и beat_age
-    (сколько секунд назад последняя отметка); для живой, но больной сессии —
-    degraded/fails/last_error (подряд шедшие сбои опроса); dropped —
-    сообщения, отброшенные сверх лимита inbox (пока сессия жива); mode/allow —
-    режим белого списка сессии (chat/allow/open, список ID); admins — список
-    ID администраторов (чьим командам можно доверять; маркер admin в inbox);
-    hacks/banned/banned_drops — промпт-хаки: счётчики попыток по авторам,
-    бан-лист (превысили порог) и сколько сообщений от них отброшено
-    (счётчики живут в памяти сессии, сбрасываются при перезапуске);
-    strangers — сколько незнакомцев запомнено (подробности — команда
-    agent strangers), stranger_ok — кто временно разрешён писать.
+    Помимо running отдаёт stale (сессия мертва — heartbeat устарел) и
+    beat_age (сколько секунд назад последняя отметка); для живой, но
+    больной сессии — degraded/fails/last_error (подряд шедшие сбои
+    опроса); dropped — сообщения, отброшенные сверх лимита inbox (пока
+    сессия жива); mode/allow — режим белого списка сессии (chat/allow/
+    open, список ID); admins — список ID администраторов (чьим командам
+    можно доверять; маркер admin в inbox); hacks/banned/banned_drops —
+    промпт-хаки: счётчики попыток по авторам, бан-лист (превысили порог)
+    и сколько сообщений от них отброшено (счётчики живут в памяти
+    демона, сбрасываются при перезапуске); strangers — сколько
+    незнакомцев запомнено (подробности — команда agent strangers),
+    stranger_ok — кто временно разрешён писать; queued/queued_failed —
+    очередь отложенной отправки (ждут / заглохли после трёх попыток).
     """
     if args:
         raise CommandError('У status нет аргументов (см. help agent)')
     p = _agent_paths(ctx)
+    if not p['serve'].exists():
+        _agent_out({'ok': True, 'running': False, 'stale': False})
+        return
     h = _serve_health(ctx)
-    alive, st = h['alive'], h['state']
-    unread = 0
-    if p['inbox'].exists():
-        total = len(_inbox_lines(p['inbox']))
-        unread = max(0, total - min(_cursor_read(p['cursor']), total))
-    fails = st.get('fails', 0)
-    out = {'ok': True, 'running': alive, 'stale': h['stale'],
-           'chat': st.get('chat'), 'started': st.get('started'),
-           'received': st.get('received', 0), 'unread': unread,
-           'inbox': str(p['inbox'])}
+    if not h['alive']:
+        # Сессия мертва: из сокета ничего не получить — отдаём, что
+        # известно по одной точке встречи (serve.json)
+        out = {'ok': True, 'running': False, 'stale': h['stale']}
+        if h['beat_age'] is not None:
+            out['beat_age'] = round(h['beat_age'])
+        _agent_out(out)
+        return
+    from . import agentd
+    try:
+        resp = agentd.client_call(p['serve'], 'status')
+    except CommandError:
+        # Демон недоступен (старая версия / сокет лёг), но heartbeat
+        # свежий — отдаём снимок из serve.json (как прежняя версия)
+        st = h['state']
+        resp = {'chat': st.get('chat'), 'started': st.get('started'),
+                'received': st.get('received', 0),
+                'mode': st.get('mode'), 'allow': st.get('allow'),
+                'admins': st.get('admins'), 'banned': st.get('banned'),
+                'hacks': st.get('hacks'),
+                'banned_drops': st.get('banned_drops'),
+                'strangers': len(st.get('strangers') or []),
+                'stranger_ok': st.get('stranger_ok'),
+                'fails': st.get('fails', 0),
+                'last_error': st.get('last_error'),
+                'dropped': st.get('dropped', 0)}
+    out = {'ok': True, 'running': True, 'stale': False}
     if h['beat_age'] is not None:
         out['beat_age'] = round(h['beat_age'])
-    if st.get('mode'):
-        # Режим белого списка сессии: chat (один чат) / allow (список) /
-        # open (для всех) — виден, пока сессия жива
-        out['mode'] = st['mode']
-    if st.get('allow'):
-        out['allow'] = st['allow']
-    if st.get('admins'):
-        # Список администраторов сессии: их командам (из их чатов) LLM
-        # может доверять; у остальных записей inbox admin:false
-        out['admins'] = st['admins']
-    if st.get('banned'):
-        # Бан-лист промпт-хаков: авторы, превысившие порог попыток
-        out['banned'] = st['banned']
-    if st.get('hacks'):
-        out['hacks'] = st['hacks']
-    if st.get('banned_drops'):
-        out['banned_drops'] = st['banned_drops']
-    if st.get('strangers'):
-        # Список незнакомцев (в памяти сессии): сколько запомнено;
-        # подробности (id/имя/разрешения) — команда agent strangers
-        out['strangers'] = len(st['strangers'])
-    if st.get('stranger_ok'):
-        # Временно разрешённые незнакомцы (agent allow-stranger)
-        out['stranger_ok'] = st['stranger_ok']
-    if fails:
-        out['fails'] = fails
-        out['last_error'] = st.get('last_error')
-        if alive:
-            out['degraded'] = True    # жива, но перебирает сбои (backoff)
-    if st.get('dropped'):
-        # Сообщения, отброшенные сверх лимита inbox (жёсткий потолок:
-        # новые не принимаются, старые сохраняются — решение владельца)
-        out['dropped'] = st['dropped']
-    if p['queue'].exists():
-        # Очередь отложенной отправки: сколько ждёт отправки и сколько
-        # заглохло (error после трёх попыток — send-later, serve-итерация)
-        try:
-            recs = [json.loads(ln)
-                    for ln in p['queue'].read_text(encoding='utf-8')
-                    .splitlines() if ln.strip()]
-        except (OSError, ValueError):
-            recs = []
-        if recs:
-            out['queued'] = sum(1 for r in recs if not r.get('error'))
-            dead = sum(1 for r in recs if r.get('error'))
-            if dead:
-                out['queued_failed'] = dead
+    for k in ('chat', 'started', 'received', 'unread'):
+        out[k] = resp.get(k)
+    for k in ('mode', 'allow', 'admins', 'banned', 'hacks',
+              'banned_drops', 'strangers', 'stranger_ok', 'fails',
+              'last_error', 'dropped', 'queued', 'queued_failed'):
+        v = resp.get(k)
+        if v:      # непустое — показываем (как в прежней версии)
+            out[k] = v
+    if resp.get('fails'):
+        out['degraded'] = True    # жива, но перебирает сбои (backoff)
     _agent_out(out)
 
 
@@ -1909,29 +1337,15 @@ def _agent_chats(ctx, args, ui):
     """
     if args:
         raise CommandError('У chats нет аргументов (см. help agent)')
-    p = _agent_paths(ctx)
-    lines = _inbox_lines(p['inbox']) if p['inbox'].exists() else []
-    read = min(_cursor_read(p['cursor']), len(lines))
-    by_chat = {}
-    for i, d in enumerate(lines):
-        cid = d.get('chat_id')
-        e = by_chat.setdefault(str(cid), {'chat_id': cid,
-                                          'title': d.get('chat') or '',
-                                          'total': 0, 'unread': 0})
-        e['total'] += 1
-        if not e['title'] and d.get('chat'):
-            e['title'] = d['chat']
-        if i >= read:
-            e['unread'] += 1
-    chats_list = sorted(by_chat.values(),
-                        key=lambda e: (-e['unread'], str(e['chat_id'])))
+    from . import agentd
+    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'chats')
     _agent_out({'ok': True,
-                'total_unread': sum(e['unread'] for e in chats_list),
-                'chats': chats_list})
+                'total_unread': resp.get('total_unread', 0),
+                'chats': resp.get('chats', [])})
 
 
 def _agent_stop(ctx, args, ui):
-    """agent stop: попросить сессию остановиться (файл-сигнал, до ~2 сек)."""
+    """agent stop: попросить сессию остановиться (сокет-команда, ~2 сек)."""
     if args:
         raise CommandError('У stop нет аргументов (см. help agent)')
     p = _agent_paths(ctx)
@@ -1941,14 +1355,13 @@ def _agent_stop(ctx, args, ui):
         return
     if not _serve_alive(p['serve']):
         p['serve'].unlink(missing_ok=True)
-        p['stop'].unlink(missing_ok=True)
         _agent_out({'ok': True, 'running': False,
                     'note': 'процесс уже мёртв — состояние очищено'})
         return
-    st = _serve_state(p['serve'])
-    p['stop'].write_text('stop', encoding='utf-8')
+    from . import agentd
+    resp = agentd.client_call(p['serve'], 'stop', timeout=5.0)
     _agent_out({'ok': True, 'running': True, 'stopping': True,
-                'pid': st.get('pid')})
+                'pid': resp.get('pid')})
 
 
 # --md (agent send): markdown → HTML-сущности Telegram.
@@ -2014,12 +1427,13 @@ def _agent_typing(ctx, args, ui):
     ответ): индикатор виден несколько секунд, при затянувшейся
     обработке — повторным вызовом. Нет вызова — нет индикатора;
     wait/poll никогда не поднимают его сами (решение владельца,
-    2026-12-17; поддержание — за serve, см. _typing_tick).
+    2026-12-17; поддержание — за демоном, см. agentd._typing_tick).
     """
     chat, rest = _chat_and_rest(ctx, args)
     if rest:
         raise CommandError('typing не принимает лишних аргументов')
-    ctx.api.send_chat_action(chat)
+    from . import agentd
+    agentd.client_call(_agent_paths(ctx)['serve'], 'typing', {'chat': chat})
     _agent_out({'ok': True, 'chat_id': chat, 'action': 'typing',
                 'note': 'индикатор виден несколько секунд'})
 
@@ -2027,15 +1441,17 @@ def _agent_typing(ctx, args, ui):
 def _agent_skip(ctx, args, ui):
     """agent skip — «взяли в работу, но отвечать не будем»: гасим индикатор.
 
-    Пишет метку ответа (ту же, что agent send, но без отправки сообщения):
-    окно «взято в работу, но не отвечено» закрывается — serve перестаёт
-    продлевать «печатает…» (клиент сам гасит его через ~5 секунд;
-    отмены действия в Bot API нет). Для случая «LLM видела сообщение,
-    но решила не отвечать» — иначе индикатор тлел бы до потолка (120 с).
+    Ставит метку ответа (ту же, что agent send, но без отправки
+    сообщения) в памяти демона: окно «взято в работу, но не отвечено»
+    закрывается — демон перестаёт продлевать «печатает…» (клиент сам
+    гасит его через ~5 секунд; отмены действия в Bot API нет). Для
+    случая «LLM видела сообщение, но решила не отвечать» — иначе
+    индикатор тлел бы до потолка (120 с).
     """
     if args:
         raise CommandError('skip не принимает аргументов (см. help agent)')
-    _agent_mark_sent(ctx)
+    from . import agentd
+    agentd.client_call(_agent_paths(ctx)['serve'], 'skip')
     _agent_out({'ok': True,
                 'note': 'непрочитанные отмечены; индикатор погаснет'})
 
@@ -2082,58 +1498,6 @@ def _parse_delay(spec):
     if secs > 7 * 86400:
         raise CommandError('Задержка не больше недели')
     return secs
-
-
-def _queue_tick(api, p):
-    """Очередь отложенной отправки: отправить наступившее (каждый виток
-    serve). Возвращает (отправлено, ошибок_сейчас).
-
-    Ошибка отправки — tries+=1 и повтор через минуту; после трёх попыток
-    запись получает поле error и больше не пробуется (видно в agent
-    status). Записи с error пропускаются. Файл перезаписывается:
-    отправленные записи уходят, остальные сохраняются.
-    """
-    if not p['queue'].exists():
-        return 0, 0
-    recs = []
-    try:
-        for ln in p['queue'].read_text(encoding='utf-8').splitlines():
-            if ln.strip():
-                try:
-                    recs.append(json.loads(ln))
-                except ValueError:
-                    continue   # повреждённая строка — пропускаем (не роняем)
-    except OSError:
-        return 0, 0
-    now = time.time()
-    sent = failed = dirty = 0
-    keep = []
-    for rec in recs:
-        if rec.get('error') or rec.get('send_at', 0) > now:
-            keep.append(rec)
-            continue
-        if 'chat' not in rec or 'text' not in rec:
-            rec['error'] = 'запись очереди повреждена'
-            dirty += 1
-            keep.append(rec)
-            continue
-        try:
-            api.send_message(rec['chat'], rec['text'],
-                             **rec.get('kwargs', {}))
-            sent += 1
-        except TelegramError:
-            rec['tries'] = rec.get('tries', 0) + 1
-            failed += 1
-            if rec['tries'] >= 3:
-                rec['error'] = 'не отправлено за %d попыток' % rec['tries']
-            else:
-                rec['send_at'] = now + 60
-            keep.append(rec)
-    if sent or failed or dirty:
-        with p['queue'].open('w', encoding='utf-8') as f:
-            for rec in keep:
-                f.write(json.dumps(rec, ensure_ascii=False) + '\n')
-    return sent, failed
 
 
 def _send_kwargs(ctx, args, allow_in=False):
@@ -2191,15 +1555,17 @@ def _agent_send(ctx, args, ui):
 
     Markdown-разметка конвертируется по умолчанию (конфиг send_md,
     default true): --md форсирует конвертацию, --no-md — литеральный
-    текст."""
+    текст. Отправляет демон (сокет-команда send); квитанция — как раньше.
+    """
     chat, text, kwargs, _ = _send_kwargs(ctx, args)
-    msg = ctx.api.send_message(chat, text, **kwargs)
-    _agent_mark_sent(ctx)
+    from . import agentd
+    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'send',
+                              {'chat': chat, 'text': text, 'kwargs': kwargs})
     _get_log().info('отправка: chat=%s mid=%s',
-                    chat, (msg or {}).get('message_id'))
+                    chat, resp.get('message_id'))
     _agent_out({'ok': True, 'chat_id': chat,
-                'message_id': msg.get('message_id'),
-                'date': msg.get('date')})
+                'message_id': resp.get('message_id'),
+                'date': resp.get('date')})
 
 
 def _agent_send_later(ctx, args, ui):
@@ -2210,28 +1576,25 @@ def _agent_send_later(ctx, args, ui):
     --md форсирует, --no-md — литеральный текст. Текст в очередь встаёт
     уже сконвертированным.
 
-    Отложенная отправка (решение 2026-12-17): запись встаёт в очередь
-    (queue.jsonl в каталоге сессии); serve проверяет очередь на каждой
-    итерации и отправляет по наступлению времени. Нужен живой serve:
-    с остановленной сессией отправки не будет; просроченное при
-    перезапуске уходит сразу. Ошибка отправки — повтор через минуту,
-    после трёх попыток запись получает error (видно в agent status).
-    Метка окна «печатает…» не ставится: отложенная отправка — не ответ
-    на свежее входящее.
+    Отложенная отправка (решение 2026-12-17): запись встаёт В ПАМЯТИ
+    очереди демона; демон проверяет очередь на каждой итерации и
+    отправляет по наступлению времени. Нужен живой демон; очередь в
+    памяти — при перезапуске демона не переживает (решение владельца).
+    Ошибка отправки — повтор через минуту, после трёх попыток запись
+    получает error (видно в agent status). Метка окна «печатает…» не
+    ставится: отложенная отправка — не ответ на свежее входящее.
     """
     chat, text, kwargs, delay = _send_kwargs(ctx, args, allow_in=True)
     if delay is None:
         raise CommandError('Укажи задержку: --in 30s | 10m | 2h')
     secs = _parse_delay(delay)
     send_at = time.time() + secs
-    p = _agent_paths(ctx)
-    p['dir'].mkdir(parents=True, exist_ok=True)
-    rec = {'send_at': round(send_at, 3), 'chat': chat, 'text': text,
-           'kwargs': kwargs, 'tries': 0}
-    with p['queue'].open('a', encoding='utf-8') as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + '\n')
-    _agent_out({'ok': True, 'chat_id': chat, 'send_at': rec['send_at'],
-                'in': delay,
+    from . import agentd
+    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'send_later',
+                              {'send_at': round(send_at, 3), 'chat': chat,
+                               'text': text, 'kwargs': kwargs})
+    _agent_out({'ok': True, 'chat_id': chat,
+                'send_at': resp.get('send_at'), 'in': delay,
                 'note': 'сообщение в очереди отложенной отправки'})
 
 
@@ -2289,13 +1652,14 @@ def _agent_export(ctx, args, ui):
     """agent export <chat_id> <путь> [--format json|md].
 
     Экспорт истории чата в файл (решение 2026-12-17, пункт 11).
-    Bot-режим: НАКОПЛЕННОЕ сессией — входящие из inbox.jsonl (у Bot API
-    нет метода «вся история»: getUpdates отдаёт только новые апдейты;
-    исходящие бот локально не хранит). User-режим: полная история с
-    серверов Telegram (Telethon iter_messages — вживую не проверено,
-    Telethon в тестовом окружении отсутствует). Формат: md (читаемый,
-    по умолчанию) или json (машинный). Квитанция: {ok, chat_id, path,
-    format, count, source, note}.
+    Bot-режим: НАКОПЛЕННОЕ сессией — inbox демона (у Bot API нет метода
+    «вся история»: getUpdates отдаёт только новые апдейты; исходящие бот
+    локально не хранит); записи берём сокет-командой export_records.
+    User-режим: полная история с серверов Telegram (Telethon
+    iter_messages — вживую не проверено, Telethon в тестовом окружении
+    отсутствует). Формат: md (читаемый, по умолчанию) или json
+    (машинный). Квитанция: {ok, chat_id, path, format, count, source,
+    note}.
     """
     args, fmt = _pop_opt(args, '--format')
     fmt = (fmt or 'md').strip().lower()
@@ -2311,12 +1675,13 @@ def _agent_export(ctx, args, ui):
         source = 'telethon'
         note = 'полная история чата с серверов (user-режим)'
     else:
-        p = _agent_paths(ctx)
-        all_recs = _inbox_lines(p['inbox']) if p['inbox'].exists() else []
-        recs = [d for d in all_recs
-                if str(d.get('chat_id')) == str(chat)]
+        from . import agentd
+        resp = agentd.client_call(_agent_paths(ctx)['serve'],
+                                  'export_records', {'chat': chat},
+                                  timeout=60.0)
+        recs = resp.get('records', [])
         source = 'inbox'
-        note = ('накопленное сессией: входящие inbox с момента запуска '
+        note = ('накопленное сессией: inbox демона с момента запуска '
                 '(Bot API не отдаёт старую историю)')
     content = (_export_md(recs, chat) if fmt == 'md'
                else json.dumps(recs, ensure_ascii=False, indent=1))
@@ -2344,6 +1709,8 @@ def _agent_send_media(ctx, sub, args, ui):
     --silent, --type doc|audio (file), --tts «текст» (send-voice: синтез
     речи в голосовое вместо источника; требует tts setup; текст дублируется
     подписью, чтобы оставаться в истории).
+    Отправляет демон (сокет-команда send_media): клиент готовит источник
+    (tts-синтез, проверка лимита Bot API), демон — только отправку.
     Квитанция — JSON {"ok": true, "chat_id", "message_id", "date"}.
     """
     api = ctx.api
@@ -2391,30 +1758,34 @@ def _agent_send_media(ctx, sub, args, ui):
                     'в Bot API)')
 
         if sub == 'send-photo':
-            msg = api.send_photo(chat, src, caption, reply_id, silent)
-        elif sub == 'send-file':
-            if mtype == 'audio':
-                msg = api.send_voice(chat, src, caption, reply_id, silent)
-            elif mtype in (None, '', 'doc', 'document'):
-                msg = api.send_document(chat, src, caption, reply_id,
-                                        silent)
-            else:
-                raise CommandError(
-                    f'--type {mtype!r} для send-file пока не реализован '
-                    '(доступно: doc, audio)')
+            kind = 'photo'
         elif sub == 'send-voice':
-            msg = api.send_voice(chat, src, caption, reply_id, silent)
-        else:  # send-sticker
+            kind = 'voice'
+        elif sub == 'send-sticker':
             if is_user and not os.path.exists(src):
                 raise CommandError(
                     'стикер по эмодзи/file_id в user-режиме недоступен — '
                     'укажи путь к .webp-файлу')
-            msg = api.send_sticker(chat, src, reply_id, silent)
+            kind = 'sticker'
+        else:  # send-file
+            if mtype == 'audio':
+                kind = 'voice'
+            elif mtype in (None, '', 'doc', 'document'):
+                kind = 'document'
+            else:
+                raise CommandError(
+                    f'--type {mtype!r} для send-file пока не реализован '
+                    '(доступно: doc, audio)')
 
-        _agent_mark_sent(ctx)
+        from . import agentd
+        resp = agentd.client_call(_agent_paths(ctx)['serve'], 'send_media',
+                                  {'kind': kind, 'chat': chat, 'source': src,
+                                   'caption': caption, 'reply_to': reply_id,
+                                   'silent': silent},
+                                  timeout=120.0)
         _agent_out({'ok': True, 'chat_id': chat,
-                    'message_id': msg.get('message_id'),
-                    'date': msg.get('date')})
+                    'message_id': resp.get('message_id'),
+                    'date': resp.get('date')})
     finally:
         if tts_tmp:
             shutil.rmtree(tts_tmp, ignore_errors=True)
@@ -2429,15 +1800,17 @@ def _agent_msg_op(ctx, op, args, ui):
     У edit — разметка: --md форсирует markdown-конвертацию, --no-md —
     литеральный текст; по умолчанию конвертация как у send (конфиг
     send_md). Работают только на своих сообщениях (право Telegram).
-    Квитанция: {"ok": true, "chat_id", "message_id", ...}; ошибки — rc=1.
+    Отправляет демон (сокет-команда). Квитанция: {"ok": true, "chat_id",
+    "message_id", ...}; ошибки — rc=1.
     """
-    api = ctx.api
     chat, rest = _chat_and_rest(ctx, args)
     if not rest:
         raise CommandError(f'{op}: не указан message_id')
     mid = _int_arg(rest, 0, 'message_id')
     _get_log().info('%s: chat=%s mid=%s', op, chat, mid)
     tail = rest[1:]
+    from . import agentd
+    serve = _agent_paths(ctx)['serve']
     if op == 'edit':
         tail, md = _pop_flag(tail, ('--md',))
         tail, no_md = _pop_flag(tail, ('--no-md',))
@@ -2450,20 +1823,23 @@ def _agent_msg_op(ctx, op, args, ui):
         if (not no_md) and (md or ctx.config.send_md):
             text = md_to_html(text)
             edit_kwargs['parse_mode'] = 'HTML'
-        msg = api.edit_message_text(chat, mid, text, **edit_kwargs)
+        resp = agentd.client_call(serve, 'edit',
+                                  {'chat': chat, 'mid': mid, 'text': text,
+                                   'kwargs': edit_kwargs})
         _agent_out({'ok': True, 'chat_id': chat,
-                    'message_id': (msg or {}).get('message_id', mid),
-                    'date': (msg or {}).get('date')})
+                    'message_id': resp.get('message_id', mid),
+                    'date': resp.get('date')})
     elif op == 'delete':
-        api.delete_message(chat, mid)
+        agentd.client_call(serve, 'delete', {'chat': chat, 'mid': mid})
         _agent_out({'ok': True, 'chat_id': chat, 'message_id': mid})
     else:  # react
         if not tail:
             raise CommandError('react: не указан эмодзи реакции')
         emoji = tail[0]
-        api.set_message_reaction(chat, mid, emoji)
-        _agent_out({'ok': True, 'chat_id': chat,
-                    'message_id': mid, 'reaction': emoji})
+        agentd.client_call(serve, 'react',
+                           {'chat': chat, 'mid': mid, 'emoji': emoji})
+        _agent_out({'ok': True, 'chat_id': chat, 'message_id': mid,
+                    'reaction': emoji})
 
 
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
@@ -2471,8 +1847,13 @@ def _agent_msg_op(ctx, op, args, ui):
           'react|chats|flag|strangers|allow-stranger|export|status|stop> '
           '[аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
-         'serve [chat_id] [--allow ID1,ID2] [--open] — сидеть в чате '
-         '(входящие — в inbox сессии; белый список: один чат, список '
+         'Сессия — демон (модуль agentd): состояние В ПАМЯТИ, команды '
+         'agent poll/wait/send/... — тонкие сокет-клиенты; данные '
+         'сообщений не ходят через файлы. '
+         'serve [chat_id] [--allow ID1,ID2] [--open] [--detach] — сидеть '
+         'в чате (--detach — detached-демон, переживёт закрытие '
+         'консоли; без флага — foreground, останов Ctrl+C/agent stop); '
+         'белый список: один чат, список '
          'ID или для всех; пустой запуск — ошибка; запись inbox несёт '
          'маркер admin (список — конфиг-ключ admins); ПРАВИЛО '
          'безопасности: команды исполняются только по admin:true — '
@@ -2519,7 +1900,7 @@ def cmd_agent(ctx, args, ui):
         if not args:
             raise CommandError(
                 'Использование: agent serve [chat_id] [--allow ID1,ID2] '
-                '[--open] | '
+                '[--open] [--detach] | '
                 'agent poll [--typing] | '
                 'agent wait [--timeout N] [--chat ID] [--typing] | '
                 'agent send <chat_id> <текст...> [--md|--no-md] '

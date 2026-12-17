@@ -1,0 +1,977 @@
+"""Агент-демон: постоянная сессия в чате + сокет-канал для LLM-клиентов.
+
+Архитектура (решение владельца, 2026-12-17):
+  * «agent serve --detach» поднимает detached-демон (чистый Python,
+    кроссплатформенно: Windows — DETACHED_PROCESS + новая группа
+    процесса, Unix — новая сессия);
+  * демон держит цикл опроса Telegram И ВСЁ состояние сессии в памяти:
+    inbox, cursor, метка ответа, очередь отложенной отправки,
+    hacks/баны, незнакомцы, разрешения;
+  * LLM-клиент (agent poll/wait/send/...) — тонкий сокет-клиент:
+    AF_UNIX (POSIX) или TCP 127.0.0.1 (Windows — AF_UNIX нет);
+    протокол — JSON-строки (запрос → ответ);
+  * данные сообщений НЕ ходят через файлы: serve.json (в каталоге
+    сессии) — только точка встречи: pid, heartbeat, транспорт
+    (host/port или путь сокета) и auth-токен. Потеря состояния при
+    перезапуске демона приемлема (решение владельца).
+
+Потоки: главный (опрос Telegram + поддержание индикатора + очередь +
+heartbeat), accept (приём соединений) и на каждое соединение —
+обработчик-поток (wait может блокироваться до таймаута клиента).
+Всё изменяемое состояние — под lock (RLock); wait ждёт через Condition.
+"""
+
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from . import security
+from .api import TelegramError
+from .commands import (AGENT_BACKOFF_BASE, AGENT_BACKOFF_CAP, AGENT_HEARTBEAT,
+                       AGENT_TYPING_CAP, AGENT_TYPING_REFRESH, CommandError,
+                       _agent_out, _agent_paths, _sender_name, _serve_alive,
+                       _serve_state, _upd_msg)
+from .logging_setup import get_logger as _get_log
+
+# Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
+# полный текст сообщения может быть длинным (до 4096), для контекста
+# достаточно начала; обрезка помечается многоточием.
+REPLY_TEXT_LIMIT = 200
+
+# Потолок одной JSON-строки протокола (export — большая выгрузка)
+MAX_LINE = 64 * 1024 * 1024
+
+# Флаг окружения: мы — detached-дочка (родитель его ставит при spawn)
+DETACH_ENV = 'TG_CLI_AGENT_DETACHED'
+
+
+# ---- конвертация апдейтов → записи inbox (из commands.py, 2026-12-17) ------
+
+def _reply_fragment(rt):
+    """Фрагмент текста цитируемого сообщения (None — текста нет).
+
+    Цитируемое сообщение (Bot API reply_to_message) приходит вместе с
+    апдейтом: текст или подпись. В user-режиме текста нет — только номер
+    (см. message_to_dict).
+    """
+    rt = rt or {}
+    frag = (rt.get('text') or rt.get('caption') or '').strip()
+    if not frag:
+        return None
+    if len(frag) > REPLY_TEXT_LIMIT:
+        return frag[:REPLY_TEXT_LIMIT] + '…'
+    return frag
+
+
+def _agent_callback(cq):
+    """callback_query → запись inbox (нажатие inline-кнопки).
+
+    Bot API в нажатии не отдаёт текст кнопки — только её данные (data);
+    message — сообщение с кнопками (контекст); callback_id — для
+    answerCallbackQuery (гасит «крутилку» на нажатой кнопке).
+    """
+    m = cq.get('message') or {}
+    chat = m.get('chat') or {}
+    sender = cq.get('from') or {}
+    return {
+        'type': 'callback',
+        'chat_id': chat.get('id'),
+        'chat': (chat.get('title') or chat.get('first_name')
+                 or chat.get('username')),
+        'message_id': m.get('message_id'),
+        'callback_id': cq.get('id'),
+        'date': m.get('date'),
+        'author': (_sender_name(sender)
+                   or (str(sender['id'])
+                       if sender.get('id') is not None else None)),
+        'author_id': sender.get('id'),
+        'data': cq.get('data'),
+        'text': m.get('text') or '',
+    }
+
+
+def _answer_cb(api, cq):
+    """answerCallbackQuery по best-effort: убирает «крутилку» кнопки."""
+    try:
+        api.answer_callback_query(cq.get('id'))
+    except TelegramError:
+        pass
+
+
+def _agent_msg(u):
+    """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
+
+    Свои сообщения (out=True — эхо в user-режиме) отсеиваются: агенту
+    нужны входящие. Медиа: photo — file_id самого большого размера,
+    у документов — имя файла. Ответ: reply_to — номер цитируемого
+    сообщения, reply_text — его текстовый фрагмент (bot-режим;
+    user-режим — только номер). Нажатие кнопки — запись type=callback.
+    """
+    cq = u.get('callback_query')
+    if cq:
+        return _agent_callback(cq)
+    m = _upd_msg(u)
+    if not m or m.get('out'):
+        return None
+    chat = m.get('chat') or {}
+    sender = m.get('from') or {}
+    author = (_sender_name(sender)
+              or (str(sender['id']) if sender.get('id') is not None
+                  else None))
+    media = file_name = file_id = None
+    photo = m.get('photo')
+    if isinstance(photo, list) and photo:
+        media = 'photo'
+        big = photo[-1] if isinstance(photo[-1], dict) else {}
+        file_id = big.get('file_id')
+    else:
+        for key in ('document', 'video', 'video_note', 'voice', 'audio',
+                    'animation', 'sticker'):
+            v = m.get(key)
+            if isinstance(v, dict):
+                media = key
+                file_id = v.get('file_id')
+                file_name = v.get('file_name')
+                break
+    rt = m.get('reply_to_message') or {}
+    return {
+        'chat_id': chat.get('id'),
+        'chat': (chat.get('title') or chat.get('first_name')
+                 or chat.get('username')),
+        'message_id': m.get('message_id'),
+        'date': m.get('date'),
+        'author': author,
+        'author_id': sender.get('id'),
+        'text': m.get('text') or m.get('caption') or '',
+        'media': media, 'file_name': file_name, 'file_id': file_id,
+        'reply_to': rt.get('message_id'),
+        'reply_text': _reply_fragment(rt),
+    }
+
+
+def _agent_voice_transcript(ctx, d):
+    """Голосовое сообщение → {'text': ...} либо {'error': ...} (None — не голос).
+
+    Авто-разбор включён только после явной установки модели (voice
+    setup): без неё в ответе ошибка — клиент сам ничего не качает.
+    bot: getFile + download_file по file_id; user-режим: download_message
+    (chat, message_id). Сбой распознавания сессию не рвёт: ошибка уходит
+    в поле transcript_error записи inbox.
+    """
+    from . import voice as voice_mod
+    try:
+        if not voice_mod.engine_installed():
+            return {'error': 'движок распознавания не установлен — '
+                             'voice setup'}
+        if not voice_mod.model_installed(ctx.config):
+            return {'error': 'модель распознавания не установлена — '
+                             'voice setup [модель]'}
+        api = ctx.api
+        with tempfile.TemporaryDirectory(prefix='tgcli_voice_') as tdir:
+            if hasattr(api, 'download_message'):      # user-режим (MTProto)
+                if d.get('chat_id') is None or d.get('message_id') is None:
+                    return None
+                path, _info = api.download_message(d['chat_id'],
+                                                   d['message_id'], tdir)
+            elif d.get('file_id'):                    # bot: по file_id
+                path, _info = api.download_file(d['file_id'], tdir)
+            else:
+                return None
+            res = voice_mod.transcribe(ctx.config, path)
+            return {'text': res.get('text') or None}
+    except Exception as e:      # noqa: BLE001 — сбой движка/сети: сессия живёт
+        return {'error': f'{type(e).__name__}: {e}'}
+
+
+# ---- транспорт сокета (AF_UNIX / TCP loopback) ------------------------------
+
+def server_socket(agent_dir):
+    """Слушающий сокет демона: AF_UNIX (POSIX) или TCP 127.0.0.1 (Windows).
+
+    На Windows у Python нет AF_UNIX — канал поднимается на loopback TCP
+    с эфемерным портом; порт уходит клиентам в serve.json (точка встречи,
+    не канал данных). Возвращает (socket, transport-dict).
+    """
+    if hasattr(socket, 'AF_UNIX'):
+        path = os.path.join(str(agent_dir), 'client.sock')
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(path)
+        transport = {'kind': 'unix', 'path': path}
+    else:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(('127.0.0.1', 0))
+        transport = {'kind': 'tcp', 'host': '127.0.0.1',
+                     'port': s.getsockname()[1]}
+    s.listen(8)
+    return s, transport
+
+
+def connect(transport, timeout=10.0):
+    """Подключение клиента к сокету демона."""
+    if transport.get('kind') == 'unix':
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect(transport['path'])
+        return s
+    return socket.create_connection((transport['host'], transport['port']),
+                                    timeout)
+
+
+def _send_line(sock, obj):
+    """Одна JSON-строка протокола (запрос или ответ)."""
+    sock.sendall((json.dumps(obj, ensure_ascii=False) + '\n').encode('utf-8'))
+
+
+def _recv_line(sock):
+    """Прочитать одну JSON-строку (до '\\n'; потолок — MAX_LINE)."""
+    buf = b''
+    while not buf.endswith(b'\n'):
+        chunk = sock.recv(65536)
+        if not chunk:
+            raise CommandError('демон закрыл соединение')
+        buf += chunk
+        if len(buf) > MAX_LINE:
+            raise CommandError('ответ демона слишком большой')
+    return json.loads(buf.decode('utf-8'))
+
+
+def client_call(serve_f, op, params=None, timeout=15.0):
+    """Запрос к демону через сокет → словарь ответа.
+
+    Сессия не запущена / сокет недоступен / сессия старой версии —
+    CommandError с понятным человеком сообщением (rc=1 на стороне CLI).
+    """
+    st = _serve_state(serve_f)
+    transport = st.get('transport')
+    auth = st.get('auth')
+    if not st:
+        raise CommandError(
+            'агент-сессия не запущена — запусти agent serve --detach')
+    if not transport or not auth:
+        raise CommandError(
+            'сессия старой версии (файловая) — перезапусти: '
+            'agent stop && agent serve --detach')
+    try:
+        sock = connect(transport, timeout)
+    except OSError as e:
+        if _serve_alive(serve_f):
+            raise CommandError(
+                f'сессия жива, но сокет недоступен ({e}) — '
+                'перезапусти agent serve --detach') from None
+        raise CommandError(
+            'агент-сессия не запущена — запусти agent serve --detach'
+        ) from None
+    try:
+        sock.settimeout(timeout)
+        req = dict(params or {})
+        req.update({'op': op, 'auth': auth})
+        _send_line(sock, req)
+        resp = _recv_line(sock)
+        if not isinstance(resp, dict):
+            raise CommandError('демон вернул не JSON-объект')
+        if not resp.get('ok', True):
+            # Демон отказал (ошибка операции) — пробрасываем как
+            # ошибку команды (rc=1), конверт клиента останется чистым
+            raise CommandError(str(resp.get('error') or 'ошибка демона'))
+        return resp
+    finally:
+        sock.close()
+
+
+# ---- detached-запуск (кроссплатформенный) -----------------------------------
+
+def detached():
+    """Я ли я detached-дочкой (родитель ставит флаг окружения)."""
+    return os.environ.get(DETACH_ENV) == '1'
+
+
+def spawn_detached(sub_args, ctx):
+    """Запустить копию себя detached-демоном (agent serve sub_args).
+
+    Аргументы дочери: CLI-запуск —argv как есть (глобальные флаги +
+    agent serve …); REPL-запуск — глобальные флаги восстанавливаются
+    из состояния сессии (demo/user/token/config) + agent serve
+    sub_args. Windows: DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP —
+    без консоли, Ctrl+C родителя демона не берёт; POSIX: новая
+    сессия (start_new_session). stdio — /dev/null: демон логирует
+    в client.log.
+    """
+    env = dict(os.environ)
+    env[DETACH_ENV] = '1'
+    argv0 = sys.argv[0] or 'main.py'
+    if (os.path.basename(argv0) == '__main__.py'
+            and os.path.basename(os.path.dirname(os.path.abspath(argv0)))
+            == 'tg_cli'):
+        base = [sys.executable, '-m', 'tg_cli']
+    else:
+        base = [sys.executable, os.path.abspath(argv0)]
+    argv = list(sys.argv[1:])
+    if 'agent' in argv:
+        child = argv          # CLI: повторить запуск целиком
+    else:
+        # REPL: собрать глобальные флаги из состояния сессии
+        child = []
+        if ctx.demo:
+            child.append('--demo')
+        if ctx.backend == 'user':
+            child.append('--user')
+        if ctx.token_override:
+            child += ['--token', ctx.token_override]
+        from .config import DEFAULT_PATH
+        if Path(ctx.config.path) != DEFAULT_PATH:
+            child += ['--config', str(ctx.config.path)]
+        child += ['agent', 'serve', *sub_args]
+    kwargs = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
+              'stderr': subprocess.DEVNULL, 'env': env}
+    if os.name == 'nt':
+        kwargs['creationflags'] = (subprocess.DETACHED_PROCESS
+                                   | subprocess.CREATE_NEW_PROCESS_GROUP)
+    else:
+        kwargs['start_new_session'] = True
+    return subprocess.Popen(base + child, **kwargs)
+
+
+# ---- демон --------------------------------------------------------------------
+
+class AgentDaemon:
+    """Постоянная сессия: опрос Telegram + сокет-сервер + состояние в памяти.
+
+    Белый список, админы, промпт-хаки, незнакомцы — та же семантика,
+    что у файловой сессии (решения владельца, 2026-12-17), но состояние
+    живёт в памяти и сбрасывается при перезапуске демона.
+    """
+
+    def __init__(self, ctx, filt_chat, filt_allow, mode, offset=0):
+        self.ctx = ctx
+        self.cfg = ctx.config
+        self.api = ctx.api          # строим сразу: ошибка токена — на старте
+        self.filt_chat = filt_chat
+        self.filt_allow = filt_allow
+        self.mode = mode
+        self.admins = list(self.cfg.admins or [])
+        self.admins_set = set(self.admins)
+        self.offset = offset
+        self.p = _agent_paths(ctx)
+        self.log = _get_log()
+        # Состояние в памяти (под lock)
+        self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
+        self.stop_event = threading.Event()
+        self.inbox = []             # принятые сообщения (list, порядок)
+        self.cursor = 0             # позиция прочитанного (двигают poll/wait)
+        self.sent_lines = 0         # метка ответа (send/skip)
+        self.inbox_bytes = 0        # приблизительный объём inbox (байты)
+        self.received = 0
+        self.dropped = 0
+        self.banned_drops = 0
+        self.fails = 0
+        self.last_error = None
+        self.empty = 0              # подряд пустых опросов (демо-останов)
+        self.hacks = {}             # author_id → число попыток
+        self.banned = set()         # author_id, превысившие порог
+        self.strangers = {}         # author_id → {'name', 'first_seen'}
+        self.stranger_ok = set()    # временно разрешённые писать
+        self.queue = []             # очередь отложенной отправки
+        self.tk = {'last_fire': 0.0, 'since': None}
+        self.started = time.time()
+        self.auth = secrets.token_hex(16)
+        self.transport = None
+        self._server = None
+
+    # ---- жизненный цикл ------------------------------------------------------
+
+    def start(self):
+        """Сокет-сервер + первичный serve.json (точка встречи)."""
+        security.create_private_dir(self.p['dir'])
+        self._server, self.transport = server_socket(self.p['dir'])
+        self.beat()
+        threading.Thread(target=self._accept_loop, daemon=True).start()
+
+    def run(self):
+        """Главный цикл: опрос + поддержание индикатора + очередь + heartbeat.
+
+        Печатает квитанцию (как прежний foreground-serve), затем крутится
+        до остановки (agent stop / Ctrl+C / в демо — апдейты закончились).
+        """
+        self.start()
+        receipt = {'ok': True, 'serving': True, 'pid': os.getpid(),
+                   'chat': self.filt_chat, 'mode': self.mode,
+                   'detached': detached()}
+        if self.filt_allow:
+            receipt['allow'] = sorted(self.filt_allow)
+        if self.admins:
+            receipt['admins'] = self.admins
+        _agent_out(receipt)
+        sys.stdout.flush()
+        self.log.info('демон: старт pid=%s mode=%s chat=%s allow=%s '
+                      'admins=%s transport=%s', os.getpid(), self.mode,
+                      self.filt_chat, receipt.get('allow'),
+                      self.admins or None, self.transport)
+        try:
+            while not self.stop_event.is_set():
+                # Поддержание «печатает…»: окно «взято в работу, но не
+                # отвечено» — индикатор тлеет, пока LLM думает (вариант Б)
+                self._typing_tick()
+                # Отложенная отправка: если пришло время — отправить
+                self._queue_tick()
+                err = None
+                try:
+                    ups = self.api.get_updates(offset=self.offset, timeout=2,
+                                               limit=100, socket_timeout=5)
+                except TelegramError as e:
+                    if getattr(e, 'is_timeout', False):
+                        ups = []       # сеть молчит — продолжаем сидеть
+                    else:
+                        ups, err = None, e   # сбой API — к обработчику ниже
+                if ups is not None:
+                    try:
+                        new = self._process_updates(ups)
+                        self.fails, self.last_error = 0, None
+                        self.beat()
+                        if new:
+                            self.empty = 0
+                        else:
+                            self.empty += 1
+                            if self.ctx.demo and self.empty >= 2:
+                                break  # демо: апдейты закончились
+                        continue
+                    except Exception as e:   # сбой обработки — тоже переживаем
+                        err = e
+                # сбой (сеть/API/обработка) не роняет сессию: пауза с
+                # backoff и повтор; состояние отказа видно в agent status
+                self._fail(err)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.shutdown()
+        _agent_out({'ok': True, 'stopped': True, 'received': self.received,
+                    'dropped': self.dropped,
+                    'banned_drops': self.banned_drops,
+                    'strangers': len(self.strangers)})
+
+    def shutdown(self):
+        """Закрыть сокет, убрать serve.json (если он наш) и client.sock."""
+        self.stop_event.set()
+        try:
+            if self._server is not None:
+                self._server.close()
+        except OSError:
+            pass
+        if self.transport and self.transport.get('kind') == 'unix':
+            try:
+                os.unlink(self.transport['path'])
+            except OSError:
+                pass
+        if _serve_state(self.p['serve']).get('pid') == os.getpid():
+            self.p['serve'].unlink(missing_ok=True)
+        self.log.info('демон: стоп received=%s dropped=%s banned_drops=%s '
+                      'strangers=%s', self.received, self.dropped,
+                      self.banned_drops, len(self.strangers))
+
+    def beat(self):
+        """serve.json: heartbeat + снимок состояния + транспорт.
+
+        Файл — ТОЧКА ВСТРЕЧИ (pid, живость, куда подключаться, auth),
+        не канал данных: сообщения через файлы не ходят. Пишется
+        атомарно (tmp + replace), права ужесточаются.
+        """
+        with self.lock:
+            st = {'pid': os.getpid(), 'started': self.started,
+                  'chat': self.filt_chat, 'mode': self.mode,
+                  'offset': self.offset, 'received': self.received,
+                  'fails': self.fails, 'last_error': self.last_error,
+                  'dropped': self.dropped,
+                  'hacks': dict(self.hacks), 'banned': sorted(self.banned),
+                  'banned_drops': self.banned_drops,
+                  'strangers': [{'author_id': a, 'name': e['name'],
+                                 'first_seen': e['first_seen']}
+                                for a, e in self.strangers.items()],
+                  'stranger_ok': sorted(self.stranger_ok),
+                  'transport': self.transport, 'auth': self.auth}
+        if self.filt_allow:
+            st['allow'] = sorted(self.filt_allow)
+        if self.admins:
+            st['admins'] = self.admins
+        tmp = self.p['serve'].with_name('serve.json.tmp')
+        tmp.write_text(json.dumps(st, ensure_ascii=False), encoding='utf-8')
+        security.harden_file(tmp)
+        tmp.replace(self.p['serve'])
+        security.harden_file(self.p['serve'])
+
+    def _fail(self, err):
+        """Сбой опроса/обработки: не роняем сессию, backoff и повтор."""
+        self.fails += 1
+        self.last_error = (f'{type(err).__name__}: {err}' if err
+                           else 'неизвестный сбой')
+        self.log.error('демон: сбой #%s: %s', self.fails, self.last_error)
+        self.beat()
+        delay = min(AGENT_BACKOFF_CAP,
+                    AGENT_BACKOFF_BASE * 2 ** (self.fails - 1))
+        slept = 0.0
+        while slept < delay and not self.stop_event.is_set():
+            step = min(0.5, delay - slept)
+            time.sleep(step)
+            slept += step
+            self.beat()
+
+    # ---- обработка апдейтов (главный поток) ------------------------------------
+
+    def _process_updates(self, ups):
+        """Апдейты → inbox (белый список, баны, незнакомцы, маркер admin).
+
+        Возвращает число обработанных апдейтов.
+        """
+        new = 0
+        for u in ups:
+            self.offset = u.get('update_id', self.offset or 0) + 1
+            new += 1
+            if u.get('callback_query'):
+                # нажатие кнопки отвечаем всегда (даже если чат
+                # отфильтрован сессией) — иначе «крутилка» вечная
+                _answer_cb(self.api, u['callback_query'])
+            d = _agent_msg(u)
+            if d is None:
+                continue   # не сообщение или своё эхо
+            cid_s = (str(d['chat_id'])
+                     if d.get('chat_id') is not None else None)
+            aid_s = (str(d['author_id'])
+                     if d.get('author_id') is not None else None)
+            # Белый список: filt_chat — только один чат; filt_allow — чат
+            # ИЛИ автор в списке. Админы и временно разрешённые незнакомцы
+            # проходят всегда — поэтому админ не может попасть в список
+            # незнакомцев (запись ниже до админов не доходит)
+            if self.filt_chat is not None:
+                if cid_s != self.filt_chat:
+                    continue   # чужой чат сессии
+            elif self.filt_allow is not None:
+                if not ((cid_s is not None and cid_s in self.filt_allow)
+                        or (aid_s is not None and aid_s in self.filt_allow)
+                        or (aid_s is not None and aid_s in self.admins_set)
+                        or (aid_s is not None
+                            and aid_s in self.stranger_ok)):
+                    # Незнакомец: сообщение не записывается; автор один
+                    # раз запоминается (id + имя) — без счётчика и фрагментов
+                    if aid_s is not None:
+                        with self.lock:
+                            if aid_s not in self.strangers:
+                                self.strangers[aid_s] = {
+                                    'name': d.get('author'),
+                                    'first_seen': time.time()}
+                                self.log.info('незнакомец: author=%s имя=%r',
+                                              aid_s, d.get('author'))
+                    continue   # нет в белом списке
+            # Бан за промпт-хаки: сообщения автора, превысившего порог
+            # попыток, не записываются (нажатия его кнопок отвечаем —
+            # «крутилку» гасим, — но запись отбрасываем)
+            if aid_s is not None and aid_s in self.banned:
+                with self.lock:
+                    self.banned_drops += 1
+                continue
+            # Жёсткий потолок inbox (count + МБ): достигли — не записываем
+            # (старые сохраняются); счётчик — в agent status (dropped).
+            # Проверка ДО транскрипции: отброшенное голосовое не тратит
+            # скачивание/распознавание (итоговая — под lock при записи)
+            line_b = len(json.dumps(d, ensure_ascii=False).encode('utf-8')) + 1
+            if not self._room(line_b):
+                with self.lock:
+                    self.dropped += 1
+                continue
+            # Администраторы: машинно-проверяемый маркер автора —
+            # author_id приходит из Telegram (в тексте подделать нельзя);
+            # LLM исполняет команды только по admin:true
+            d['admin'] = aid_s in self.admins_set
+            if d.get('media') == 'voice':
+                res = _agent_voice_transcript(self.ctx, d)
+                if res:
+                    if res.get('text'):
+                        d['transcript'] = res['text']
+                    if res.get('error'):
+                        d['transcript_error'] = res['error']
+            with self.lock:
+                if not self._room(line_b):
+                    self.dropped += 1
+                else:
+                    self.inbox.append(d)
+                    self.inbox_bytes += line_b
+                    self.received += 1
+                    self.cond.notify_all()
+        return new
+
+    def _room(self, line_b):
+        """Есть ли место в inbox для нового сообщения (жёсткий потолок).
+
+        Count-лимит (inbox_max_messages) — по НЕПРОЧИТАННЫМ; МБ-лимит
+        (inbox_max_mb) — по приблизительному объёму. ≤0 — лимит выключен.
+        Вызывать под lock (или без — проверочный вызов до транскрипции).
+        """
+        cnt_lim = self.cfg.inbox_max_messages
+        mb_lim = self.cfg.inbox_max_mb
+        if not (cnt_lim or mb_lim):
+            return True
+        if cnt_lim:
+            unread = max(0, len(self.inbox)
+                         - min(self.cursor, len(self.inbox)))
+            if unread >= cnt_lim:
+                return False
+        if mb_lim and self.inbox_bytes + line_b > mb_lim * 1024 * 1024:
+            return False
+        return True
+
+    # ---- поддержание индикатора и очередь отложенной отправки ------------------
+
+    def _typing_raise(self, msgs):
+        """Best-effort «печатает…» для чатов из сообщений (poll/wait --typing).
+
+        Индикатор поднимается только по явному флагу вызывающей стороны:
+        сообщение принято в работу. Ошибка sendChatAction не фатальна —
+        счётчик поднятого попадает в квитанцию (typing).
+        """
+        raised = 0
+        for cid in dict.fromkeys(m.get('chat_id') for m in msgs
+                                 if m.get('chat_id') is not None):
+            try:
+                self.api.send_chat_action(cid)
+                raised += 1
+            except TelegramError:
+                pass
+        return raised
+
+    def _typing_tick(self):
+        """Поддержание «печатает…» (вызывается каждый виток).
+
+        Пока окно «взято в работу, но ещё не отвечено» активно (cursor
+        прошёл сообщения после метки ответа) — продлевает индикатор раз
+        в AGENT_TYPING_REFRESH секунд; потолок AGENT_TYPING_CAP страхует
+        от вечного тления, если ответа не будет. Состояние времени — в tk.
+        """
+        with self.lock:
+            active = (len(self.inbox) > self.sent_lines
+                      and self.cursor > self.sent_lines)
+            chats = []
+            if active:
+                for m in self.inbox[self.sent_lines:]:
+                    cid = m.get('chat_id')
+                    if cid is not None and cid not in chats:
+                        chats.append(cid)
+        now = time.time()
+        if not active:
+            self.tk['since'] = None
+            return
+        if self.tk['since'] is None:
+            self.tk['since'] = now
+        if now - self.tk['since'] >= AGENT_TYPING_CAP:
+            return
+        if now - self.tk['last_fire'] < AGENT_TYPING_REFRESH:
+            return
+        self.tk['last_fire'] = now
+        for cid in chats:
+            try:
+                self.api.send_chat_action(cid)
+            except TelegramError:
+                pass
+
+    def _queue_tick(self):
+        """Очередь отложенной отправки: отправить наступившее (виток).
+
+        Ошибка отправки — tries+=1 и повтор через минуту; после трёх
+        попыток запись получает поле error и больше не пробуется (видно
+        в agent status). Отправленные записи уходят из очереди.
+        """
+        now = time.time()
+        with self.lock:
+            todo = [r for r in self.queue
+                    if not r.get('error') and r.get('send_at', 0) <= now]
+        done = set()
+        for rec in todo:
+            if 'chat' not in rec or 'text' not in rec:
+                rec['error'] = 'запись очереди повреждена'
+                done.add(id(rec))
+                continue
+            try:
+                self.api.send_message(rec['chat'], rec['text'],
+                                      **rec.get('kwargs', {}))
+                done.add(id(rec))
+            except TelegramError:
+                rec['tries'] = rec.get('tries', 0) + 1
+                if rec['tries'] >= 3:
+                    rec['error'] = f'не отправлено за {rec["tries"]} попыток'
+                else:
+                    rec['send_at'] = now + 60
+        if done:
+            with self.lock:
+                self.queue = [r for r in self.queue if id(r) not in done]
+
+    def _mark_sent(self):
+        """Метка ответа: всё до текущей строки inbox «отвечено» —
+        поддержание индикатора гаснет."""
+        with self.lock:
+            self.sent_lines = len(self.inbox)
+
+    def _log_ban(self, author, thr, tail_limit):
+        """Событие бана в общий лог: строка бана + хвост последних
+        сообщений автора (каждое обрезано до 500 символов)."""
+        self.log.warning('промпт-хак: бан author=%s порог=%s', author, thr)
+        if tail_limit <= 0:
+            return
+        with self.lock:
+            tail = [m for m in reversed(self.inbox)
+                    if str(m.get('author_id')) == author][:tail_limit]
+        for m in reversed(tail):
+            text = str(m.get('text') or '')[:500]
+            self.log.warning('бан хвост: author=%s mid=%s текст=%r',
+                             author, m.get('message_id'), text)
+
+    # ---- сокет: accept и обработчик соединения ---------------------------------
+
+    def _accept_loop(self):
+        while not self.stop_event.is_set():
+            try:
+                conn, _addr = self._server.accept()
+            except OSError:
+                break   # сокет закрыт — демон останавливается
+            threading.Thread(target=self._handle_conn, args=(conn,),
+                             daemon=True).start()
+
+    def _handle_conn(self, conn):
+        """Одно соединение: запрос → операция → ответ (один JSON-строкой)."""
+        try:
+            conn.settimeout(30)
+            req = _recv_line(conn)
+        except (OSError, ValueError, CommandError):
+            conn.close()
+            return
+        try:
+            if not isinstance(req, dict) or req.get('auth') != self.auth:
+                resp = {'ok': False, 'error': 'неверный auth-токен'}
+            else:
+                op = str(req.get('op') or '')
+                fn = (getattr(self, 'op_' + op, None)
+                      if op and all(c.isalnum() or c == '_' for c in op)
+                      else None)
+                if fn is None:
+                    resp = {'ok': False, 'error': f'неизвестная операция: {op}'}
+                else:
+                    resp = dict(fn(req))
+                    resp.setdefault('ok', True)
+        except CommandError as e:
+            resp = {'ok': False, 'error': str(e)}
+        except TelegramError as e:
+            resp = {'ok': False, 'error': str(e)}
+        except Exception as e:   # сбой одного запроса не роняет демон
+            resp = {'ok': False, 'error': f'{type(e).__name__}: {e}'}
+        try:
+            _send_line(conn, resp)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    # ---- операции сокета (JSON-протокол) ----------------------------------------
+
+    def op_status(self, req):
+        with self.lock:
+            unread = max(0, len(self.inbox)
+                         - min(self.cursor, len(self.inbox)))
+            out = {'chat': self.filt_chat, 'started': self.started,
+                   'received': self.received, 'unread': unread,
+                   'mode': self.mode,
+                   'strangers': len(self.strangers),
+                   'stranger_ok': sorted(self.stranger_ok),
+                   'fails': self.fails, 'last_error': self.last_error,
+                   'dropped': self.dropped,
+                   'banned_drops': self.banned_drops,
+                   'queued': sum(1 for r in self.queue if not r.get('error')),
+                   'queued_failed': sum(1 for r in self.queue
+                                        if r.get('error'))}
+            if self.filt_allow:
+                out['allow'] = sorted(self.filt_allow)
+            if self.admins:
+                out['admins'] = self.admins
+            if self.banned:
+                out['banned'] = sorted(self.banned)
+            if self.hacks:
+                out['hacks'] = dict(self.hacks)
+        return out
+
+    def op_poll(self, req):
+        with self.lock:
+            read = min(self.cursor, len(self.inbox))
+            fresh = self.inbox[read:]
+            if fresh:
+                self.cursor = len(self.inbox)
+        out = {'count': len(fresh), 'messages': fresh}
+        if req.get('typing') and fresh:
+            out['typing'] = self._typing_raise(fresh)
+        return out
+
+    def op_wait(self, req):
+        try:
+            timeout = float(req.get('timeout', 60))
+        except (TypeError, ValueError):
+            timeout = 60.0
+        chat = req.get('chat')
+        deadline = time.time() + timeout
+        with self.cond:
+            start = min(self.cursor, len(self.inbox))
+            timed_out = True
+            while True:
+                if len(self.inbox) > start and (
+                        chat is None
+                        or any(str(m.get('chat_id')) == str(chat)
+                               for m in self.inbox[start:])):
+                    timed_out = False
+                    break
+                if self.stop_event.is_set() or time.time() >= deadline:
+                    break
+                self.cond.wait(min(0.3, max(0.05, deadline - time.time())))
+            fresh = self.inbox[start:]
+            if fresh:
+                self.cursor = len(self.inbox)
+        out = {'timed_out': timed_out, 'count': len(fresh),
+               'messages': fresh}
+        if req.get('typing') and fresh:
+            out['typing'] = self._typing_raise(fresh)
+        return out
+
+    def op_send(self, req):
+        chat = req['chat']
+        msg = self.api.send_message(chat, req['text'],
+                                    **(req.get('kwargs') or {}))
+        self._mark_sent()
+        return {'chat_id': chat,
+                'message_id': (msg or {}).get('message_id'),
+                'date': (msg or {}).get('date')}
+
+    def op_send_later(self, req):
+        rec = {'send_at': req['send_at'], 'chat': req['chat'],
+               'text': req['text'], 'kwargs': req.get('kwargs') or {},
+               'tries': 0}
+        with self.lock:
+            self.queue.append(rec)
+        return {'chat_id': rec['chat'], 'send_at': rec['send_at']}
+
+    def op_skip(self, req):
+        self._mark_sent()
+        return {}
+
+    def op_typing(self, req):
+        chat = req['chat']
+        self.api.send_chat_action(chat)
+        return {'chat_id': chat, 'action': 'typing'}
+
+    def op_send_media(self, req):
+        kind = req.get('kind')
+        chat = req['chat']
+        src = req['source']
+        caption = req.get('caption')
+        reply_id = req.get('reply_to')
+        silent = bool(req.get('silent'))
+        if kind == 'photo':
+            msg = self.api.send_photo(chat, src, caption, reply_id, silent)
+        elif kind == 'document':
+            msg = self.api.send_document(chat, src, caption, reply_id, silent)
+        elif kind == 'voice':
+            msg = self.api.send_voice(chat, src, caption, reply_id, silent)
+        elif kind == 'sticker':
+            msg = self.api.send_sticker(chat, src, reply_id, silent)
+        else:
+            raise CommandError(f'неизвестный тип медиа: {kind!r}')
+        self._mark_sent()
+        return {'chat_id': chat,
+                'message_id': (msg or {}).get('message_id'),
+                'date': (msg or {}).get('date')}
+
+    def op_edit(self, req):
+        chat, mid = req['chat'], req['mid']
+        msg = self.api.edit_message_text(chat, mid, req['text'],
+                                         **(req.get('kwargs') or {}))
+        return {'chat_id': chat,
+                'message_id': (msg or {}).get('message_id', mid),
+                'date': (msg or {}).get('date')}
+
+    def op_delete(self, req):
+        chat, mid = req['chat'], req['mid']
+        self.api.delete_message(chat, mid)
+        return {'chat_id': chat, 'message_id': mid}
+
+    def op_react(self, req):
+        chat, mid, emoji = req['chat'], req['mid'], req['emoji']
+        self.api.set_message_reaction(chat, mid, emoji)
+        return {'chat_id': chat, 'message_id': mid, 'reaction': emoji}
+
+    def op_flag(self, req):
+        """Регистрация попытки промпт-хака: счётчик + бан при превышении."""
+        author = str(req.get('author') or '').strip()
+        if not author:
+            raise CommandError('не указан автор')
+        if author in self.admins_set:
+            raise CommandError(f'{author} — администратор: флаг не ставится')
+        reason = req.get('reason')
+        self.log.info('промпт-хак: флаг author=%s причина=%r', author, reason)
+        thr = self.cfg.hack_ban_threshold
+        with self.lock:
+            self.hacks[author] = self.hacks.get(author, 0) + 1
+            if thr is not None and self.hacks[author] > thr \
+                    and author not in self.banned:
+                self.banned.add(author)
+                self._log_ban(author, thr, self.cfg.ban_log_messages)
+        return {'flagged': author, 'reason': reason}
+
+    def op_allow_stranger(self, req):
+        author = str(req.get('author') or '').strip()
+        if not author:
+            raise CommandError('не указан автор')
+        with self.lock:
+            if author not in self.stranger_ok:
+                self.stranger_ok.add(author)
+        self.log.info('незнакомец разрешён: author=%s', author)
+        return {'allowed': author}
+
+    def op_strangers(self, req):
+        with self.lock:
+            return {'strangers': [{'author_id': a, 'name': e['name'],
+                                   'first_seen': e['first_seen']}
+                                  for a, e in self.strangers.items()],
+                    'allowed': sorted(self.stranger_ok)}
+
+    def op_chats(self, req):
+        with self.lock:
+            lines = list(self.inbox)
+            read = min(self.cursor, len(lines))
+        by_chat = {}
+        for i, d in enumerate(lines):
+            cid = d.get('chat_id')
+            e = by_chat.setdefault(str(cid), {'chat_id': cid,
+                                              'title': d.get('chat') or '',
+                                              'total': 0, 'unread': 0})
+            e['total'] += 1
+            if not e['title'] and d.get('chat'):
+                e['title'] = d['chat']
+            if i >= read:
+                e['unread'] += 1
+        chats_list = sorted(by_chat.values(),
+                            key=lambda e: (-e['unread'], str(e['chat_id'])))
+        return {'total_unread': sum(e['unread'] for e in chats_list),
+                'chats': chats_list}
+
+    def op_export_records(self, req):
+        chat = str(req.get('chat'))
+        with self.lock:
+            recs = [d for d in self.inbox
+                    if str(d.get('chat_id')) == chat]
+        return {'records': recs}
+
+    def op_stop(self, req):
+        self.stop_event.set()
+        return {'stopping': True, 'pid': os.getpid()}
