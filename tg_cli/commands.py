@@ -1137,6 +1137,34 @@ def _inbox_lines(inbox_f):
     return out
 
 
+def _inbox_room(cfg, p, inbox_total, line_b):
+    """Есть ли место в inbox для нового сообщения (жёсткий потолок).
+
+    Решение владельца (2026-12-17): лимит inbox — не скользящее окно, а
+    потолок для входящих:
+      * count-лимит (inbox_max_messages) — по НЕПРОЧИТАННЫМ (inbox_total
+        минус cursor): достигли — новое не записывается, старые
+        сохраняются;
+      * МБ-лимит (inbox_max_mb) — по размеру файла + новое сообщение:
+        не влезает — не записывается.
+    ≤0 — соответствующий лимит выключен.
+    """
+    cnt_lim = cfg.inbox_max_messages
+    mb_lim = cfg.inbox_max_mb
+    if not (cnt_lim or mb_lim):
+        return True
+    if cnt_lim:
+        unread = max(0, inbox_total - _cursor_read(p['cursor']))
+        if unread >= cnt_lim:
+            return False
+    if mb_lim:
+        size = (os.path.getsize(p['inbox'])
+                if p['inbox'].exists() else 0)
+        if size + line_b > mb_lim * 1024 * 1024:
+            return False
+    return True
+
+
 def _agent_serving(ctx):
     """Есть ли живая сессия: (alive, состояние или {})."""
     h = _serve_health(ctx)
@@ -1353,17 +1381,22 @@ def _agent_serve(ctx, args, ui):
     api = ctx.api
     offset = st.get('offset')      # продолжить с прошлого, если сессия была
     received = empty = 0
+    inbox_total = (len(_inbox_lines(p['inbox']))
+                   if p['inbox'].exists() else 0)   # строк в inbox сейчас
+    dropped = 0                    # отброшено сверх лимита inbox
     fails = 0                      # подряд сбоях опроса (0 = сессия здорова)
     last_error = None              # текст последней ошибки (для agent status)
     tk = {'last_fire': 0.0, 'since': None}   # поддержание «печатает…»
     state = {'pid': os.getpid(), 'chat': chat, 'started': time.time(),
-             'received': 0, 'offset': offset, 'fails': 0, 'last_error': None}
+             'received': 0, 'offset': offset, 'fails': 0,
+             'last_error': None, 'dropped': 0}
 
     def _beat():
         state['offset'] = offset
         state['received'] = received
         state['fails'] = fails
         state['last_error'] = last_error
+        state['dropped'] = dropped
         p['serve'].write_text(json.dumps(state, ensure_ascii=False),
                               encoding='utf-8')
 
@@ -1372,76 +1405,95 @@ def _agent_serve(ctx, args, ui):
                 'chat': chat, 'inbox': str(p['inbox'])})
     sys.stdout.flush()
     try:
-        with open(p['inbox'], 'a', encoding='utf-8') as fh:
-            while True:
-                if p['stop'].exists():
-                    break
-                # Поддержание «печатает…»: окно «взято в работу, но не
-                # отвечено» — индикатор тлит, пока LLM думает (вариант Б)
-                _typing_tick(api, p, tk)
-                # Отложенная отправка: если пришло время — отправить
-                _queue_tick(api, p)
-                err = None
+        while True:
+            if p['stop'].exists():
+                break
+            # Поддержание «печатает…»: окно «взято в работу, но не
+            # отвечено» — индикатор тлит, пока LLM думает (вариант Б)
+            _typing_tick(api, p, tk)
+            # Отложенная отправка: если пришло время — отправить
+            _queue_tick(api, p)
+            err = None
+            try:
+                ups = api.get_updates(offset=offset, timeout=2,
+                                      limit=100, socket_timeout=5)
+            except TelegramError as e:
+                if getattr(e, 'is_timeout', False):
+                    ups = []       # сеть молчит — продолжаем сидеть
+                else:
+                    ups, err = None, e   # сбой API — к обработчику ниже
+            if ups is not None:
                 try:
-                    ups = api.get_updates(offset=offset, timeout=2,
-                                          limit=100, socket_timeout=5)
-                except TelegramError as e:
-                    if getattr(e, 'is_timeout', False):
-                        ups = []       # сеть молчит — продолжаем сидеть
-                    else:
-                        ups, err = None, e   # сбой API — к обработчику ниже
-                if ups is not None:
-                    try:
-                        new = 0
-                        for u in ups:
-                            offset = u.get('update_id', offset or 0) + 1
-                            new += 1
-                            if u.get('callback_query'):
-                                # нажатие кнопки отвечаем всегда (даже
-                                # если чат отфильтрован сессией) — иначе
-                                # «крутилка» на кнопке крутится вечно
-                                _answer_cb(api, u['callback_query'])
-                            d = _agent_msg(u)
-                            if d is None:
-                                continue   # не сообщение или своё эхо
-                            if chat is not None and str(
-                                    d.get('chat_id')) != str(chat):
-                                continue   # чужой чат сессии
-                            if d.get('media') == 'voice':
-                                res = _agent_voice_transcript(ctx, d)
-                                if res:
-                                    if res.get('text'):
-                                        d['transcript'] = res['text']
-                                    if res.get('error'):
-                                        d['transcript_error'] = res['error']
+                    new = 0
+                    for u in ups:
+                        offset = u.get('update_id', offset or 0) + 1
+                        new += 1
+                        if u.get('callback_query'):
+                            # нажатие кнопки отвечаем всегда (даже
+                            # если чат отфильтрован сессией) — иначе
+                            # «крутилка» на кнопке крутится вечно
+                            _answer_cb(api, u['callback_query'])
+                        d = _agent_msg(u)
+                        if d is None:
+                            continue   # не сообщение или своё эхо
+                        if chat is not None and str(
+                                d.get('chat_id')) != str(chat):
+                            continue   # чужой чат сессии
+                        # Жёсткий потолок inbox (решение владельца,
+                        # 2026-12-17; см. _inbox_room): достигли
+                        # лимита непрочитанных или сообщение не
+                        # влезает в МБ-лимит — не записываем
+                        # (старые сохраняются). Счётчик отброшенных
+                        # — в agent status (dropped, пока сессия жива).
+                        # Проверка ДО транскрипции: отброшенное
+                        # голосовое не тратит скачивание/распознавание.
+                        line_b = len(json.dumps(
+                            d, ensure_ascii=False).encode('utf-8')) + 1
+                        if not _inbox_room(ctx.config, p, inbox_total,
+                                           line_b):
+                            dropped += 1
+                            continue
+                        if d.get('media') == 'voice':
+                            res = _agent_voice_transcript(ctx, d)
+                            if res:
+                                if res.get('text'):
+                                    d['transcript'] = res['text']
+                                if res.get('error'):
+                                    d['transcript_error'] = res['error']
+                        # Открытие на каждое сообщение: файл закрывается
+                        # сразу (без постоянного хендла) — на Windows
+                        # это позволяет атомарно заменять файл другими
+                        # инструментами (чистка извне)
+                        with open(p['inbox'], 'a', encoding='utf-8') as fh:
                             fh.write(json.dumps(d, ensure_ascii=False)
                                      + '\n')
-                            fh.flush()
-                            received += 1
-                        if new:
-                            empty = 0
-                        else:
-                            empty += 1
-                            if ctx.demo and empty >= 2:
-                                break      # демо: апдейты закончились
-                        fails, last_error = 0, None
-                        _beat()
-                        continue
-                    except Exception as e:   # сбой обработки — тоже переживаем
-                        err = e
-                # сбой (сеть/API/обработка) не роняет сессию: пауза с backoff
-                # и повтор; состояние отказа видно в agent status (fails/error)
-                fails += 1
-                last_error = f'{type(err).__name__}: {err}'
-                _beat()
-                if _agent_backoff_wait(p['stop'], fails, _beat):
-                    break
+                        received += 1
+                        inbox_total += 1
+                    if new:
+                        empty = 0
+                    else:
+                        empty += 1
+                        if ctx.demo and empty >= 2:
+                            break      # демо: апдейты закончились
+                    fails, last_error = 0, None
+                    _beat()
+                    continue
+                except Exception as e:   # сбой обработки — тоже переживаем
+                    err = e
+            # сбой (сеть/API/обработка) не роняет сессию: пауза с backoff
+            # и повтор; состояние отказа видно в agent status (fails/error)
+            fails += 1
+            last_error = f'{type(err).__name__}: {err}'
+            _beat()
+            if _agent_backoff_wait(p['stop'], fails, _beat):
+                break
     except KeyboardInterrupt:
         pass
     finally:
         p['serve'].unlink(missing_ok=True)
         p['stop'].unlink(missing_ok=True)
-    _agent_out({'ok': True, 'stopped': True, 'received': received})
+    _agent_out({'ok': True, 'stopped': True, 'received': received,
+                'dropped': dropped})
 
 
 def _agent_status(ctx, args, ui):
@@ -1449,7 +1501,8 @@ def _agent_status(ctx, args, ui):
 
     Помимо running отдаёт stale (сессия мертва — отметка устарела) и beat_age
     (сколько секунд назад последняя отметка); для живой, но больной сессии —
-    degraded/fails/last_error (подряд шедшие сбои опроса).
+    degraded/fails/last_error (подряд шедшие сбои опроса); dropped —
+    сообщения, отброшенные сверх лимита inbox (пока сессия жива).
     """
     if args:
         raise CommandError('У status нет аргументов (см. help agent)')
@@ -1472,6 +1525,10 @@ def _agent_status(ctx, args, ui):
         out['last_error'] = st.get('last_error')
         if alive:
             out['degraded'] = True    # жива, но перебирает сбои (backoff)
+    if st.get('dropped'):
+        # Сообщения, отброшенные сверх лимита inbox (жёсткий потолок:
+        # новые не принимаются, старые сохраняются — решение владельца)
+        out['dropped'] = st['dropped']
     if p['queue'].exists():
         # Очередь отложенной отправки: сколько ждёт отправки и сколько
         # заглохло (error после трёх попыток — send-later, serve-итерация)
@@ -2132,6 +2189,43 @@ def _inchat_resolve(word):
     return None, sorted(matches)
 
 
+class _MemHistory:
+    """deque сессии chatting с лимитами: сообщения + мегабайты (конфиг).
+
+    Запись — словарь _buf_entry; в объём считается строка отрисовки
+    (основную память она и занимает). Лимиты — history_max_messages /
+    history_max_mb (конфиг; ≤0 — лимит выключен). Переполнение —
+    удаляется самое старое; в буфере остаются последние записи.
+    """
+
+    def __init__(self, max_messages=0, max_mb=0.0):
+        self.dq = deque()
+        self.max_messages = max(0, int(max_messages or 0))
+        self.max_bytes = int(float(max_mb or 0) * 1024 * 1024)
+        self.bytes = 0
+
+    @staticmethod
+    def _size(entry):
+        return len(str((entry or {}).get('line') or '').encode('utf-8'))
+
+    def append(self, entry):
+        self.dq.append(entry)
+        self.bytes += self._size(entry)
+        while len(self.dq) > 1 and (
+                (self.max_messages and len(self.dq) > self.max_messages)
+                or (self.max_bytes and self.bytes > self.max_bytes)):
+            self.bytes -= self._size(self.dq.popleft())
+
+    def __len__(self):
+        return len(self.dq)
+
+    def __iter__(self):
+        return iter(self.dq)
+
+    def __getitem__(self, idx):
+        return self.dq[idx]
+
+
 def _buf_entry(ui, u, m):
     """Запись буфера сессии chatting: строка + данные медиа + автор.
 
@@ -2454,7 +2548,10 @@ def cmd_chatting(ctx, args, ui):
     stop = threading.Event()
     received = [0]
     pending = queue.Queue()   # отрендеренные строки для redraw ввода
-    buf = deque(maxlen=500)   # история сессии: /history и /download
+    # История сессии: /history и /download (лимиты — конфиг
+    # history_max_messages / history_max_mb; ≤0 — без лимита)
+    buf = _MemHistory(ctx.config.history_max_messages,
+                      ctx.config.history_max_mb)
     hist = []                 # история сообщений этой сессии chatting
     sent_msgs = {}            # message_id -> время отправки (сек)
     read_shown = set()        # уже показанные отметки «прочитано»

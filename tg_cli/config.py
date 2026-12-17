@@ -41,6 +41,11 @@ class Config:
             'msg_colors': True,      # текст сообщений: собеседник зелёный,
                                      # своё красным (команда colors)
             'tts_voice': None,       # голос Piper для синтеза речи (tts setup)
+            # Лимиты историй (≤0 — соответствующий лимит выключен):
+            'history_max_mb': 100,        # история REPL (chatting), МБ
+            'history_max_messages': 10000,  # ... сообщений
+            'inbox_max_mb': 100,          # inbox агент-сессии, МБ
+            'inbox_max_messages': 10000,  # ... сообщений
         }
         self.load()
 
@@ -132,6 +137,44 @@ class Config:
         self.data['user_throttle_min'] = lo
         self.data['user_throttle_max'] = hi
         self.save()
+
+    # ---- лимиты историй -------------------------------------------------------
+    @staticmethod
+    def _limit(data, key, default):
+        """Целое значение лимита; мусорное/отрицательное — default."""
+        try:
+            v = int(data.get(key, default))
+        except (TypeError, ValueError):
+            return default
+        return v if v > 0 else 0
+
+    @property
+    def history_max_messages(self):
+        """Лимит сообщений истории REPL (chatting); 0 — без лимита."""
+        return self._limit(self.data, 'history_max_messages', 10000)
+
+    @property
+    def history_max_mb(self):
+        """Лимит мегабайт истории REPL (chatting); 0 — без лимита."""
+        try:
+            v = float(self.data.get('history_max_mb', 100))
+        except (TypeError, ValueError):
+            return 100.0
+        return v if v > 0 else 0.0
+
+    @property
+    def inbox_max_messages(self):
+        """Лимит сообщений inbox агент-сессии; 0 — без лимита."""
+        return self._limit(self.data, 'inbox_max_messages', 10000)
+
+    @property
+    def inbox_max_mb(self):
+        """Лимит мегабайт inbox агент-сессии; 0 — без лимита."""
+        try:
+            v = float(self.data.get('inbox_max_mb', 100))
+        except (TypeError, ValueError):
+            return 100.0
+        return v if v > 0 else 0.0
 
     # ---- прочее ---------------------------------------------------------------
     @property
