@@ -7,6 +7,7 @@
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import sys
@@ -1366,18 +1367,81 @@ def _agent_stop(ctx, args, ui):
                 'pid': st.get('pid')})
 
 
+# --md (agent send): markdown → HTML-сущности Telegram.
+# LLM по природе выдаёт markdown, а чат показывает его как есть
+# (звёздочки и скобки). Конвертация консервативная: сначала экранируем
+# весь текст, потом заменяем разметку — вставленные теги не экранируются
+# повторно. Небалансные маркеры остаются как есть; ссылка конвертируется
+# только со схемой http/https/tg (остальные остаются литералами).
+_MD_URL = r'(?:https?://|tg://)[^\s)]+'
+_MD_LANG = re.compile(r'^[A-Za-z0-9_+-]{1,20}$')
+
+
+def md_to_html(text):
+    """markdown (разметка LLM) → HTML-сущности для Telegram.
+
+    Поддерживается: **жирный**, __жирный__, *курсив*, _курсив_,
+    ~~зачёркнутый~~, `код`, ```блоки```, [текст](url). Жирный/курсив —
+    однострочные; вложенность не поддерживается (частный случай LLM-
+    вывода). Язык в ```блоке``` отбрасывается: атрибут class не
+    добавляем — риск для парсеров двух режимов.
+    Блоки кода и инлайн-код прячутся в плейсхолдеры до остальной
+    конвертации — разметка внутри кода остаётся литералом.
+    """
+    text = (text.replace('&', '&amp;')
+                .replace('<', '&lt;')
+                .replace('>', '&gt;'))
+    blocks = []
+
+    def _stash(html):
+        blocks.append(html)
+        return f'\x00{len(blocks) - 1}\x00'
+
+    def _pre(m):
+        body = m.group(1).strip('\n')
+        lines = body.split('\n')
+        # Первая строка-«язык» (если строк >= 2 и она похожа на идентификатор)
+        # отбрасывается: класс language-* не добавляем — риск для парсеров.
+        if len(lines) >= 2 and _MD_LANG.match(lines[0].strip()):
+            body = '\n'.join(lines[1:])
+        return _stash('<pre>' + body + '</pre>')
+
+    text = re.sub(r'```(.*?)```', _pre, text, flags=re.DOTALL)
+    text = re.sub(r'`([^`\n]+)`',
+                  lambda m: _stash('<code>' + m.group(1) + '</code>'), text)
+    text = re.sub(r'\[([^\]\n]+)\]\((' + _MD_URL + r')\)',
+                  r'<a href="\2">\1</a>', text)
+    text = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'<b>\1</b>', text)
+    text = re.sub(r'__(?=\S)(.+?)(?<=\S)__', r'<b>\1</b>', text)
+    text = re.sub(r'(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)',
+                  r'<i>\1</i>', text)
+    # Курсив через _: границы — не между буквами/цифрами (snake_case не трогаем)
+    text = re.sub(r'(?<!\w)_(?!\s)([^_\n]+?)(?<!\s)_(?!\w)',
+                  r'<i>\1</i>', text)
+    text = re.sub(r'~~(?=\S)(.+?)(?<=\S)~~', r'<s>\1</s>', text)
+    # Возврат кода на место (плейсхолдеры \x00N\x00 → собранный HTML)
+    return re.sub(r'\x00(\d+)\x00', lambda m: blocks[int(m.group(1))], text)
+
+
 def _agent_send(ctx, args, ui):
-    """agent send <chat_id> <текст...> [--reply-to ID] [--silent]."""
+    """agent send <chat_id> <текст...> [--reply-to ID] [--silent] [--md]."""
     args, silent = _pop_flag(args, ('--silent',))
+    args, md = _pop_flag(args, ('--md',))
     args, reply_to = _pop_opt(args, '--reply-to')
     chat, rest = _chat_and_rest(ctx, args)
     text = ' '.join(rest)
     if not text.strip():
         raise CommandError('Пустой текст сообщения')
+    extra = {}
+    if md:
+        # --md: markdown → HTML-сущности; Bot API получает parse_mode=HTML,
+        # UserApi мапит его в html-режим Telethon (см. user_api.send_message).
+        text = md_to_html(text)
+        extra['parse_mode'] = 'HTML'
     msg = ctx.api.send_message(
         chat, text,
         reply_to=_int_arg([reply_to], 0, '--reply-to') if reply_to else None,
-        silent=silent)
+        silent=silent, **extra)
     _agent_out({'ok': True, 'chat_id': chat,
                 'message_id': msg.get('message_id'),
                 'date': msg.get('date')})
@@ -1528,7 +1592,7 @@ def cmd_agent(ctx, args, ui):
             raise CommandError(
                 'Использование: agent serve [chat_id] | agent poll | '
                 'agent wait [--timeout N] [--chat ID] | '
-                'agent send <chat_id> <текст...> | '
+                'agent send <chat_id> <текст...> [--md] | '
                 'agent send-photo|send-file|send-voice|send-sticker '
                 '<chat> <источник> [подпись] | '
                 'agent edit|delete|react <chat> <message_id> [...] | '

@@ -490,9 +490,12 @@ class UserApi:
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
         entity = self._entity(chat_id)
         self._throttle()
+        # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
+        # сущности готовит md_to_html (команда agent send --md)
+        parse_mode = {'HTML': 'html'}.get(extra.get('parse_mode'))
         msg = self._tl_call(lambda: self._client.send_message(
-            entity, text, reply_to=int(reply_to) if reply_to else None),
-            retry_on_flood=True)
+            entity, text, reply_to=int(reply_to) if reply_to else None,
+            parse_mode=parse_mode), retry_on_flood=True)
         return message_to_dict(msg, entity)
 
     def edit_message_text(self, chat_id, message_id, text):

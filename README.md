@@ -353,7 +353,7 @@ JSON-документ: `{"ok": true, ...}` либо `{"ok": false, "error": "...
 | `agent serve [chat_id]` | постоянная сессия: непрерывный приём в inbox; с chat_id — только этот чат, без — все; offset свой (updates/watch/chatting не затрагиваются); сбойный опрос не роняет сессию (backoff и повтор); остановка — `agent stop`, Ctrl+C (в демо — когда фейковые апдейты закончились) |
 | `agent poll` | непрочитанные сообщения сессии (cursor по строкам inbox — дублей нет); если сессия мертва — поле `warning` |
 | `agent wait [--timeout 60] [--chat ID]` | ждать новых: останов при сообщении из `--chat` (если задан), таймаут, или если сессия мертва (не висим до таймаута); в ответ — все новые с момента вызова (+ `warning` при мёртвой сессии) |
-| `agent send <chat_id> <текст...> [--reply-to ID] [--silent]` | отправить сообщение, квитанция `{ok, chat_id, message_id, date}` |
+| `agent send <chat_id> <текст...> [--reply-to ID] [--silent] [--md]` | отправить сообщение, квитанция `{ok, chat_id, message_id, date}`; `--md` — markdown-разметка (`**жирный**`, `*курсив*`, `` `код` ``, `[ссылка](url)`) конвертируется в оформление Telegram |
 | `agent send-photo <chat> <путь\|file_id\|URL> [подпись] [--reply-to ID] [--silent]` | отправить фото (лимит Bot API ~10 МБ) |
 | `agent send-file <chat> <путь\|file_id> [подпись] [--type doc\|audio] [--reply-to ID] [--silent]` | отправить файл документом (лимит ~50 МБ); `--type audio` — как аудио |
 | `agent send-voice <chat> <путь\|file_id\|--tts «текст»> [--reply-to ID] [--silent]` | отправить голосовое/аудио: готовый файл или синтез речи через `--tts «текст»` (нужен разовый `tts setup`; текст автоматически становится подписью — остаётся в истории) |
