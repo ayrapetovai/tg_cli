@@ -1366,6 +1366,33 @@ def _parse_buttons(spec):
     return {'inline_keyboard': [buttons]}
 
 
+def _parse_reply_buttons(spec, one_time=False):
+    """'Метка1;Метка2' → reply_keyboard (кнопки ВМЕСТО поля ввода).
+
+    Нажатие шлёт ОБЫЧНОЕ текстовое сообщение — саму метку кнопки
+    (у ReplyKeyboardButton нет callback_data: «данные» inline-кнопок
+    здесь не поддерживаются, после '=' берётся только метка). Лимит
+    Bot API: текст ≤ 64. one_time — клавиатура исчезнет после первого
+    нажатия.
+    """
+    buttons = []
+    for part in spec.split(';'):
+        part = part.strip()
+        if not part:
+            continue
+        label = part.split('=', 1)[0].strip()
+        if not label:
+            raise CommandError('--reply-buttons: пустая метка кнопки')
+        buttons.append({'text': label[:64]})
+    if not buttons:
+        raise CommandError(
+            '--reply-buttons: нет ни одной кнопки (формат: Метка1;Метка2)')
+    kb = {'keyboard': [buttons], 'resize_keyboard': True}
+    if one_time:
+        kb['one_time_keyboard'] = True
+    return kb
+
+
 def _parse_delay(spec):
     """'30'/'30s'/'10m'/'2.5h' → секунды; число без суффикса — секунды.
 
@@ -1402,6 +1429,8 @@ def _send_kwargs(ctx, args, allow_in=False):
     if md and no_md:
         raise CommandError('--md и --no-md одновременно не бывают')
     args, buttons_spec = _pop_opt(args, '--buttons')
+    args, reply_buttons_spec = _pop_opt(args, '--reply-buttons')
+    args, one_time = _pop_flag(args, ('--one-time',))
     args, reply_to = _pop_opt(args, '--reply-to')
     delay = None
     if allow_in:
@@ -1422,21 +1451,27 @@ def _send_kwargs(ctx, args, allow_in=False):
         # UserApi мапит его в html-режим Telethon (см. user_api.send_message).
         text = md_to_html(text)
         kwargs['parse_mode'] = 'HTML'
-    if buttons_spec is not None:
+    if buttons_spec is not None or reply_buttons_spec is not None:
         # Кнопки — только бот-режим: user-аккаунт нажатия не получает
         # (пустой спецификатор — ошибка парсинга, а не пропуск)
+        if buttons_spec is not None and reply_buttons_spec is not None:
+            raise CommandError(
+                '--buttons и --reply-buttons одновременно не бывают '
+                '(два reply_markup не склеиваются)')
         if hasattr(ctx.api, 'download_message'):
             raise CommandError(
-                '--buttons доступен только в бот-режиме '
+                '--buttons и --reply-buttons доступны только в бот-режиме '
                 '(user-аккаунт не получает нажатия кнопок)')
-        kwargs['reply_markup'] = json.dumps(
-            _parse_buttons(buttons_spec), ensure_ascii=False)
+        kb = (_parse_buttons(buttons_spec) if buttons_spec is not None
+              else _parse_reply_buttons(reply_buttons_spec, one_time))
+        kwargs['reply_markup'] = json.dumps(kb, ensure_ascii=False)
     return chat, text, kwargs, delay
 
 
 def _agent_send(ctx, args, ui):
     """agent send <chat_id> <текст...> [--reply-to ID] [--silent] [--md]
-    [--no-md] [--buttons "Метка=данные;..."].
+    [--no-md] [--buttons "Метка=данные;..."] [--reply-buttons "Метка1;Метка2"
+    [--one-time]].
 
     Markdown-разметка конвертируется по умолчанию (конфиг send_md,
     default true): --md форсирует конвертацию, --no-md — литеральный
@@ -1483,7 +1518,8 @@ def _agent_forward(ctx, args, ui, mode):
 
 def _agent_send_later(ctx, args, ui):
     """agent send-later <chat_id> <текст...> --in 10m [--reply-to ID]
-    [--silent] [--md] [--no-md] [--buttons "Метка=данные;..."].
+    [--silent] [--md] [--no-md] [--buttons "Метка=данные;..."]
+    [--reply-buttons "Метка1;Метка2" [--one-time]].
 
     Разметка как у send: конвертация по умолчанию (конфиг send_md),
     --md форсирует, --no-md — литеральный текст. Текст в очередь встаёт
@@ -1786,7 +1822,10 @@ def _agent_msg_op(ctx, op, args, ui):
          '"Метка=данные;..."] — ответить текстом (markdown-разметка '
          'конвертируется по умолчанию — конфиг send_md; кнопки — '
          'бот-режим; '
-         'нажатия приходят в inbox записью type=callback); '
+         'нажатия приходят в inbox записью type=callback; '
+         '--reply-buttons "Метка1;Метка2" [--one-time] — '
+         'кнопки ВМЕСТО поля ввода (нажатие — обычное '
+         'сообщение с меткой); '
          'send-later <chat_id> <текст> --in 30s|10m|2h — отложенная '
          'отправка (нужен живой serve; отправит по наступлении времени); '
          'export <chat_id> <путь> [--format md|json] — выгрузить историю '
@@ -1828,7 +1867,8 @@ def cmd_agent(ctx, args, ui):
                 'agent poll [--typing] | '
                 'agent wait [--timeout N] [--chat ID] [--typing] | '
                 'agent send <chat_id> <текст...> [--md|--no-md] '
-                '[--buttons "Метка=данные;..."] | '
+                '[--buttons "Метка=данные;..."] [--reply-buttons "Метка1;Метка2" | '
+                '[--one-time] | '
                 'agent send-later <chat_id> <текст...> --in 30s|10m|2h | '
                 'agent typing <chat> | '
                 'agent skip | '

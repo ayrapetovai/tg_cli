@@ -424,3 +424,17 @@ bot-режим, user-режим честно отказывает). Демон-o
 forward|copy), квитанция `{ok, mode, chat_id, message_id, date}`. В REPL
 пересылка уже была (`forward`) — агентная команда тонко ходит в демона.
 (1.37.0)
+
+
+### 2026-12-17 — reply-клавиатуры (--reply-buttons)
+
+Второй тип кнопок после проверки кода по вопросу владельца: inline
+(--buttons, callback_data) уже был; reply-клавиатуры (ReplyKeyboardMarkup
+— кнопки ВМЕСТО поля ввода) отсутствовали. Добавлены в send/send-later:
+`--reply-buttons "Метка1;Метка2" [--one-time]` (бот-режим; user-режим
+отказывается как у --buttons; вместе с --buttons не бывают). Семантика:
+нажатие шлёт ОБЫЧНОЕ текстовое сообщение с меткой кнопки (у
+ReplyKeyboardButton нет callback_data — «данные» inline-кнопок здесь не
+поддерживаются, после '=' берётся только метка); resize_keyboard всегда,
+one_time_keyboard по флагу. Парсер `_parse_reply_buttons`, тест 13e.
+(1.38.0)
