@@ -850,6 +850,11 @@ def cmd_watch(ctx, args, ui):
 # (при ошибке код возврата 1). Свои эхо user-режима в inbox не попадают.
 
 AGENT_HEARTBEAT = 15.0    # сек: serve не обновлял serve.json — процесс мёртв
+# Устойчивость цикла serve: сбойный опрос не роняет сессию, а копит паузу
+# (экспоненциальный backoff от BASE до CAP) и повторяет. Пауза дробится,
+# heartbeat обновляется и по сигналу stop — живость видна, остановка быстрая.
+AGENT_BACKOFF_BASE = 1.0
+AGENT_BACKOFF_CAP = 8.0
 
 def _agent_out(obj):
     """Один JSON-документ в stdout (компактно, кириллица читаемой)."""
@@ -976,6 +981,66 @@ def _serve_alive(serve_f):
         return False
 
 
+def _serve_beat_age(serve_f):
+    """Сколько секунд назад последняя отметка heartbeat; None — файла нет
+    или его не прочитать (тогда живость оценить нельзя)."""
+    try:
+        return time.time() - serve_f.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _serve_health(ctx):
+    """Состояние сессии для diagnostics: жив ли, устарела ли отметка.
+
+    Возвращает {'alive', 'stale', 'beat_age', 'state'}:
+    - файла serve.json нет       → alive=False, stale=False (не запускалась /
+      мягко остановлена);
+    - отметка свежая (< heartbeat) → alive=True,  stale=False;
+    - отметка устарела           → alive=False, stale=True (процесс, вероятно,
+      умер недавно) — это и есть «тревога» вместо молчаливого таймаута.
+    """
+    p = _agent_paths(ctx)
+    if not p['serve'].exists():
+        return {'alive': False, 'stale': False, 'beat_age': None,
+                'state': {}}
+    age = _serve_beat_age(p['serve'])
+    alive = age is not None and age < AGENT_HEARTBEAT
+    return {'alive': alive, 'stale': not alive, 'beat_age': age,
+            'state': _serve_state(p['serve'])}
+
+
+def _agent_stale_warn(h):
+    """Тревога для poll/wait: сессия мертва (отметка устарела) — иначе эти
+    команды молча таймаутились, и вызывающая сторона не поняла бы почему.
+    None, если сессия живая или её просто не запускали (не мертва)."""
+    if not h['stale']:
+        return None
+    age = h['beat_age']
+    ago = f'{round(age)} сек назад' if age is not None else 'неизвестно'
+    return (f'сессия не отвечает: последняя отметка {ago} — '
+            f'нужен перезапуск agent serve')
+
+
+def _agent_backoff_wait(stop_file, fails, beat):
+    """Пауза перед повтором сбоя: экспоненциальный backoff от BASE до CAP.
+
+    Дробится на шаги ≤0.5с, на каждом шаге обновляется heartbeat (beat()) —
+    живость сессии не тает, пока она щадит сеть. Возвращает True, если пришёл
+    сигнал остановки (пора завершаться).
+    """
+    delay = min(AGENT_BACKOFF_CAP, AGENT_BACKOFF_BASE * 2 ** (fails - 1))
+    slept = 0.0
+    while slept < delay:
+        if stop_file.exists():
+            return True
+        step = min(0.5, delay - slept)
+        time.sleep(step)
+        slept += step
+        beat()
+    return stop_file.exists()
+
+
 def _cursor_read(cursor_f):
     try:
         return int(json.loads(cursor_f.read_text(encoding='utf-8'))
@@ -1004,10 +1069,8 @@ def _inbox_lines(inbox_f):
 
 def _agent_serving(ctx):
     """Есть ли живая сессия: (alive, состояние или {})."""
-    p = _agent_paths(ctx)
-    if not p['serve'].exists():
-        return False, {}
-    return _serve_alive(p['serve']), _serve_state(p['serve'])
+    h = _serve_health(ctx)
+    return h['alive'], h['state']
 
 
 def _agent_poll(ctx, args, ui):
@@ -1022,9 +1085,14 @@ def _agent_poll(ctx, args, ui):
         p['dir'].mkdir(parents=True, exist_ok=True)
         p['cursor'].write_text(json.dumps({'read': len(lines)}),
                                encoding='utf-8')
-    alive, st = _agent_serving(ctx)
-    _agent_out({'ok': True, 'count': len(fresh), 'messages': fresh,
-                'serving': alive, 'chat': st.get('chat')})
+    h = _serve_health(ctx)
+    out = {'ok': True, 'count': len(fresh), 'messages': fresh,
+           'serving': h['alive'], 'chat': h['state'].get('chat'),
+           'stale': h['stale']}
+    warn = _agent_stale_warn(h)
+    if warn:
+        out['warning'] = warn
+    _agent_out(out)
 
 
 def _agent_wait(ctx, args, ui):
@@ -1032,7 +1100,8 @@ def _agent_wait(ctx, args, ui):
 
     Отсчёт — от cursor (непрочитанного): если непрочитанные уже есть и
     подходят под --chat, ответ сразу; иначе ждём, пока inbox дорастёт.
-    Останов: подходящая строка или таймаут; в ответ — все непрочитанные.
+    Останов: подходящая строка, таймаут, или сессия мертва (устаревшая
+    отметка) — тогда не висим до таймаута, а в ответ — warning с тревогой.
     """
     args, tmo = _pop_opt(args, '--timeout')
     args, chat = _pop_opt(args, '--chat')
@@ -1062,6 +1131,9 @@ def _agent_wait(ctx, args, ui):
             break
         if time.time() >= deadline:
             break
+        # сессия мертва — новых сообщений не появится; не висим до таймаута
+        if p['serve'].exists() and not _serve_alive(p['serve']):
+            break
         time.sleep(0.3)
     lines = _inbox_lines(p['inbox'])
     fresh = lines[start:]
@@ -1069,9 +1141,13 @@ def _agent_wait(ctx, args, ui):
         p['dir'].mkdir(parents=True, exist_ok=True)
         p['cursor'].write_text(json.dumps({'read': len(lines)}),
                                encoding='utf-8')
-    alive, st = _agent_serving(ctx)
+    h = _serve_health(ctx)
     out = {'ok': True, 'timed_out': timed_out, 'count': len(fresh),
-           'messages': fresh, 'serving': alive, 'chat': st.get('chat')}
+           'messages': fresh, 'serving': h['alive'],
+           'chat': h['state'].get('chat'), 'stale': h['stale']}
+    warn = _agent_stale_warn(h)
+    if warn:
+        out['warning'] = warn
     _agent_out(out)
 
 
@@ -1082,6 +1158,11 @@ def _agent_serve(ctx, args, ui):
     обновляется каждый виток (agent status/stop по нему видят живость).
     Останов: agent stop (файл-сигнал), Ctrl+C, или в демо — когда фейковые
     апдейты закончились.
+
+    Устойчивость: сбойный опрос (сеть/API/обработка) не роняет сессию — цикл
+    копит паузу (backoff) и повторяет, обновляя heartbeat; счётчик отказов и
+    последняя ошибка пишутся в serve.json и видны в agent status. Умершую
+    сессию (устаревшая отметка) status/poll/wait помечают флагом stale.
     """
     if len(args) > 1 or (args and not _looks_like_chat(args[0])):
         raise CommandError('У serve может быть только chat_id '
@@ -1097,11 +1178,17 @@ def _agent_serve(ctx, args, ui):
     p['stop'].unlink(missing_ok=True)
     api = ctx.api
     offset = st.get('offset')      # продолжить с прошлого, если сессия была
+    received = empty = 0
+    fails = 0                      # подряд сбоях опроса (0 = сессия здорова)
+    last_error = None              # текст последней ошибки (для agent status)
     state = {'pid': os.getpid(), 'chat': chat, 'started': time.time(),
-             'received': 0, 'offset': offset}
+             'received': 0, 'offset': offset, 'fails': 0, 'last_error': None}
 
     def _beat():
         state['offset'] = offset
+        state['received'] = received
+        state['fails'] = fails
+        state['last_error'] = last_error
         p['serve'].write_text(json.dumps(state, ensure_ascii=False),
                               encoding='utf-8')
 
@@ -1109,12 +1196,12 @@ def _agent_serve(ctx, args, ui):
     _agent_out({'ok': True, 'serving': True, 'pid': state['pid'],
                 'chat': chat, 'inbox': str(p['inbox'])})
     sys.stdout.flush()
-    received = empty = 0
     try:
         with open(p['inbox'], 'a', encoding='utf-8') as fh:
             while True:
                 if p['stop'].exists():
                     break
+                err = None
                 try:
                     ups = api.get_updates(offset=offset, timeout=2,
                                           limit=100, socket_timeout=5)
@@ -1122,34 +1209,48 @@ def _agent_serve(ctx, args, ui):
                     if getattr(e, 'is_timeout', False):
                         ups = []       # сеть молчит — продолжаем сидеть
                     else:
-                        raise
-                new = 0
-                for u in ups:
-                    offset = u.get('update_id', offset or 0) + 1
-                    new += 1
-                    d = _agent_msg(u)
-                    if d is None:
-                        continue       # не сообщение или своё эхо
-                    if chat is not None and str(d.get('chat_id')) != str(chat):
-                        continue       # чужой чат сессии
-                    if d.get('media') == 'voice':
-                        res = _agent_voice_transcript(ctx, d)
-                        if res:
-                            if res.get('text'):
-                                d['transcript'] = res['text']
-                            if res.get('error'):
-                                d['transcript_error'] = res['error']
-                    fh.write(json.dumps(d, ensure_ascii=False) + '\n')
-                    fh.flush()
-                    received += 1
-                if new:
-                    empty = 0
-                else:
-                    empty += 1
-                    if ctx.demo and empty >= 2:
-                        break          # демо: фейковые апдейты закончились
-                state['received'] = received
+                        ups, err = None, e   # сбой API — к обработчику ниже
+                if ups is not None:
+                    try:
+                        new = 0
+                        for u in ups:
+                            offset = u.get('update_id', offset or 0) + 1
+                            new += 1
+                            d = _agent_msg(u)
+                            if d is None:
+                                continue   # не сообщение или своё эхо
+                            if chat is not None and str(
+                                    d.get('chat_id')) != str(chat):
+                                continue   # чужой чат сессии
+                            if d.get('media') == 'voice':
+                                res = _agent_voice_transcript(ctx, d)
+                                if res:
+                                    if res.get('text'):
+                                        d['transcript'] = res['text']
+                                    if res.get('error'):
+                                        d['transcript_error'] = res['error']
+                            fh.write(json.dumps(d, ensure_ascii=False)
+                                     + '\n')
+                            fh.flush()
+                            received += 1
+                        if new:
+                            empty = 0
+                        else:
+                            empty += 1
+                            if ctx.demo and empty >= 2:
+                                break      # демо: апдейты закончились
+                        fails, last_error = 0, None
+                        _beat()
+                        continue
+                    except Exception as e:   # сбой обработки — тоже переживаем
+                        err = e
+                # сбой (сеть/API/обработка) не роняет сессию: пауза с backoff
+                # и повтор; состояние отказа видно в agent status (fails/error)
+                fails += 1
+                last_error = f'{type(err).__name__}: {err}'
                 _beat()
+                if _agent_backoff_wait(p['stop'], fails, _beat):
+                    break
     except KeyboardInterrupt:
         pass
     finally:
@@ -1159,19 +1260,34 @@ def _agent_serve(ctx, args, ui):
 
 
 def _agent_status(ctx, args, ui):
-    """agent status: живость сессии, чат, непрочитанные."""
+    """agent status: живость сессии, чат, непрочитанные.
+
+    Помимо running отдаёт stale (сессия мертва — отметка устарела) и beat_age
+    (сколько секунд назад последняя отметка); для живой, но больной сессии —
+    degraded/fails/last_error (подряд шедшие сбои опроса).
+    """
     if args:
         raise CommandError('У status нет аргументов (см. help agent)')
     p = _agent_paths(ctx)
-    alive, st = _agent_serving(ctx)
+    h = _serve_health(ctx)
+    alive, st = h['alive'], h['state']
     unread = 0
     if p['inbox'].exists():
         total = len(_inbox_lines(p['inbox']))
         unread = max(0, total - min(_cursor_read(p['cursor']), total))
-    _agent_out({'ok': True, 'running': alive,
-                'chat': st.get('chat'), 'started': st.get('started'),
-                'received': st.get('received', 0), 'unread': unread,
-                'inbox': str(p['inbox'])})
+    fails = st.get('fails', 0)
+    out = {'ok': True, 'running': alive, 'stale': h['stale'],
+           'chat': st.get('chat'), 'started': st.get('started'),
+           'received': st.get('received', 0), 'unread': unread,
+           'inbox': str(p['inbox'])}
+    if h['beat_age'] is not None:
+        out['beat_age'] = round(h['beat_age'])
+    if fails:
+        out['fails'] = fails
+        out['last_error'] = st.get('last_error')
+        if alive:
+            out['degraded'] = True    # жива, но перебирает сбои (backoff)
+    _agent_out(out)
 
 
 def _agent_chats(ctx, args, ui):
