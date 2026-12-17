@@ -1194,6 +1194,29 @@ def _agent_status(ctx, args, ui):
     _agent_out(out)
 
 
+def _agent_tail(ctx, args, ui):
+    """agent tail [N]: хвост сырых апдейтов демона (диагностика).
+
+    Демон — единственный потребитель потока токена (getUpdates):
+    что Telegram прислал на самом деле — до фильтров демона (белый
+    список, баны). Если сообщение «не дошло» — здесь видно почему:
+    незнакомец, бан, чужой чат. N — сколько последних (по умолчанию
+    20; кольцо демона — 100). В памяти сессии, сбрасывается при
+    перезапуске.
+    """
+    limit = 20
+    if args:
+        try:
+            limit = int(args[0])
+        except ValueError:
+            raise CommandError(
+                f'tail: N — целое число (сколько апдейтов): {args[0]!r}'
+            ) from None
+    from . import agentd
+    resp = agentd.client_call(ctx.config, 'tail', {'limit': limit})
+    _agent_out(resp)
+
+
 def _agent_chats(ctx, args, ui):
     """agent chats: inbox по чатам — какие чаты ждут и сколько в каждом.
 
@@ -1711,8 +1734,8 @@ def _agent_msg_op(ctx, op, args, ui):
 
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
-          'react|chats|flag|strangers|allow-stranger|export|status|stop> '
-          '[аргументы]',
+          'react|chats|flag|strangers|allow-stranger|export|status|tail|'
+          'stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'Сессия — демон (модуль agentd): состояние В ПАМЯТИ, команды '
          'agent poll/wait/send/... — тонкие сокет-клиенты (TCP '
@@ -1761,7 +1784,9 @@ def _agent_msg_op(ctx, op, args, ui):
          'конца сессии (как будто он в белом списке; в памяти сессии, '
          'приоритет у бана); '
          'chats — inbox по чатам (какие ждут и сколько); '
-         'status/stop — состояние и остановка сессии. Ответы — JSON '
+         'tail [N] — хвост сырых апдейтов демона (диагностика: что '
+          'Telegram прислал до фильтров — почему сообщение не дошло); '
+          'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
     try:
@@ -1783,7 +1808,7 @@ def cmd_agent(ctx, args, ui):
                 'agent strangers | '
                 'agent allow-stranger <author_id> | '
                 'agent export <chat_id> <путь> [--format md|json] | '
-                'agent chats | agent status | agent stop')
+                'agent chats | agent status | agent tail [N] | agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
             _agent_serve(ctx, rest, ui)
@@ -1815,6 +1840,8 @@ def cmd_agent(ctx, args, ui):
             _agent_export(ctx, rest, ui)
         elif sub == 'status':
             _agent_status(ctx, rest, ui)
+        elif sub == 'tail':
+            _agent_tail(ctx, rest, ui)
         elif sub == 'stop':
             _agent_stop(ctx, rest, ui)
         else:
@@ -1823,7 +1850,7 @@ def cmd_agent(ctx, args, ui):
                 'Доступны: serve, poll, wait, send, send-later, typing, '
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
-                'allow-stranger, export, status, stop')
+                'allow-stranger, export, status, tail, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

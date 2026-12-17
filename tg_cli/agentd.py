@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 from .api import TelegramError
@@ -41,6 +42,11 @@ REPLY_TEXT_LIMIT = 200
 
 # Потолок одной JSON-строки протокола (export — большая выгрузка)
 MAX_LINE = 64 * 1024 * 1024
+
+# Кольцо СЫРЫХ апдейтов для диагностики (agent tail): что Telegram
+# прислал на самом деле — до фильтров демона (белый список, баны).
+# Видно, почему сообщение не дошло: незнакомец, бан, чужой чат.
+RAW_RING = 100
 
 # Типы апдейтов, которые демон просит у Telegram явно: сообщения
 # (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
@@ -422,6 +428,7 @@ class AgentDaemon:
         self.received = 0
         self.dropped = 0
         self.fails = 0
+        self.raw_ring = deque(maxlen=RAW_RING)   # сырые апдейты (tail)
         self.last_error = None
         self.empty = 0              # подряд пустых опросов (демо-останов)
         self.hacks = {}             # author_id → число попыток
@@ -536,6 +543,8 @@ class AgentDaemon:
         for u in ups:
             self.offset = u.get('update_id', self.offset or 0) + 1
             new += 1
+            with self.lock:
+                self.raw_ring.append(u)   # сырой апдейт — в кольцо (tail)
             if u.get('callback_query'):
                 # нажатие кнопки отвечаем всегда (даже если чат
                 # отфильтрован сессией) — иначе «крутилка» вечная
@@ -788,6 +797,23 @@ class AgentDaemon:
             if self.hacks:
                 out['hacks'] = dict(self.hacks)
         return out
+
+    def op_tail(self, req):
+        """Хвост кольца сырых апдейтов: диагностика «почему не дошло».
+
+        Демон — единственный потребитель потока токена; ring держит
+        последние RAW_RING апдейтов как их прислал Telegram (до фильтров
+        демона). limit — сколько последних (1..RAW_RING, по умолчанию 20).
+        """
+        try:
+            limit = int(req.get('limit') or 20)
+        except (TypeError, ValueError):
+            limit = 20
+        limit = max(1, min(limit, RAW_RING))
+        with self.lock:
+            ring = list(self.raw_ring)[-limit:]
+        return {'count': len(ring), 'capacity': RAW_RING,
+                'updates': ring}
 
     def op_poll(self, req):
         with self.lock:
