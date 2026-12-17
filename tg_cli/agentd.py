@@ -182,7 +182,8 @@ def _agent_msg(u):
     у документов — имя файла. Ответ: reply_to — номер цитируемого
     сообщения, reply_text — его текстовый фрагмент (bot-режим;
     user-режим — только номер). Нажатие кнопки — запись type=callback;
-    реакция на сообщение — запись type=reaction.
+    реакция на сообщение — запись type=reaction. Правка
+    (edited_message) — та же запись с метками edited/edit_date.
     """
     if u.get('message_reaction'):
         return _agent_reaction(u)
@@ -213,7 +214,7 @@ def _agent_msg(u):
                 file_name = v.get('file_name')
                 break
     rt = m.get('reply_to_message') or {}
-    return {
+    d = {
         'chat_id': chat.get('id'),
         'chat': (chat.get('title') or chat.get('first_name')
                  or chat.get('username')),
@@ -226,6 +227,12 @@ def _agent_msg(u):
         'reply_to': rt.get('message_id'),
         'reply_text': _reply_fragment(rt),
     }
+    if u.get('edited_message'):
+        # правка: помечаем, чтобы агент отличал исправление от нового
+        # сообщения (тот же message_id); поле есть только у правок
+        d['edited'] = True
+        d['edit_date'] = m.get('edit_date')
+    return d
 
 
 def _agent_voice_transcript(ctx, d):
