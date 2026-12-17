@@ -75,6 +75,10 @@ class Config:
             'opencode_session_id': None,  # сессия OpenCode для жёсткого
                                           # прерывания (через opencode api
                                           # CLI; None — только флаг)
+            'stop_harness': None,      # имя харнеса для жёсткого
+                                       # прерывания ('opencode';
+                                       # пусто/не задано — только флаг
+                                       # прерывания, без жёсткого вызова)
             'opencode_resume_prompt': None,  # текст prompt-сообщения для
                                              # возбуждения сессии после
                                              # прерывания (None — дефолт
@@ -287,6 +291,14 @@ class Config:
             if s and s not in out:
                 out.append(s)
         return out
+
+    @property
+    def stop_harness(self):
+        """Имя харнеса для жёсткого прерывания ('opencode'); None —
+        не задано (работает только флаг прерывания)."""
+        v = self.data.get('stop_harness')
+        s = str(v).strip() if v else ''
+        return s or None
 
     @property
     def opencode_session_id(self):

@@ -724,19 +724,40 @@ class AgentDaemon:
         hit = next((w for w in words if text.startswith(w)), None)
         if hit is None:
             return
+        # Жёсткое прерывание направляет харнес из конфига (stop_harness;
+        # решение владельца, 2026-12-17: пока поддерживается только
+        # opencode). Ошибки конфигурации — в подробностях; флаг в любом
+        # случае поднимается и доедет квитанцией.
+        harness = (self.cfg.stop_harness or '').lower()
         sid = self.cfg.opencode_session_id
+        err = None
+        if not harness:
+            hard = 'skip'
+        elif harness == 'opencode':
+            if sid:
+                hard = 'pending'
+            else:
+                hard = 'error'
+                err = 'stop_harness=opencode, но opencode_session_id не задан'
+        else:
+            hard = 'error'
+            err = (f'неподдерживаемое имя харнеса: {harness} '
+                   f'(поддерживается: opencode)')
         info = {'word': hit, 'at': time.time(),
                 'chat_id': d.get('chat_id'),
                 'message_id': d.get('message_id'),
-                'hard': 'pending' if sid else 'skip'}
+                'harness': harness or None,
+                'hard': hard}
+        if err:
+            info['error'] = err
         with self.lock:
             self.interrupt = True
             self.interrupt_info = info
             self.cond.notify_all()
-        self.log.info('interrupt: слово=%r author_id=%s message_id=%s '
-                      'hard=%s', hit, d.get('author_id'),
-                      d.get('message_id'), info['hard'])
-        if sid:
+        self.log.info('interrupt: слово=%r харнес=%s author_id=%s '
+                      'message_id=%s hard=%s', hit, harness or '-',
+                      d.get('author_id'), d.get('message_id'), hard)
+        if hard == 'pending':
             threading.Thread(target=self._hard_interrupt, args=(info, sid),
                              daemon=True).start()
 
