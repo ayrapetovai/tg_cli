@@ -931,7 +931,10 @@ class AgentDaemon:
         self._mark_sent()
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
-                'date': (msg or {}).get('date')}
+                'date': (msg or {}).get('date'),
+                # эхо: текст из ответа API (фолбэк — отправленный);
+                # клиент сверяет его со своим — искажения пути видны
+                'text': (msg or {}).get('text') or req['text']}
 
     def op_forward(self, req):
         """Пересылка (forwardMessage) или копия (copyMessage, без шапки).

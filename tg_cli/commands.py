@@ -1513,7 +1513,8 @@ def _agent_send(ctx, args, ui):
                     chat, resp.get('message_id'))
     _agent_out({'ok': True, 'chat_id': chat,
                 'message_id': resp.get('message_id'),
-                'date': resp.get('date')})
+                'date': resp.get('date'),
+                'text': resp.get('text')})
 
 
 def _agent_forward(ctx, args, ui, mode):
