@@ -1192,20 +1192,93 @@ def _agent_send(ctx, args, ui):
                 'date': msg.get('date')})
 
 
-@command('agent', 'agent <serve|poll|wait|send|status|stop> [аргументы]',
+# Лимиты размера отправляемого медиа (Bot API); в user-режиме не применяем
+_MEDIA_LIMITS = {'send-photo': 10 * 1024 * 1024,
+                 'send-file': 50 * 1024 * 1024,
+                 'send-voice': 50 * 1024 * 1024}
+
+
+def _agent_send_media(ctx, sub, args, ui):
+    """agent send-photo|send-file|send-voice|send-sticker — одна квитанция.
+
+    Источник: локальный путь, file_id (bot) или URL (bot, photo/document).
+    Подпись — хвост аргументов после источника. Опции: --reply-to ID,
+    --silent, --type doc|audio (file), --tts «текст» (voice — предл. 6).
+    Квитанция — JSON {"ok": true, "chat_id", "message_id", "date"}.
+    """
+    api = ctx.api
+    is_user = hasattr(api, 'download_message')   # MTProto user-режим
+    args, silent = _pop_flag(args, ('--silent',))
+    args, reply_to = _pop_opt(args, '--reply-to')
+    args, mtype = _pop_opt(args, '--type')
+    args, tts = _pop_opt(args, '--tts')
+    reply_id = _int_arg([reply_to], 0, '--reply-to') if reply_to else None
+
+    chat, rest = _chat_and_rest(ctx, args)
+    if not rest:
+        raise CommandError(
+            f'{sub}: не указан источник медиа (путь|file_id|URL)')
+    src = rest[0]
+    caption = ' '.join(rest[1:]).strip() or None
+
+    # TTS (voice) — предложение 6, ещё не реализован
+    if sub == 'send-voice' and tts:
+        raise CommandError('синтез речи (TTS) — предложение 6, ещё не '
+                           'реализован; передай готовый аудиофайл')
+
+    # размер локального файла (лимит Bot API; user-режим мягче)
+    if os.path.exists(src):
+        limit = _MEDIA_LIMITS.get(sub)
+        size = os.path.getsize(src)
+        if limit and not is_user and size > limit:
+            raise CommandError(
+                f'файл слишком большой: {size / 1024 / 1024:.1f} МБ '
+                f'(лимит {limit // (1024 * 1024)} МБ для {sub} в Bot API)')
+
+    if sub == 'send-photo':
+        msg = api.send_photo(chat, src, caption, reply_id, silent)
+    elif sub == 'send-file':
+        if mtype == 'audio':
+            msg = api.send_voice(chat, src, caption, reply_id, silent)
+        elif mtype in (None, '', 'doc', 'document'):
+            msg = api.send_document(chat, src, caption, reply_id, silent)
+        else:
+            raise CommandError(
+                f'--type {mtype!r} для send-file пока не реализован '
+                '(доступно: doc, audio)')
+    elif sub == 'send-voice':
+        msg = api.send_voice(chat, src, caption, reply_id, silent)
+    else:  # send-sticker
+        if is_user and not os.path.exists(src):
+            raise CommandError(
+                'стикер по эмодзи/file_id в user-режиме недоступен — '
+                'укажи путь к .webp-файлу')
+        msg = api.send_sticker(chat, src, reply_id, silent)
+
+    _agent_out({'ok': True, 'chat_id': chat,
+                'message_id': msg.get('message_id'),
+                'date': msg.get('date')})
+
+
+@command('agent', 'agent <serve|poll|wait|send|send-photo|send-file|'
+          'send-voice|send-sticker|status|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'serve [chat_id] — сидеть в чате (входящие — в inbox сессии); '
          'poll — непрочитанные; wait [--timeout N] [--chat ID] — ждать '
-         'новых; send <chat_id> <текст> — ответить; status/stop — состояние '
-         'и остановка сессии. Ответы — JSON {"ok": ...}')
+         'новых; send <chat_id> <текст> — ответить текстом; '
+         'send-photo|send-file|send-voice|send-sticker <chat> <источник> '
+         '[подпись] [--reply-to ID] [--silent] — отправить медиа; '
+         'status/stop — состояние и остановка сессии. Ответы — JSON '
+         '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
     try:
         if not args:
             raise CommandError(
                 'Использование: agent serve [chat_id] | agent poll | '
                 'agent wait [--timeout N] [--chat ID] | '
-                'agent send <chat_id> <текст...> | agent status | '
-                'agent stop')
+                'agent send <chat_id> <текст...> | '
+                'agent send-photo|send-file|send-voice|send-sticker '
+                '<chat> <источник> [подпись] | agent status | agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
             _agent_serve(ctx, rest, ui)
@@ -1215,6 +1288,8 @@ def cmd_agent(ctx, args, ui):
             _agent_wait(ctx, rest, ui)
         elif sub == 'send':
             _agent_send(ctx, rest, ui)
+        elif sub in ('send-photo', 'send-file', 'send-voice', 'send-sticker'):
+            _agent_send_media(ctx, sub, rest, ui)
         elif sub == 'status':
             _agent_status(ctx, rest, ui)
         elif sub == 'stop':
@@ -1222,7 +1297,8 @@ def cmd_agent(ctx, args, ui):
         else:
             raise CommandError(
                 f'Неизвестная субкоманда: {sub}. '
-                'Доступны: serve, poll, wait, send, status, stop')
+                'Доступны: serve, poll, wait, send, send-photo, send-file, '
+                'send-voice, send-sticker, status, stop')
     except (CommandError, TelegramError, UserApiError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

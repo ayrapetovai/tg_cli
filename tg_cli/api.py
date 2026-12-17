@@ -127,23 +127,40 @@ class TelegramApi:
                          reply_to_message_id=reply_to,
                          disable_notification=silent or None, **extra)
 
-    def send_photo(self, chat_id, photo, caption=None):
-        return self._send_media('sendPhoto', 'photo', chat_id, photo, caption)
+    def send_photo(self, chat_id, photo, caption=None, reply_to=None,
+                   silent=False):
+        return self._send_media('sendPhoto', 'photo', chat_id, photo, caption,
+                                reply_to, silent)
 
-    def send_document(self, chat_id, doc, caption=None):
-        return self._send_media('sendDocument', 'document', chat_id, doc, caption)
+    def send_document(self, chat_id, doc, caption=None, reply_to=None,
+                      silent=False):
+        return self._send_media('sendDocument', 'document', chat_id, doc,
+                                caption, reply_to, silent)
 
-    def _send_media(self, method, field, chat_id, source, caption):
+    def send_voice(self, chat_id, voice, caption=None, reply_to=None,
+                   silent=False):
+        return self._send_media('sendVoice', 'voice', chat_id, voice, caption,
+                                reply_to, silent)
+
+    def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
+        # sticker: file_id, эмодзи (Bot вернёт случайный) или путь к .webp
+        return self._send_media('sendSticker', 'sticker', chat_id, sticker,
+                                None, reply_to, silent)
+
+    def _send_media(self, method, field, chat_id, source, caption,
+                    reply_to=None, silent=False):
         """source: URL, file_id или локальный путь (тогда загружаем байты)."""
+        extra = {'reply_to_message_id': reply_to,
+                 'disable_notification': bool(silent) or None}
         source = str(source)
         if os.path.exists(source):
             content = Path(source).read_bytes()
             return self.call_multipart(
                 method,
-                {'chat_id': chat_id, 'caption': caption},
+                {'chat_id': chat_id, 'caption': caption, **extra},
                 {field: (Path(source).name, content, _guess_type(source))})
         return self.call(method, chat_id=chat_id, **{field: source},
-                         caption=caption)
+                         caption=caption, **extra)
 
     def edit_message_text(self, chat_id, message_id, text):
         return self.call('editMessageText', chat_id=chat_id,
@@ -316,16 +333,26 @@ class MockApi(TelegramApi):
                              'first_name': f'Чат {params.get("chat_id")}'},
                     'text': params.get('text', '')}
 
-        if method in ('sendPhoto', 'sendDocument'):
+        if method in ('sendPhoto', 'sendDocument', 'sendVoice', 'sendSticker'):
             self._message_id += 1
-            field = 'photo' if method == 'sendPhoto' else 'document'
-            media = ([{'file_id': 'DEMOMEDIA', 'file_unique_id': 'demo'}]
-                     if field == 'photo'
-                     else {'file_id': 'DEMOMEDIA', 'file_name': 'demo_file'})
-            return {'message_id': self._message_id, 'date': int(time.time()),
-                    'chat': {'id': params.get('chat_id'), 'type': 'private',
-                             'first_name': f'Чат {params.get("chat_id")}'},
-                    field: media, 'caption': params.get('caption')}
+            field = {'sendPhoto': 'photo', 'sendDocument': 'document',
+                     'sendVoice': 'voice', 'sendSticker': 'sticker'}[method]
+            if field == 'photo':
+                media = [{'file_id': 'DEMOMEDIA', 'file_unique_id': 'demo'}]
+            elif field == 'document':
+                media = {'file_id': 'DEMOMEDIA', 'file_name': 'demo_file'}
+            elif field == 'voice':
+                media = {'file_id': 'DEMOMEDIA', 'duration': 3}
+            else:  # sticker
+                media = {'file_id': 'DEMOMEDIA', 'emoji': '😀'}
+            cid = params.get('chat_id')
+            out = {'message_id': self._message_id, 'date': int(time.time()),
+                   'chat': {'id': cid, 'type': 'private',
+                            'first_name': f'Чат {cid}'},
+                   field: media}
+            if field != 'sticker':
+                out['caption'] = params.get('caption')
+            return out
 
         if method == 'getUpdates':
             # Дренаж накопившихся апдейтов (начальные + автоответы)

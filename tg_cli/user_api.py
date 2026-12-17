@@ -554,7 +554,8 @@ class UserApi:
             functions.channels.LeaveChannelRequest(channel=entity)))
         return True
 
-    def _send_media(self, chat_id, source, caption, force_document):
+    def _send_media(self, chat_id, source, caption, force_document,
+                    reply_to=None, silent=False):
         source = str(source)
         if not (os.path.exists(source)
                 or source.startswith(('http://', 'https://'))):
@@ -563,17 +564,40 @@ class UserApi:
                 '(Bot API file_id не поддерживается)')
         entity = self._entity(chat_id)
         self._throttle()
+        # silent для файлов в MTProto не применяется (у send_file нет такого
+        # параметра); reply_to — поддерживается
         msg = self._tl_call(lambda: self._client.send_file(
             entity, source, caption=caption,
-            force_document=force_document or None),
+            force_document=force_document or None,
+            reply_to=int(reply_to) if reply_to else None),
             timeout=self.timeout * 4, retry_on_flood=True)
         return message_to_dict(msg, entity)
 
-    def send_photo(self, chat_id, source, caption=None):
-        return self._send_media(chat_id, source, caption, False)
+    def send_photo(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        return self._send_media(chat_id, source, caption, False,
+                                reply_to, silent)
 
-    def send_document(self, chat_id, doc, caption=None):
-        return self._send_media(chat_id, doc, caption, True)
+    def send_document(self, chat_id, doc, caption=None, reply_to=None,
+                      silent=False):
+        return self._send_media(chat_id, doc, caption, True, reply_to, silent)
+
+    def send_voice(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        # user-режим: аудиофайл (Telethon сам определит тип; настоящая
+        # голосовая-заметка в MTProto — отдельная тонкость, см. предл. 6/TTS)
+        return self._send_media(chat_id, source, caption, False,
+                                reply_to, silent)
+
+    def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
+        # user-режим: только локальный .webp-файл; эмодзи/file_id — Bot API
+        sticker = str(sticker)
+        if not os.path.exists(sticker):
+            raise UserApiError(
+                'стикер по эмодзи/file_id в user-режиме недоступен — '
+                'укажи путь к .webp-файлу')
+        return self._send_media(chat_id, sticker, None, False,
+                                reply_to, silent)
 
     def download_message(self, chat_id, message_id, dest_dir='.'):
         """Скачать медиа из сообщения чата (filemsg)."""
@@ -746,16 +770,29 @@ class MockUserApi:
         ]
         return demo[:max(0, limit)]
 
-    def send_photo(self, chat_id, source, caption=None):
+    def send_photo(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
         return {'message_id': self._next_id(), 'date': int(time.time()),
                 'chat': {'id': chat_id}, 'photo': [{'file_id': 'demo'}],
                 'caption': caption}
 
-    def send_document(self, chat_id, source, caption=None):
+    def send_document(self, chat_id, source, caption=None, reply_to=None,
+                      silent=False):
         return {'message_id': self._next_id(), 'date': int(time.time()),
                 'chat': {'id': chat_id},
                 'document': {'file_id': 'demo', 'file_name': 'demo'},
                 'caption': caption}
+
+    def send_voice(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        return {'message_id': self._next_id(), 'date': int(time.time()),
+                'chat': {'id': chat_id}, 'voice': {'file_id': 'demo'},
+                'caption': caption}
+
+    def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
+        return {'message_id': self._next_id(), 'date': int(time.time()),
+                'chat': {'id': chat_id},
+                'sticker': {'file_id': 'demo', 'emoji': '😀'}}
 
     def edit_message_text(self, chat_id, message_id, text):
         return {'message_id': message_id, 'chat': {'id': chat_id},

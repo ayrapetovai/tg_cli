@@ -350,8 +350,18 @@ JSON-документ: `{"ok": true, ...}` либо `{"ok": false, "error": "...
 | `agent poll` | непрочитанные сообщения сессии (cursor по строкам inbox — дублей нет) |
 | `agent wait [--timeout 60] [--chat ID]` | ждать новых: останов при сообщении из `--chat` (если задан) или таймаут; в ответ — все новые с момента вызова |
 | `agent send <chat_id> <текст...> [--reply-to ID] [--silent]` | отправить сообщение, квитанция `{ok, chat_id, message_id, date}` |
+| `agent send-photo <chat> <путь\|file_id\|URL> [подпись] [--reply-to ID] [--silent]` | отправить фото (лимит Bot API ~10 МБ) |
+| `agent send-file <chat> <путь\|file_id> [подпись] [--type doc\|audio] [--reply-to ID] [--silent]` | отправить файл документом (лимит ~50 МБ); `--type audio` — как аудио |
+| `agent send-voice <chat> <путь\|file_id> [--reply-to ID] [--silent]` | отправить голосовое/аудио (готовый файл; `--tts` — синтез речи, см. PROPOSALS.md) |
+| `agent send-sticker <chat> <file_id\|эмодзи> [--reply-to ID] [--silent]` | отправить стикер (bot: file_id или эмодзи; user: путь к .webp) |
 | `agent status` | живость сессии (heartbeat), чат, сколько получено/непрочитано |
 | `agent stop` | попросить сессию остановиться (до ~2 сек) |
+
+Отправка медиа — двусторонний канал: приём (inbox) и отправка фото/файлов/
+голосовых/стикеров обратно в чат. Источник — локальный путь, `file_id`
+(bot) или URL; подпись — хвост аргументов. Квитанция у всех — та же
+`{ok, chat_id, message_id, date}`; ошибки (слишком большой файл, нет
+источника, TTS не реализован) — `{"ok": false, "error": ...}`, rc=1.
 
 **Голосовые**: авто-разбор включается только явной установкой модели —
 `voice setup [модель]` (один раз; движок faster-whisper, модель по
