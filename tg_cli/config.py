@@ -54,6 +54,16 @@ class Config:
             'agent_auth': None,        # auth-токен сокета агент-демона
                                        # (генерится при первом запуске
                                        # agent serve и сохраняется)
+            'agent_interrupt_words': ['/стоп', '/stop'],
+                                       # слова остановки агент-сессии:
+                                       # сообщение админа (новое или правка),
+                                       # текст которого начинается с одного
+                                       # из них (регистр не важен) — поднимает
+                                       # флаг прерывания; пустой список —
+                                       # выключено
+            'opencode_session_id': None,  # сессия OpenCode для жёсткого
+                                          # прерывания (через opencode api
+                                          # CLI; None — только флаг)
             'admins': None,            # администраторы: ID пользователей,
                                        # ЧЬИ КОМАНДЫ можно исполнять на
                                        # компьютере (список; остальным —
@@ -243,6 +253,32 @@ class Config:
             self.data['agent_auth'] = secrets.token_hex(16)
             self.save()
         return self.agent_auth
+
+    # ---- прерывание агент-сессии ---------------------------------------------
+    @property
+    def agent_interrupt_words(self):
+        """Слова остановки агент-сессии: список строк в нижнем регистре.
+
+        Ключа нет — дефолт ['/стоп', '/stop']; пустой список — выключено;
+        мусор (не список) — дефолт. Нормализация как у admins/agent_allow.
+        """
+        v = self.data.get('agent_interrupt_words', ['/стоп', '/stop'])
+        if not isinstance(v, list):
+            return ['/стоп', '/stop']
+        out = []
+        for x in v:
+            s = str(x).strip().lower()
+            if s and s not in out:
+                out.append(s)
+        return out
+
+    @property
+    def opencode_session_id(self):
+        """Сессия OpenCode для жёсткого прерывания (строка;
+        None — не задана, работает только флажок)."""
+        v = self.data.get('opencode_session_id')
+        s = str(v).strip() if v else ''
+        return s or None
 
     # ---- список администраторов ---------------------------------------------
     @property

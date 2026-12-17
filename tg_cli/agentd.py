@@ -478,6 +478,8 @@ class AgentDaemon:
         self.strangers = {}         # author_id → {'name', 'first_seen'}
         self.stranger_ok = set()    # временно разрешённые писать
         self.media_index = {}       # «chat:message_id» → file_id (download)
+        self.interrupt = False      # флаг прерывания (стоп-слово админа)
+        self.interrupt_info = None  # подробности последнего прерывания
         self.queue = []             # очередь отложенной отправки
         self.tk = {'last_fire': 0.0, 'since': None}
         self.started = time.time()
@@ -652,6 +654,12 @@ class AgentDaemon:
             # author_id приходит из Telegram (в тексте подделать нельзя);
             # LLM исполняет команды только по admin:true
             d['admin'] = aid_s in self.admins_set
+            # Стоп-слово (решение владельца, 2026-12-17): текст сообщения
+            # админа начинается со стоп-слова → флаг прерывания + жёсткое
+            # прерывание сессии OpenCode (в фоне). Само сообщение записывается
+            # в inbox как обычно — флаг доедет квитанцией следующего poll/wait
+            if d['admin']:
+                self._check_interrupt(d)
             if d.get('media') == 'voice':
                 res = _agent_voice_transcript(self.ctx, d)
                 if res:
@@ -688,6 +696,70 @@ class AgentDaemon:
         if mb_lim and self.inbox_bytes + line_b > mb_lim * 1024 * 1024:
             return False
         return True
+
+    # ---- прерывание размышления агента ----------------------------------------
+
+    def _check_interrupt(self, d):
+        """Стоп-слово от админа: флаг прерывания + жёсткое прерывание.
+
+        Триггер (решение владельца, 2026-12-17): текст сообщения (новое
+        или правка) начинается со стоп-слова из конфига
+        (agent_interrupt_words; регистр не важен, пробелы отбрасываются).
+        Сообщение записывается в inbox как обычно; флаг доезжает до
+        агента квитанцией следующего poll/wait (поле interrupt) и там
+        потребляется. Жёсткое прерывание сессии OpenCode
+        (opencode_session_id) идёт в фоновом потоке: цикл записи апдейтов
+        не блокируется. Сбой жёсткого вызова на флаг не влияет.
+        """
+        text = (d.get('text') or '').strip().lower()
+        if not text:
+            return
+        words = self.cfg.agent_interrupt_words
+        hit = next((w for w in words if text.startswith(w)), None)
+        if hit is None:
+            return
+        sid = self.cfg.opencode_session_id
+        info = {'word': hit, 'at': time.time(),
+                'chat_id': d.get('chat_id'),
+                'message_id': d.get('message_id'),
+                'hard': 'pending' if sid else 'skip'}
+        with self.lock:
+            self.interrupt = True
+            self.interrupt_info = info
+            self.cond.notify_all()
+        self.log.info('interrupt: слово=%r author_id=%s message_id=%s '
+                      'hard=%s', hit, d.get('author_id'),
+                      d.get('message_id'), info['hard'])
+        if sid:
+            threading.Thread(target=self._hard_interrupt, args=(info, sid),
+                             daemon=True).start()
+
+    def _hard_interrupt(self, info, sid):
+        """Жёсткое прерывание сессии OpenCode через opencode api CLI.
+
+        Сервер требует аутентификации: прямой HTTP даёт 401, а CLI
+        выполняет обнаружение сервиса и аутентификацию сам (проверено
+        2026-12-17). Результат пишется в подробности прерывания
+        (hard: ok|error); сбой флаг не отменяет — тот доедет квитанцией.
+        """
+        try:
+            p = subprocess.run(['opencode', 'api', 'POST',
+                                f'/api/session/{sid}/interrupt'],
+                               capture_output=True, timeout=30)
+            if p.returncode == 0:
+                info['hard'] = 'ok'
+                body = (p.stdout or b'').decode('utf-8', 'replace').strip()
+                if body:
+                    # {"interrupted": true|false} — прерывалось ли что-то
+                    info['response'] = body[:200]
+            else:
+                info['hard'] = 'error'
+                err = (p.stderr or p.stdout or b'').decode(
+                    'utf-8', 'replace').strip()
+                info['error'] = err[:300] or f'exit={p.returncode}'
+        except Exception as e:
+            info['hard'] = 'error'
+            info['error'] = f'{type(e).__name__}: {e}'[:300]
 
     # ---- поддержание индикатора и очередь отложенной отправки ------------------
 
@@ -849,6 +921,10 @@ class AgentDaemon:
                 out['banned'] = sorted(self.banned)
             if self.hacks:
                 out['hacks'] = dict(self.hacks)
+            if self.interrupt_info:
+                det = dict(self.interrupt_info)
+                det['flag'] = self.interrupt   # ещё не потреблён poll/wait
+                out['interrupt'] = det
         return out
 
     def op_doctor(self, req):
@@ -1013,6 +1089,13 @@ class AgentDaemon:
                 self.cursor = len(self.inbox)
         out = {'count': len(fresh), 'messages': fresh,
                'chat': self.filt_chat}
+        with self.lock:
+            # флаг прерывания: доезжает квитанцией и потребляется здесь
+            if self.interrupt:
+                self.interrupt = False
+                out['interrupt'] = True
+                if self.interrupt_info:
+                    out['interrupt_detail'] = dict(self.interrupt_info)
         if req.get('typing') and fresh:
             out['typing'] = self._typing_raise(fresh)
         return out
@@ -1042,6 +1125,13 @@ class AgentDaemon:
                 self.cursor = len(self.inbox)
         out = {'timed_out': timed_out, 'count': len(fresh),
                'messages': fresh, 'chat': self.filt_chat}
+        with self.lock:
+            # флаг прерывания: доезжает квитанцией и потребляется здесь
+            if self.interrupt:
+                self.interrupt = False
+                out['interrupt'] = True
+                if self.interrupt_info:
+                    out['interrupt_detail'] = dict(self.interrupt_info)
         if req.get('typing') and fresh:
             out['typing'] = self._typing_raise(fresh)
         return out

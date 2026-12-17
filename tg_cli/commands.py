@@ -977,6 +977,8 @@ def _agent_poll(ctx, args, ui):
     из памяти сессии через сокет, а не из файлов.
     --typing: поднять «печатает…» для чатов пришедших сообщений (решение
     владельца: индикатор меньше зависит от ручной работы LLM-стороны).
+    Квитанция может нести interrupt: стоп-слово админа подняло флаг
+    прерывания (поле потребляется при выдаче — следующее poll без него).
     """
     from . import agentd
     args, typing_flag = _pop_flag(args, ('--typing',))
@@ -990,6 +992,9 @@ def _agent_poll(ctx, args, ui):
            'chat': resp.get('chat')}
     if 'typing' in resp:
         out['typing'] = resp['typing']
+    if resp.get('interrupt'):
+        out['interrupt'] = True
+        out['interrupt_detail'] = resp.get('interrupt_detail')
     _agent_out(out)
 
 
@@ -1001,6 +1006,8 @@ def _agent_wait(ctx, args, ui):
     сразу; иначе ждём, пока inbox дорастёт. Останов: подходящее
     сообщение, таймаут, или остановка сессии.
     --typing: поднять «печатает…» для чатов пришедших сообщений (см. poll).
+    Квитанция может нести interrupt: стоп-слово админа подняло флаг
+    прерывания (см. poll).
     """
     from . import agentd
     args, tmo = _pop_opt(args, '--timeout')
@@ -1029,6 +1036,9 @@ def _agent_wait(ctx, args, ui):
            'chat': resp.get('chat')}
     if 'typing' in resp:
         out['typing'] = resp['typing']
+    if resp.get('interrupt'):
+        out['interrupt'] = True
+        out['interrupt_detail'] = resp.get('interrupt_detail')
     _agent_out(out)
 
 
@@ -1185,7 +1195,8 @@ def _agent_status(ctx, args, ui):
         out[k] = resp.get(k)
     for k in ('mode', 'allow', 'admins', 'banned', 'hacks',
               'strangers', 'stranger_ok', 'fails',
-              'last_error', 'dropped', 'queued', 'queued_failed'):
+              'last_error', 'dropped', 'queued', 'queued_failed',
+              'interrupt'):
         v = resp.get(k)
         if v:      # непустое — показываем
             out[k] = v
