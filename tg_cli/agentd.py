@@ -234,16 +234,26 @@ def _send_line(sock, obj):
 
 
 def _recv_line(sock):
-    """Прочитать одну JSON-строку (до '\\n'; потолок — MAX_LINE)."""
+    """Прочитать одну JSON-строку (до '\\n'; потолок — MAX_LINE).
+
+    Обрыв соединения (демон останавливается/падает) — CommandError с
+    понятным сообщением, а не traceback.
+    """
     buf = b''
-    while not buf.endswith(b'\n'):
-        chunk = sock.recv(65536)
-        if not chunk:
-            raise CommandError('демон закрыл соединение')
-        buf += chunk
-        if len(buf) > MAX_LINE:
-            raise CommandError('ответ демона слишком большой')
-    return json.loads(buf.decode('utf-8'))
+    try:
+        while not buf.endswith(b'\n'):
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise CommandError('демон закрыл соединение')
+            buf += chunk
+            if len(buf) > MAX_LINE:
+                raise CommandError('ответ демона слишком большой')
+    except OSError as e:
+        raise CommandError(f'соединение с демоном разорвано ({e})') from None
+    try:
+        return json.loads(buf.decode('utf-8'))
+    except ValueError:
+        raise CommandError('демон вернул не JSON') from None
 
 
 def client_call(config, op, params=None, timeout=15.0):
@@ -268,7 +278,12 @@ def client_call(config, op, params=None, timeout=15.0):
         sock.settimeout(timeout)
         req = dict(params or {})
         req.update({'op': op, 'auth': config.agent_auth})
-        _send_line(sock, req)
+        try:
+            _send_line(sock, req)
+        except OSError as e:
+            # демон мог остановиться между connect и отправкой
+            raise CommandError(
+                f'соединение с демоном разорвано ({e})') from None
         resp = _recv_line(sock)
         if not isinstance(resp, dict):
             raise CommandError('демон вернул не JSON-объект')
