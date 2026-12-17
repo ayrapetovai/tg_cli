@@ -1309,8 +1309,9 @@ def _agent_doctor(ctx, args, ui):
     """agent doctor: полный снимок здоровья одним вызовом.
 
     Демон (живость, счётчики, inbox, токен через getMe) + клиент:
-    размер лога, свободное место на диске, ffmpeg, voice-модель,
-    версия. Квитанция: {ok, version, checks:[{name, ok, detail}]}.
+    размер лога, свободное место на диске, PyAV (Opus для TTS),
+    voice-модель, версия. Квитанция: {ok, version,
+    checks:[{name, ok, detail}]}.
     Демон мёртв — соединение не устанавливается, клиент честно
     скажет «демон не отвечает» (ошибка подключения).
     """
@@ -1337,7 +1338,11 @@ def _agent_doctor(ctx, args, ui):
         voice_ok = bool(voice_mod.model_installed(ctx.config))
     except Exception:
         voice_ok = False
-    ffmpeg = shutil.which('ffmpeg')
+    try:
+        import av            # PyAV: кодирование Opus для TTS
+        av_ok = True
+    except ImportError:
+        av_ok = False
     checks = [
         ('daemon', True,
          f'pid {snap.get("pid")}, аптайм {snap.get("uptime")} с, '
@@ -1355,8 +1360,9 @@ def _agent_doctor(ctx, args, ui):
         ('disk', free_gb is None or free_gb > 1,
          (f'{free_gb:.1f} ГБ свободно' if free_gb is not None
           else 'диск не проверить')),
-        ('ffmpeg', bool(ffmpeg),
-         'найден' if ffmpeg else 'нет (нужен для части медиа)'),
+        ('opus', av_ok,
+         'PyAV есть (Opus для TTS)' if av_ok
+         else 'нет PyAV — TTS только в WAV'),
         ('voice', voice_ok,
          'установлена' if voice_ok else 'нет (установка: voice setup)'),
     ]
@@ -2017,7 +2023,7 @@ def _agent_msg_op(ctx, op, args, ui):
           'batch <json> — пачка операций одним вызовом (JSON-массив, '
           'у каждой операции своя квитанция, ошибки не фатальны); '
           'doctor — снимок здоровья одним вызовом (демон, токен, '
-          'диск, лог, ffmpeg, voice, версия); '
+          'диск, лог, PyAV, voice, версия); '
           'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
