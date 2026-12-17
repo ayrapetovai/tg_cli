@@ -64,6 +64,11 @@ BATCH_CAP = 50
 # и пауза между попытками (сек)
 RESUME_RETRIES = 5
 RESUME_RETRY_DELAY = 0.5
+
+# Вызовы CLI opencode — без консольного окна (Windows): демон
+# detached (своей консоли нет), и без флага у каждого вызова на
+# мгновение всплывало окно консоли (заметил владелец в живом тесте)
+_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 BATCH_OPS = frozenset({
     'status', 'tail', 'download', 'search', 'send', 'send_later',
     'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
@@ -772,7 +777,8 @@ class AgentDaemon:
         try:
             p = subprocess.run(['opencode', 'api', 'POST',
                                 f'/api/session/{sid}/interrupt'],
-                               capture_output=True, timeout=30)
+                               capture_output=True, timeout=30,
+                               creationflags=_NO_WINDOW)
             if p.returncode == 0:
                 info['hard'] = 'ok'
                 body = (p.stdout or b'').decode('utf-8', 'replace').strip()
@@ -814,7 +820,8 @@ class AgentDaemon:
                 p = subprocess.run(['opencode', 'api', 'POST',
                                     f'/api/session/{sid}/prompt',
                                     '--data', data],
-                                   capture_output=True, timeout=60)
+                                   capture_output=True, timeout=60,
+                                   creationflags=_NO_WINDOW)
                 if p.returncode == 0:
                     info['resume'] = 'ok'
                     return
