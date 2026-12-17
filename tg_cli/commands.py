@@ -20,7 +20,7 @@ from pathlib import Path
 from .api import MockApi, TelegramApi, TelegramError
 from .config import mask_token
 from .ui import Colors
-from .user_api import MockUserApi, UserApi, UserApiError
+from .user_api import MockUserApi, UserApi
 
 
 class CommandError(Exception):
@@ -171,11 +171,28 @@ def _can_use_editor():
     return os.name == 'nt' and sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def _upd_msg(u):
+    """Сообщение из апдейта (message/edited_message/channel_post) или {}.
+
+    Единая точка разбора типа апдейта: все, кому нужно само сообщение
+    (реестр чатов/файлов, агентный inbox), берут его отсюда.
+    """
+    return (u.get('message') or u.get('edited_message')
+            or u.get('channel_post') or {})
+
+
+def _sender_name(s):
+    """Имя отправителя: «Имя Фамилия», иначе @username (иначе None)."""
+    s = s or {}
+    return (' '.join(x for x in (s.get('first_name'), s.get('last_name'))
+                     if x)
+            or s.get('username'))
+
+
 def _remember_chats(ctx, updates):
     changed = False
     for u in updates:
-        m = (u.get('message') or u.get('edited_message')
-             or u.get('channel_post') or {})
+        m = _upd_msg(u)
         chat = m.get('chat') or {}
         if 'id' in chat:
             title = (chat.get('title') or chat.get('first_name')
@@ -207,8 +224,7 @@ def _remember_files(ctx, updates):
     files = ctx.config.data.setdefault('files', {})
     changed = False
     for u in updates:
-        m = (u.get('message') or u.get('edited_message')
-             or u.get('channel_post') or {})
+        m = _upd_msg(u)
         caption = (m.get('caption') or '').strip()[:40]
         doc = m.get('document')
         if isinstance(doc, dict) and doc.get('file_id'):
@@ -548,33 +564,40 @@ def cmd_reply(ctx, args, ui):
     ui.success(f'Ответ отправлен: message_id={msg.get("message_id")}')
 
 
+def _send_media_cmd(ctx, args, ui, method, key, ok_label, usage):
+    """Общий корпус команд отправки медиа (photo/doc).
+
+    Аргументы: <chat_id> <источник> [подпись...]; отправка через метод
+    API `method`; при успехе file_id запоминается в реестр (ключ `key`).
+    `ok_label` — начало сообщения об успехе, `usage` — строка для ошибки.
+    Вывод и поведение — как у исходных cmd_photo/cmd_doc.
+    """
+    if len(args) < 2:
+        raise CommandError(f'Использование: {usage}')
+    chat, source = args[0], args[1]
+    caption = ' '.join(args[2:]) or None
+    msg = getattr(ctx.api, method)(chat, source, caption)
+    ui.success(f'{ok_label}: message_id={msg.get("message_id")}'
+               + (f' (загружен файл: {source})'
+                  if os.path.exists(source) else ''))
+    if msg.get(key):
+        _remember_files(ctx, [{'message': msg}])
+
+
 @command('photo', 'photo <chat_id> <url|file_id|путь> [подпись...]',
          'Отправить фото (URL, file_id или локальный файл)')
 def cmd_photo(ctx, args, ui):
-    if len(args) < 2:
-        raise CommandError('Использование: photo <chat_id> <url|file_id|путь> [подпись...]')
-    chat, source = args[0], args[1]
-    caption = ' '.join(args[2:]) or None
-    msg = ctx.api.send_photo(chat, source, caption)
-    ui.success(f'Фото отправлено: message_id={msg.get("message_id")}'
-               + (f' (загружен файл: {source})' if os.path.exists(source) else ''))
-    if msg.get('photo'):
-        _remember_files(ctx, [{'message': msg}])
+    _send_media_cmd(ctx, args, ui, 'send_photo', 'photo', 'Фото отправлено',
+                    'photo <chat_id> <url|file_id|путь> [подпись...]')
 
 
 @command('doc', 'doc <chat_id> <путь|url|file_id> [подпись...]',
          'Отправить документ (локальный файл загружается multipart)',
          aliases=('document', 'upload'))
 def cmd_doc(ctx, args, ui):
-    if len(args) < 2:
-        raise CommandError('Использование: doc <chat_id> <путь|url|file_id> [подпись...]')
-    chat, source = args[0], args[1]
-    caption = ' '.join(args[2:]) or None
-    msg = ctx.api.send_document(chat, source, caption)
-    ui.success(f'Документ отправлен: message_id={msg.get("message_id")}'
-               + (f' (загружен файл: {source})' if os.path.exists(source) else ''))
-    if msg.get('document'):
-        _remember_files(ctx, [{'message': msg}])
+    _send_media_cmd(ctx, args, ui, 'send_document', 'document',
+                    'Документ отправлен',
+                    'doc <chat_id> <путь|url|file_id> [подпись...]')
 
 
 @command('forward', 'forward <откуда_chat_id> <куда_chat_id> <message_id>',
@@ -840,15 +863,12 @@ def _agent_msg(u):
     нужны входящие. Медиа: photo — file_id самого большого размера,
     у документов — имя файла.
     """
-    m = (u.get('message') or u.get('edited_message')
-         or u.get('channel_post') or {})
+    m = _upd_msg(u)
     if not m or m.get('out'):
         return None
     chat = m.get('chat') or {}
     sender = m.get('from') or {}
-    author = (' '.join(x for x in (sender.get('first_name'),
-                                   sender.get('last_name')) if x)
-              or sender.get('username')
+    author = (_sender_name(sender)
               or (str(sender['id']) if sender.get('id') is not None
                   else None))
     media = file_name = file_id = None
@@ -1376,7 +1396,7 @@ def cmd_agent(ctx, args, ui):
                 'Доступны: serve, poll, wait, send, send-photo, send-file, '
                 'send-voice, send-sticker, edit, delete, react, chats, '
                 'status, stop')
-    except (CommandError, TelegramError, UserApiError) as e:
+    except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
 
@@ -1433,9 +1453,7 @@ def _buf_entry(ui, u, m):
     who = None
     sender = m.get('from')
     if isinstance(sender, dict):
-        who = (' '.join(x for x in (sender.get('first_name'),
-                                    sender.get('last_name')) if x)
-               or sender.get('username'))
+        who = _sender_name(sender)
     return {'line': line, 'mid': m.get('message_id'), 'kind': kind,
             'who': who, 'file': (fid, name) if fid else None}
 
@@ -1538,9 +1556,7 @@ def _inchat_chat(ctx, chat, ui):
 
 def _fmt_member(u):
     """Одна строка участника: имя, @username, отметка бота, id."""
-    name = (' '.join(x for x in (u.get('first_name'), u.get('last_name'))
-                     if x)
-            or u.get('username') or f'id {u.get("id", "?")}')
+    name = _sender_name(u) or f'id {u.get("id", "?")}'
     parts = []
     if u.get('username'):
         parts.append('@' + str(u['username']))
@@ -1564,7 +1580,7 @@ def _members_report(api, chat, limit, ui, buf):
     if can_list:
         try:
             shown = api.list_chat_members(chat, limit) or []
-        except (TelegramError, UserApiError) as e:
+        except TelegramError as e:
             ui.dim(f'Список участников из Telegram не получен: {e}')
     if shown:
         ui.print(f'Участники (показаны до {limit}):')
@@ -1572,7 +1588,7 @@ def _members_report(api, chat, limit, ui, buf):
             ui.print(_fmt_member(u))
         try:
             total = api.get_chat_member_count(chat)
-        except (TelegramError, UserApiError):
+        except TelegramError:
             total = None
         if total is not None and total > len(shown):
             ui.dim(f'  Всего: {total}, показаны {len(shown)}')
@@ -1581,12 +1597,14 @@ def _members_report(api, chat, limit, ui, buf):
     try:
         n = api.get_chat_member_count(chat)
         ui.success(f'Участников: {n}')
-    except (TelegramError, UserApiError):
+    except TelegramError:
         ui.warn('Число участников недоступно (в личном чате его нет)')
-    seen = []
+    seen = []            # порядок встречи (для вывода)
+    seen_set = set()     # membership O(1) вместо скана списка
     for e in (buf or ()):
         w = e.get('who')
-        if w and w not in seen:
+        if w and w not in seen_set:
+            seen_set.add(w)
             seen.append(w)
     if not seen:
         if not can_list:
@@ -1715,11 +1733,11 @@ def cmd_chatting(ctx, args, ui):
     try:
         info = api.get_chat(chat)
         title = info.get('title') or info.get('first_name') or ''
-    except (TelegramError, UserApiError):
+    except TelegramError:
         pass
     try:
         my_id = (api.get_me() or {}).get('id')
-    except (TelegramError, UserApiError):
+    except TelegramError:
         pass
 
     ctx.config.remember_chat(chat, title or str(chat))
@@ -1759,7 +1777,7 @@ def cmd_chatting(ctx, args, ui):
             try:
                 updates = api.get_updates(offset=offset, timeout=2,
                                           limit=100, socket_timeout=5)
-            except (TelegramError, UserApiError) as e:
+            except TelegramError as e:
                 # сетевая ошибка не фатальна: сообщаем и повторяем
                 pending.put(f'(ошибка updates: {e} — повторяю...)')
                 stop.wait(2)
@@ -1784,6 +1802,7 @@ def cmd_chatting(ctx, args, ui):
                     pending.put(entry['line'])
             if learned:
                 _remember_files(ctx, learned)  # конфиг пишет только приёмник
+                learned = []   # обработанные не переписывать каждый цикл
             # Мок-режимы отвечают мгновенно — не крутим CPU впустую
             if not updates and time.monotonic() - t0 < 0.5:
                 stop.wait(0.25)
@@ -1893,7 +1912,7 @@ def cmd_chatting(ctx, args, ui):
                         _inchat_help(ui)
                     else:
                         _inchat_history(buf, toks[1:], ui)
-                except (CommandError, TelegramError, UserApiError) as e:
+                except (CommandError, TelegramError) as e:
                     ui.error(e)
                 continue
             if not text or text.lower() in ('exit', 'quit', '/exit',
@@ -1931,7 +1950,7 @@ def cmd_chatting(ctx, args, ui):
             except KeyboardInterrupt:
                 sys.stdout.write('\n')
                 break
-            except (TelegramError, UserApiError) as e:
+            except TelegramError as e:
                 ui.error(e)
     finally:
         stop.set()
