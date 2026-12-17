@@ -48,6 +48,10 @@ class Config:
             'inbox_max_messages': 10000,  # ... сообщений
             'agent_allow': None,       # белый список агент-сессии: ID
                                        # чатов/авторов (список)
+            'admins': None,            # администраторы: ID пользователей,
+                                       # ЧЬИ КОМАНДЫ можно исполнять на
+                                       # компьютере (список; остальным —
+                                       # только ответ в переписке)
         }
         self.load()
 
@@ -184,6 +188,22 @@ class Config:
         """Белый список агент-сессии: ID чатов/авторов (строки);
         None — не задан (ключ отсутствует, пуст или не список)."""
         v = self.data.get('agent_allow')
+        if not isinstance(v, list):
+            return None
+        out = []
+        for x in v:
+            s = str(x).strip()
+            if s and s not in out:
+                out.append(s)
+        return out or None
+
+    # ---- список администраторов ---------------------------------------------
+    @property
+    def admins(self):
+        """ID администраторов (строки); None — не задан (ключ отсутствует,
+        пуст или не список). Формат как у agent_allow: числа/строки —
+        нормализуются в строки, дубликаты убираются."""
+        v = self.data.get('admins')
         if not isinstance(v, list):
             return None
         out = []
