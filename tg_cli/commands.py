@@ -813,13 +813,15 @@ def cmd_watch(ctx, args, ui):
 # ---- команды внутри chatting (строки с '/') ---------------------------------------
 # обрабатываются клиентом и НЕ уходят собеседнику; имя можно набирать не
 # полностью — уникальный префикс, как в основном режиме (resolve_command)
-INCHAT_COMMANDS = ('download', 'history', 'quit', 'exit', 'help')
+INCHAT_COMMANDS = ('download', 'history', 'quit', 'exit', 'help',
+                   'chat', 'members', 'photo')
 
-INCHAT_USAGE = ('Команды чата: /download [папка] — скачать последний файл '
-                'из истории; /history [N] — последние N сообщений (по '
-                'умолчанию 5); /help — справка; /quit, /exit — выход. '
-                'Имя команды можно не набирать полностью: /d, /q, /e, '
-                '/he, /hi')
+INCHAT_USAGE = ('Команды чата: /download [папка] — последний файл из истории; '
+                '/photo [папка] — последнее фото из истории; /history [N] — '
+                'последние N сообщений (по умолчанию 5); /chat — инфо о чате; '
+                '/members — число участников; /help — справка; /quit, /exit — '
+                'выход. Имя команды можно не набирать полностью: /d, /p, /c, '
+                '/m, /q, /e, /he, /hi')
 
 
 def _inchat_resolve(word):
@@ -838,54 +840,48 @@ def _inchat_resolve(word):
 
 
 def _buf_entry(ui, u, m):
-    """Запись буфера сессии chatting: строка + данные файла для /download.
+    """Запись буфера сессии chatting: строка + данные медиа.
 
-    Файлом считается сообщение с document (имя известно) или photo (имя
-    станет известно по getFile). Буфер отдаёт /history и служит
-    источником для /download в рамках текущей сессии.
+    kind — тип медиа сообщения ('doc' / 'photo') или None; file —
+    (file_id, имя), если file_id известен (Bot API). В user-режиме
+    (MTProto) file_id нет: скачивание идёт по id сообщения, там
+    важны kind и mid. Буфер отдаёт /history и служит источником
+    для /download и /photo.
     """
     line = ui.render_chat_message(u)
     fid = name = None
+    kind = None
     doc = m.get('document')
-    if isinstance(doc, dict) and doc.get('file_id'):
-        fid, name = doc['file_id'], doc.get('file_name')
+    if isinstance(doc, dict):
+        kind = 'doc'
+        if doc.get('file_id'):
+            fid, name = doc['file_id'], doc.get('file_name')
     else:
         photo = m.get('photo')
         if isinstance(photo, list) and photo:
             biggest = photo[-1] if isinstance(photo[-1], dict) else None
-            if biggest and biggest.get('file_id'):
-                fid = biggest['file_id']
-    return {'line': line, 'mid': m.get('message_id'),
+            if biggest is not None:
+                kind = 'photo'
+                fid = biggest.get('file_id')
+    return {'line': line, 'mid': m.get('message_id'), 'kind': kind,
             'file': (fid, name) if fid else None}
 
 
-def _inchat_download(ctx, chat, args, ui, buf):
-    """/download [папка]: последний файл истории в папку назначения.
+def _inchat_fetch(ctx, chat, args, ui, entry, src):
+    """Скачать медиа из записи буфера/реестра в папку (args[0] или Downloads).
 
-    Источник: последнее сообщение с файлом в буфере сессии; если их не
-    было — последний знакомый файл из реестра (files). Файл, который уже
-    лежит в папке назначения, повторно не скачивается. Без папки —
-    системный Downloads (default_download_dir).
+    Запись: 'file' — (file_id, имя) или None, 'mid' — id сообщения. Файл,
+    уже лежащий в папке назначения, повторно не скачивается. user-режим —
+    download_message(chat, mid); bot — getFile + download_file по file_id.
     """
     dest = args[0] if args else str(default_download_dir())
     api = ctx.api
-    entry = next((e for e in reversed(buf) if e.get('file')), None)
-    src = 'история сессии'
-    if entry is None:
-        files = ctx.config.data.get('files') or {}
-        if not files:
-            raise CommandError(
-                'Нет файлов в истории этого чата и в реестре файлов '
-                '(они копятся из updates/watch/chatting — список: files)')
-        fid, hint = next(reversed(files.items()))
-        entry = {'mid': None, 'file': (fid, None)}
-        src = f'реестр файлов ({hint})'
     fid, name = entry['file']
     mid = entry.get('mid')
     if hasattr(api, 'download_message'):        # user-режим (MTProto)
         if mid is None:
             raise CommandError(
-                'В user-режиме файл берётся из сообщения чата; в истории '
+                'В user-режиме файл скачивается из сообщения чата; в истории '
                 'сессии подходящего файла нет')
         if name and (Path(dest) / name).exists():
             ui.warn(f'Файл {name} уже в папке {dest} — не качаю')
@@ -900,6 +896,38 @@ def _inchat_download(ctx, chat, args, ui, buf):
         path, info = api.download_file(fid, dest)
     ui.success(f'Скачано ({src}): {path} '
                f'({info.get("file_size", "?")} байт)')
+
+
+def _inchat_download(ctx, chat, args, ui, buf):
+    """/download [папка]: последний файл истории (документ или фото).
+
+    Источник: последнее сообщение с медиа в буфере сессии; если их не
+    было — последний знакомый файл из реестра (files).
+    """
+    entry = next((e for e in reversed(buf) if e.get('kind')), None)
+    if entry is None:
+        files = ctx.config.data.get('files') or {}
+        if not files:
+            raise CommandError(
+                'Нет файлов в истории этого чата и в реестре файлов '
+                '(они копятся из updates/watch/chatting — список: files)')
+        fid, hint = next(reversed(files.items()))
+        _inchat_fetch(ctx, chat, args, ui,
+                      {'mid': None, 'file': (fid, None), 'kind': None},
+                      f'реестр файлов ({hint})')
+        return
+    _inchat_fetch(ctx, chat, args, ui, entry, 'история сессии')
+
+
+def _inchat_photo(ctx, chat, args, ui, buf):
+    """/photo [папка]: последнее фото из истории сессии."""
+    entry = next((e for e in reversed(buf)
+                  if e.get('kind') == 'photo'), None)
+    if entry is None:
+        raise CommandError(
+            'Нет фото в истории этой сессии. Знакомые файлы (в т.ч. фото) '
+            '— команда files; конкретный — file <file_id> [папка]')
+    _inchat_fetch(ctx, chat, args, ui, entry, 'история сессии, фото')
 
 
 def _inchat_history(buf, args, ui):
@@ -920,6 +948,32 @@ def _inchat_history(buf, args, ui):
                'сессией chatting — сообщения до её начала API не отдаёт')
 
 
+def _inchat_chat(ctx, chat, ui):
+    """/chat: инфо о текущем чате (getChat — оба режима)."""
+    info = ctx.api.get_chat(chat)
+    cid = info.get('id', chat)
+    types = {'private': 'личный чат', 'group': 'группа',
+             'supergroup': 'супергруппа', 'channel': 'канал'}
+    t = info.get('type')
+    title = (info.get('title') or info.get('first_name') or '').strip()
+    ui.print(f'Чат: {title or "(без названия)"}')
+    ui.print(f'  ID:   {cid}')
+    ui.print(f'  Тип: {types.get(t, t or "неизвестен")}')
+    if info.get('username'):
+        ui.print(f'  Username: @{info["username"]}')
+
+
+def _inchat_members(ctx, chat, ui):
+    """/members: число участников (getChatMemberCount / get_participants)."""
+    try:
+        n = ctx.api.get_chat_member_count(chat)
+    except (TelegramError, UserApiError) as e:
+        raise CommandError(
+            f'Не удалось получить число участников: {e} — в личном '
+            'чате оно недоступно') from None
+    ui.success(f'Участников: {n}')
+
+
 INCHAT_HELP_LINES = (
     'Команды чата (строка с / не уходит собеседнику):',
     '  /download [папка] — скачать последний файл из истории чата:',
@@ -929,15 +983,19 @@ INCHAT_HELP_LINES = (
     '     уже лежит в папке назначения, не качает заново. Без папки —',
     '     системный Downloads. Примеры: /download D:\\Загрузки,',
     '     /d "C:\\my docs"',
+    '  /photo [папка] — скачать последнее фото из истории сессии',
+    '     (без папки — системный Downloads). Пример: /photo D:\\Pictures',
     '  /history [N] — напечатать последние N сообщений этой сессии',
     '     (по умолчанию 5). Пример: /history 20',
+    '  /chat — инфо о текущем чате: ID, тип, название, username',
+    '  /members — число участников (в личном чате недоступно)',
     '  /help — эта справка',
     '  /quit, /exit — выйти из chatting (пустая строка и Ctrl+C — тоже)',
     '',
     'Имя команды можно не набирать полностью — работает уникальный',
-    'префикс, как в основном режиме: /d, /q, /e,',
-    '/he (help), /hi (history). Неоднозначный префикс показывает',
-    'кандидатов, голый "/" — весь список команд.',
+    'префикс, как в основном режиме: /d, /p, /c, /m, /q, /e, /he (help),',
+    '/hi (history). Неоднозначный префикс показывает кандидатов,',
+    'голый "/" — весь список команд.',
 )
 
 
@@ -950,8 +1008,9 @@ def _inchat_help(ui):
 @command('chatting', 'chatting [chat_id]',
          'Живой чат: входящие сообщения появляются сразу, каждая набранная '
          'строка уходит собеседнику. Выход: Ctrl+C, пустая строка или '
-         '/quit. Команды чата: /download [папка], /history [N], /help, '
-         '/quit, /exit (имя можно не набирать полностью)',
+         '/quit. Команды чата: /download [папка], /photo [папка], '
+         '/history [N], /chat, /members, /help, /quit, /exit (имя можно '
+         'не набирать полностью)',
          aliases=('talk',))
 def cmd_chatting(ctx, args, ui):
     if args:
@@ -1132,6 +1191,12 @@ def cmd_chatting(ctx, args, ui):
                 try:
                     if name == 'download':
                         _inchat_download(ctx, chat, toks[1:], ui, buf)
+                    elif name == 'photo':
+                        _inchat_photo(ctx, chat, toks[1:], ui, buf)
+                    elif name == 'chat':
+                        _inchat_chat(ctx, chat, ui)
+                    elif name == 'members':
+                        _inchat_members(ctx, chat, ui)
                     elif name == 'help':
                         _inchat_help(ui)
                     else:
