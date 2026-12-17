@@ -872,7 +872,9 @@ class AgentDaemon:
             path, _info = self.api.download_message(chat, mid, str(dest))
         else:                                       # bot: по file_id
             path, _info = self.api.download_file(fid, str(dest))
-        return {'ok': True, 'path': path, 'size': os.path.getsize(path)}
+        # str(): api возвращает Path — json.dumps его не сериализует
+        return {'ok': True, 'path': str(path),
+                'size': os.path.getsize(path)}
 
     def op_poll(self, req):
         with self.lock:
