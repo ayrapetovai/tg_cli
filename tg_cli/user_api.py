@@ -599,7 +599,8 @@ class UserApi:
     def send_voice(self, chat_id, source, caption=None, reply_to=None,
                    silent=False):
         # user-режим: аудиофайл (Telethon сам определит тип; настоящая
-        # голосовая-заметка в MTProto — отдельная тонкость, см. предл. 6/TTS)
+        # голосовая-заметка в MTProto — отдельная тонкость, вне текущего
+        # объёма)
         return self._send_media(chat_id, source, caption, False,
                                 reply_to, silent)
 
