@@ -1221,9 +1221,9 @@ def _agent_send_media(ctx, sub, args, ui):
     src = rest[0]
     caption = ' '.join(rest[1:]).strip() or None
 
-    # TTS (voice) — предложение 6, ещё не реализован
+    # TTS (voice) — предложение 5, ещё не реализован
     if sub == 'send-voice' and tts:
-        raise CommandError('синтез речи (TTS) — предложение 6, ещё не '
+        raise CommandError('синтез речи (TTS) — предложение 5, ещё не '
                            'реализован; передай готовый аудиофайл')
 
     # размер локального файла (лимит Bot API; user-режим мягче)
