@@ -851,6 +851,12 @@ def cmd_watch(ctx, args, ui):
 # (при ошибке код возврата 1). Свои эхо user-режима в inbox не попадают.
 
 AGENT_HEARTBEAT = 15.0    # сек: serve не обновлял serve.json — процесс мёртв
+# Поддержание «печатает…» в serve (вариант Б, решение 2026-12-17): окно
+# «взято в работу, но ещё не отвечено» (cursor прошёл сообщения после
+# метки ответа) — индикатор продлевается каждые REFRESH секунд; потолок
+# CAP страхует от вечного тления, если ответа не будет.
+AGENT_TYPING_REFRESH = 4.0
+AGENT_TYPING_CAP = 120.0
 # Устойчивость цикла serve: сбойный опрос не роняет сессию, а копит паузу
 # (экспоненциальный backoff от BASE до CAP) и повторяет. Пауза дробится,
 # heartbeat обновляется и по сигналу stop — живость видна, остановка быстрая.
@@ -985,10 +991,11 @@ def _pop_opt(args, name, default=None):
 
 
 def _agent_paths(ctx):
-    """Файлы агент-сессии в каталоге конфига: inbox, состояние, cursor, stop."""
+    """Файлы агент-сессии: inbox, состояние, cursor, stop, метка ответа."""
     d = Path(ctx.config.path).parent / 'agent'
     return {'dir': d, 'inbox': d / 'inbox.jsonl', 'serve': d / 'serve.json',
-            'cursor': d / 'cursor.json', 'stop': d / 'stop'}
+            'cursor': d / 'cursor.json', 'stop': d / 'stop',
+            'sent': d / 'sent.json'}
 
 
 def _serve_state(serve_f):
@@ -1098,10 +1105,102 @@ def _agent_serving(ctx):
     return h['alive'], h['state']
 
 
+def _typing_raise(ctx, msgs):
+    """Best-effort «печатает…» для чатов из сообщений (wait/poll --typing).
+
+    Индикатор поднимается только по явному флагу вызывающей стороны:
+    сообщение принято в работу. Ошибка sendChatAction не фатальна для
+    квитанции — счётчик поднятого попадает в квитанцию (typing).
+    """
+    raised = 0
+    for cid in dict.fromkeys(m.get('chat_id') for m in msgs
+                             if m.get('chat_id') is not None):
+        try:
+            ctx.api.send_chat_action(cid)
+            raised += 1
+        except TelegramError:
+            pass
+    return raised
+
+
+def _sent_lines(p):
+    """Номер строки inbox на момент последнего ответа (метка agent send)."""
+    try:
+        return int(json.loads(p['sent'].read_text(encoding='utf-8'))
+                   .get('lines', 0))
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
+def _typing_window(p):
+    """Окно «взято в работу, но ещё не отвечено» для поддержания индикатора.
+
+    Возвращает (active, chats): active — есть сообщения после метки
+    последнего ответа (sent.json) И их прочитали (cursor прошёл метку —
+    wait/poll взял в работу); chats — чаты этих сообщений (уникальные,
+    в порядке появления). Нет метки/новых сообщений — не активно.
+    """
+    lines = _inbox_lines(p['inbox'])
+    sent = _sent_lines(p)
+    if len(lines) <= sent or _cursor_read(p['cursor']) <= sent:
+        return False, []
+    chats = []
+    for m in lines[sent:]:
+        cid = m.get('chat_id')
+        if cid is not None and cid not in chats:
+            chats.append(cid)
+    return True, chats
+
+
+def _typing_tick(api, p, tk):
+    """Поддержание «печатает…» для цикла serve (вызывается каждый виток).
+
+    Пока окно активно — продлевает индикатор раз в AGENT_TYPING_REFRESH
+    секунд (клиенту видны ~5); потолок AGENT_TYPING_CAP страхует от
+    вечного тления, если ответа не будет. Состояние времени — в tk.
+    """
+    active, chats = _typing_window(p)
+    now = time.time()
+    if not active:
+        tk['since'] = None
+        return
+    if tk['since'] is None:
+        tk['since'] = now
+    if now - tk['since'] >= AGENT_TYPING_CAP:
+        return
+    if now - tk['last_fire'] < AGENT_TYPING_REFRESH:
+        return
+    tk['last_fire'] = now
+    for cid in chats:
+        try:
+            api.send_chat_action(cid)
+        except TelegramError:
+            pass
+
+
+def _agent_mark_sent(ctx):
+    """Метка ответа: serve по ней гасит поддержание индикатора.
+
+    Пишется после успешной отправки (send/send-*): сколько строк inbox
+    было на момент отправки — всё до этой строки «отвечено».
+    """
+    p = _agent_paths(ctx)
+    n = len(_inbox_lines(p['inbox']))
+    p['dir'].mkdir(parents=True, exist_ok=True)
+    p['sent'].write_text(json.dumps({'sent': time.time(), 'lines': n}),
+                         encoding='utf-8')
+
+
 def _agent_poll(ctx, args, ui):
-    """agent poll: непрочитанные сообщения сессии (cursor движется)."""
+    """agent poll [--typing]: непрочитанные сообщения сессии (cursor движется).
+
+    --typing: поднять «печатает…» для чатов пришедших сообщений (решение
+    владельца: индикатор меньше зависит от ручной работы LLM-стороны).
+    """
+    args, typing_flag = _pop_flag(args, ('--typing',))
     if args:
-        raise CommandError('У poll нет аргументов (см. help agent)')
+        raise CommandError('У poll нет позиционных аргументов '
+                           '(см. help agent)')
     p = _agent_paths(ctx)
     lines = _inbox_lines(p['inbox'])
     read = min(_cursor_read(p['cursor']), len(lines))
@@ -1114,6 +1213,8 @@ def _agent_poll(ctx, args, ui):
     out = {'ok': True, 'count': len(fresh), 'messages': fresh,
            'serving': h['alive'], 'chat': h['state'].get('chat'),
            'stale': h['stale']}
+    if typing_flag and fresh:
+        out['typing'] = _typing_raise(ctx, fresh)
     warn = _agent_stale_warn(h)
     if warn:
         out['warning'] = warn
@@ -1121,15 +1222,17 @@ def _agent_poll(ctx, args, ui):
 
 
 def _agent_wait(ctx, args, ui):
-    """agent wait [--timeout 60] [--chat ID]: ждать новых сообщений сессии.
+    """agent wait [--timeout 60] [--chat ID] [--typing]: ждать новых.
 
     Отсчёт — от cursor (непрочитанного): если непрочитанные уже есть и
     подходят под --chat, ответ сразу; иначе ждём, пока inbox дорастёт.
     Останов: подходящая строка, таймаут, или сессия мертва (устаревшая
     отметка) — тогда не висим до таймаута, а в ответ — warning с тревогой.
+    --typing: поднять «печатает…» для чатов пришедших сообщений (см. poll).
     """
     args, tmo = _pop_opt(args, '--timeout')
     args, chat = _pop_opt(args, '--chat')
+    args, typing_flag = _pop_flag(args, ('--typing',))
     if args:
         raise CommandError('У wait нет позиционных аргументов '
                            '(см. help agent)')
@@ -1170,6 +1273,8 @@ def _agent_wait(ctx, args, ui):
     out = {'ok': True, 'timed_out': timed_out, 'count': len(fresh),
            'messages': fresh, 'serving': h['alive'],
            'chat': h['state'].get('chat'), 'stale': h['stale']}
+    if typing_flag and fresh:
+        out['typing'] = _typing_raise(ctx, fresh)
     warn = _agent_stale_warn(h)
     if warn:
         out['warning'] = warn
@@ -1188,6 +1293,12 @@ def _agent_serve(ctx, args, ui):
     копит паузу (backoff) и повторяет, обновляя heartbeat; счётчик отказов и
     последняя ошибка пишутся в serve.json и видны в agent status. Умершую
     сессию (устаревшая отметка) status/poll/wait помечают флагом stale.
+
+    Поддержание «печатает…» (вариант Б): пока есть сообщения «взяты в
+    работу, но ещё не отвечено» (cursor прошёл их, метка ответа sent.json —
+    нет), цикл продлевает индикатор каждые AGENT_TYPING_REFRESH секунд;
+    agent send после успешной отправки ставит метку — индикатор гаснет.
+    Потолок AGENT_TYPING_CAP страхует от вечного тления без ответа.
     """
     if len(args) > 1 or (args and not _looks_like_chat(args[0])):
         raise CommandError('У serve может быть только chat_id '
@@ -1206,6 +1317,7 @@ def _agent_serve(ctx, args, ui):
     received = empty = 0
     fails = 0                      # подряд сбоях опроса (0 = сессия здорова)
     last_error = None              # текст последней ошибки (для agent status)
+    tk = {'last_fire': 0.0, 'since': None}   # поддержание «печатает…»
     state = {'pid': os.getpid(), 'chat': chat, 'started': time.time(),
              'received': 0, 'offset': offset, 'fails': 0, 'last_error': None}
 
@@ -1226,6 +1338,9 @@ def _agent_serve(ctx, args, ui):
             while True:
                 if p['stop'].exists():
                     break
+                # Поддержание «печатает…»: окно «взято в работу, но не
+                # отвечено» — индикатор тлит, пока LLM думает (вариант Б)
+                _typing_tick(api, p, tk)
                 err = None
                 try:
                     ups = api.get_updates(offset=offset, timeout=2,
@@ -1429,7 +1544,8 @@ def _agent_typing(ctx, args, ui):
     Вызывается при взятии сообщения в работу (пока LLM генерирует
     ответ): индикатор виден несколько секунд, при затянувшейся
     обработке — повторным вызовом. Нет вызова — нет индикатора;
-    wait/poll его никогда не поднимают (решение владельца, 2026-12-17).
+    wait/poll никогда не поднимают его сами (решение владельца,
+    2026-12-17; поддержание — за serve, см. _typing_tick).
     """
     chat, rest = _chat_and_rest(ctx, args)
     if rest:
@@ -1437,6 +1553,22 @@ def _agent_typing(ctx, args, ui):
     ctx.api.send_chat_action(chat)
     _agent_out({'ok': True, 'chat_id': chat, 'action': 'typing',
                 'note': 'индикатор виден несколько секунд'})
+
+
+def _agent_skip(ctx, args, ui):
+    """agent skip — «взяли в работу, но отвечать не будем»: гасим индикатор.
+
+    Пишет метку ответа (ту же, что agent send, но без отправки сообщения):
+    окно «взято в работу, но не отвечено» закрывается — serve перестаёт
+    продлевать «печатает…» (клиент сам гасит его через ~5 секунд;
+    отмены действия в Bot API нет). Для случая «LLM видела сообщение,
+    но решила не отвечать» — иначе индикатор тлел бы до потолка (120 с).
+    """
+    if args:
+        raise CommandError('skip не принимает аргументов (см. help agent)')
+    _agent_mark_sent(ctx)
+    _agent_out({'ok': True,
+                'note': 'непрочитанные отмечены; индикатор погаснет'})
 
 
 def _agent_send(ctx, args, ui):
@@ -1458,6 +1590,7 @@ def _agent_send(ctx, args, ui):
         chat, text,
         reply_to=_int_arg([reply_to], 0, '--reply-to') if reply_to else None,
         silent=silent, **extra)
+    _agent_mark_sent(ctx)
     _agent_out({'ok': True, 'chat_id': chat,
                 'message_id': msg.get('message_id'),
                 'date': msg.get('date')})
@@ -1544,6 +1677,7 @@ def _agent_send_media(ctx, sub, args, ui):
                     'укажи путь к .webp-файлу')
             msg = api.send_sticker(chat, src, reply_id, silent)
 
+        _agent_mark_sent(ctx)
         _agent_out({'ok': True, 'chat_id': chat,
                     'message_id': msg.get('message_id'),
                     'date': msg.get('date')})
@@ -1587,13 +1721,16 @@ def _agent_msg_op(ctx, op, args, ui):
                     'message_id': mid, 'reaction': emoji})
 
 
-@command('agent', 'agent <serve|poll|wait|send|send-photo|send-file|'
-          'send-voice|send-sticker|edit|delete|react|chats|status|stop> '
-          '[аргументы]',
+@command('agent', 'agent <serve|poll|wait|typing|skip|send|send-photo|'
+          'send-file|send-voice|send-sticker|edit|delete|react|chats|'
+          'status|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'serve [chat_id] — сидеть в чате (входящие — в inbox сессии); '
-         'poll — непрочитанные; wait [--timeout N] [--chat ID] — ждать '
-         'новых; send <chat_id> <текст> — ответить текстом; '
+         'poll/wait — непрочитанные/ждать новых ([--typing] — поднять '
+         '«печатает…» при возврате сообщений); '
+         'typing <chat> — индикатор «печатает…» (продление при долгой '
+         'обработке); skip — «взяли, но отвечать не будем» (гасит '
+         'индикатор); send <chat_id> <текст> [--md] — ответить текстом; '
          'send-photo|send-file|send-voice|send-sticker <chat> <источник> '
          '[подпись] [--reply-to ID] [--silent] — отправить медиа '
          '(send-voice: --tts «текст» — синтез речи вместо файла); '
@@ -1606,10 +1743,12 @@ def cmd_agent(ctx, args, ui):
     try:
         if not args:
             raise CommandError(
-                'Использование: agent serve [chat_id] | agent poll | '
-                'agent wait [--timeout N] [--chat ID] | '
+                'Использование: agent serve [chat_id] | '
+                'agent poll [--typing] | '
+                'agent wait [--timeout N] [--chat ID] [--typing] | '
                 'agent send <chat_id> <текст...> [--md] | '
                 'agent typing <chat> | '
+                'agent skip | '
                 'agent send-photo|send-file|send-voice|send-sticker '
                 '<chat> <источник> [подпись] | '
                 'agent edit|delete|react <chat> <message_id> [...] | '
@@ -1623,6 +1762,8 @@ def cmd_agent(ctx, args, ui):
             _agent_wait(ctx, rest, ui)
         elif sub == 'typing':
             _agent_typing(ctx, rest, ui)
+        elif sub == 'skip':
+            _agent_skip(ctx, rest, ui)
         elif sub == 'send':
             _agent_send(ctx, rest, ui)
         elif sub in ('send-photo', 'send-file', 'send-voice', 'send-sticker'):
@@ -1638,9 +1779,9 @@ def cmd_agent(ctx, args, ui):
         else:
             raise CommandError(
                 f'Неизвестная субкоманда: {sub}. '
-                'Доступны: serve, poll, wait, send, typing, send-photo, '
-                'send-file, send-voice, send-sticker, edit, delete, react, '
-                'chats, status, stop')
+                'Доступны: serve, poll, wait, send, typing, skip, '
+                'send-photo, send-file, send-voice, send-sticker, edit, '
+                'delete, react, chats, status, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
