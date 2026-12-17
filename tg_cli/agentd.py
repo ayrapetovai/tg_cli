@@ -380,7 +380,6 @@ class AgentDaemon:
         self.inbox_bytes = 0        # приблизительный объём inbox (байты)
         self.received = 0
         self.dropped = 0
-        self.banned_drops = 0
         self.fails = 0
         self.last_error = None
         self.empty = 0              # подряд пустых опросов (демо-останов)
@@ -457,7 +456,6 @@ class AgentDaemon:
             self.shutdown()
         _agent_out({'ok': True, 'stopped': True, 'received': self.received,
                     'dropped': self.dropped,
-                    'banned_drops': self.banned_drops,
                     'strangers': len(self.strangers)})
 
     def shutdown(self):
@@ -468,9 +466,8 @@ class AgentDaemon:
                 self._server.close()
         except OSError:
             pass
-        self.log.info('демон: стоп received=%s dropped=%s banned_drops=%s '
-                               'strangers=%s', self.received, self.dropped,
-                               self.banned_drops, len(self.strangers))
+        self.log.info('демон: стоп received=%s dropped=%s strangers=%s',
+                      self.received, self.dropped, len(self.strangers))
 
     def _fail(self, err):
         """Сбой опроса/обработки: не роняем сессию, backoff и повтор."""
@@ -508,6 +505,12 @@ class AgentDaemon:
                      if d.get('chat_id') is not None else None)
             aid_s = (str(d['author_id'])
                      if d.get('author_id') is not None else None)
+            # Бан за промпт-хаки — ДО любых фильтров и обработки:
+            # сообщения забаненного автора молча отбрасываются: без
+            # записи, без счётчиков, без логирования, без реакции
+            # (нажатия его кнопок отвечаем — «крутилку» гасим)
+            if aid_s is not None and aid_s in self.banned:
+                continue
             # Белый список: filt_chat — только один чат; filt_allow — чат
             # ИЛИ автор в списке. Админы и временно разрешённые незнакомцы
             # проходят всегда — поэтому админ не может попасть в список
@@ -532,13 +535,6 @@ class AgentDaemon:
                                 self.log.info('незнакомец: author=%s имя=%r',
                                               aid_s, d.get('author'))
                     continue   # нет в белом списке
-            # Бан за промпт-хаки: сообщения автора, превысившего порог
-            # попыток, не записываются (нажатия его кнопок отвечаем —
-            # «крутилку» гасим, — но запись отбрасываем)
-            if aid_s is not None and aid_s in self.banned:
-                with self.lock:
-                    self.banned_drops += 1
-                continue
             # Жёсткий потолок inbox (count + МБ): достигли — не записываем
             # (старые сохраняются); счётчик — в agent status (dropped).
             # Проверка ДО транскрипции: отброшенное голосовое не тратит
@@ -738,7 +734,6 @@ class AgentDaemon:
                    'stranger_ok': sorted(self.stranger_ok),
                    'fails': self.fails, 'last_error': self.last_error,
                    'dropped': self.dropped,
-                   'banned_drops': self.banned_drops,
                    'queued': sum(1 for r in self.queue if not r.get('error')),
                    'queued_failed': sum(1 for r in self.queue
                                         if r.get('error'))}

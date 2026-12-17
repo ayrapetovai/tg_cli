@@ -1166,8 +1166,8 @@ def _agent_status(ctx, args, ui):
     отказал — сессия не запущена (running:false); демон не отвечает —
     ошибка команды. Для живой сессии — pid, чат, получено/непрочитано,
     режим белого списка (mode/allow), админы, промпт-хаки
-    (hacks/banned/banned_drops — счётчики и бан-лист живут в памяти
-    демона), незнакомцы (strangers/stranger_ok; подробности — команда
+    (hacks/banned — счётчики попыток и бан-лист живут в памяти
+    демона; сообщения забаненных молча отбрасываются), незнакомцы (strangers/stranger_ok; подробности — команда
     agent strangers), очередь отложенной отправки (queued/queued_failed),
     dropped (сообщения сверх лимита inbox) и degraded/fails/last_error
     (жива, но перебирает сбои опроса).
@@ -1184,7 +1184,7 @@ def _agent_status(ctx, args, ui):
     for k in ('pid', 'chat', 'started', 'received', 'unread'):
         out[k] = resp.get(k)
     for k in ('mode', 'allow', 'admins', 'banned', 'hacks',
-              'banned_drops', 'strangers', 'stranger_ok', 'fails',
+              'strangers', 'stranger_ok', 'fails',
               'last_error', 'dropped', 'queued', 'queued_failed'):
         v = resp.get(k)
         if v:      # непустое — показываем
