@@ -1029,11 +1029,11 @@ def _pop_opt(args, name, default=None):
 
 
 def _agent_paths(ctx):
-    """Файлы агент-сессии: inbox, состояние, cursor, stop, метка ответа."""
+    """Файлы агент-сессии: inbox, состояние, cursor, stop, метка, очередь."""
     d = Path(ctx.config.path).parent / 'agent'
     return {'dir': d, 'inbox': d / 'inbox.jsonl', 'serve': d / 'serve.json',
             'cursor': d / 'cursor.json', 'stop': d / 'stop',
-            'sent': d / 'sent.json'}
+            'sent': d / 'sent.json', 'queue': d / 'queue.jsonl'}
 
 
 def _serve_state(serve_f):
@@ -1379,6 +1379,8 @@ def _agent_serve(ctx, args, ui):
                 # Поддержание «печатает…»: окно «взято в работу, но не
                 # отвечено» — индикатор тлит, пока LLM думает (вариант Б)
                 _typing_tick(api, p, tk)
+                # Отложенная отправка: если пришло время — отправить
+                _queue_tick(api, p)
                 err = None
                 try:
                     ups = api.get_updates(offset=offset, timeout=2,
@@ -1470,6 +1472,20 @@ def _agent_status(ctx, args, ui):
         out['last_error'] = st.get('last_error')
         if alive:
             out['degraded'] = True    # жива, но перебирает сбои (backoff)
+    if p['queue'].exists():
+        # Очередь отложенной отправки: сколько ждёт отправки и сколько
+        # заглохло (error после трёх попыток — send-later, serve-итерация)
+        try:
+            recs = [json.loads(ln)
+                    for ln in p['queue'].read_text(encoding='utf-8')
+                    .splitlines() if ln.strip()]
+        except (OSError, ValueError):
+            recs = []
+        if recs:
+            out['queued'] = sum(1 for r in recs if not r.get('error'))
+            dead = sum(1 for r in recs if r.get('error'))
+            if dead:
+                out['queued_failed'] = dead
     _agent_out(out)
 
 
@@ -1639,23 +1655,107 @@ def _parse_buttons(spec):
     return {'inline_keyboard': [buttons]}
 
 
-def _agent_send(ctx, args, ui):
-    """agent send <chat_id> <текст...> [--reply-to ID] [--silent] [--md]
-    [--buttons "Метка=данные;..."]."""
+def _parse_delay(spec):
+    """'30'/'30s'/'10m'/'2.5h' → секунды; число без суффикса — секунды.
+
+    Потолок — неделя (задержки длиннее обычно опечатка).
+    """
+    m = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(s|m|h)?',
+                     str(spec).strip().lower())
+    if not m:
+        raise CommandError(
+            f'Не поняла задержку: {spec!r} (формат: 30, 30s, 10m, 2h)')
+    secs = (float(m.group(1))
+            * {'s': 1, 'm': 60, 'h': 3600}[m.group(2) or 's'])
+    if secs <= 0:
+        raise CommandError('Задержка должна быть больше нуля')
+    if secs > 7 * 86400:
+        raise CommandError('Задержка не больше недели')
+    return secs
+
+
+def _queue_tick(api, p):
+    """Очередь отложенной отправки: отправить наступившее (каждый виток
+    serve). Возвращает (отправлено, ошибок_сейчас).
+
+    Ошибка отправки — tries+=1 и повтор через минуту; после трёх попыток
+    запись получает поле error и больше не пробуется (видно в agent
+    status). Записи с error пропускаются. Файл перезаписывается:
+    отправленные записи уходят, остальные сохраняются.
+    """
+    if not p['queue'].exists():
+        return 0, 0
+    recs = []
+    try:
+        for ln in p['queue'].read_text(encoding='utf-8').splitlines():
+            if ln.strip():
+                try:
+                    recs.append(json.loads(ln))
+                except ValueError:
+                    continue   # повреждённая строка — пропускаем (не роняем)
+    except OSError:
+        return 0, 0
+    now = time.time()
+    sent = failed = dirty = 0
+    keep = []
+    for rec in recs:
+        if rec.get('error') or rec.get('send_at', 0) > now:
+            keep.append(rec)
+            continue
+        if 'chat' not in rec or 'text' not in rec:
+            rec['error'] = 'запись очереди повреждена'
+            dirty += 1
+            keep.append(rec)
+            continue
+        try:
+            api.send_message(rec['chat'], rec['text'],
+                             **rec.get('kwargs', {}))
+            sent += 1
+        except TelegramError:
+            rec['tries'] = rec.get('tries', 0) + 1
+            failed += 1
+            if rec['tries'] >= 3:
+                rec['error'] = 'не отправлено за %d попыток' % rec['tries']
+            else:
+                rec['send_at'] = now + 60
+            keep.append(rec)
+    if sent or failed or dirty:
+        with p['queue'].open('w', encoding='utf-8') as f:
+            for rec in keep:
+                f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    return sent, failed
+
+
+def _send_kwargs(ctx, args, allow_in=False):
+    """Разбор аргументов send/send-later: (chat, text, kwargs, delay).
+
+    kwargs — аргументы для api.send_message (reply_to, silent + доп.
+    поля parse_mode/reply_markup); delay — строка --in (забирается
+    только при allow_in, иначе None).
+    """
+    if not allow_in and any(a == '--in' or a.startswith('--in=')
+                            for a in args):
+        raise CommandError('--in принимает только send-later '
+                           '(отложенная отправка)')
     args, silent = _pop_flag(args, ('--silent',))
     args, md = _pop_flag(args, ('--md',))
     args, buttons_spec = _pop_opt(args, '--buttons')
     args, reply_to = _pop_opt(args, '--reply-to')
+    delay = None
+    if allow_in:
+        args, delay = _pop_opt(args, '--in')
     chat, rest = _chat_and_rest(ctx, args)
     text = ' '.join(rest)
     if not text.strip():
         raise CommandError('Пустой текст сообщения')
-    extra = {}
+    kwargs = {'reply_to': (_int_arg([reply_to], 0, '--reply-to')
+                           if reply_to else None),
+              'silent': silent}
     if md:
         # --md: markdown → HTML-сущности; Bot API получает parse_mode=HTML,
         # UserApi мапит его в html-режим Telethon (см. user_api.send_message).
         text = md_to_html(text)
-        extra['parse_mode'] = 'HTML'
+        kwargs['parse_mode'] = 'HTML'
     if buttons_spec is not None:
         # Кнопки — только бот-режим: user-аккаунт нажатия не получает
         # (пустой спецификатор — ошибка парсинга, а не пропуск)
@@ -1663,16 +1763,49 @@ def _agent_send(ctx, args, ui):
             raise CommandError(
                 '--buttons доступен только в бот-режиме '
                 '(user-аккаунт не получает нажатия кнопок)')
-        extra['reply_markup'] = json.dumps(_parse_buttons(buttons_spec),
-                                           ensure_ascii=False)
-    msg = ctx.api.send_message(
-        chat, text,
-        reply_to=_int_arg([reply_to], 0, '--reply-to') if reply_to else None,
-        silent=silent, **extra)
+        kwargs['reply_markup'] = json.dumps(
+            _parse_buttons(buttons_spec), ensure_ascii=False)
+    return chat, text, kwargs, delay
+
+
+def _agent_send(ctx, args, ui):
+    """agent send <chat_id> <текст...> [--reply-to ID] [--silent] [--md]
+    [--buttons "Метка=данные;..."]."""
+    chat, text, kwargs, _ = _send_kwargs(ctx, args)
+    msg = ctx.api.send_message(chat, text, **kwargs)
     _agent_mark_sent(ctx)
     _agent_out({'ok': True, 'chat_id': chat,
                 'message_id': msg.get('message_id'),
                 'date': msg.get('date')})
+
+
+def _agent_send_later(ctx, args, ui):
+    """agent send-later <chat_id> <текст...> --in 10m [--reply-to ID]
+    [--silent] [--md] [--buttons "Метка=данные;..."].
+
+    Отложенная отправка (решение 2026-12-17): запись встаёт в очередь
+    (queue.jsonl в каталоге сессии); serve проверяет очередь на каждой
+    итерации и отправляет по наступлению времени. Нужен живой serve:
+    с остановленной сессией отправки не будет; просроченное при
+    перезапуске уходит сразу. Ошибка отправки — повтор через минуту,
+    после трёх попыток запись получает error (видно в agent status).
+    Метка окна «печатает…» не ставится: отложенная отправка — не ответ
+    на свежее входящее.
+    """
+    chat, text, kwargs, delay = _send_kwargs(ctx, args, allow_in=True)
+    if delay is None:
+        raise CommandError('Укажи задержку: --in 30s | 10m | 2h')
+    secs = _parse_delay(delay)
+    send_at = time.time() + secs
+    p = _agent_paths(ctx)
+    p['dir'].mkdir(parents=True, exist_ok=True)
+    rec = {'send_at': round(send_at, 3), 'chat': chat, 'text': text,
+           'kwargs': kwargs, 'tries': 0}
+    with p['queue'].open('a', encoding='utf-8') as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    _agent_out({'ok': True, 'chat_id': chat, 'send_at': rec['send_at'],
+                'in': delay,
+                'note': 'сообщение в очереди отложенной отправки'})
 
 
 # Лимиты размера отправляемого медиа (Bot API); в user-режиме не применяем
@@ -1800,9 +1933,9 @@ def _agent_msg_op(ctx, op, args, ui):
                     'message_id': mid, 'reaction': emoji})
 
 
-@command('agent', 'agent <serve|poll|wait|typing|skip|send|send-photo|'
-          'send-file|send-voice|send-sticker|edit|delete|react|chats|'
-          'status|stop> [аргументы]',
+@command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
+          'send-photo|send-file|send-voice|send-sticker|edit|delete|'
+          'react|chats|status|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'serve [chat_id] — сидеть в чате (входящие — в inbox сессии); '
          'poll/wait — непрочитанные/ждать новых ([--typing] — поднять '
@@ -1812,6 +1945,8 @@ def _agent_msg_op(ctx, op, args, ui):
          'индикатор); send <chat_id> <текст> [--md] [--buttons '
          '"Метка=данные;..."] — ответить текстом (кнопки — бот-режим; '
          'нажатия приходят в inbox записью type=callback); '
+         'send-later <chat_id> <текст> --in 30s|10m|2h — отложенная '
+         'отправка (нужен живой serve; отправит по наступлении времени); '
          'send-photo|send-file|send-voice|send-sticker <chat> <источник> '
          '[подпись] [--reply-to ID] [--silent] — отправить медиа '
          '(send-voice: --tts «текст» — синтез речи вместо файла); '
@@ -1829,6 +1964,7 @@ def cmd_agent(ctx, args, ui):
                 'agent wait [--timeout N] [--chat ID] [--typing] | '
                 'agent send <chat_id> <текст...> [--md] '
                 '[--buttons "Метка=данные;..."] | '
+                'agent send-later <chat_id> <текст...> --in 30s|10m|2h | '
                 'agent typing <chat> | '
                 'agent skip | '
                 'agent send-photo|send-file|send-voice|send-sticker '
@@ -1848,6 +1984,8 @@ def cmd_agent(ctx, args, ui):
             _agent_skip(ctx, rest, ui)
         elif sub == 'send':
             _agent_send(ctx, rest, ui)
+        elif sub == 'send-later':
+            _agent_send_later(ctx, rest, ui)
         elif sub in ('send-photo', 'send-file', 'send-voice', 'send-sticker'):
             _agent_send_media(ctx, sub, rest, ui)
         elif sub in ('edit', 'delete', 'react'):
@@ -1861,9 +1999,9 @@ def cmd_agent(ctx, args, ui):
         else:
             raise CommandError(
                 f'Неизвестная субкоманда: {sub}. '
-                'Доступны: serve, poll, wait, send, typing, skip, '
-                'send-photo, send-file, send-voice, send-sticker, edit, '
-                'delete, react, chats, status, stop')
+                'Доступны: serve, poll, wait, send, send-later, typing, '
+                'skip, send-photo, send-file, send-voice, send-sticker, '
+                'edit, delete, react, chats, status, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
