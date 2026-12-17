@@ -467,6 +467,18 @@ class UserApi:
         users = self._tl_call(lambda: self._client.get_participants(entity))
         return len(users)
 
+    def list_chat_members(self, chat_id, limit=20):
+        """Список участников (Telethon get_participants) до limit человек.
+
+        limit — защита от тяжёлых запросов к большим группам; FloodWait
+        при перечислении отрабатывается как на отправке (retry_on_flood).
+        """
+        entity = self._entity(chat_id)
+        self._throttle()
+        users = self._tl_call(lambda: list(self._client.get_participants(
+            entity, limit=int(limit))), retry_on_flood=True)
+        return [user_to_dict(u) for u in users]
+
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
         entity = self._entity(chat_id)
         self._throttle()
@@ -722,6 +734,17 @@ class MockUserApi:
 
     def get_chat_member_count(self, chat_id):
         return 7
+
+    def list_chat_members(self, chat_id, limit=20):
+        demo = [
+            {'id': 333333333, 'first_name': 'Демо-друг', 'last_name': '',
+             'username': 'demo_friend', 'is_bot': False},
+            {'id': 444444444, 'first_name': 'Аноним', 'last_name': '',
+             'username': '', 'is_bot': False},
+            {'id': 555000222, 'first_name': 'Демо', 'last_name': 'Бот',
+             'username': 'demo_bot', 'is_bot': True},
+        ]
+        return demo[:max(0, limit)]
 
     def send_photo(self, chat_id, source, caption=None):
         return {'message_id': self._next_id(), 'date': int(time.time()),

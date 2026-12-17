@@ -655,12 +655,16 @@ def cmd_chat(ctx, args, ui):
     _remember_chat_photo(ctx, info)
 
 
-@command('members', 'members <chat_id>', 'Количество участников чата')
+@command('members', 'members <chat_id> [N]',
+         'Участники чата: число + список (до N человек, по умолчанию 20; '
+         'список есть в user-режиме)')
 def cmd_members(ctx, args, ui):
     if not args:
-        raise CommandError('Использование: members <chat_id>')
-    count = ctx.api.get_chat_member_count(args[0])
-    ui.print(f'Участников в чате {args[0]}: {count}')
+        raise CommandError('Использование: members <chat_id> [N]')
+    limit = _int_arg(args, 1, 'N', default=20)
+    if limit <= 0:
+        raise CommandError('N должно быть целым положительным числом')
+    _members_report(ctx.api, args[0], limit, ui, None)
 
 
 @command('typing', 'typing <chat_id> [действие]',
@@ -816,19 +820,15 @@ def cmd_watch(ctx, args, ui):
 INCHAT_COMMANDS = ('download', 'history', 'quit', 'exit', 'help',
                    'chat', 'members', 'photo')
 
-INCHAT_USAGE = ('Команды чата: /download [папка] — последний файл из истории; '
-                '/photo [папка] — последнее фото из истории; /history [N] — '
-                'последние N сообщений (по умолчанию 5); /chat — инфо о чате; '
-                '/members — число участников; /help — справка; /quit, /exit — '
-                'выход. Имя команды можно не набирать полностью: /d, /p, /c, '
-                '/m, /q, /e, /he, /hi')
+# короткая подсказка в баннере chatting: перечисление команд — задача /help
+INCHAT_BANNER = ('В чате есть команды — справка: /help, выход: /exit.')
 
 
 def _inchat_resolve(word):
     """Разбор команды чата: точное имя или уникальный префикс.
 
     Возвращает (name | None, ambiguous). Пустое слово (голый '/') даёт
-    все четыре команды кандидатами — покажем список.
+    все команды кандидатами — покажем список.
     """
     w = word.lower()
     if w in INCHAT_COMMANDS:
@@ -840,13 +840,13 @@ def _inchat_resolve(word):
 
 
 def _buf_entry(ui, u, m):
-    """Запись буфера сессии chatting: строка + данные медиа.
+    """Запись буфера сессии chatting: строка + данные медиа + автор.
 
     kind — тип медиа сообщения ('doc' / 'photo') или None; file —
     (file_id, имя), если file_id известен (Bot API). В user-режиме
     (MTProto) file_id нет: скачивание идёт по id сообщения, там
-    важны kind и mid. Буфер отдаёт /history и служит источником
-    для /download и /photo.
+    важны kind и mid. who — отображаемое имя автора (для /members).
+    Буфер отдаёт /history и служит источником для /download и /photo.
     """
     line = ui.render_chat_message(u)
     fid = name = None
@@ -863,8 +863,14 @@ def _buf_entry(ui, u, m):
             if biggest is not None:
                 kind = 'photo'
                 fid = biggest.get('file_id')
+    who = None
+    sender = m.get('from')
+    if isinstance(sender, dict):
+        who = (' '.join(x for x in (sender.get('first_name'),
+                                    sender.get('last_name')) if x)
+               or sender.get('username'))
     return {'line': line, 'mid': m.get('message_id'), 'kind': kind,
-            'file': (fid, name) if fid else None}
+            'who': who, 'file': (fid, name) if fid else None}
 
 
 def _inchat_fetch(ctx, chat, args, ui, entry, src):
@@ -963,15 +969,78 @@ def _inchat_chat(ctx, chat, ui):
         ui.print(f'  Username: @{info["username"]}')
 
 
-def _inchat_members(ctx, chat, ui):
-    """/members: число участников (getChatMemberCount / get_participants)."""
+def _fmt_member(u):
+    """Одна строка участника: имя, @username, отметка бота, id."""
+    name = (' '.join(x for x in (u.get('first_name'), u.get('last_name'))
+                     if x)
+            or u.get('username') or f'id {u.get("id", "?")}')
+    parts = []
+    if u.get('username'):
+        parts.append('@' + str(u['username']))
+    if u.get('is_bot'):
+        parts.append('бот')
+    if u.get('id') is not None:
+        parts.append(f'id {u["id"]}')
+    return '  ' + name + (' (' + ', '.join(parts) + ')' if parts else '')
+
+
+def _members_report(api, chat, limit, ui, buf):
+    """Отчёт об участниках: число + список до limit человек.
+
+    User-режим: список берётся из Telegram (list_chat_members, у Telethon
+    get_participants с лимитом). Bot API списка участников не отдаёт —
+    печатаем число и знакомых из сессии chatting (buf; в основном
+    режиме buf=None — только число).
+    """
+    can_list = hasattr(api, 'list_chat_members')
+    shown = []
+    if can_list:
+        try:
+            shown = api.list_chat_members(chat, limit) or []
+        except (TelegramError, UserApiError) as e:
+            ui.dim(f'Список участников из Telegram не получен: {e}')
+    if shown:
+        ui.print(f'Участники (показаны до {limit}):')
+        for u in shown:
+            ui.print(_fmt_member(u))
+        try:
+            total = api.get_chat_member_count(chat)
+        except (TelegramError, UserApiError):
+            total = None
+        if total is not None and total > len(shown):
+            ui.dim(f'  Всего: {total}, показаны {len(shown)}')
+        return
+    # списка нет (bot-режим или запрос не удался): число + знакомые
     try:
-        n = ctx.api.get_chat_member_count(chat)
-    except (TelegramError, UserApiError) as e:
-        raise CommandError(
-            f'Не удалось получить число участников: {e} — в личном '
-            'чате оно недоступно') from None
-    ui.success(f'Участников: {n}')
+        n = api.get_chat_member_count(chat)
+        ui.success(f'Участников: {n}')
+    except (TelegramError, UserApiError):
+        ui.warn('Число участников недоступно (в личном чате его нет)')
+    seen = []
+    for e in (buf or ()):
+        w = e.get('who')
+        if w and w not in seen:
+            seen.append(w)
+    if not seen:
+        if not can_list:
+            ui.dim('Bot API не отдаёт список участников чата')
+        return
+    src = ('Telegram участников не вернул — знакомые из этой сессии:'
+           if can_list else
+           'Bot API список не отдаёт — знакомые из этой сессии:')
+    ui.dim(src)
+    for w in seen[:limit]:
+        ui.print('  ' + w)
+    if len(seen) > limit:
+        ui.dim(f'  ...и ещё {len(seen) - limit}')
+
+
+def _inchat_members(ctx, chat, args, ui, buf):
+    """/members [N]: участники — число + список до N человек (N=20)."""
+    limit = _int_arg(args, 0, 'N', default=20)
+    if limit <= 0:
+        raise CommandError('N должно быть целым положительным числом')
+    _members_report(ctx.api, chat, limit, ui, buf)
 
 
 INCHAT_HELP_LINES = (
@@ -988,7 +1057,9 @@ INCHAT_HELP_LINES = (
     '  /history [N] — напечатать последние N сообщений этой сессии',
     '     (по умолчанию 5). Пример: /history 20',
     '  /chat — инфо о текущем чате: ID, тип, название, username',
-    '  /members — число участников (в личном чате недоступно)',
+    '  /members [N] — участники: число + список до N человек (N по',
+    '     умолчанию 20). User-режим берёт список из Telegram; Bot API',
+    '     его не отдаёт — покажет знакомых из этой сессии',
     '  /help — эта справка',
     '  /quit, /exit — выйти из chatting (пустая строка и Ctrl+C — тоже)',
     '',
@@ -1115,7 +1186,7 @@ def cmd_chatting(ctx, args, ui):
     else:
         ui.dim('   Примечание: Bot API не передаёт факт прочтения — '
                'отметок «прочитано» не будет (в user-режиме есть).')
-    ui.dim('   ' + INCHAT_USAGE)
+    ui.dim('   ' + INCHAT_BANNER)
 
     def drain():
         """Показать накопленные строки (fallback без редактора)."""
@@ -1185,8 +1256,8 @@ def cmd_chatting(ctx, args, ui):
                                  'кандидаты: '
                                  + ', '.join('/' + a for a in amb))
                     else:
-                        ui.error(f'Неизвестная команда "{shown}". '
-                                 + INCHAT_USAGE)
+                        ui.error(f'Неизвестная команда "{shown}" — '
+                                 'список команд: /help')
                     continue
                 try:
                     if name == 'download':
@@ -1196,7 +1267,7 @@ def cmd_chatting(ctx, args, ui):
                     elif name == 'chat':
                         _inchat_chat(ctx, chat, ui)
                     elif name == 'members':
-                        _inchat_members(ctx, chat, ui)
+                        _inchat_members(ctx, chat, toks[1:], ui, buf)
                     elif name == 'help':
                         _inchat_help(ui)
                     else:
