@@ -39,9 +39,32 @@ def _update_date(update):
 
 class UI:
     def __init__(self, force_color=None):
-        # Включаем ANSI-escape-коды в консоли Windows 10+
+        # Включаем ANSI-escape-коды в консоли Windows 10+ — прямым
+        # вызовом SetConsoleMode, БЕЗ подпроцессов. Раньше тут стоял
+        # os.system(''): тот плодил cmd.exe, а в detached-демоне тот
+        # получал НОВУЮ сессию консоли — у системного терминала
+        # мелькало окно при каждом перезапуске демона (наблюдение
+        # владельца, 2026-12-17). Трассировка показала: в демоне
+        # isatty() почему-то True (заглушка интерпретатора
+        # подсовывает консольные хендлы вместо NUL), так что фильтр
+        # по isatty не спасал. Нет консоли — GetConsoleMode отказал,
+        # включать нечего.
         if os.name == 'nt':
-            os.system('')
+            try:
+                import ctypes
+                k32 = ctypes.windll.kernel32
+                k32.GetStdHandle.restype = ctypes.c_void_p
+                k32.GetConsoleMode.argtypes = [
+                    ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+                k32.SetConsoleMode.argtypes = [ctypes.c_void_p,
+                                               ctypes.c_uint32]
+                h = k32.GetStdHandle(-11)   # STD_OUTPUT_HANDLE
+                mode = ctypes.c_uint32()
+                # 0x0004 = ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                if h and k32.GetConsoleMode(h, ctypes.byref(mode)):
+                    k32.SetConsoleMode(h, mode.value | 0x0004)
+            except Exception:
+                pass
         if force_color is None:
             self.color = sys.stdout.isatty() and not os.environ.get('NO_COLOR')
         else:
