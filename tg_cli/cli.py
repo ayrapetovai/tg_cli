@@ -61,8 +61,10 @@ def main(argv=None):
         ctx.backend = 'user'  # флажок — на эту сессию, без записи в конфиг
 
     if rest:
-        # CLI-режим: выполнить одну команду и завершиться
+        # CLI-режим: выполнить одну команду и завершиться; код возврата
+        # выставляет команда (agent-режим: 1 при {"ok": false})
         execute(ctx, rest, ui)
+        return ctx.exit_code
     else:
         run_repl(ctx, ui)
 

@@ -4,11 +4,13 @@
 и в REPL (аргументы из строки ввода) — поведение команд идентично.
 """
 
+import json
 import os
 import queue
 import shlex
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -73,6 +75,7 @@ class Context:
         self.token_override = None  # --token из CLI
         self.backend = config.backend  # 'bot' | 'user'
         self.ui = None             # UI для сообщений анти-flood (ставит cli)
+        self.exit_code = 0         # код возврата one-shot режима (agent)
         self._api = None
 
     @property
@@ -243,7 +246,7 @@ CHAT_ARG_CMDS = frozenset({
 CHAT_SECOND_ARG_CMDS = frozenset({'forward'})  # forward <откуда> <куда> <id>
 # Команды, где аргумент — file_id: Tab дополняет знакомые файлы в формате
 # 'подсказка/file_id' (разбор обратной записи — resolve_file_ref)
-FILE_ARG_CMDS = frozenset({'file'})
+FILE_ARG_CMDS = frozenset({'file', 'voice'})
 
 
 # ---- команды: сессия ---------------------------------------------------------
@@ -812,6 +815,417 @@ def cmd_watch(ctx, args, ui):
                 f'Offset сохранён: {offset}')
         ctx.config.data['last_offset'] = offset
         ctx.config.save()
+
+
+# ---- режим agent: постоянная сессия в чате для LLM и скриптов ---------------------
+# Клиент-сессия (agent serve) непрерывно сидит в чате: входящие в реальном
+# времени пишутся JSON-строками в inbox сессии (<каталог конфига>/agent/).
+# LLM подключается к живому потоку: poll — снять непрочитанное, wait — ждать
+# новых, send — ответить; status/stop — управление сессией. Offset у сессии
+# свой (в serve.json) — updates/watch/chatting не затрагиваются. Каждый ответ
+# команд — один JSON-конверт {"ok": true, ...} / {"ok": false, "error": ...}
+# (при ошибке код возврата 1). Свои эхо user-режима в inbox не попадают.
+
+AGENT_HEARTBEAT = 15.0    # сек: serve не обновлял serve.json — процесс мёртв
+
+def _agent_out(obj):
+    """Один JSON-документ в stdout (компактно, кириллица читаемой)."""
+    print(json.dumps(obj, ensure_ascii=False, separators=(',', ':')))
+
+
+def _agent_msg(u):
+    """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
+
+    Свои сообщения (out=True — эхо в user-режиме) отсеиваются: агенту
+    нужны входящие. Медиа: photo — file_id самого большого размера,
+    у документов — имя файла.
+    """
+    m = (u.get('message') or u.get('edited_message')
+         or u.get('channel_post') or {})
+    if not m or m.get('out'):
+        return None
+    chat = m.get('chat') or {}
+    sender = m.get('from') or {}
+    author = (' '.join(x for x in (sender.get('first_name'),
+                                   sender.get('last_name')) if x)
+              or sender.get('username')
+              or (str(sender['id']) if sender.get('id') is not None
+                  else None))
+    media = file_name = file_id = None
+    photo = m.get('photo')
+    if isinstance(photo, list) and photo:
+        media = 'photo'
+        big = photo[-1] if isinstance(photo[-1], dict) else {}
+        file_id = big.get('file_id')
+    else:
+        for key in ('document', 'video', 'video_note', 'voice', 'audio',
+                    'animation', 'sticker'):
+            v = m.get(key)
+            if isinstance(v, dict):
+                media = key
+                file_id = v.get('file_id')
+                file_name = v.get('file_name')
+                break
+    return {
+        'chat_id': chat.get('id'),
+        'chat': (chat.get('title') or chat.get('first_name')
+                 or chat.get('username')),
+        'message_id': m.get('message_id'),
+        'date': m.get('date'),
+        'author': author,
+        'author_id': sender.get('id'),
+        'text': m.get('text') or m.get('caption') or '',
+        'media': media, 'file_name': file_name, 'file_id': file_id,
+        'reply_to': ((m.get('reply_to_message') or {})
+                     .get('message_id')),
+    }
+
+
+def _agent_voice_transcript(ctx, d):
+    """Голосовое сообщение → {'text': ...} либо {'error': ...} (None — не голос).
+
+    Авто-разбор включён только после явной установки модели (voice
+    setup): без неё в ответе ошибка — клиент сам ничего не качает.
+    bot: getFile + download_file по file_id; user-режим: download_message
+    (chat, message_id). Сбой распознавания сессию не рвёт: ошибка уходит
+    в поле transcript_error записи inbox.
+    """
+    from . import voice as voice_mod
+    try:
+        if not voice_mod.engine_installed():
+            return {'error': 'движок распознавания не установлен — '
+                             'voice setup'}
+        if not voice_mod.model_installed(ctx.config):
+            return {'error': 'модель распознавания не установлена — '
+                             'voice setup [модель]'}
+        api = ctx.api
+        with tempfile.TemporaryDirectory(prefix='tgcli_voice_') as tdir:
+            if hasattr(api, 'download_message'):      # user-режим (MTProto)
+                if d.get('chat_id') is None or d.get('message_id') is None:
+                    return None
+                path, _info = api.download_message(d['chat_id'],
+                                                   d['message_id'], tdir)
+            elif d.get('file_id'):                    # bot: по file_id
+                path, _info = api.download_file(d['file_id'], tdir)
+            else:
+                return None
+            res = voice_mod.transcribe(ctx.config, path)
+            return {'text': res.get('text') or None}
+    except Exception as e:      # noqa: BLE001 — сбой движка/сети: сессия живёт
+        return {'error': f'{type(e).__name__}: {e}'}
+
+
+def _pop_opt(args, name, default=None):
+    """Забрать из args опцию с значением: --name val или --name=val."""
+    val, rest = default, []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == name and i + 1 < len(args):
+            val, i = args[i + 1], i + 2
+            continue
+        if a.startswith(name + '='):
+            val, i = a.split('=', 1)[1], i + 1
+            continue
+        if a == name:
+            raise CommandError(f'Для {name} нужно значение')
+        rest.append(a)
+        i += 1
+    return rest, val
+
+
+def _agent_paths(ctx):
+    """Файлы агент-сессии в каталоге конфига: inbox, состояние, cursor, stop."""
+    d = Path(ctx.config.path).parent / 'agent'
+    return {'dir': d, 'inbox': d / 'inbox.jsonl', 'serve': d / 'serve.json',
+            'cursor': d / 'cursor.json', 'stop': d / 'stop'}
+
+
+def _serve_state(serve_f):
+    try:
+        return json.loads(serve_f.read_text(encoding='utf-8')) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _serve_alive(serve_f):
+    """Жив ли процесс сессии: heartbeat (mtime serve.json) свежий."""
+    try:
+        return time.time() - serve_f.stat().st_mtime < AGENT_HEARTBEAT
+    except OSError:
+        return False
+
+
+def _cursor_read(cursor_f):
+    try:
+        return int(json.loads(cursor_f.read_text(encoding='utf-8'))
+                   .get('read', 0))
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
+def _inbox_lines(inbox_f):
+    """Все строки inbox как словари (битые строки пропускаются)."""
+    try:
+        raw = inbox_f.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return []
+    out = []
+    for ln in raw:
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            out.append(json.loads(ln))
+        except ValueError:
+            continue
+    return out
+
+
+def _agent_serving(ctx):
+    """Есть ли живая сессия: (alive, состояние или {})."""
+    p = _agent_paths(ctx)
+    if not p['serve'].exists():
+        return False, {}
+    return _serve_alive(p['serve']), _serve_state(p['serve'])
+
+
+def _agent_poll(ctx, args, ui):
+    """agent poll: непрочитанные сообщения сессии (cursor движется)."""
+    if args:
+        raise CommandError('У poll нет аргументов (см. help agent)')
+    p = _agent_paths(ctx)
+    lines = _inbox_lines(p['inbox'])
+    read = min(_cursor_read(p['cursor']), len(lines))
+    fresh = lines[read:]
+    if fresh:
+        p['dir'].mkdir(parents=True, exist_ok=True)
+        p['cursor'].write_text(json.dumps({'read': len(lines)}),
+                               encoding='utf-8')
+    alive, st = _agent_serving(ctx)
+    _agent_out({'ok': True, 'count': len(fresh), 'messages': fresh,
+                'serving': alive, 'chat': st.get('chat')})
+
+
+def _agent_wait(ctx, args, ui):
+    """agent wait [--timeout 60] [--chat ID]: ждать новых сообщений сессии.
+
+    Отсчёт — от cursor (непрочитанного): если непрочитанные уже есть и
+    подходят под --chat, ответ сразу; иначе ждём, пока inbox дорастёт.
+    Останов: подходящая строка или таймаут; в ответ — все непрочитанные.
+    """
+    args, tmo = _pop_opt(args, '--timeout')
+    args, chat = _pop_opt(args, '--chat')
+    if args:
+        raise CommandError('У wait нет позиционных аргументов '
+                           '(см. help agent)')
+    timeout = 60.0
+    if tmo is not None:
+        try:
+            timeout = float(tmo)
+        except ValueError:
+            raise CommandError(
+                f'--timeout должен быть числом: {tmo!r}') from None
+        if not 0 < timeout <= 3600:
+            raise CommandError('--timeout должен быть от 0 до 3600 секунд')
+    p = _agent_paths(ctx)
+    start = min(_cursor_read(p['cursor']), len(_inbox_lines(p['inbox'])))
+    deadline = time.time() + timeout
+    timed_out = True
+    while True:
+        lines = _inbox_lines(p['inbox'])
+        if len(lines) > start and (
+                chat is None
+                or any(str(d.get('chat_id')) == str(chat)
+                       for d in lines[start:])):
+            timed_out = False
+            break
+        if time.time() >= deadline:
+            break
+        time.sleep(0.3)
+    lines = _inbox_lines(p['inbox'])
+    fresh = lines[start:]
+    if fresh:
+        p['dir'].mkdir(parents=True, exist_ok=True)
+        p['cursor'].write_text(json.dumps({'read': len(lines)}),
+                               encoding='utf-8')
+    alive, st = _agent_serving(ctx)
+    out = {'ok': True, 'timed_out': timed_out, 'count': len(fresh),
+           'messages': fresh, 'serving': alive, 'chat': st.get('chat')}
+    _agent_out(out)
+
+
+def _agent_serve(ctx, args, ui):
+    """agent serve [chat_id]: постоянная сессия — непрерывный приём в inbox.
+
+    Offset свой (serve.json) — чужие команды не затрагиваются; heartbeat
+    обновляется каждый виток (agent status/stop по нему видят живость).
+    Останов: agent stop (файл-сигнал), Ctrl+C, или в демо — когда фейковые
+    апдейты закончились.
+    """
+    if len(args) > 1 or (args and not _looks_like_chat(args[0])):
+        raise CommandError('У serve может быть только chat_id '
+                           '(см. help agent)')
+    chat = args[0] if args else None
+    p = _agent_paths(ctx)
+    alive, st = _agent_serving(ctx)
+    if alive:
+        raise CommandError(
+            f'Агент-сессия уже работает (pid {st.get("pid")}, чат '
+            f'{st.get("chat") or "все"}) — сначала agent stop')
+    p['dir'].mkdir(parents=True, exist_ok=True)
+    p['stop'].unlink(missing_ok=True)
+    api = ctx.api
+    offset = st.get('offset')      # продолжить с прошлого, если сессия была
+    state = {'pid': os.getpid(), 'chat': chat, 'started': time.time(),
+             'received': 0, 'offset': offset}
+
+    def _beat():
+        state['offset'] = offset
+        p['serve'].write_text(json.dumps(state, ensure_ascii=False),
+                              encoding='utf-8')
+
+    _beat()
+    _agent_out({'ok': True, 'serving': True, 'pid': state['pid'],
+                'chat': chat, 'inbox': str(p['inbox'])})
+    sys.stdout.flush()
+    received = empty = 0
+    try:
+        with open(p['inbox'], 'a', encoding='utf-8') as fh:
+            while True:
+                if p['stop'].exists():
+                    break
+                try:
+                    ups = api.get_updates(offset=offset, timeout=2,
+                                          limit=100, socket_timeout=5)
+                except TelegramError as e:
+                    if getattr(e, 'is_timeout', False):
+                        ups = []       # сеть молчит — продолжаем сидеть
+                    else:
+                        raise
+                new = 0
+                for u in ups:
+                    offset = u.get('update_id', offset or 0) + 1
+                    new += 1
+                    d = _agent_msg(u)
+                    if d is None:
+                        continue       # не сообщение или своё эхо
+                    if chat is not None and str(d.get('chat_id')) != str(chat):
+                        continue       # чужой чат сессии
+                    if d.get('media') == 'voice':
+                        res = _agent_voice_transcript(ctx, d)
+                        if res:
+                            if res.get('text'):
+                                d['transcript'] = res['text']
+                            if res.get('error'):
+                                d['transcript_error'] = res['error']
+                    fh.write(json.dumps(d, ensure_ascii=False) + '\n')
+                    fh.flush()
+                    received += 1
+                if new:
+                    empty = 0
+                else:
+                    empty += 1
+                    if ctx.demo and empty >= 2:
+                        break          # демо: фейковые апдейты закончились
+                state['received'] = received
+                _beat()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        p['serve'].unlink(missing_ok=True)
+        p['stop'].unlink(missing_ok=True)
+    _agent_out({'ok': True, 'stopped': True, 'received': received})
+
+
+def _agent_status(ctx, args, ui):
+    """agent status: живость сессии, чат, непрочитанные."""
+    if args:
+        raise CommandError('У status нет аргументов (см. help agent)')
+    p = _agent_paths(ctx)
+    alive, st = _agent_serving(ctx)
+    unread = 0
+    if p['inbox'].exists():
+        total = len(_inbox_lines(p['inbox']))
+        unread = max(0, total - min(_cursor_read(p['cursor']), total))
+    _agent_out({'ok': True, 'running': alive,
+                'chat': st.get('chat'), 'started': st.get('started'),
+                'received': st.get('received', 0), 'unread': unread,
+                'inbox': str(p['inbox'])})
+
+
+def _agent_stop(ctx, args, ui):
+    """agent stop: попросить сессию остановиться (файл-сигнал, до ~2 сек)."""
+    if args:
+        raise CommandError('У stop нет аргументов (см. help agent)')
+    p = _agent_paths(ctx)
+    if not p['serve'].exists():
+        _agent_out({'ok': True, 'running': False,
+                    'note': 'агент-сессия не запущена'})
+        return
+    if not _serve_alive(p['serve']):
+        p['serve'].unlink(missing_ok=True)
+        p['stop'].unlink(missing_ok=True)
+        _agent_out({'ok': True, 'running': False,
+                    'note': 'процесс уже мёртв — состояние очищено'})
+        return
+    st = _serve_state(p['serve'])
+    p['stop'].write_text('stop', encoding='utf-8')
+    _agent_out({'ok': True, 'running': True, 'stopping': True,
+                'pid': st.get('pid')})
+
+
+def _agent_send(ctx, args, ui):
+    """agent send <chat_id> <текст...> [--reply-to ID] [--silent]."""
+    args, silent = _pop_flag(args, ('--silent',))
+    args, reply_to = _pop_opt(args, '--reply-to')
+    chat, rest = _chat_and_rest(ctx, args)
+    text = ' '.join(rest)
+    if not text.strip():
+        raise CommandError('Пустой текст сообщения')
+    msg = ctx.api.send_message(
+        chat, text,
+        reply_to=_int_arg([reply_to], 0, '--reply-to') if reply_to else None,
+        silent=silent)
+    _agent_out({'ok': True, 'chat_id': chat,
+                'message_id': msg.get('message_id'),
+                'date': msg.get('date')})
+
+
+@command('agent', 'agent <serve|poll|wait|send|status|stop> [аргументы]',
+         'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
+         'serve [chat_id] — сидеть в чате (входящие — в inbox сессии); '
+         'poll — непрочитанные; wait [--timeout N] [--chat ID] — ждать '
+         'новых; send <chat_id> <текст> — ответить; status/stop — состояние '
+         'и остановка сессии. Ответы — JSON {"ok": ...}')
+def cmd_agent(ctx, args, ui):
+    try:
+        if not args:
+            raise CommandError(
+                'Использование: agent serve [chat_id] | agent poll | '
+                'agent wait [--timeout N] [--chat ID] | '
+                'agent send <chat_id> <текст...> | agent status | '
+                'agent stop')
+        sub, rest = args[0].lower(), args[1:]
+        if sub == 'serve':
+            _agent_serve(ctx, rest, ui)
+        elif sub == 'poll':
+            _agent_poll(ctx, rest, ui)
+        elif sub == 'wait':
+            _agent_wait(ctx, rest, ui)
+        elif sub == 'send':
+            _agent_send(ctx, rest, ui)
+        elif sub == 'status':
+            _agent_status(ctx, rest, ui)
+        elif sub == 'stop':
+            _agent_stop(ctx, rest, ui)
+        else:
+            raise CommandError(
+                f'Неизвестная субкоманда: {sub}. '
+                'Доступны: serve, poll, wait, send, status, stop')
+    except (CommandError, TelegramError, UserApiError) as e:
+        _agent_out({'ok': False, 'error': str(e)})
+        ctx.exit_code = 1
 
 
 # ---- команды внутри chatting (строки с '/') ---------------------------------------
@@ -1413,6 +1827,60 @@ def cmd_filemsg(ctx, args, ui):
     dest_dir = args[2] if len(args) > 2 else '.'
     path, info = api.download_message(args[0], args[1], dest_dir)
     ui.success(f'Сохранено: {path} ({info.get("file_size", "?")} байт)')
+
+
+@command('voice', 'voice <file_id|файл> [модель]',
+         'Распознать речь в текст: file_id — скачать из чата, путь — '
+         'локальный файл (user-режим: сначала filemsg, потом voice <путь>). '
+         'Один раз: voice setup [модель] — движок и модель скачаются '
+         'в <каталог конфига>/models; по умолчанию small. Удалить модель: '
+         'voice remove [модель]')
+def cmd_voice(ctx, args, ui):
+    from . import voice as voice_mod
+    if args and args[0].lower() == 'setup':
+        model = args[1] if len(args) > 1 else None
+        try:
+            res = voice_mod.setup(ctx.config, model,
+                                  notify=lambda t: ui.dim('   ' + t))
+        except voice_mod.VoiceError as e:
+            raise CommandError(str(e)) from None
+        ui.success(f'Распознавание готово: модель «{res["model"]}» '
+                   f'→ {res["dir"]}')
+        return
+    if args and args[0].lower() in ('remove', 'rm', 'clean'):
+        model = args[1] if len(args) > 1 else None
+        try:
+            res = voice_mod.remove(ctx.config, model)
+        except voice_mod.VoiceError as e:
+            raise CommandError(str(e)) from None
+        if not res['removed']:
+            ui.print('Модели не найдены — удалять нечего '
+                     f'({res["dir"]})')
+            return
+        mb = res['freed'] / (1024 * 1024)
+        names = ', '.join(res['removed'])
+        ui.success(f'Удалено: {names} — освобождено {mb:.1f} МБ '
+                   f'(маркер установки снят)')
+        return
+    if not args:
+        raise CommandError(
+            'Использование: voice <file_id|файл> [модель], '
+            'voice setup [модель] или voice remove [модель]')
+    src, model = args[0], args[1] if len(args) > 1 else None
+    try:
+        if os.path.exists(src):
+            res = voice_mod.transcribe(ctx.config, src, model)
+        else:
+            # file_id (bot-режим): во временную папку и распознавание
+            with tempfile.TemporaryDirectory(prefix='tgcli_voice_') as tdir:
+                path, _info = ctx.api.download_file(src, tdir)
+                res = voice_mod.transcribe(ctx.config, path, model)
+    except voice_mod.VoiceError as e:
+        raise CommandError(str(e)) from None
+    ui.print('Распознано'
+             + (f' (язык: {res["language"]}, модель: {res["model"]})'
+                if res.get('language') else '') + ':')
+    ui.print('  ' + (res['text'] or '(пусто — речь не услышана)'))
 
 
 # ---- служебные ---------------------------------------------------------------------------
