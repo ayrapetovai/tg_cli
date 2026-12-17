@@ -847,16 +847,15 @@ def cmd_watch(ctx, args, ui):
 # (модуль agentd): опрос Telegram, ВЕСЁ состояние (inbox, cursor, метка
 # ответа, очередь отложенной отправки, hacks/баны, незнакомцы) — В ПАМЯТИ.
 # Команды agent poll/wait/send/... — тонкие СОКЕТ-клиенты демона
-# (AF_UNIX на POSIX, TCP 127.0.0.1 на Windows): данные сообщений не ходят
-# через файлы; serve.json — только точка встречи (pid, heartbeat,
-# транспорт, auth). Offset у сессии свой — updates/watch/chatting не
-# затрагиваются. Каждый ответ команд — один JSON-конверт {"ok": true, ...} /
-# {"ok": false, "error": ...} (при ошибке код возврата 1). Свои эхо
-# user-режима в inbox не попадают. REPL для человека — как был.
+# (TCP 127.0.0.1, loopback): адрес и auth — в конфиге (agent_port,
+# agent_auth); точки встречи (serve.json) нет, данные сообщений через
+# файлы не ходят. Живость — по факту подключения: отказ = сессия не
+# запущена, таймаут = демон не отвечает. Offset у сессии свой —
+# updates/watch/chatting не затрагиваются. Каждый ответ команд — один
+# JSON-конверт {"ok": true, ...} / {"ok": false, "error": ...} (при
+# ошибке код возврата 1). Свои эхо user-режима в inbox не попадают.
+# REPL для человека — как был.
 
-AGENT_HEARTBEAT = 15.0    # сек: демон не обновлял serve.json — процесс мёртв
-# Константы поддержания «печатает…» и backoff цикла — в agentd (их
-# использует демон); здесь только порог живости для клиентов.
 
 def _agent_out(obj):
     """Один JSON-документ в stdout (компактно, кириллица читаемой)."""
@@ -926,7 +925,7 @@ def _agent_flag(ctx, args, ui):
     if author in admins:
         raise CommandError(f'{author} — администратор: флаг не ставится')
     from . import agentd
-    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'flag',
+    resp = agentd.client_call(ctx.config, 'flag',
                               {'author': author, 'reason': reason})
     _agent_out({'ok': True, 'flagged': resp.get('flagged', author),
                 'reason': resp.get('reason')})
@@ -948,7 +947,7 @@ def _agent_allow_stranger(ctx, args, ui):
                            '<author_id> (см. help agent)')
     author = args[0].strip()
     from . import agentd
-    agentd.client_call(_agent_paths(ctx)['serve'], 'allow_stranger',
+    agentd.client_call(ctx.config, 'allow_stranger',
                        {'author': author})
     _agent_out({'ok': True, 'allowed': author})
 
@@ -966,79 +965,9 @@ def _agent_strangers(ctx, args, ui):
     if args:
         raise CommandError('У strangers нет аргументов (см. help agent)')
     from . import agentd
-    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'strangers')
+    resp = agentd.client_call(ctx.config, 'strangers')
     _agent_out({'ok': True, 'strangers': resp.get('strangers', []),
                 'allowed': resp.get('allowed', [])})
-
-
-def _agent_paths(ctx):
-    """Файлы агент-сессии: каталог и serve.json (точка встречи).
-
-    Данные сообщений через файлы НЕ ходят: inbox/cursor/метка/очередь —
-    в памяти демона (модуль agentd). serve.json — pid, heartbeat,
-    транспорт (сокет) и auth-токен. Старый файловый набор (inbox.jsonl,
-    cursor.json, sent.json, queue.jsonl, stop, hack_flags.jsonl,
-    stranger_allow.jsonl) больше не используется.
-    """
-    d = Path(ctx.config.path).parent / 'agent'
-    return {'dir': d, 'serve': d / 'serve.json'}
-
-
-def _serve_state(serve_f):
-    try:
-        # utf-8-sig: терпим BOM (файл мог быть тронут внешними инструментами)
-        return json.loads(serve_f.read_text(encoding='utf-8-sig')) or {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _serve_alive(serve_f):
-    """Жив ли процесс сессии: heartbeat (mtime serve.json) свежий."""
-    try:
-        return time.time() - serve_f.stat().st_mtime < AGENT_HEARTBEAT
-    except OSError:
-        return False
-
-
-def _serve_beat_age(serve_f):
-    """Сколько секунд назад последняя отметка heartbeat; None — файла нет
-    или его не прочитать (тогда живость оценить нельзя)."""
-    try:
-        return time.time() - serve_f.stat().st_mtime
-    except OSError:
-        return None
-
-
-def _serve_health(ctx):
-    """Состояние сессии для diagnostics: жив ли, устарела ли отметка.
-
-    Возвращает {'alive', 'stale', 'beat_age', 'state'}:
-    - файла serve.json нет       → alive=False, stale=False (не запускалась /
-      мягко остановлена);
-    - отметка свежая (< heartbeat) → alive=True,  stale=False;
-    - отметка устарела           → alive=False, stale=True (процесс, вероятно,
-      умер недавно) — это и есть «тревога» вместо молчаливого таймаута.
-    """
-    p = _agent_paths(ctx)
-    if not p['serve'].exists():
-        return {'alive': False, 'stale': False, 'beat_age': None,
-                'state': {}}
-    age = _serve_beat_age(p['serve'])
-    alive = age is not None and age < AGENT_HEARTBEAT
-    return {'alive': alive, 'stale': not alive, 'beat_age': age,
-            'state': _serve_state(p['serve'])}
-
-
-def _agent_stale_warn(h):
-    """Тревога для poll/wait: сессия мертва (отметка устарела) — иначе эти
-    команды молча таймаутились, и вызывающая сторона не поняла бы почему.
-    None, если сессия живая или её просто не запускали (не мертва)."""
-    if not h['stale']:
-        return None
-    age = h['beat_age']
-    ago = f'{round(age)} сек назад' if age is not None else 'неизвестно'
-    return (f'сессия не отвечает: последняя отметка {ago} — '
-            f'нужен перезапуск agent serve')
 
 
 def _agent_poll(ctx, args, ui):
@@ -1054,18 +983,13 @@ def _agent_poll(ctx, args, ui):
     if args:
         raise CommandError('У poll нет позиционных аргументов '
                            '(см. help agent)')
-    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'poll',
+    resp = agentd.client_call(ctx.config, 'poll',
                               {'typing': typing_flag})
-    h = _serve_health(ctx)
     out = {'ok': True, 'count': resp.get('count', 0),
            'messages': resp.get('messages', []),
-           'serving': h['alive'], 'chat': h['state'].get('chat'),
-           'stale': h['stale']}
+           'chat': resp.get('chat')}
     if 'typing' in resp:
         out['typing'] = resp['typing']
-    warn = _agent_stale_warn(h)
-    if warn:
-        out['warning'] = warn
     _agent_out(out)
 
 
@@ -1095,21 +1019,16 @@ def _agent_wait(ctx, args, ui):
         if not 0 < timeout <= 3600:
             raise CommandError('--timeout должен быть от 0 до 3600 секунд')
     # Сокет живёт дольше, чем ждёт демон (у демона свой дедлайн)
-    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'wait',
+    resp = agentd.client_call(ctx.config, 'wait',
                               {'timeout': timeout, 'chat': chat,
                                'typing': typing_flag},
                               timeout=timeout + 15.0)
-    h = _serve_health(ctx)
     out = {'ok': True, 'timed_out': resp.get('timed_out', True),
            'count': resp.get('count', 0),
            'messages': resp.get('messages', []),
-           'serving': h['alive'], 'chat': h['state'].get('chat'),
-           'stale': h['stale']}
+           'chat': resp.get('chat')}
     if 'typing' in resp:
         out['typing'] = resp['typing']
-    warn = _agent_stale_warn(h)
-    if warn:
-        out['warning'] = warn
     _agent_out(out)
 
 
@@ -1156,19 +1075,18 @@ def _agent_serve(ctx, args, ui):
     до конца сессии (как будто он в белом списке; в памяти, приоритет у
     бана).
 
-    Offset свой — чужие команды не затрагиваются; heartbeat пишется
-    каждый виток (agent status/stop по нему видят живость). Останов:
-    agent stop (сокет-команда), Ctrl+C, или в демо — когда фейковые
-    апдейты закончились.
+    Адрес сокета и auth — в конфиге (agent_port, agent_auth): точки
+    встречи нет, живость клиентов — по факту подключения. Offset свой —
+    чужие команды не затрагиваются. Останов: agent stop (сокет-команда),
+    Ctrl+C, или в демо — когда фейковые апдейты закончились.
 
     Устойчивость: сбойный опрос (сеть/API/обработка) не роняет сессию —
-    цикл копит паузу (backoff) и повторяет, обновляя heartbeat; счётчик
-    отказов и последняя ошибка видны в agent status.
+    цикл копит паузу (backoff) и повторяет; счётчик отказов и последняя
+    ошибка видны в agent status.
     """
     from . import agentd
     serve_args = list(args)   # для detached-дочки (REPL-запуск)
     args, detach = _pop_flag(args, ('--detach',))
-    args, resume = _pop_opt(args, '--resume-offset')
     args, allow_spec = _pop_opt(args, '--allow')
     args, open_flag = _pop_flag(args, ('--open',))
     if len(args) > 1 or (args and not _looks_like_chat(args[0])):
@@ -1195,51 +1113,41 @@ def _agent_serve(ctx, args, ui):
     mode = ('open' if open_flag
             else 'chat' if filt_chat else 'allow')
     admins = ctx.config.admins or []    # ID админов (маркер admin в inbox)
-    p = _agent_paths(ctx)
-    st = _serve_state(p['serve'])
-    if _serve_alive(p['serve']):
-        raise CommandError(
-            f'Агент-сессия уже работает (pid {st.get("pid")}, чат '
-            f'{st.get("chat") or "все"}) — сначала agent stop')
-    # Offset: продолжить с прошлого serve.json, если он был; --resume-offset
-    # (скрытый) — при миграции с файловой сессии
-    offset = st.get('offset')
-    if resume is not None:
-        try:
-            offset = int(resume)
-        except ValueError:
-            raise CommandError(
-                f'--resume-offset должен быть числом: {resume!r}') from None
+    # Живая сессия этого же конфига — не поднимаем вторую (порт занят).
+    # Таймаут с запасом: отказ loopback-сокета может доходить ~2 с
+    try:
+        agentd.client_call(ctx.config, 'status', timeout=5.0)
+        raise CommandError('Агент-сессия уже работает — сначала agent stop')
+    except agentd.SessionNotRunning:
+        pass
+    ctx.config.ensure_agent_auth()   # auth-токен сокета — в конфиге
     # Токен/бэкенд проверяем ЗДЕСЬ (в родителе): ошибка конфига — сразу,
     # а не «демон не стартовал» в detached-режиме
     ctx.api
     if detach and not agentd.detached():
         # Detached-демон: копия себя с флагом окружения и флагами
         # отвязки от консоли (Windows: DETACHED_PROCESS; Unix: новая
-        # сессия). Ждём, пока демон поднимет сокет и запишет serve.json.
+        # сессия). Ждём, пока демон поднимет сокет на порту конфига.
         proc = agentd.spawn_detached(serve_args, ctx)
         deadline = time.time() + 15.0
-        st = {}
+        pid = None
         while time.time() < deadline:
             if proc.poll() is not None:
                 raise CommandError(
                     f'демон не запустился (код возврата '
                     f'{proc.returncode}) — см. client.log')
-            st = _serve_state(p['serve'])
-            if st.get('transport'):
-                try:
-                    age = time.time() - p['serve'].stat().st_mtime
-                except OSError:
-                    age = AGENT_HEARTBEAT
-                if age < AGENT_HEARTBEAT:
-                    break
-            time.sleep(0.2)
-        else:
+            try:
+                resp = agentd.client_call(ctx.config, 'status', timeout=0.5)
+                pid = resp.get('pid') or proc.pid
+                break
+            except (agentd.SessionNotRunning, CommandError):
+                time.sleep(0.2)   # демон ещё поднимает сокет — ждём
+        if pid is None:
             raise CommandError('демон не ответил за 15 секунд — '
                                'см. client.log')
-        receipt = {'ok': True, 'serving': True, 'pid': st.get('pid'),
+        receipt = {'ok': True, 'serving': True, 'pid': pid,
                    'chat': chat, 'mode': mode, 'detached': True,
-                   'transport': st.get('transport')}
+                   'port': ctx.config.agent_port}
         if filt_allow:
             receipt['allow'] = (allow if allow is not None
                                 else ctx.config.agent_allow) or []
@@ -1248,70 +1156,38 @@ def _agent_serve(ctx, args, ui):
         _agent_out(receipt)
         return
     # Foreground (или detached-дочка): демон в вызывающем процессе
-    agentd.AgentDaemon(ctx, filt_chat, filt_allow, mode,
-                       offset=offset).run()
+    agentd.AgentDaemon(ctx, filt_chat, filt_allow, mode).run()
 
 
 def _agent_status(ctx, args, ui):
-    """agent status: живость сессии, чат, непрочитанные.
+    """agent status: живость сессии, pid, чат, непрочитанные.
 
-    Помимо running отдаёт stale (сессия мертва — heartbeat устарел) и
-    beat_age (сколько секунд назад последняя отметка); для живой, но
-    больной сессии — degraded/fails/last_error (подряд шедшие сбои
-    опроса); dropped — сообщения, отброшенные сверх лимита inbox (пока
-    сессия жива); mode/allow — режим белого списка сессии (chat/allow/
-    open, список ID); admins — список ID администраторов (чьим командам
-    можно доверять; маркер admin в inbox); hacks/banned/banned_drops —
-    промпт-хаки: счётчики попыток по авторам, бан-лист (превысили порог)
-    и сколько сообщений от них отброшено (счётчики живут в памяти
-    демона, сбрасываются при перезапуске); strangers — сколько
-    незнакомцев запомнено (подробности — команда agent strangers),
-    stranger_ok — кто временно разрешён писать; queued/queued_failed —
-    очередь отложенной отправки (ждут / заглохли после трёх попыток).
+    Живость — по факту подключения к сокету (точки встречи нет): порт
+    отказал — сессия не запущена (running:false); демон не отвечает —
+    ошибка команды. Для живой сессии — pid, чат, получено/непрочитано,
+    режим белого списка (mode/allow), админы, промпт-хаки
+    (hacks/banned/banned_drops — счётчики и бан-лист живут в памяти
+    демона), незнакомцы (strangers/stranger_ok; подробности — команда
+    agent strangers), очередь отложенной отправки (queued/queued_failed),
+    dropped (сообщения сверх лимита inbox) и degraded/fails/last_error
+    (жива, но перебирает сбои опроса).
     """
     if args:
         raise CommandError('У status нет аргументов (см. help agent)')
-    p = _agent_paths(ctx)
-    if not p['serve'].exists():
-        _agent_out({'ok': True, 'running': False, 'stale': False})
-        return
-    h = _serve_health(ctx)
-    if not h['alive']:
-        # Сессия мертва: из сокета ничего не получить — отдаём, что
-        # известно по одной точке встречи (serve.json)
-        out = {'ok': True, 'running': False, 'stale': h['stale']}
-        if h['beat_age'] is not None:
-            out['beat_age'] = round(h['beat_age'])
-        _agent_out(out)
-        return
     from . import agentd
     try:
-        resp = agentd.client_call(p['serve'], 'status')
-    except CommandError:
-        # Демон недоступен (старая версия / сокет лёг), но heartbeat
-        # свежий — отдаём снимок из serve.json (как прежняя версия)
-        st = h['state']
-        resp = {'chat': st.get('chat'), 'started': st.get('started'),
-                'received': st.get('received', 0),
-                'mode': st.get('mode'), 'allow': st.get('allow'),
-                'admins': st.get('admins'), 'banned': st.get('banned'),
-                'hacks': st.get('hacks'),
-                'banned_drops': st.get('banned_drops'),
-                'strangers': len(st.get('strangers') or []),
-                'stranger_ok': st.get('stranger_ok'),
-                'fails': st.get('fails', 0),
-                'last_error': st.get('last_error'),
-                'dropped': st.get('dropped', 0)}
-    out = {'ok': True, 'running': True, 'stale': False}
-    if h['beat_age'] is not None:
-        out['beat_age'] = round(h['beat_age'])
-    for k in ('chat', 'started', 'received', 'unread'):
+        resp = agentd.client_call(ctx.config, 'status')
+    except agentd.SessionNotRunning:
+        _agent_out({'ok': True, 'running': False})
+        return
+    out = {'ok': True, 'running': True}
+    for k in ('pid', 'chat', 'started', 'received', 'unread'):
         out[k] = resp.get(k)
     for k in ('mode', 'allow', 'admins', 'banned', 'hacks',
               'banned_drops', 'strangers', 'stranger_ok', 'fails',
               'last_error', 'dropped', 'queued', 'queued_failed'):
         v = resp.get(k)
-        if v:      # непустое — показываем (как в прежней версии)
+        if v:      # непустое — показываем
             out[k] = v
     if resp.get('fails'):
         out['degraded'] = True    # жива, но перебирает сбои (backoff)
@@ -1329,7 +1205,7 @@ def _agent_chats(ctx, args, ui):
     if args:
         raise CommandError('У chats нет аргументов (см. help agent)')
     from . import agentd
-    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'chats')
+    resp = agentd.client_call(ctx.config, 'chats')
     _agent_out({'ok': True,
                 'total_unread': resp.get('total_unread', 0),
                 'chats': resp.get('chats', [])})
@@ -1339,18 +1215,13 @@ def _agent_stop(ctx, args, ui):
     """agent stop: попросить сессию остановиться (сокет-команда, ~2 сек)."""
     if args:
         raise CommandError('У stop нет аргументов (см. help agent)')
-    p = _agent_paths(ctx)
-    if not p['serve'].exists():
+    from . import agentd
+    try:
+        resp = agentd.client_call(ctx.config, 'stop', timeout=5.0)
+    except agentd.SessionNotRunning:
         _agent_out({'ok': True, 'running': False,
                     'note': 'агент-сессия не запущена'})
         return
-    if not _serve_alive(p['serve']):
-        p['serve'].unlink(missing_ok=True)
-        _agent_out({'ok': True, 'running': False,
-                    'note': 'процесс уже мёртв — состояние очищено'})
-        return
-    from . import agentd
-    resp = agentd.client_call(p['serve'], 'stop', timeout=5.0)
     _agent_out({'ok': True, 'running': True, 'stopping': True,
                 'pid': resp.get('pid')})
 
@@ -1424,7 +1295,7 @@ def _agent_typing(ctx, args, ui):
     if rest:
         raise CommandError('typing не принимает лишних аргументов')
     from . import agentd
-    agentd.client_call(_agent_paths(ctx)['serve'], 'typing', {'chat': chat})
+    agentd.client_call(ctx.config, 'typing', {'chat': chat})
     _agent_out({'ok': True, 'chat_id': chat, 'action': 'typing',
                 'note': 'индикатор виден несколько секунд'})
 
@@ -1442,7 +1313,7 @@ def _agent_skip(ctx, args, ui):
     if args:
         raise CommandError('skip не принимает аргументов (см. help agent)')
     from . import agentd
-    agentd.client_call(_agent_paths(ctx)['serve'], 'skip')
+    agentd.client_call(ctx.config, 'skip')
     _agent_out({'ok': True,
                 'note': 'непрочитанные отмечены; индикатор погаснет'})
 
@@ -1550,7 +1421,7 @@ def _agent_send(ctx, args, ui):
     """
     chat, text, kwargs, _ = _send_kwargs(ctx, args)
     from . import agentd
-    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'send',
+    resp = agentd.client_call(ctx.config, 'send',
                               {'chat': chat, 'text': text, 'kwargs': kwargs})
     _get_log().info('отправка: chat=%s mid=%s',
                     chat, resp.get('message_id'))
@@ -1581,7 +1452,7 @@ def _agent_send_later(ctx, args, ui):
     secs = _parse_delay(delay)
     send_at = time.time() + secs
     from . import agentd
-    resp = agentd.client_call(_agent_paths(ctx)['serve'], 'send_later',
+    resp = agentd.client_call(ctx.config, 'send_later',
                               {'send_at': round(send_at, 3), 'chat': chat,
                                'text': text, 'kwargs': kwargs})
     _agent_out({'ok': True, 'chat_id': chat,
@@ -1667,7 +1538,7 @@ def _agent_export(ctx, args, ui):
         note = 'полная история чата с серверов (user-режим)'
     else:
         from . import agentd
-        resp = agentd.client_call(_agent_paths(ctx)['serve'],
+        resp = agentd.client_call(ctx.config,
                                   'export_records', {'chat': chat},
                                   timeout=60.0)
         recs = resp.get('records', [])
@@ -1769,7 +1640,7 @@ def _agent_send_media(ctx, sub, args, ui):
                     '(доступно: doc, audio)')
 
         from . import agentd
-        resp = agentd.client_call(_agent_paths(ctx)['serve'], 'send_media',
+        resp = agentd.client_call(ctx.config, 'send_media',
                                   {'kind': kind, 'chat': chat, 'source': src,
                                    'caption': caption, 'reply_to': reply_id,
                                    'silent': silent},
@@ -1801,7 +1672,7 @@ def _agent_msg_op(ctx, op, args, ui):
     _get_log().info('%s: chat=%s mid=%s', op, chat, mid)
     tail = rest[1:]
     from . import agentd
-    serve = _agent_paths(ctx)['serve']
+    config = ctx.config
     if op == 'edit':
         tail, md = _pop_flag(tail, ('--md',))
         tail, no_md = _pop_flag(tail, ('--no-md',))
@@ -1814,20 +1685,20 @@ def _agent_msg_op(ctx, op, args, ui):
         if (not no_md) and (md or ctx.config.send_md):
             text = md_to_html(text)
             edit_kwargs['parse_mode'] = 'HTML'
-        resp = agentd.client_call(serve, 'edit',
+        resp = agentd.client_call(config, 'edit',
                                   {'chat': chat, 'mid': mid, 'text': text,
                                    'kwargs': edit_kwargs})
         _agent_out({'ok': True, 'chat_id': chat,
                     'message_id': resp.get('message_id', mid),
                     'date': resp.get('date')})
     elif op == 'delete':
-        agentd.client_call(serve, 'delete', {'chat': chat, 'mid': mid})
+        agentd.client_call(config, 'delete', {'chat': chat, 'mid': mid})
         _agent_out({'ok': True, 'chat_id': chat, 'message_id': mid})
     else:  # react
         if not tail:
             raise CommandError('react: не указан эмодзи реакции')
         emoji = tail[0]
-        agentd.client_call(serve, 'react',
+        agentd.client_call(config, 'react',
                            {'chat': chat, 'mid': mid, 'emoji': emoji})
         _agent_out({'ok': True, 'chat_id': chat, 'message_id': mid,
                     'reaction': emoji})
@@ -1839,8 +1710,9 @@ def _agent_msg_op(ctx, op, args, ui):
           '[аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'Сессия — демон (модуль agentd): состояние В ПАМЯТИ, команды '
-         'agent poll/wait/send/... — тонкие сокет-клиенты; данные '
-         'сообщений не ходят через файлы. '
+         'agent poll/wait/send/... — тонкие сокет-клиенты (TCP '
+         '127.0.0.1; адрес и auth — конфиг agent_port/agent_auth); '
+         'данные сообщений не ходят через файлы. '
          'serve [chat_id] [--allow ID1,ID2] [--open] [--detach] — сидеть '
          'в чате (--detach — detached-демон, переживёт закрытие '
          'консоли; без флага — foreground, останов Ctrl+C/agent stop); '

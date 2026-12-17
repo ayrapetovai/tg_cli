@@ -1,6 +1,6 @@
 """Агент-демон: постоянная сессия в чате + сокет-канал для LLM-клиентов.
 
-Архитектура (решение владельца, 2026-12-17):
+Архитектура (решения владельца, 2026-12-17):
   * «agent serve --detach» поднимает detached-демон (чистый Python,
     кроссплатформенно: Windows — DETACHED_PROCESS + новая группа
     процесса, Unix — новая сессия);
@@ -8,22 +8,20 @@
     inbox, cursor, метка ответа, очередь отложенной отправки,
     hacks/баны, незнакомцы, разрешения;
   * LLM-клиент (agent poll/wait/send/...) — тонкий сокет-клиент:
-    AF_UNIX (POSIX) или TCP 127.0.0.1 (Windows — AF_UNIX нет);
-    протокол — JSON-строки (запрос → ответ);
-  * данные сообщений НЕ ходят через файлы: serve.json (в каталоге
-    сессии) — только точка встречи: pid, heartbeat, транспорт
-    (host/port или путь сокета) и auth-токен. Потеря состояния при
-    перезапуске демона приемлема (решение владельца).
+    TCP 127.0.0.1 (loopback), протокол — JSON-строки (запрос → ответ);
+  * адрес и auth — В КОНФИГЕ (agent_port, agent_auth): точки встречи
+    (serve.json) нет вообще. Живость — по факту подключения: отказ =
+    сессия не запущена, таймаут = демон не отвечает. Данные сообщений
+    через файлы не ходят; потеря состояния при перезапуске приемлема.
 
-Потоки: главный (опрос Telegram + поддержание индикатора + очередь +
-heartbeat), accept (приём соединений) и на каждое соединение —
-обработчик-поток (wait может блокироваться до таймаута клиента).
-Всё изменяемое состояние — под lock (RLock); wait ждёт через Condition.
+Потоки: главный (опрос Telegram + поддержание индикатора + очередь),
+accept (приём соединений) и на каждое соединение — обработчик-поток
+(wait может блокироваться до таймаута клиента). Всё изменяемое
+состояние — под lock (RLock); wait ждёт через Condition.
 """
 
 import json
 import os
-import secrets
 import socket
 import subprocess
 import sys
@@ -32,10 +30,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import security
 from .api import TelegramError
-from .commands import (CommandError, _agent_out, _agent_paths, _sender_name,
-                       _serve_alive, _serve_state, _upd_msg)
+from .commands import CommandError, _agent_out, _sender_name, _upd_msg
 from .logging_setup import get_logger as _get_log
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
@@ -54,7 +50,7 @@ AGENT_TYPING_REFRESH = 4.0
 AGENT_TYPING_CAP = 120.0
 # Устойчивость цикла демона: сбойный опрос не роняет сессию, а копит
 # паузу (экспоненциальный backoff от BASE до CAP) и повторяет. Пауза
-# дробится, heartbeat обновляется — живость видна, остановка быстрая.
+# дробится — остановка (agent stop) быстрая.
 AGENT_BACKOFF_BASE = 1.0
 AGENT_BACKOFF_CAP = 8.0
 
@@ -200,41 +196,35 @@ def _agent_voice_transcript(ctx, d):
         return {'error': f'{type(e).__name__}: {e}'}
 
 
-# ---- транспорт сокета (AF_UNIX / TCP loopback) ------------------------------
+# ---- транспорт сокета (TCP loopback; адрес и auth — в конфиге) --------------
 
-def server_socket(agent_dir):
-    """Слушающий сокет демона: AF_UNIX (POSIX) или TCP 127.0.0.1 (Windows).
+class SessionNotRunning(CommandError):
+    """Агент-сессия не запущена: сокет отказал (порт никем не занят)."""
 
-    На Windows у Python нет AF_UNIX — канал поднимается на loopback TCP
-    с эфемерным портом; порт уходит клиентам в serve.json (точка встречи,
-    не канал данных). Возвращает (socket, transport-dict).
+
+def server_socket(config):
+    """Слушающий сокет демона: TCP 127.0.0.1:agent_port (конфиг).
+
+    Только loopback — внешних подключений нет; каждый запрос несёт
+    auth-токен из конфига. Порт занят — CommandError (сессия этого
+    конфига уже работает или порт держит другая программа).
     """
-    if hasattr(socket, 'AF_UNIX'):
-        path = os.path.join(str(agent_dir), 'client.sock')
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.bind(path)
-        transport = {'kind': 'unix', 'path': path}
-    else:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.bind(('127.0.0.1', 0))
-        transport = {'kind': 'tcp', 'host': '127.0.0.1',
-                     'port': s.getsockname()[1]}
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(('127.0.0.1', config.agent_port))
+    except OSError:
+        s.close()
+        raise CommandError(
+            f'порт {config.agent_port} занят — сессия уже запущена '
+            '(проверь: agent status) либо порт держит другая программа '
+            '(смени agent_port в конфиге)') from None
     s.listen(8)
-    return s, transport
+    return s
 
 
-def connect(transport, timeout=10.0):
-    """Подключение клиента к сокету демона."""
-    if transport.get('kind') == 'unix':
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(timeout)
-        s.connect(transport['path'])
-        return s
-    return socket.create_connection((transport['host'], transport['port']),
+def connect(config, timeout=10.0):
+    """Подключение клиента к сокету демона (TCP loopback, порт из конфига)."""
+    return socket.create_connection(('127.0.0.1', config.agent_port),
                                     timeout)
 
 
@@ -256,36 +246,28 @@ def _recv_line(sock):
     return json.loads(buf.decode('utf-8'))
 
 
-def client_call(serve_f, op, params=None, timeout=15.0):
+def client_call(config, op, params=None, timeout=15.0):
     """Запрос к демону через сокет → словарь ответа.
 
-    Сессия не запущена / сокет недоступен / сессия старой версии —
-    CommandError с понятным человеком сообщением (rc=1 на стороне CLI).
+    Живость — по факту подключения (точки встречи нет): порт отказал —
+    SessionNotRunning; демон не отвечает (таймаут) — CommandError.
+    Отказ демона (ok:false) — CommandError с его сообщением (rc=1 на
+    стороне CLI).
     """
-    st = _serve_state(serve_f)
-    transport = st.get('transport')
-    auth = st.get('auth')
-    if not st:
-        raise CommandError(
-            'агент-сессия не запущена — запусти agent serve --detach')
-    if not transport or not auth:
-        raise CommandError(
-            'сессия старой версии (файловая) — перезапусти: '
-            'agent stop && agent serve --detach')
     try:
-        sock = connect(transport, timeout)
-    except OSError as e:
-        if _serve_alive(serve_f):
-            raise CommandError(
-                f'сессия жива, но сокет недоступен ({e}) — '
-                'перезапусти agent serve --detach') from None
-        raise CommandError(
+        sock = connect(config, timeout)
+    except ConnectionRefusedError:
+        raise SessionNotRunning(
             'агент-сессия не запущена — запусти agent serve --detach'
         ) from None
+    except OSError as e:
+        raise CommandError(
+            f'демон не отвечает на 127.0.0.1:{config.agent_port} ({e}) — '
+            'проверь: agent status') from None
     try:
         sock.settimeout(timeout)
         req = dict(params or {})
-        req.update({'op': op, 'auth': auth})
+        req.update({'op': op, 'auth': config.agent_auth})
         _send_line(sock, req)
         resp = _recv_line(sock)
         if not isinstance(resp, dict):
@@ -372,7 +354,6 @@ class AgentDaemon:
         self.admins = list(self.cfg.admins or [])
         self.admins_set = set(self.admins)
         self.offset = offset
-        self.p = _agent_paths(ctx)
         self.log = _get_log()
         # Состояние в памяти (под lock)
         self.lock = threading.RLock()
@@ -395,29 +376,27 @@ class AgentDaemon:
         self.queue = []             # очередь отложенной отправки
         self.tk = {'last_fire': 0.0, 'since': None}
         self.started = time.time()
-        self.auth = secrets.token_hex(16)
-        self.transport = None
         self._server = None
 
     # ---- жизненный цикл ------------------------------------------------------
 
     def start(self):
-        """Сокет-сервер + первичный serve.json (точка встречи)."""
-        security.create_private_dir(self.p['dir'])
-        self._server, self.transport = server_socket(self.p['dir'])
-        self.beat()
+        """Сокет-сервер на порту из конфига (клиенты знают адрес из того же
+        конфига — точки встречи нет)."""
+        self._server = server_socket(self.cfg)
         threading.Thread(target=self._accept_loop, daemon=True).start()
 
     def run(self):
-        """Главный цикл: опрос + поддержание индикатора + очередь + heartbeat.
+        """Главный цикл: опрос + поддержание индикатора + очередь.
 
-        Печатает квитанцию (как прежний foreground-serve), затем крутится
-        до остановки (agent stop / Ctrl+C / в демо — апдейты закончились).
+        Печатает квитанцию (foreground; detached-дочка молчит — её stdout
+        это /dev/null, квитанцию печатает родитель), затем крутится до
+        остановки (agent stop / Ctrl+C / в демо — апдейты закончились).
         """
         self.start()
         receipt = {'ok': True, 'serving': True, 'pid': os.getpid(),
                    'chat': self.filt_chat, 'mode': self.mode,
-                   'detached': detached()}
+                   'detached': detached(), 'port': self.cfg.agent_port}
         if self.filt_allow:
             receipt['allow'] = sorted(self.filt_allow)
         if self.admins:
@@ -425,9 +404,9 @@ class AgentDaemon:
         _agent_out(receipt)
         sys.stdout.flush()
         self.log.info('демон: старт pid=%s mode=%s chat=%s allow=%s '
-                      'admins=%s transport=%s', os.getpid(), self.mode,
+                      'admins=%s порт=%s', os.getpid(), self.mode,
                       self.filt_chat, receipt.get('allow'),
-                      self.admins or None, self.transport)
+                      self.admins or None, self.cfg.agent_port)
         try:
             while not self.stop_event.is_set():
                 # Поддержание «печатает…»: окно «взято в работу, но не
@@ -448,7 +427,6 @@ class AgentDaemon:
                     try:
                         new = self._process_updates(ups)
                         self.fails, self.last_error = 0, None
-                        self.beat()
                         if new:
                             self.empty = 0
                         else:
@@ -471,69 +449,30 @@ class AgentDaemon:
                     'strangers': len(self.strangers)})
 
     def shutdown(self):
-        """Закрыть сокет, убрать serve.json (если он наш) и client.sock."""
+        """Закрыть сокет демона (файлов сессии больше нет)."""
         self.stop_event.set()
         try:
             if self._server is not None:
                 self._server.close()
         except OSError:
             pass
-        if self.transport and self.transport.get('kind') == 'unix':
-            try:
-                os.unlink(self.transport['path'])
-            except OSError:
-                pass
-        if _serve_state(self.p['serve']).get('pid') == os.getpid():
-            self.p['serve'].unlink(missing_ok=True)
         self.log.info('демон: стоп received=%s dropped=%s banned_drops=%s '
-                      'strangers=%s', self.received, self.dropped,
-                      self.banned_drops, len(self.strangers))
-
-    def beat(self):
-        """serve.json: heartbeat + снимок состояния + транспорт.
-
-        Файл — ТОЧКА ВСТРЕЧИ (pid, живость, куда подключаться, auth),
-        не канал данных: сообщения через файлы не ходят. Пишется
-        атомарно (tmp + replace), права ужесточаются.
-        """
-        with self.lock:
-            st = {'pid': os.getpid(), 'started': self.started,
-                  'chat': self.filt_chat, 'mode': self.mode,
-                  'offset': self.offset, 'received': self.received,
-                  'fails': self.fails, 'last_error': self.last_error,
-                  'dropped': self.dropped,
-                  'hacks': dict(self.hacks), 'banned': sorted(self.banned),
-                  'banned_drops': self.banned_drops,
-                  'strangers': [{'author_id': a, 'name': e['name'],
-                                 'first_seen': e['first_seen']}
-                                for a, e in self.strangers.items()],
-                  'stranger_ok': sorted(self.stranger_ok),
-                  'transport': self.transport, 'auth': self.auth}
-        if self.filt_allow:
-            st['allow'] = sorted(self.filt_allow)
-        if self.admins:
-            st['admins'] = self.admins
-        tmp = self.p['serve'].with_name('serve.json.tmp')
-        tmp.write_text(json.dumps(st, ensure_ascii=False), encoding='utf-8')
-        security.harden_file(tmp)
-        tmp.replace(self.p['serve'])
-        security.harden_file(self.p['serve'])
+                               'strangers=%s', self.received, self.dropped,
+                               self.banned_drops, len(self.strangers))
 
     def _fail(self, err):
         """Сбой опроса/обработки: не роняем сессию, backoff и повтор."""
         self.fails += 1
         self.last_error = (f'{type(err).__name__}: {err}' if err
-                           else 'неизвестный сбой')
+                                    else 'неизвестный сбой')
         self.log.error('демон: сбой #%s: %s', self.fails, self.last_error)
-        self.beat()
         delay = min(AGENT_BACKOFF_CAP,
-                    AGENT_BACKOFF_BASE * 2 ** (self.fails - 1))
+                                AGENT_BACKOFF_BASE * 2 ** (self.fails - 1))
         slept = 0.0
         while slept < delay and not self.stop_event.is_set():
             step = min(0.5, delay - slept)
             time.sleep(step)
             slept += step
-            self.beat()
 
     # ---- обработка апдейтов (главный поток) ------------------------------------
 
@@ -762,7 +701,7 @@ class AgentDaemon:
             conn.close()
             return
         try:
-            if not isinstance(req, dict) or req.get('auth') != self.auth:
+            if not isinstance(req, dict) or req.get('auth') != self.cfg.agent_auth:
                 resp = {'ok': False, 'error': 'неверный auth-токен'}
             else:
                 op = str(req.get('op') or '')
@@ -793,7 +732,8 @@ class AgentDaemon:
         with self.lock:
             unread = max(0, len(self.inbox)
                          - min(self.cursor, len(self.inbox)))
-            out = {'chat': self.filt_chat, 'started': self.started,
+            out = {'pid': os.getpid(), 'chat': self.filt_chat,
+                   'started': self.started,
                    'received': self.received, 'unread': unread,
                    'mode': self.mode,
                    'strangers': len(self.strangers),
@@ -820,7 +760,8 @@ class AgentDaemon:
             fresh = self.inbox[read:]
             if fresh:
                 self.cursor = len(self.inbox)
-        out = {'count': len(fresh), 'messages': fresh}
+        out = {'count': len(fresh), 'messages': fresh,
+               'chat': self.filt_chat}
         if req.get('typing') and fresh:
             out['typing'] = self._typing_raise(fresh)
         return out
@@ -849,7 +790,7 @@ class AgentDaemon:
             if fresh:
                 self.cursor = len(self.inbox)
         out = {'timed_out': timed_out, 'count': len(fresh),
-               'messages': fresh}
+               'messages': fresh, 'chat': self.filt_chat}
         if req.get('typing') and fresh:
             out['typing'] = self._typing_raise(fresh)
         return out

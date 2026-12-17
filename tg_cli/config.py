@@ -6,6 +6,7 @@
 
 import json
 import os
+import secrets
 from pathlib import Path
 
 from . import security
@@ -48,6 +49,11 @@ class Config:
             'inbox_max_messages': 10000,  # ... сообщений
             'agent_allow': None,       # белый список агент-сессии: ID
                                        # чатов/авторов (список)
+            'agent_port': 8765,        # порт сокета агент-демона
+                                       # (TCP 127.0.0.1, loopback)
+            'agent_auth': None,        # auth-токен сокета агент-демона
+                                       # (генерится при первом запуске
+                                       # agent serve и сохраняется)
             'admins': None,            # администраторы: ID пользователей,
                                        # ЧЬИ КОМАНДЫ можно исполнять на
                                        # компьютере (список; остальным —
@@ -208,6 +214,35 @@ class Config:
             if s and s not in out:
                 out.append(s)
         return out or None
+
+    # ---- сокет агент-демона --------------------------------------------------
+    @property
+    def agent_port(self):
+        """Порт сокета агент-демона (TCP 127.0.0.1); мусор — дефолт 8765."""
+        try:
+            v = int(self.data.get('agent_port', 8765))
+        except (TypeError, ValueError):
+            return 8765
+        return v if 1 <= v <= 65535 else 8765
+
+    @property
+    def agent_auth(self):
+        """Auth-токен сокета агент-демона (строка; None — не задан)."""
+        v = self.data.get('agent_auth')
+        s = str(v).strip() if v else ''
+        return s or None
+
+    def ensure_agent_auth(self):
+        """Гарантировать auth-токен: нет — сгенерировать и сохранить в конфиг.
+
+        Вызывается на старте agent serve (родителем до spawn); клиенты
+        читают тот же токен из того же конфига — отдельной точки
+        встречи не нужно (решение владельца, 2026-12-17).
+        """
+        if not self.agent_auth:
+            self.data['agent_auth'] = secrets.token_hex(16)
+            self.save()
+        return self.agent_auth
 
     # ---- список администраторов ---------------------------------------------
     @property
