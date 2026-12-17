@@ -194,6 +194,8 @@ def _agent_msg(u):
     user-режим — только номер). Нажатие кнопки — запись type=callback;
     реакция на сообщение — запись type=reaction. Правка
     (edited_message) — та же запись с метками edited/edit_date.
+    Служебные сообщения без контента (закрепление, состав) не
+    записываются — пустая запись в inbox была бы шумом.
     """
     if u.get('message_reaction'):
         return _agent_reaction(u)
@@ -223,6 +225,10 @@ def _agent_msg(u):
                 file_id = v.get('file_id')
                 file_name = v.get('file_name')
                 break
+    # Служебные сообщения (закрепление, состав и т.п.) контента не
+    # несут — в inbox не записываем: пустая запись была бы шумом
+    if not (m.get('text') or m.get('caption')) and media is None:
+        return None
     rt = m.get('reply_to_message') or {}
     d = {
         'chat_id': chat.get('id'),
