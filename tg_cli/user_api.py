@@ -516,11 +516,15 @@ class UserApi:
                 functions.messages.SetTypingRequest(entity, act)),
             retry_on_flood=True)
 
-    def edit_message_text(self, chat_id, message_id, text):
+    def edit_message_text(self, chat_id, message_id, text, **extra):
         entity = self._entity(chat_id)
         self._throttle()
+        # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
+        # сущности готовит md_to_html (команда agent edit --md)
+        parse_mode = {'HTML': 'html'}.get(extra.get('parse_mode'))
         msg = self._tl_call(lambda: self._client.edit_message(
-            entity, int(message_id), text), retry_on_flood=True)
+            entity, int(message_id), text, parse_mode=parse_mode),
+            retry_on_flood=True)
         return message_to_dict(msg, entity)
 
     def delete_message(self, chat_id, message_id):
@@ -890,7 +894,7 @@ class MockUserApi:
                 'chat': {'id': chat_id},
                 'sticker': {'file_id': 'demo', 'emoji': '😀'}}
 
-    def edit_message_text(self, chat_id, message_id, text):
+    def edit_message_text(self, chat_id, message_id, text, **extra):
         return {'message_id': message_id, 'chat': {'id': chat_id},
                 'text': text}
 

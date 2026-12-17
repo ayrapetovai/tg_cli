@@ -2039,6 +2039,9 @@ def _send_kwargs(ctx, args, allow_in=False):
                            '(отложенная отправка)')
     args, silent = _pop_flag(args, ('--silent',))
     args, md = _pop_flag(args, ('--md',))
+    args, no_md = _pop_flag(args, ('--no-md',))
+    if md and no_md:
+        raise CommandError('--md и --no-md одновременно не бывают')
     args, buttons_spec = _pop_opt(args, '--buttons')
     args, reply_to = _pop_opt(args, '--reply-to')
     delay = None
@@ -2051,8 +2054,12 @@ def _send_kwargs(ctx, args, allow_in=False):
     kwargs = {'reply_to': (_int_arg([reply_to], 0, '--reply-to')
                            if reply_to else None),
               'silent': silent}
-    if md:
-        # --md: markdown → HTML-сущности; Bot API получает parse_mode=HTML,
+    # markdown по умолчанию (конфиг send_md, default true — решение
+    # владельца, 2026-12-17): --md форсирует конвертацию, --no-md —
+    # литеральный текст
+    use_md = (not no_md) and (md or ctx.config.send_md)
+    if use_md:
+        # markdown → HTML-сущности; Bot API получает parse_mode=HTML,
         # UserApi мапит его в html-режим Telethon (см. user_api.send_message).
         text = md_to_html(text)
         kwargs['parse_mode'] = 'HTML'
@@ -2070,7 +2077,11 @@ def _send_kwargs(ctx, args, allow_in=False):
 
 def _agent_send(ctx, args, ui):
     """agent send <chat_id> <текст...> [--reply-to ID] [--silent] [--md]
-    [--buttons "Метка=данные;..."]."""
+    [--no-md] [--buttons "Метка=данные;..."].
+
+    Markdown-разметка конвертируется по умолчанию (конфиг send_md,
+    default true): --md форсирует конвертацию, --no-md — литеральный
+    текст."""
     chat, text, kwargs, _ = _send_kwargs(ctx, args)
     msg = ctx.api.send_message(chat, text, **kwargs)
     _agent_mark_sent(ctx)
@@ -2083,7 +2094,11 @@ def _agent_send(ctx, args, ui):
 
 def _agent_send_later(ctx, args, ui):
     """agent send-later <chat_id> <текст...> --in 10m [--reply-to ID]
-    [--silent] [--md] [--buttons "Метка=данные;..."].
+    [--silent] [--md] [--no-md] [--buttons "Метка=данные;..."].
+
+    Разметка как у send: конвертация по умолчанию (конфиг send_md),
+    --md форсирует, --no-md — литеральный текст. Текст в очередь встаёт
+    уже сконвертированным.
 
     Отложенная отправка (решение 2026-12-17): запись встаёт в очередь
     (queue.jsonl в каталоге сессии); serve проверяет очередь на каждой
@@ -2300,8 +2315,10 @@ def _agent_msg_op(ctx, op, args, ui):
     edit <chat> <message_id> <новый текст...>   — изменить текст;
     delete <chat> <message_id>                  — удалить;
     react <chat> <message_id> <эмодзи>          — поставить реакцию.
-    Работают только на своих сообщениях (право Telegram). Квитанция:
-    {"ok": true, "chat_id", "message_id", ...}; ошибки — rc=1.
+    У edit — разметка: --md форсирует markdown-конвертацию, --no-md —
+    литеральный текст; по умолчанию конвертация как у send (конфиг
+    send_md). Работают только на своих сообщениях (право Telegram).
+    Квитанция: {"ok": true, "chat_id", "message_id", ...}; ошибки — rc=1.
     """
     api = ctx.api
     chat, rest = _chat_and_rest(ctx, args)
@@ -2311,10 +2328,18 @@ def _agent_msg_op(ctx, op, args, ui):
     _get_log().info('%s: chat=%s mid=%s', op, chat, mid)
     tail = rest[1:]
     if op == 'edit':
+        tail, md = _pop_flag(tail, ('--md',))
+        tail, no_md = _pop_flag(tail, ('--no-md',))
+        if md and no_md:
+            raise CommandError('--md и --no-md одновременно не бывают')
         text = ' '.join(tail).strip()
         if not text:
             raise CommandError('edit: пустой новый текст сообщения')
-        msg = api.edit_message_text(chat, mid, text)
+        edit_kwargs = {}
+        if (not no_md) and (md or ctx.config.send_md):
+            text = md_to_html(text)
+            edit_kwargs['parse_mode'] = 'HTML'
+        msg = api.edit_message_text(chat, mid, text, **edit_kwargs)
         _agent_out({'ok': True, 'chat_id': chat,
                     'message_id': (msg or {}).get('message_id', mid),
                     'date': (msg or {}).get('date')})
@@ -2345,8 +2370,10 @@ def _agent_msg_op(ctx, op, args, ui):
          '«печатает…» при возврате сообщений); '
          'typing <chat> — индикатор «печатает…» (продление при долгой '
          'обработке); skip — «взяли, но отвечать не будем» (гасит '
-         'индикатор); send <chat_id> <текст> [--md] [--buttons '
-         '"Метка=данные;..."] — ответить текстом (кнопки — бот-режим; '
+         'индикатор); send <chat_id> <текст> [--md|--no-md] [--buttons '
+         '"Метка=данные;..."] — ответить текстом (markdown-разметка '
+         'конвертируется по умолчанию — конфиг send_md; кнопки — '
+         'бот-режим; '
          'нажатия приходят в inbox записью type=callback); '
          'send-later <chat_id> <текст> --in 30s|10m|2h — отложенная '
          'отправка (нужен живой serve; отправит по наступлении времени); '
@@ -2357,13 +2384,14 @@ def _agent_msg_op(ctx, op, args, ui):
          '[подпись] [--reply-to ID] [--silent] — отправить медиа '
          '(send-voice: --tts «текст» — синтез речи вместо файла); '
          'edit|delete|react <chat> <message_id> [...] — операция над '
-         'отправленным (текст/удалить/реакция); '
+         'отправленным (текст/удалить/реакция; у edit — разметка '
+         '[--md|--no-md], по умолчанию как у send); '
          'flag <author_id> [причина] — регистрация попытки промпт-хака '
          '(судья — LLM; счётчики и бан живут в памяти serve, сбрасываются '
          'при перезапуске; бан при превышении порога — конфиг '
          'hack_ban_threshold, по умолчанию 3; админов не банить; '
-         'события флагов и банов пишутся в журнал hack_log.jsonl — '
-         'вместе с хвостом последних сообщений автора, ban_log_messages '
+         'события флагов и баны пишутся в общий лог client.log — '
+         'у бана хвост последних сообщений автора, ban_log_messages '
          'по умолчанию 10); '
          'chats — inbox по чатам (какие ждут и сколько); '
          'status/stop — состояние и остановка сессии. Ответы — JSON '
@@ -2376,7 +2404,7 @@ def cmd_agent(ctx, args, ui):
                 '[--open] | '
                 'agent poll [--typing] | '
                 'agent wait [--timeout N] [--chat ID] [--typing] | '
-                'agent send <chat_id> <текст...> [--md] '
+                'agent send <chat_id> <текст...> [--md|--no-md] '
                 '[--buttons "Метка=данные;..."] | '
                 'agent send-later <chat_id> <текст...> --in 30s|10m|2h | '
                 'agent typing <chat> | '

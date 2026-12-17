@@ -173,9 +173,10 @@ class TelegramApi:
         return self.call(method, chat_id=chat_id, **{field: source},
                          caption=caption, **extra)
 
-    def edit_message_text(self, chat_id, message_id, text):
+    def edit_message_text(self, chat_id, message_id, text, **extra):
+        # extra: parse_mode (Bot API) — для разметки markdown-редактора
         return self.call('editMessageText', chat_id=chat_id,
-                         message_id=message_id, text=text)
+                         message_id=message_id, text=text, **extra)
 
     def delete_message(self, chat_id, message_id):
         return self.call('deleteMessage', chat_id=chat_id, message_id=message_id)

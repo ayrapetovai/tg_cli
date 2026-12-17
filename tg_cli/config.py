@@ -61,6 +61,9 @@ class Config:
             'log_max_mb': 5,           # общий лог client.log: ротация
                                        # по размеру (МБ на файл)
             'log_backups': 3,          # сколько ротационных файлов держать
+            'send_md': True,           # отправка с markdown-разметкой по
+                                       # умолчанию (конвертация в HTML);
+                                       # false — текст «как есть»
         }
         self.load()
 
@@ -260,6 +263,17 @@ class Config:
         except (TypeError, ValueError):
             return 3
         return v if v >= 0 else 3
+
+    @property
+    def send_md(self):
+        """Отправка с markdown по умолчанию (конвертация в HTML).
+        None/мусор — дефолт True; строки 'false'/'0'/'no'/'off' — False."""
+        v = self.data.get('send_md', True)
+        if v is None:
+            return True
+        if isinstance(v, str):
+            return v.strip().lower() not in ('false', '0', 'no', 'off', '')
+        return bool(v)
 
     # ---- прочее ---------------------------------------------------------------
     @property
