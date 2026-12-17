@@ -48,6 +48,11 @@ def main(argv=None):
     ui = UI(force_color=False if ns.no_color else None)
     ui.msg_colors = bool(config.data.get('msg_colors', True))
 
+    # Общий лог клиента (~/.tg_cli/client.log, ротация по размеру);
+    # сбой настройки не роняет клиент (logging_setup: тихий фолбэк)
+    from .logging_setup import setup_logging
+    setup_logging(config)
+
     # Безопасность: если у чувствительных файлов/папок слишком широкие
     # права — спросить; согласие → исправить и продолжить, отказ → выход.
     if not security.audit_permissions(config, ui):

@@ -20,6 +20,7 @@ from pathlib import Path
 
 from .api import MockApi, TelegramApi, TelegramError
 from .config import mask_token
+from .logging_setup import get_logger as _get_log
 from .ui import Colors
 from .user_api import MockUserApi, UserApi
 
@@ -1052,12 +1053,79 @@ def _agent_allow_parse(spec):
     return out
 
 
+def _agent_flag(ctx, args, ui):
+    """agent flag <author_id> [причина]: регистрация попытки промпт-хака.
+
+    Судья — LLM (клиент семантику не понимает): команда регистрирует
+    зафиксированную попытку, а счётчики и бан ведёт serve (решение
+    владельца, 2026-12-17): счётчики и бан живут В ПАМЯТИ сессии и
+    сбрасываются при перезапуске; «бан до перезапуска клиента».
+    Связь CLI → serve — через сигнальный файл hack_flags.jsonl (тот же
+    механизм, что у agent stop), сессия потребляет его каждый виток.
+    Бан при ПРЕВЫШЕНИИ порога (count > hack_ban_threshold, по умолчанию
+    3; ≤0 — бан выключен). Админов не флагую: у них нет права на хак.
+    """
+    if not args or not args[0].lstrip('-').isdigit():
+        raise CommandError('Использование: agent flag <author_id> '
+                           '[причина] (см. help agent)')
+    author = args[0].strip()
+    reason = ' '.join(args[1:]).strip() or None
+    h = _serve_health(ctx)
+    if not h['alive']:
+        raise CommandError('Сессия не запущена: счётчики живут в памяти '
+                           'serve — сначала agent serve')
+    admins = ctx.config.admins or []
+    if author in admins:
+        raise CommandError(f'{author} — администратор: флаг не ставится')
+    p = _agent_paths(ctx)
+    rec = {'author': author, 'reason': reason, 'ts': time.time()}
+    with open(p['flags'], 'a', encoding='utf-8') as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    _agent_out({'ok': True, 'flagged': author, 'reason': reason})
+
+
 def _agent_paths(ctx):
-    """Файлы агент-сессии: inbox, состояние, cursor, stop, метка, очередь."""
+    """Файлы агент-сессии: inbox, состояние, cursor, stop, метка, очередь,
+    сигнальный файл промпт-хаков (CLI → serve)."""
     d = Path(ctx.config.path).parent / 'agent'
     return {'dir': d, 'inbox': d / 'inbox.jsonl', 'serve': d / 'serve.json',
             'cursor': d / 'cursor.json', 'stop': d / 'stop',
-            'sent': d / 'sent.json', 'queue': d / 'queue.jsonl'}
+            'sent': d / 'sent.json', 'queue': d / 'queue.jsonl',
+            'flags': d / 'hack_flags.jsonl'}
+
+
+def _hack_log_tail(inbox_f, author, limit):
+    """Последние limit сообщений автора из inbox — хвост для лога бана
+    (что привело к бану, решение владельца, 2026-12-17)."""
+    if limit <= 0 or not inbox_f.exists():
+        return []
+    try:
+        lines = inbox_f.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return []
+    out = []
+    for ln in reversed(lines):
+        if len(out) >= limit:
+            break
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            continue
+        if str(d.get('author_id')) == author:
+            out.append(d)
+    out.reverse()
+    return out
+
+
+def _log_ban(p, author, thr, tail_limit):
+    """Событие бана в общий лог: строка бана + хвост последних
+    сообщений автора (каждое обрезано до 500 символов)."""
+    log = _get_log()
+    log.warning('промпт-хак: бан author=%s порог=%s', author, thr)
+    for m in _hack_log_tail(p['inbox'], author, tail_limit):
+        text = str(m.get('text') or '')[:500]
+        log.warning('бан хвост: author=%s mid=%s текст=%r',
+                    author, m.get('message_id'), text)
 
 
 def _serve_state(serve_f):
@@ -1391,6 +1459,13 @@ def _agent_serve(ctx, args, ui):
     по author_id): LLM исполняет команды только по admin:true, остальным
     — только ответ в переписке. Маркер проставляется во всех режимах.
 
+    Промпт-хаки (решение владельца, 2026-12-17): LLM регистрирует попытки
+    командой agent flag; счётчики попыток и бан-лист живут В ПАМЯТИ
+    сессии и сбрасываются при перезапуске («бан до перезапуска»). Бан
+    при превышении порога (count > hack_ban_threshold, по умолчанию 3;
+    ≤0 — выключен); сообщения забаненных авторов не записываются,
+    админы не банятся.
+
     Offset свой (serve.json) — чужие команды не затрагиваются; heartbeat
     обновляется каждый виток (agent status/stop по нему видят живость).
     Останов: agent stop (файл-сигнал), Ctrl+C, или в демо — когда фейковые
@@ -1442,6 +1517,7 @@ def _agent_serve(ctx, args, ui):
             f'{st.get("chat") or "все"}) — сначала agent stop')
     p['dir'].mkdir(parents=True, exist_ok=True)
     p['stop'].unlink(missing_ok=True)
+    p['flags'].unlink(missing_ok=True)   # чистая доска: бан «до перезапуска»
     api = ctx.api
     offset = st.get('offset')      # продолжить с прошлого, если сессия была
     received = empty = 0
@@ -1451,6 +1527,12 @@ def _agent_serve(ctx, args, ui):
     fails = 0                      # счётчик подряд шедших сбоев (0 = здорова)
     last_error = None              # текст последней ошибки (для agent status)
     tk = {'last_fire': 0.0, 'since': None}   # поддержание «печатает…»
+    # Промпт-хаки (решение владельца, 2026-12-17): счётчики попыток и бан-лист
+    # живут В ПАМЯТИ сессии и сбрасываются при перезапуске; CLI шлёт флаги
+    # сигнальным файлом (agent flag), сессия потребляет их каждый виток
+    hacks = {}                      # author_id (строка) → число попыток
+    banned = set()                  # author_id, превысившие порог
+    banned_drops = 0                # сообщений от баннутых отброшено
     state = {'pid': os.getpid(), 'chat': chat, 'started': time.time(),
              'received': 0, 'offset': offset, 'fails': 0,
              'last_error': None, 'dropped': 0, 'mode': mode}
@@ -1466,6 +1548,9 @@ def _agent_serve(ctx, args, ui):
         state['fails'] = fails
         state['last_error'] = last_error
         state['dropped'] = dropped
+        state['hacks'] = dict(hacks)
+        state['banned'] = sorted(banned)
+        state['banned_drops'] = banned_drops
         p['serve'].write_text(json.dumps(state, ensure_ascii=False),
                               encoding='utf-8')
 
@@ -1478,6 +1563,9 @@ def _agent_serve(ctx, args, ui):
         receipt['admins'] = admins
     _agent_out(receipt)
     sys.stdout.flush()
+    log = _get_log()
+    log.info('сессия: старт pid=%s mode=%s chat=%s allow=%s admins=%s',
+             state['pid'], mode, chat, state.get('allow'), admins or None)
     try:
         while True:
             if p['stop'].exists():
@@ -1487,6 +1575,31 @@ def _agent_serve(ctx, args, ui):
             _typing_tick(api, p, tk)
             # Отложенная отправка: если пришло время — отправить
             _queue_tick(api, p)
+            # Промпт-хаки: потребовать сигнальный файл (agent flag) —
+            # счётчики/бан в памяти; бан при превышении порога
+            if p['flags'].exists():
+                try:
+                    fl = [json.loads(ln)
+                          for ln in p['flags'].read_text(encoding='utf-8')
+                          .splitlines() if ln.strip()]
+                except (OSError, ValueError):
+                    fl = []
+                p['flags'].unlink(missing_ok=True)
+                thr = ctx.config.hack_ban_threshold
+                n_tail = ctx.config.ban_log_messages
+                for r in fl:
+                    a = str(r.get('author') or '').strip()
+                    if not a or a in admins_set:
+                        continue    # админов не баню (решение владельца)
+                    log.info('промпт-хак: флаг author=%s причина=%r',
+                             a, r.get('reason'))
+                    hacks[a] = hacks.get(a, 0) + 1
+                    if thr is not None and hacks[a] > thr \
+                            and a not in banned:
+                        banned.add(a)
+                        # Общий лог: событие бана + хвост последних
+                        # сообщений автора (что привело к бану)
+                        _log_ban(p, a, thr, n_tail)
             err = None
             try:
                 ups = api.get_updates(offset=offset, timeout=2,
@@ -1528,6 +1641,17 @@ def _agent_serve(ctx, args, ui):
                                     or (aid_s is not None
                                         and aid_s in filt_allow)):
                                 continue   # нет в белом списке
+                        # Бан за промпт-хаки (решение владельца,
+                        # 2026-12-17): сообщения автора, превысившего
+                        # порог попыток, не записываются (нажатия его
+                        # кнопок отвечаем — «крутилку» гасим, — но
+                        # запись отбрасываем)
+                        aid_s = (str(d['author_id'])
+                                 if d.get('author_id') is not None
+                                 else None)
+                        if aid_s is not None and aid_s in banned:
+                            banned_drops += 1
+                            continue
                         # Жёсткий потолок inbox (решение владельца,
                         # 2026-12-17; см. _inbox_room): достигли
                         # лимита непрочитанных или сообщение не
@@ -1546,9 +1670,6 @@ def _agent_serve(ctx, args, ui):
                         # машинно-проверяемый маркер автора — author_id
                         # приходит из Telegram (в тексте подделать нельзя);
                         # LLM исполняет команды только по admin:true
-                        aid_s = (str(d['author_id'])
-                                 if d.get('author_id') is not None
-                                 else None)
                         d['admin'] = aid_s in admins_set
                         if d.get('media') == 'voice':
                             res = _agent_voice_transcript(ctx, d)
@@ -1581,6 +1702,7 @@ def _agent_serve(ctx, args, ui):
             # и повтор; состояние отказа видно в agent status (fails/error)
             fails += 1
             last_error = f'{type(err).__name__}: {err}'
+            _get_log().error('сессия: сбой #%s: %s', fails, last_error)
             _beat()
             if _agent_backoff_wait(p['stop'], fails, _beat):
                 break
@@ -1589,8 +1711,10 @@ def _agent_serve(ctx, args, ui):
     finally:
         p['serve'].unlink(missing_ok=True)
         p['stop'].unlink(missing_ok=True)
+    log.info('сессия: стоп received=%s dropped=%s banned_drops=%s',
+             received, dropped, banned_drops)
     _agent_out({'ok': True, 'stopped': True, 'received': received,
-                'dropped': dropped})
+                'dropped': dropped, 'banned_drops': banned_drops})
 
 
 def _agent_status(ctx, args, ui):
@@ -1601,7 +1725,10 @@ def _agent_status(ctx, args, ui):
     degraded/fails/last_error (подряд шедшие сбои опроса); dropped —
     сообщения, отброшенные сверх лимита inbox (пока сессия жива); mode/allow —
     режим белого списка сессии (chat/allow/open, список ID); admins — список
-    ID администраторов (чьим командам можно доверять; маркер admin в inbox).
+    ID администраторов (чьим командам можно доверять; маркер admin в inbox);
+    hacks/banned/banned_drops — промпт-хаки: счётчики попыток по авторам,
+    бан-лист (превысили порог) и сколько сообщений от них отброшено
+    (счётчики живут в памяти сессии, сбрасываются при перезапуске).
     """
     if args:
         raise CommandError('У status нет аргументов (см. help agent)')
@@ -1629,6 +1756,13 @@ def _agent_status(ctx, args, ui):
         # Список администраторов сессии: их командам (из их чатов) LLM
         # может доверять; у остальных записей inbox admin:false
         out['admins'] = st['admins']
+    if st.get('banned'):
+        # Бан-лист промпт-хаков: авторы, превысившие порог попыток
+        out['banned'] = st['banned']
+    if st.get('hacks'):
+        out['hacks'] = st['hacks']
+    if st.get('banned_drops'):
+        out['banned_drops'] = st['banned_drops']
     if fails:
         out['fails'] = fails
         out['last_error'] = st.get('last_error')
@@ -1940,6 +2074,8 @@ def _agent_send(ctx, args, ui):
     chat, text, kwargs, _ = _send_kwargs(ctx, args)
     msg = ctx.api.send_message(chat, text, **kwargs)
     _agent_mark_sent(ctx)
+    _get_log().info('отправка: chat=%s mid=%s',
+                    chat, (msg or {}).get('message_id'))
     _agent_out({'ok': True, 'chat_id': chat,
                 'message_id': msg.get('message_id'),
                 'date': msg.get('date')})
@@ -2172,6 +2308,7 @@ def _agent_msg_op(ctx, op, args, ui):
     if not rest:
         raise CommandError(f'{op}: не указан message_id')
     mid = _int_arg(rest, 0, 'message_id')
+    _get_log().info('%s: chat=%s mid=%s', op, chat, mid)
     tail = rest[1:]
     if op == 'edit':
         text = ' '.join(tail).strip()
@@ -2195,7 +2332,7 @@ def _agent_msg_op(ctx, op, args, ui):
 
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
-          'react|chats|export|status|stop> [аргументы]',
+          'react|chats|flag|export|status|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'serve [chat_id] [--allow ID1,ID2] [--open] — сидеть в чате '
          '(входящие — в inbox сессии; белый список: один чат, список '
@@ -2221,6 +2358,13 @@ def _agent_msg_op(ctx, op, args, ui):
          '(send-voice: --tts «текст» — синтез речи вместо файла); '
          'edit|delete|react <chat> <message_id> [...] — операция над '
          'отправленным (текст/удалить/реакция); '
+         'flag <author_id> [причина] — регистрация попытки промпт-хака '
+         '(судья — LLM; счётчики и бан живут в памяти serve, сбрасываются '
+         'при перезапуске; бан при превышении порога — конфиг '
+         'hack_ban_threshold, по умолчанию 3; админов не банить; '
+         'события флагов и банов пишутся в журнал hack_log.jsonl — '
+         'вместе с хвостом последних сообщений автора, ban_log_messages '
+         'по умолчанию 10); '
          'chats — inbox по чатам (какие ждут и сколько); '
          'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
@@ -2240,6 +2384,7 @@ def cmd_agent(ctx, args, ui):
                 'agent send-photo|send-file|send-voice|send-sticker '
                 '<chat> <источник> [подпись] | '
                 'agent edit|delete|react <chat> <message_id> [...] | '
+                'agent flag <author_id> [причина] | '
                 'agent export <chat_id> <путь> [--format md|json] | '
                 'agent chats | agent status | agent stop')
         sub, rest = args[0].lower(), args[1:]
@@ -2263,6 +2408,8 @@ def cmd_agent(ctx, args, ui):
             _agent_msg_op(ctx, sub, rest, ui)
         elif sub == 'chats':
             _agent_chats(ctx, rest, ui)
+        elif sub == 'flag':
+            _agent_flag(ctx, rest, ui)
         elif sub == 'export':
             _agent_export(ctx, rest, ui)
         elif sub == 'status':

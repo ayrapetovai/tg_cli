@@ -52,6 +52,15 @@ class Config:
                                        # ЧЬИ КОМАНДЫ можно исполнять на
                                        # компьютере (список; остальным —
                                        # только ответ в переписке)
+            'hack_ban_threshold': 3,   # попыток промпт-хака до бана:
+                                       # бан при ПРЕВЫШЕНИИ порога
+                                       # (count > порог); ≤0 — бан выключен
+            'ban_log_messages': 10,    # последних сообщений автора писать
+                                       # в лог при бане (client.log);
+                                       # ≤0 — без сообщений (только события)
+            'log_max_mb': 5,           # общий лог client.log: ротация
+                                       # по размеру (МБ на файл)
+            'log_backups': 3,          # сколько ротационных файлов держать
         }
         self.load()
 
@@ -212,6 +221,45 @@ class Config:
             if s and s not in out:
                 out.append(s)
         return out or None
+
+    # ---- порог бана за промпт-хаки -------------------------------------------
+    @property
+    def hack_ban_threshold(self):
+        """Лимит попыток промпт-хака: бан при ПРЕВЫШЕНИИ (count > порог).
+        None — бан выключен (≤0 в конфиге или мусор)."""
+        try:
+            v = int(self.data.get('hack_ban_threshold', 3))
+        except (TypeError, ValueError):
+            return 3
+        return v if v > 0 else None
+
+    @property
+    def ban_log_messages(self):
+        """Сколько последних сообщений автора писать в лог при бане
+        (client.log); 0 — без сообщений (только события)."""
+        try:
+            v = int(self.data.get('ban_log_messages', 10))
+        except (TypeError, ValueError):
+            return 10
+        return v if v > 0 else 0
+
+    @property
+    def log_max_mb(self):
+        """Размер одного файла лога client.log в МБ (по умолчанию 5)."""
+        try:
+            v = float(self.data.get('log_max_mb', 5))
+        except (TypeError, ValueError):
+            return 5.0
+        return v if v > 0 else 5.0
+
+    @property
+    def log_backups(self):
+        """Сколько ротационных файлов лога держать (по умолчанию 3)."""
+        try:
+            v = int(self.data.get('log_backups', 3))
+        except (TypeError, ValueError):
+            return 3
+        return v if v >= 0 else 3
 
     # ---- прочее ---------------------------------------------------------------
     @property
