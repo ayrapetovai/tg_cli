@@ -58,6 +58,12 @@ MEDIA_INDEX_CAP = 500
 # список быстрых операций. Блокирующие (poll/wait/stop) и вложенный
 # batch запрещены — пачка не должна вешать соединение.
 BATCH_CAP = 50
+
+# Возбуждение сессии после жёсткого прерывания: сколько раз пробовать
+# отправку prompt-сообщения (сессия могла ещё не освободиться — 409)
+# и пауза между попытками (сек)
+RESUME_RETRIES = 5
+RESUME_RETRY_DELAY = 0.5
 BATCH_OPS = frozenset({
     'status', 'tail', 'download', 'search', 'send', 'send_later',
     'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
@@ -752,6 +758,7 @@ class AgentDaemon:
                 if body:
                     # {"interrupted": true|false} — прерывалось ли что-то
                     info['response'] = body[:200]
+                self._resume_session(info, sid)
             else:
                 info['hard'] = 'error'
                 err = (p.stderr or p.stdout or b'').decode(
@@ -760,6 +767,44 @@ class AgentDaemon:
         except Exception as e:
             info['hard'] = 'error'
             info['error'] = f'{type(e).__name__}: {e}'[:300]
+
+    def _resume_session(self, info, sid):
+        """Возбуждение сессии после жёсткого прерывания.
+
+        Прерывание обрывает выполнение, но цикл агента в чате замирает:
+        демон отправляет в сессию prompt-сообщение (конфиг
+        opencode_resume_prompt), и агент сам возвращается в цикл
+        ожидания чата (решение владельца, 2026-12-17: «вошла после
+        остановки рассуждений»). 409 (сессия ещё не освободилась) —
+        повтор; id сообщения фиксирован, поэтому повторы идемпотентны.
+        Пустой текст — возбуждение выключено (resume: skip).
+        """
+        text = self.cfg.opencode_resume_prompt
+        if not text:
+            info['resume'] = 'skip'
+            return
+        # id сообщения: префикс «msg_» обязателен (требование API —
+        # проверено живым тестом); фиксирован → повторы идемпотентны
+        msg_id = f'msg_tgcli_interrupt-{int(info["at"] * 1000)}'
+        data = json.dumps({'id': msg_id, 'text': text}, ensure_ascii=False)
+        last_err = None
+        for _ in range(RESUME_RETRIES):
+            try:
+                p = subprocess.run(['opencode', 'api', 'POST',
+                                    f'/api/session/{sid}/prompt',
+                                    '--data', data],
+                                   capture_output=True, timeout=60)
+                if p.returncode == 0:
+                    info['resume'] = 'ok'
+                    return
+                last_err = ((p.stderr or p.stdout or b'')
+                            .decode('utf-8', 'replace').strip()
+                            [:200] or f'exit={p.returncode}')
+            except Exception as e:
+                last_err = f'{type(e).__name__}: {e}'[:200]
+            time.sleep(RESUME_RETRY_DELAY)
+        info['resume'] = 'error'
+        info['resume_error'] = last_err
 
     # ---- поддержание индикатора и очередь отложенной отправки ------------------
 

@@ -14,6 +14,17 @@ from . import security
 DEFAULT_PATH = Path.home() / '.tg_cli' / 'config.json'
 ENV_TOKEN = 'TELEGRAM_BOT_TOKEN'
 
+# Текст prompt-сообщения, которым демон будит сессию OpenCode после
+# жёсткого прерывания стоп-словом: агент сам возвращается в цикл
+# ожидания чата (решение владельца, 2026-12-17: «вошла после
+# остановки рассуждений»). Пустая строка в конфиге — возбуждение
+# выключено (работает только флаг в квитанции poll/wait).
+DEFAULT_RESUME_PROMPT = (
+    'Система: стоп-слово админа сработало — размышление прервано. '
+    'Вернись в цикл ожидания чата: проверь входящие (agent poll/wait), '
+    'при необходимости ответь; если входящих нет — коротко подтверди '
+    'админу, что прерывание выполнено, и снова жди сообщений.')
+
 
 def mask_token(token):
     """Маскировка токена для безопасного показа (status)."""
@@ -64,6 +75,11 @@ class Config:
             'opencode_session_id': None,  # сессия OpenCode для жёсткого
                                           # прерывания (через opencode api
                                           # CLI; None — только флаг)
+            'opencode_resume_prompt': None,  # текст prompt-сообщения для
+                                             # возбуждения сессии после
+                                             # прерывания (None — дефолт
+                                             # DEFAULT_RESUME_PROMPT;
+                                             # пустая строка — выключено)
             'admins': None,            # администраторы: ID пользователей,
                                        # ЧЬИ КОМАНДЫ можно исполнять на
                                        # компьютере (список; остальным —
@@ -279,6 +295,20 @@ class Config:
         v = self.data.get('opencode_session_id')
         s = str(v).strip() if v else ''
         return s or None
+
+    @property
+    def opencode_resume_prompt(self):
+        """Текст prompt-сообщения для возбуждения сессии после прерывания.
+
+        Ключа нет (None) — дефолт DEFAULT_RESUME_PROMPT; пустая строка —
+        возбуждение выключено; мусор (не строка) — дефолт.
+        """
+        v = self.data.get('opencode_resume_prompt')
+        if v is None:
+            return DEFAULT_RESUME_PROMPT
+        if not isinstance(v, str):
+            return DEFAULT_RESUME_PROMPT
+        return v.strip()
 
     # ---- список администраторов ---------------------------------------------
     @property
