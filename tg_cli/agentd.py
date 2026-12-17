@@ -111,6 +111,35 @@ def _answer_cb(api, cq):
         pass
 
 
+def _agent_reaction(u):
+    """message_reaction → запись inbox (реакция на чужое сообщение).
+
+    Приходит отдельным апдейтом (не message): кто (user) поставил на
+    какое сообщение (message_id) какие реакции (new_reactions — полный
+    текущий набор реакций этого пользователя на сообщение; пустой
+    список — все снял).
+    """
+    r = u.get('message_reaction') or {}
+    chat = r.get('chat') or {}
+    user = r.get('user') or {}
+    emoji = [x.get('emoji') for x in (r.get('new_reactions') or [])
+             if x.get('type') == 'emoji' and x.get('emoji')]
+    return {
+        'type': 'reaction',
+        'chat_id': chat.get('id'),
+        'chat': (chat.get('title') or chat.get('first_name')
+                 or chat.get('username')),
+        'message_id': r.get('message_id'),
+        'date': r.get('date'),
+        'author': (_sender_name(user)
+                   or (str(user['id'])
+                       if user.get('id') is not None else None)),
+        'author_id': user.get('id'),
+        'reaction': ' '.join(emoji),
+        'text': '',
+    }
+
+
 def _agent_msg(u):
     """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
 
@@ -118,8 +147,11 @@ def _agent_msg(u):
     нужны входящие. Медиа: photo — file_id самого большого размера,
     у документов — имя файла. Ответ: reply_to — номер цитируемого
     сообщения, reply_text — его текстовый фрагмент (bot-режим;
-    user-режим — только номер). Нажатие кнопки — запись type=callback.
+    user-режим — только номер). Нажатие кнопки — запись type=callback;
+    реакция на сообщение — запись type=reaction.
     """
+    if u.get('message_reaction'):
+        return _agent_reaction(u)
     cq = u.get('callback_query')
     if cq:
         return _agent_callback(cq)
