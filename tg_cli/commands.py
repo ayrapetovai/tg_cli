@@ -1370,7 +1370,9 @@ def _agent_send_media(ctx, sub, args, ui):
 
     Источник: локальный путь, file_id (bot) или URL (bot, photo/document).
     Подпись — хвост аргументов после источника. Опции: --reply-to ID,
-    --silent, --type doc|audio (file), --tts «текст» (voice — предл. 6).
+    --silent, --type doc|audio (file), --tts «текст» (send-voice: синтез
+    речи в голосовое вместо источника; требует tts setup; текст дублируется
+    подписью, чтобы оставаться в истории).
     Квитанция — JSON {"ok": true, "chat_id", "message_id", "date"}.
     """
     api = ctx.api
@@ -1382,49 +1384,68 @@ def _agent_send_media(ctx, sub, args, ui):
     reply_id = _int_arg([reply_to], 0, '--reply-to') if reply_to else None
 
     chat, rest = _chat_and_rest(ctx, args)
-    if not rest:
-        raise CommandError(
-            f'{sub}: не указан источник медиа (путь|file_id|URL)')
-    src = rest[0]
-    caption = ' '.join(rest[1:]).strip() or None
-
-    # TTS (voice) — предложение 5, ещё не реализован
-    if sub == 'send-voice' and tts:
-        raise CommandError('синтез речи (TTS) — предложение 5, ещё не '
-                           'реализован; передай готовый аудиофайл')
-
-    # размер локального файла (лимит Bot API; user-режим мягче)
-    if os.path.exists(src):
-        limit = _MEDIA_LIMITS.get(sub)
-        size = os.path.getsize(src)
-        if limit and not is_user and size > limit:
+    tts_tmp = None
+    if tts:
+        # --tts «текст»: синтез речи (Piper) вместо источника медиа
+        if sub != 'send-voice':
+            raise CommandError('--tts доступен только с send-voice')
+        from . import tts as tts_mod
+        tts_tmp = tempfile.mkdtemp(prefix='tgcli_tts_')
+        try:
+            res = tts_mod.synthesize(ctx.config, tts,
+                                     Path(tts_tmp) / 'voice')
+        except tts_mod.TtsError as e:
+            shutil.rmtree(tts_tmp, ignore_errors=True)
+            raise CommandError(str(e)) from None
+        src = res['path']
+        # исходный текст остаётся в истории подписью к голосовому
+        # (явная подпись приоритетна; лимит Bot API — 1024 символа)
+        caption = ' '.join(rest).strip() or tts.strip()[:1024] or None
+    else:
+        if not rest:
             raise CommandError(
-                f'файл слишком большой: {size / 1024 / 1024:.1f} МБ '
-                f'(лимит {limit // (1024 * 1024)} МБ для {sub} в Bot API)')
+                f'{sub}: не указан источник медиа (путь|file_id|URL)')
+        src = rest[0]
+        caption = ' '.join(rest[1:]).strip() or None
 
-    if sub == 'send-photo':
-        msg = api.send_photo(chat, src, caption, reply_id, silent)
-    elif sub == 'send-file':
-        if mtype == 'audio':
+    try:
+        # размер локального файла (лимит Bot API; user-режим мягче)
+        if os.path.exists(src):
+            limit = _MEDIA_LIMITS.get(sub)
+            size = os.path.getsize(src)
+            if limit and not is_user and size > limit:
+                raise CommandError(
+                    f'файл слишком большой: {size / 1024 / 1024:.1f} МБ '
+                    f'(лимит {limit // (1024 * 1024)} МБ для {sub} '
+                    'в Bot API)')
+
+        if sub == 'send-photo':
+            msg = api.send_photo(chat, src, caption, reply_id, silent)
+        elif sub == 'send-file':
+            if mtype == 'audio':
+                msg = api.send_voice(chat, src, caption, reply_id, silent)
+            elif mtype in (None, '', 'doc', 'document'):
+                msg = api.send_document(chat, src, caption, reply_id,
+                                        silent)
+            else:
+                raise CommandError(
+                    f'--type {mtype!r} для send-file пока не реализован '
+                    '(доступно: doc, audio)')
+        elif sub == 'send-voice':
             msg = api.send_voice(chat, src, caption, reply_id, silent)
-        elif mtype in (None, '', 'doc', 'document'):
-            msg = api.send_document(chat, src, caption, reply_id, silent)
-        else:
-            raise CommandError(
-                f'--type {mtype!r} для send-file пока не реализован '
-                '(доступно: doc, audio)')
-    elif sub == 'send-voice':
-        msg = api.send_voice(chat, src, caption, reply_id, silent)
-    else:  # send-sticker
-        if is_user and not os.path.exists(src):
-            raise CommandError(
-                'стикер по эмодзи/file_id в user-режиме недоступен — '
-                'укажи путь к .webp-файлу')
-        msg = api.send_sticker(chat, src, reply_id, silent)
+        else:  # send-sticker
+            if is_user and not os.path.exists(src):
+                raise CommandError(
+                    'стикер по эмодзи/file_id в user-режиме недоступен — '
+                    'укажи путь к .webp-файлу')
+            msg = api.send_sticker(chat, src, reply_id, silent)
 
-    _agent_out({'ok': True, 'chat_id': chat,
-                'message_id': msg.get('message_id'),
-                'date': msg.get('date')})
+        _agent_out({'ok': True, 'chat_id': chat,
+                    'message_id': msg.get('message_id'),
+                    'date': msg.get('date')})
+    finally:
+        if tts_tmp:
+            shutil.rmtree(tts_tmp, ignore_errors=True)
 
 
 def _agent_msg_op(ctx, op, args, ui):
@@ -1470,7 +1491,8 @@ def _agent_msg_op(ctx, op, args, ui):
          'poll — непрочитанные; wait [--timeout N] [--chat ID] — ждать '
          'новых; send <chat_id> <текст> — ответить текстом; '
          'send-photo|send-file|send-voice|send-sticker <chat> <источник> '
-         '[подпись] [--reply-to ID] [--silent] — отправить медиа; '
+         '[подпись] [--reply-to ID] [--silent] — отправить медиа '
+         '(send-voice: --tts «текст» — синтез речи вместо файла); '
          'edit|delete|react <chat> <message_id> [...] — операция над '
          'отправленным (текст/удалить/реакция); '
          'chats — inbox по чатам (какие ждут и сколько); '
@@ -2223,6 +2245,70 @@ def cmd_voice(ctx, args, ui):
              + (f' (язык: {res["language"]}, модель: {res["model"]})'
                 if res.get('language') else '') + ':')
     ui.print('  ' + (res['text'] or '(пусто — речь не услышана)'))
+
+
+@command('tts', 'tts <текст...> [файл.ogg|файл.wav]',
+         'Синтез речи (текст → голосовое, Piper): «tts Привет мир» — '
+         'синтезирует фразу в tts_out.ogg (или в указанный файл). Один '
+         'раз: tts setup [голос] — движок piper-tts и голос скачаются '
+         'в <каталог конфига>/models (по умолчанию ru_RU-dmitri-medium); '
+         'список голосов: tts voices. Удалить: tts remove [голос]')
+def cmd_tts(ctx, args, ui):
+    from . import tts as tts_mod
+    sub = args[0].lower() if args else ''
+    if sub == 'setup':
+        voice = args[1] if len(args) > 1 else None
+        try:
+            res = tts_mod.setup(ctx.config, voice,
+                                notify=lambda t: ui.dim('   ' + t))
+        except tts_mod.TtsError as e:
+            raise CommandError(str(e)) from None
+        ui.success(f'Синтез речи готов: голос «{res["voice"]}» '
+                   f'→ {res["dir"]}')
+        return
+    if sub in ('remove', 'rm'):
+        voice = args[1] if len(args) > 1 else None
+        try:
+            res = tts_mod.remove(ctx.config, voice)
+        except tts_mod.TtsError as e:
+            raise CommandError(str(e)) from None
+        if not res['removed']:
+            ui.print('Голоса не найдены — удалять нечего '
+                     f'({res["dir"]})')
+            return
+        kb = res['freed'] / 1024
+        names = ', '.join(res['removed'])
+        ui.success(f'Удалено: {names} — освобождено {kb:.0f} КБ '
+                   '(маркер установки снят)')
+        return
+    if sub == 'voices':
+        try:
+            voices = tts_mod.available_voices()
+        except tts_mod.TtsError as e:
+            raise CommandError(str(e)) from None
+        ui.header(f'Голоса, доступные для скачивания ({len(voices)}):')
+        for v in voices:
+            ui.print('  ' + v)
+        return
+    if not args:
+        raise CommandError(
+            'Использование: tts <текст...> [файл.ogg|файл.wav]')
+    # хвостовой аргумент — файл вывода, если это .ogg/.wav (расширение
+    # задаёт формат: .wav — без кодирования в Opus)
+    fmt = None
+    if len(args) >= 2 and args[-1].lower().endswith(('.ogg', '.wav')):
+        out = args[-1][:-4]
+        fmt = args[-1].rsplit('.', 1)[1].lower()
+        text_args = args[:-1]
+    else:
+        out, text_args = 'tts_out', args
+    text = ' '.join(text_args)
+    try:
+        res = tts_mod.synthesize(ctx.config, text, out, fmt=fmt)
+    except tts_mod.TtsError as e:
+        raise CommandError(str(e)) from None
+    ui.success(f'Синтезировано ({res["format"]}, голос «{res["voice"]}»): '
+               f'{res["path"]} ({res["bytes"] / 1024:.0f} КБ)')
 
 
 # ---- служебные ---------------------------------------------------------------------------

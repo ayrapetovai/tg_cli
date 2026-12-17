@@ -40,6 +40,7 @@ class Config:
             'user_throttle_max': 0,  # анти-flood: макс. пауза (0 — выключено)
             'msg_colors': True,      # текст сообщений: собеседник зелёный,
                                      # своё красным (команда colors)
+            'tts_voice': None,       # голос Piper для синтеза речи (tts setup)
         }
         self.load()
 
