@@ -244,12 +244,6 @@ class TelegramApi:
     def send_chat_action(self, chat_id, action='typing'):
         return self.call('sendChatAction', chat_id=chat_id, action=action)
 
-    def pin_chat_message(self, chat_id, message_id):
-        return self.call('pinChatMessage', chat_id=chat_id, message_id=message_id)
-
-    def unpin_chat_message(self, chat_id, message_id=None):
-        return self.call('unpinChatMessage', chat_id=chat_id, message_id=message_id)
-
     def leave_chat(self, chat_id):
         return self.call('leaveChat', chat_id=chat_id)
 

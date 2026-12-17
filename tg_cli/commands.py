@@ -1678,10 +1678,11 @@ def _agent_pin(ctx, args, ui, mode):
     agent unpin <chat_id> <message_id> | agent unpin <chat_id> --all.
 
     Закрепить/открепить сообщение (pinChatMessage /
-    unpinChatMessage / unpinAllChatMessages). Только bot-режим:
-    демон в user-режиме честно отказывает. В личке с ботом
-    Telegram закрепление не принимает — ошибка API пройдёт наверх.
-    Квитанция: {ok, chat_id, message_id}; при --all: {ok,
+    unpinChatMessage / unpinAllChatMessages). User-режим — через
+    Telethon (реализация есть; в этой среде Telethon не установлен,
+    на живом не проверялась; --all только bot-режим). В личке с
+    ботом Telegram закрепление не принимает — ошибка API пройдёт
+    наверх. Квитанция: {ok, chat_id, message_id}; при --all: {ok,
     chat_id, all}.
     """
     if mode == 'unpin' and '--all' in args:
