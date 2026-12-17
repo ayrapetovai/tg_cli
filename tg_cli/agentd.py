@@ -54,6 +54,16 @@ RAW_RING = 100
 # хранилище; сам файл качается по требованию.
 MEDIA_INDEX_CAP = 500
 
+# Пакетный режим (agent batch): потолок операций в пачке и белый
+# список быстрых операций. Блокирующие (poll/wait/stop) и вложенный
+# batch запрещены — пачка не должна вешать соединение.
+BATCH_CAP = 50
+BATCH_OPS = frozenset({
+    'status', 'tail', 'download', 'search', 'send', 'send_later',
+    'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
+    'react', 'flag', 'allow_stranger', 'strangers', 'chats',
+    'export_records'})
+
 # Типы апдейтов, которые демон просит у Telegram явно: сообщения
 # (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
 # Telegram отдаёт только при явном списке (Bot API 7.0+).
@@ -920,6 +930,48 @@ class AgentDaemon:
                                 'text': (r.get('text') or '')[:120]})
         return {'count': len(matches), 'total': total,
                 'matches': matches}
+
+    def op_batch(self, req):
+        """Пакетный режим: N операций одним соединением (agent batch).
+
+        req['ops'] — массив объектов {op, ...параметры}. Операции
+        исполняются подряд; ошибка не фатальна: в квитанции сбойной
+        операции будет error, остальные исполнятся. Потолок —
+        BATCH_CAP; блокирующие операции запрещены (BATCH_OPS).
+        """
+        ops = req.get('ops')
+        if not isinstance(ops, list) or not ops:
+            raise CommandError('batch: нужен массив операций')
+        if len(ops) > BATCH_CAP:
+            raise CommandError(
+                f'batch: слишком много операций (потолок {BATCH_CAP})')
+        results = []
+        for o in ops:
+            if not isinstance(o, dict):
+                results.append({'ok': False,
+                                'error': 'операция — JSON-объект'})
+                continue
+            name = str(o.get('op') or '')
+            params = {k: v for k, v in o.items() if k != 'op'}
+            fn = getattr(self, 'op_' + name, None) if name in BATCH_OPS \
+                else None
+            if fn is None:
+                results.append({'op': name, 'ok': False,
+                                'error':
+                                    f'операция недоступна в batch: {name}'})
+                continue
+            try:
+                r = dict(fn(params))
+                r.setdefault('ok', True)
+            except CommandError as e:
+                r = {'ok': False, 'error': str(e)}
+            except TelegramError as e:
+                r = {'ok': False, 'error': str(e)}
+            except Exception as e:   # сбой операции не роняет пачку
+                r = {'ok': False, 'error': f'{type(e).__name__}: {e}'}
+            r['op'] = name
+            results.append(r)
+        return {'count': len(results), 'results': results}
 
     def op_poll(self, req):
         with self.lock:

@@ -1285,6 +1285,26 @@ def _agent_search(ctx, args, ui):
     _agent_out(resp)
 
 
+def _agent_batch(ctx, args, ui):
+    """agent batch <json> — пачка операций демона одним вызовом.
+
+    JSON-массив объектов: op (имя операции) + параметры. Без аргумента
+    массив читается из stdin. Один вызов = один запуск интерпретатора
+    = одно подключение к демону; у каждой операции своя квитанция
+    (ошибка не фатальна). Блокирующие операции демон отклонит.
+    """
+    raw = args[0] if args else sys.stdin.read()
+    try:
+        ops = json.loads(raw)
+    except ValueError as e:
+        raise CommandError(f'batch: не разобрался JSON: {e}') from None
+    if not isinstance(ops, list) or not ops:
+        raise CommandError('batch: нужен непустой массив операций')
+    from . import agentd
+    resp = agentd.client_call(ctx.config, 'batch', {'ops': ops})
+    _agent_out(resp)
+
+
 def _agent_chats(ctx, args, ui):
     """agent chats: inbox по чатам — какие чаты ждут и сколько в каждом.
 
@@ -1868,7 +1888,7 @@ def _agent_msg_op(ctx, op, args, ui):
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
           'react|chats|flag|strangers|allow-stranger|export|status|tail|'
-          'forward|copy|download|search|stop> [аргументы]',
+          'forward|copy|download|search|batch|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'Сессия — демон (модуль agentd): состояние В ПАМЯТИ, команды '
          'agent poll/wait/send/... — тонкие сокет-клиенты (TCP '
@@ -1932,6 +1952,8 @@ def _agent_msg_op(ctx, op, args, ui):
           'системная Downloads); '
           'search <запрос> [--chat ID] [--author ID] [--limit N] — '
           'поиск по тексту inbox (включая прочитанное); '
+          'batch <json> — пачка операций одним вызовом (JSON-массив, '
+          'у каждой операции своя квитанция, ошибки не фатальны); '
           'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
@@ -1960,6 +1982,7 @@ def cmd_agent(ctx, args, ui):
                 'agent download <chat_id> <message_id> [папка] | '
                 'agent search <запрос> [--chat ID] [--author ID] '
                 '[--limit N] | '
+                'agent batch <json> | '
                 'agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
@@ -1998,6 +2021,8 @@ def cmd_agent(ctx, args, ui):
             _agent_download(ctx, rest, ui)
         elif sub == 'search':
             _agent_search(ctx, rest, ui)
+        elif sub == 'batch':
+            _agent_batch(ctx, rest, ui)
         elif sub in ('forward', 'copy'):
             _agent_forward(ctx, rest, ui, sub)
         elif sub == 'stop':
@@ -2009,7 +2034,7 @@ def cmd_agent(ctx, args, ui):
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
-                'download, search, stop')
+                'download, search, batch, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
