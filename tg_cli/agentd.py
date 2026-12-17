@@ -34,10 +34,8 @@ from pathlib import Path
 
 from . import security
 from .api import TelegramError
-from .commands import (AGENT_BACKOFF_BASE, AGENT_BACKOFF_CAP, AGENT_HEARTBEAT,
-                       AGENT_TYPING_CAP, AGENT_TYPING_REFRESH, CommandError,
-                       _agent_out, _agent_paths, _sender_name, _serve_alive,
-                       _serve_state, _upd_msg)
+from .commands import (CommandError, _agent_out, _agent_paths, _sender_name,
+                       _serve_alive, _serve_state, _upd_msg)
 from .logging_setup import get_logger as _get_log
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
@@ -47,6 +45,18 @@ REPLY_TEXT_LIMIT = 200
 
 # Потолок одной JSON-строки протокола (export — большая выгрузка)
 MAX_LINE = 64 * 1024 * 1024
+
+# Поддержание «печатает…» в демоне (вариант Б, решение 2026-12-17): окно
+# «взято в работу, но ещё не отвечено» (cursor прошёл сообщения после
+# метки ответа) — индикатор продлевается каждые REFRESH секунд; потолок
+# CAP страхует от вечного тления, если ответа не будет.
+AGENT_TYPING_REFRESH = 4.0
+AGENT_TYPING_CAP = 120.0
+# Устойчивость цикла демона: сбойный опрос не роняет сессию, а копит
+# паузу (экспоненциальный backoff от BASE до CAP) и повторяет. Пауза
+# дробится, heartbeat обновляется — живость видна, остановка быстрая.
+AGENT_BACKOFF_BASE = 1.0
+AGENT_BACKOFF_CAP = 8.0
 
 # Флаг окружения: мы — detached-дочка (родитель его ставит при spawn)
 DETACH_ENV = 'TG_CLI_AGENT_DETACHED'

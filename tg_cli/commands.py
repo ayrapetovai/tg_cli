@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from .api import MockApi, TelegramApi, TelegramError
@@ -854,18 +854,9 @@ def cmd_watch(ctx, args, ui):
 # {"ok": false, "error": ...} (при ошибке код возврата 1). Свои эхо
 # user-режима в inbox не попадают. REPL для человека — как был.
 
-AGENT_HEARTBEAT = 15.0    # сек: serve не обновлял serve.json — процесс мёртв
-# Поддержание «печатает…» в serve (вариант Б, решение 2026-12-17): окно
-# «взято в работу, но ещё не отвечено» (cursor прошёл сообщения после
-# метки ответа) — индикатор продлевается каждые REFRESH секунд; потолок
-# CAP страхует от вечного тления, если ответа не будет.
-AGENT_TYPING_REFRESH = 4.0
-AGENT_TYPING_CAP = 120.0
-# Устойчивость цикла serve: сбойный опрос не роняет сессию, а копит паузу
-# (экспоненциальный backoff от BASE до CAP) и повторяет. Пауза дробится,
-# heartbeat обновляется и по сигналу stop — живость видна, остановка быстрая.
-AGENT_BACKOFF_BASE = 1.0
-AGENT_BACKOFF_CAP = 8.0
+AGENT_HEARTBEAT = 15.0    # сек: демон не обновлял serve.json — процесс мёртв
+# Константы поддержания «печатает…» и backoff цикла — в agentd (их
+# использует демон); здесь только порог живости для клиентов.
 
 def _agent_out(obj):
     """Один JSON-документ в stdout (компактно, кириллица читаемой)."""
