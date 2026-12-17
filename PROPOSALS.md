@@ -413,3 +413,14 @@ offset'ов (updates без демона), лог + ротация (log_max_mb, 
   «почему сообщение не дошло» (фильтр/бан/чужой чат), а не
   маршрутизация updates/watch (отклонена: выгода минимальна, задержка
   и сложность реальны). (1.36.0)
+
+### 2026-12-17 — agent forward / agent copy
+
+Пересылка и копия сообщений между чатами: `agent forward <куда> <откуда>
+<message_id>` (forwardMessage — с шапкой «Forwarded from …»; в user-режиме
+Telethon forward_messages) и `agent copy <куда> <откуда> <message_id>`
+(copyMessage — без шапки, сообщение выглядит заново отправленным; только
+bot-режим, user-режим честно отказывает). Демон-op `forward` (mode:
+forward|copy), квитанция `{ok, mode, chat_id, message_id, date}`. В REPL
+пересылка уже была (`forward`) — агентная команда тонко ходит в демона.
+(1.37.0)

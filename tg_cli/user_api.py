@@ -555,6 +555,12 @@ class UserApi:
             dst, [int(message_id)], from_peer=src), retry_on_flood=True)
         return message_to_dict(msgs[0], dst) if msgs else True
 
+    def copy_message(self, from_chat_id, chat_id, message_id,
+                     silent=False):
+        raise UserApiError(
+            'копия в user-режиме недоступна — copyMessage это метод '
+            'Bot API; используй forward')
+
     def pin_chat_message(self, chat_id, message_id):
         entity = self._entity(chat_id)
         self._throttle()
@@ -903,6 +909,10 @@ class MockUserApi:
     def forward_message(self, from_chat_id, chat_id, message_id):
         return {'message_id': self._next_id(), 'chat': {'id': chat_id},
                 'text': '(демо, переслано)'}
+
+    def copy_message(self, from_chat_id, chat_id, message_id, **kw):
+        return {'message_id': self._next_id(), 'chat': {'id': chat_id},
+                'text': '(демо, скопировано)'}
 
     def send_chat_action(self, chat_id, action='typing'):
         return True

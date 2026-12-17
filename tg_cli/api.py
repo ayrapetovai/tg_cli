@@ -206,6 +206,14 @@ class TelegramApi:
         return self.call('forwardMessage', from_chat_id=from_chat_id,
                          chat_id=chat_id, message_id=message_id)
 
+    def copy_message(self, from_chat_id, chat_id, message_id,
+                     silent=False):
+        """Копия без шапки пересылки (copyMessage): сообщение выглядит
+        заново отправленным ботом, дата — текущая."""
+        return self.call('copyMessage', from_chat_id=from_chat_id,
+                         chat_id=chat_id, message_id=message_id,
+                         disable_notification=bool(silent) or None)
+
     def get_chat(self, chat_id):
         return self.call('getChat', chat_id=chat_id)
 

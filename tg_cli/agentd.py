@@ -865,6 +865,27 @@ class AgentDaemon:
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date')}
 
+    def op_forward(self, req):
+        """Пересылка (forwardMessage) или копия (copyMessage, без шапки).
+
+        Параметры: mode (forward|copy), to — куда, from — откуда,
+        mid — номер сообщения-источника. В user-режиме copy честно
+        отказывает (UserApiError).
+        """
+        mode = str(req.get('mode') or 'forward')
+        to, frm, mid = req.get('to'), req.get('from'), req.get('mid')
+        if to is None or frm is None or mid is None:
+            raise CommandError('forward: нужны to (куда), from (откуда), '
+                               'mid (номер сообщения)')
+        if mode == 'copy':
+            resp = self.api.copy_message(frm, to, mid)
+        else:
+            resp = self.api.forward_message(frm, to, mid)
+        resp = resp if isinstance(resp, dict) else {}
+        return {'mode': mode, 'chat_id': to,
+                'message_id': resp.get('message_id'),
+                'date': resp.get('date')}
+
     def op_send_later(self, req):
         rec = {'send_at': req['send_at'], 'chat': req['chat'],
                'text': req['text'], 'kwargs': req.get('kwargs') or {},
