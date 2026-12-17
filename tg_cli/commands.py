@@ -1217,6 +1217,34 @@ def _agent_tail(ctx, args, ui):
     _agent_out(resp)
 
 
+def _agent_download(ctx, args, ui):
+    """agent download <chat_id> <message_id> [папка]: входящее медиа на диск.
+
+    Фото/документы/аудио приходят в inbox только file_id — самого файла
+    на диске нет, агент не может посмотреть его содержимое. Команда
+    скачивает файл сообщения, записанного сессией (демон держит file_id
+    в индексе памяти; запись могла быть уже прочитана poll/wait). Папка
+    необязательна (по умолчанию системная Downloads). Квитанция:
+    {ok, path, size}.
+    """
+    if len(args) < 2:
+        raise CommandError('Использование: agent download '
+                           '<chat_id> <message_id> [папка]')
+    try:
+        chat = int(args[0])
+    except ValueError:
+        raise CommandError(f'chat_id должен быть целым числом: '
+                           f'{args[0]!r}') from None
+    mid = _int_arg(args, 1, 'message_id')
+    dest = args[2] if len(args) > 2 else None
+    from . import agentd
+    resp = agentd.client_call(ctx.config, 'download',
+                              {'chat': chat, 'mid': mid, 'dest': dest})
+    _get_log().info('download: chat=%s mid=%s path=%s',
+                    chat, mid, resp.get('path'))
+    _agent_out(resp)
+
+
 def _agent_chats(ctx, args, ui):
     """agent chats: inbox по чатам — какие чаты ждут и сколько в каждом.
 
@@ -1799,7 +1827,7 @@ def _agent_msg_op(ctx, op, args, ui):
 @command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
           'react|chats|flag|strangers|allow-stranger|export|status|tail|'
-          'forward|copy|stop> [аргументы]',
+          'forward|copy|download|stop> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'Сессия — демон (модуль agentd): состояние В ПАМЯТИ, команды '
          'agent poll/wait/send/... — тонкие сокет-клиенты (TCP '
@@ -1858,6 +1886,9 @@ def _agent_msg_op(ctx, op, args, ui):
           'forward|copy <куда> <откуда> <message_id> — переслать сообщение '
           '(с шапкой «Forwarded from») / копировать без шапки '
           '(copyMessage; bot-режим, user-режим отказывает); '
+          'download <chat_id> <message_id> [папка] — скачать входящее '
+          'медиа на диск (в inbox только file_id; папка по умолчанию — '
+          'системная Downloads); '
           'status/stop — состояние и остановка сессии. Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
@@ -1883,6 +1914,7 @@ def cmd_agent(ctx, args, ui):
                 'agent export <chat_id> <путь> [--format md|json] | '
                 'agent chats | agent status | agent tail [N] | '
                 'agent forward|copy <куда> <откуда> <message_id> | '
+                'agent download <chat_id> <message_id> [папка] | '
                 'agent stop')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
@@ -1917,6 +1949,8 @@ def cmd_agent(ctx, args, ui):
             _agent_status(ctx, rest, ui)
         elif sub == 'tail':
             _agent_tail(ctx, rest, ui)
+        elif sub == 'download':
+            _agent_download(ctx, rest, ui)
         elif sub in ('forward', 'copy'):
             _agent_forward(ctx, rest, ui, sub)
         elif sub == 'stop':
@@ -1928,7 +1962,7 @@ def cmd_agent(ctx, args, ui):
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
-                'stop')
+                'download, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

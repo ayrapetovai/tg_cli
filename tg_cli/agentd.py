@@ -32,7 +32,8 @@ from collections import deque
 from pathlib import Path
 
 from .api import TelegramError
-from .commands import CommandError, _agent_out, _sender_name, _upd_msg
+from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
+                       default_download_dir)
 from .logging_setup import get_logger as _get_log
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
@@ -47,6 +48,11 @@ MAX_LINE = 64 * 1024 * 1024
 # прислал на самом деле — до фильтров демона (белый список, баны).
 # Видно, почему сообщение не дошло: незнакомец, бан, чужой чат.
 RAW_RING = 100
+
+# Индекс медиа-записей для agent download: ключ «chat:message_id» →
+# file_id. Ограничен (вытеснение старых): индекс — служебный, а не
+# хранилище; сам файл качается по требованию.
+MEDIA_INDEX_CAP = 500
 
 # Типы апдейтов, которые демон просит у Telegram явно: сообщения
 # (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
@@ -448,6 +454,7 @@ class AgentDaemon:
         self.banned = set()         # author_id, превысившие порог
         self.strangers = {}         # author_id → {'name', 'first_seen'}
         self.stranger_ok = set()    # временно разрешённые писать
+        self.media_index = {}       # «chat:message_id» → file_id (download)
         self.queue = []             # очередь отложенной отправки
         self.tk = {'last_fire': 0.0, 'since': None}
         self.started = time.time()
@@ -599,6 +606,16 @@ class AgentDaemon:
                                 self.log.info('незнакомец: author=%s имя=%r',
                                               aid_s, d.get('author'))
                     continue   # нет в белом списке
+            # Индекс медиа для agent download: file_id запоминается для
+            # сообщения (запись inbox могла уже быть прочитана poll/wait —
+            # файл по требованию всё равно доступен)
+            if (d.get('file_id') and cid_s is not None
+                    and d.get('message_id') is not None):
+                with self.lock:
+                    if len(self.media_index) >= MEDIA_INDEX_CAP:
+                        self.media_index.pop(next(iter(self.media_index)))
+                    self.media_index[
+                        f'{cid_s}:{d["message_id"]}'] = d['file_id']
             # Жёсткий потолок inbox (count + МБ): достигли — не записываем
             # (старые сохраняются); счётчик — в agent status (dropped).
             # Проверка ДО транскрипции: отброшенное голосовое не тратит
@@ -827,6 +844,35 @@ class AgentDaemon:
             ring = list(self.raw_ring)[-limit:]
         return {'count': len(ring), 'capacity': RAW_RING,
                 'updates': ring}
+
+    def op_download(self, req):
+        """Скачивание входящего медиа на диск (agent download).
+
+        file_id медиа-записей демон держит в индексе памяти
+        (MEDIA_INDEX_CAP) — запись inbox могла быть уже прочитана
+        poll/wait, файл по требованию доступен. bot-режим: getFile +
+        download_file по file_id; user-режим: download_message
+        (chat, message_id). Папка — req['dest'] или системная
+        Downloads. Квитанция: {ok, path, size}.
+        """
+        chat, mid = req.get('chat'), req.get('mid')
+        if chat is None or mid is None:
+            raise CommandError('Не указаны аргументы: chat / message_id')
+        key = f'{chat}:{mid}'
+        with self.lock:
+            fid = self.media_index.get(key)
+        if fid is None:
+            raise CommandError(
+                'медиа нет в памяти сессии: запись отброшена (потолок '
+                'inbox) или сессия перезапускалась (индекс в ОЗУ)')
+        dest = req.get('dest')
+        dest = Path(dest) if dest else Path(default_download_dir())
+        dest.mkdir(parents=True, exist_ok=True)
+        if hasattr(self.api, 'download_message'):   # user-режим (MTProto)
+            path, _info = self.api.download_message(chat, mid, str(dest))
+        else:                                       # bot: по file_id
+            path, _info = self.api.download_file(fid, str(dest))
+        return {'ok': True, 'path': path, 'size': os.path.getsize(path)}
 
     def op_poll(self, req):
         with self.lock:
