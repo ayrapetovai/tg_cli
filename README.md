@@ -517,6 +517,7 @@ join-ятся пробелами): `send 123 привет как дела`.
   "default_chat": null,
   "last_offset": 0,
   "chats": {"111111111": "Алиса", "-1001234567890": "Демо-группа"},
+  "files": {},
   "backend": "bot",
   "user_api_id": null,
   "user_api_hash": null,
@@ -524,6 +525,7 @@ join-ятся пробелами): `send 123 привет как дела`.
   "user_throttle_min": 0,
   "user_throttle_max": 0,
   "msg_colors": true,
+  "tts_voice": null,
   "history_max_mb": 100,
   "history_max_messages": 10000,
   "inbox_max_mb": 100,
@@ -564,6 +566,11 @@ LLM может доверять (исполнять на компьютере), 
 `[111111111]`. Каждая запись inbox получает маркер `admin` (true/false
 по автору); остальным пользователям — только ответ в переписке.
 Формат списка — как у `agent_allow` (числа/строки нормализуются).
+
+`tts_voice` — голос Piper для синтеза речи (ставится командой
+`tts setup [голос]`; по умолчанию `ru_RU-dmitri-medium`). `files` —
+реестр знакомых файлов (копится автоматически из updates/watch/chatting;
+для Tab-дополнения команды `file`).
 
 Сессия user-режима: `~/.tg_cli/user.session` (SQLite, Telethon).
 История REPL (при наличии readline): `~/.tg_cli/history.txt`.

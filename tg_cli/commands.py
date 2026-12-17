@@ -2184,7 +2184,8 @@ def _agent_export(ctx, args, ui):
     исходящие бот локально не хранит). User-режим: полная история с
     серверов Telegram (Telethon iter_messages — вживую не проверено,
     Telethon в тестовом окружении отсутствует). Формат: md (читаемый,
-    по умолчанию) или json (машинный). Квитанция: {ok, path, count}.
+    по умолчанию) или json (машинный). Квитанция: {ok, chat_id, path,
+    format, count, source, note}.
     """
     args, fmt = _pop_opt(args, '--format')
     fmt = (fmt or 'md').strip().lower()
@@ -2449,7 +2450,7 @@ def cmd_agent(ctx, args, ui):
                 f'Неизвестная субкоманда: {sub}. '
                 'Доступны: serve, poll, wait, send, send-later, typing, '
                 'skip, send-photo, send-file, send-voice, send-sticker, '
-                'edit, delete, react, chats, export, status, stop')
+                'edit, delete, react, chats, flag, export, status, stop')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
