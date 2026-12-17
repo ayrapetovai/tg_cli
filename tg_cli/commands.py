@@ -889,6 +889,41 @@ def _reply_fragment(rt):
     return frag
 
 
+def _agent_callback(cq):
+    """callback_query → запись inbox (нажатие inline-кнопки).
+
+    Bot API в нажатии не отдаёт текст кнопки — только её данные (data);
+    message — сообщение с кнопками (контекст); callback_id — для
+    answerCallbackQuery (гасит «крутилку» на нажатой кнопке).
+    """
+    m = cq.get('message') or {}
+    chat = m.get('chat') or {}
+    sender = cq.get('from') or {}
+    return {
+        'type': 'callback',
+        'chat_id': chat.get('id'),
+        'chat': (chat.get('title') or chat.get('first_name')
+                 or chat.get('username')),
+        'message_id': m.get('message_id'),
+        'callback_id': cq.get('id'),
+        'date': m.get('date'),
+        'author': (_sender_name(sender)
+                   or (str(sender['id'])
+                       if sender.get('id') is not None else None)),
+        'author_id': sender.get('id'),
+        'data': cq.get('data'),
+        'text': m.get('text') or '',
+    }
+
+
+def _answer_cb(api, cq):
+    """answerCallbackQuery по best-effort: убирает «крутилку» кнопки."""
+    try:
+        api.answer_callback_query(cq.get('id'))
+    except TelegramError:
+        pass
+
+
 def _agent_msg(u):
     """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
 
@@ -896,8 +931,11 @@ def _agent_msg(u):
     нужны входящие. Медиа: photo — file_id самого большого размера,
     у документов — имя файла. Ответ: reply_to — номер цитируемого
     сообщения, reply_text — его текстовый фрагмент (bot-режим;
-    user-режим — только номер).
+    user-режим — только номер). Нажатие кнопки — запись type=callback.
     """
+    cq = u.get('callback_query')
+    if cq:
+        return _agent_callback(cq)
     m = _upd_msg(u)
     if not m or m.get('out'):
         return None
@@ -1356,6 +1394,11 @@ def _agent_serve(ctx, args, ui):
                         for u in ups:
                             offset = u.get('update_id', offset or 0) + 1
                             new += 1
+                            if u.get('callback_query'):
+                                # нажатие кнопки отвечаем всегда (даже
+                                # если чат отфильтрован сессией) — иначе
+                                # «крутилка» на кнопке крутится вечно
+                                _answer_cb(api, u['callback_query'])
                             d = _agent_msg(u)
                             if d is None:
                                 continue   # не сообщение или своё эхо
@@ -1571,10 +1614,37 @@ def _agent_skip(ctx, args, ui):
                 'note': 'непрочитанные отмечены; индикатор погаснет'})
 
 
+def _parse_buttons(spec):
+    """'Метка=данные;Метка2' → inline_keyboard (один ряд кнопок).
+
+    Разделитель — ';' (Telegram сам переносит кнопки); каждый элемент
+    'метка' или 'метка=данные' (данные придут в inbox при нажатии;
+    без '=' данные равны метке). Лимиты Bot API: текст и данные ≤ 64.
+    """
+    buttons = []
+    for part in spec.split(';'):
+        part = part.strip()
+        if not part:
+            continue
+        if '=' in part:
+            label, data = (x.strip() for x in part.split('=', 1))
+        else:
+            label, data = part, part
+        if not label:
+            raise CommandError('--buttons: пустая метка кнопки')
+        buttons.append({'text': label[:64], 'callback_data': data[:64]})
+    if not buttons:
+        raise CommandError(
+            '--buttons: нет ни одной кнопки (формат: Метка=данные;Метка2)')
+    return {'inline_keyboard': [buttons]}
+
+
 def _agent_send(ctx, args, ui):
-    """agent send <chat_id> <текст...> [--reply-to ID] [--silent] [--md]."""
+    """agent send <chat_id> <текст...> [--reply-to ID] [--silent] [--md]
+    [--buttons "Метка=данные;..."]."""
     args, silent = _pop_flag(args, ('--silent',))
     args, md = _pop_flag(args, ('--md',))
+    args, buttons_spec = _pop_opt(args, '--buttons')
     args, reply_to = _pop_opt(args, '--reply-to')
     chat, rest = _chat_and_rest(ctx, args)
     text = ' '.join(rest)
@@ -1586,6 +1656,15 @@ def _agent_send(ctx, args, ui):
         # UserApi мапит его в html-режим Telethon (см. user_api.send_message).
         text = md_to_html(text)
         extra['parse_mode'] = 'HTML'
+    if buttons_spec is not None:
+        # Кнопки — только бот-режим: user-аккаунт нажатия не получает
+        # (пустой спецификатор — ошибка парсинга, а не пропуск)
+        if hasattr(ctx.api, 'download_message'):
+            raise CommandError(
+                '--buttons доступен только в бот-режиме '
+                '(user-аккаунт не получает нажатия кнопок)')
+        extra['reply_markup'] = json.dumps(_parse_buttons(buttons_spec),
+                                           ensure_ascii=False)
     msg = ctx.api.send_message(
         chat, text,
         reply_to=_int_arg([reply_to], 0, '--reply-to') if reply_to else None,
@@ -1730,7 +1809,9 @@ def _agent_msg_op(ctx, op, args, ui):
          '«печатает…» при возврате сообщений); '
          'typing <chat> — индикатор «печатает…» (продление при долгой '
          'обработке); skip — «взяли, но отвечать не будем» (гасит '
-         'индикатор); send <chat_id> <текст> [--md] — ответить текстом; '
+         'индикатор); send <chat_id> <текст> [--md] [--buttons '
+         '"Метка=данные;..."] — ответить текстом (кнопки — бот-режим; '
+         'нажатия приходят в inbox записью type=callback); '
          'send-photo|send-file|send-voice|send-sticker <chat> <источник> '
          '[подпись] [--reply-to ID] [--silent] — отправить медиа '
          '(send-voice: --tts «текст» — синтез речи вместо файла); '
@@ -1746,7 +1827,8 @@ def cmd_agent(ctx, args, ui):
                 'Использование: agent serve [chat_id] | '
                 'agent poll [--typing] | '
                 'agent wait [--timeout N] [--chat ID] [--typing] | '
-                'agent send <chat_id> <текст...> [--md] | '
+                'agent send <chat_id> <текст...> [--md] '
+                '[--buttons "Метка=данные;..."] | '
                 'agent typing <chat> | '
                 'agent skip | '
                 'agent send-photo|send-file|send-voice|send-sticker '

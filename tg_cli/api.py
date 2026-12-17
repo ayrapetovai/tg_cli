@@ -132,6 +132,12 @@ class TelegramApi:
         # обновление — повторным вызовом (команда agent typing)
         return self.call('sendChatAction', chat_id=chat_id, action=action)
 
+    def answer_callback_query(self, callback_query_id, text=None):
+        # Нажатие inline-кнопки «погашается» (убирается крутилка);
+        # text — всплывающее уведомление нажатому (необязательно)
+        return self.call('answerCallbackQuery',
+                         callback_query_id=callback_query_id, text=text)
+
     def send_photo(self, chat_id, photo, caption=None, reply_to=None,
                    silent=False):
         return self._send_media('sendPhoto', 'photo', chat_id, photo, caption,
@@ -422,7 +428,7 @@ class MockApi(TelegramApi):
 
         if method in ('sendChatAction', 'deleteMessage', 'pinChatMessage',
                       'unpinChatMessage', 'leaveChat', 'setMyCommands',
-                      'setMessageReaction'):
+                      'setMessageReaction', 'answerCallbackQuery'):
             return True
 
         return True
