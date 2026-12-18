@@ -78,6 +78,10 @@ def harness_config_error(harness_section):
     секции (не dict) — НЕ ошибка: действуют дефолты (enabled=false).
     Вызывается демоном на старте (AgentDaemon); CLI харнес-конфиг не
     валидирует — load() терпит отсутствующий и битый файл.
+
+    Лишние/неизвестные ключи в секции harness — не фатально: демон
+    стартует, но предупреждение пишется в client.log (stderr у
+    detached-демона может быть пуст — потому не warnings, а логгер).
     """
     if not isinstance(harness_section, dict):
         return None
@@ -85,6 +89,13 @@ def harness_config_error(harness_section):
         return None
     if not (str(harness_section.get('model') or '').strip()):
         return 'enabled=true, но не задана harness.model'
+
+    # Неизвестные ключи — предупреждение в журнал, старт не блокируем
+    unknown = set(harness_section.keys()) - set(HARNESS_DEFAULTS.keys())
+    if unknown:
+        from .logging_setup import get_logger
+        get_logger().warning('harness: неизвестные ключи в конфиге: %s',
+                             ', '.join(sorted(unknown)))
     return None
 
 

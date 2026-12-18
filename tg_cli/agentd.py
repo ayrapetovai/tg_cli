@@ -70,6 +70,12 @@ BATCH_CAP = 50
 RESUME_RETRIES = 5
 RESUME_RETRY_DELAY = 0.5
 
+# Ретрай ответа харнеса в чат при сетевом сбое Telegram: сколько попыток
+# и пауза между ними (сек). Ответ модели — ценный результат, терять его
+# из-за одного таймаута нельзя (инцидент 2026-12-18: WinError 10060).
+HARNESS_SEND_RETRIES = 3
+HARNESS_SEND_RETRY_DELAY = 5
+
 # Харнес: честный ответ в чат, когда модель недоступна (подробности —
 # в client.log; в чат не светим детали провайдера)
 HARNESS_ERROR_TEXT = ('Временно не могу ответить: модель недоступна. '
@@ -1263,6 +1269,33 @@ class AgentDaemon:
             finally:
                 self._harness_busy = False
 
+    def _send_answer(self, cid, text):
+        """Доставка ответа харнеса в чат с ретраями (сетевые сбои Telegram
+        transient): при TelegramError повтор через HARNESS_SEND_RETRY_DELAY,
+        всего HARNESS_SEND_RETRIES попыток. Если не вышло — ответ не теряется
+        молча: кладётся в очередь отложенной отправки (tries уже начислен),
+        очередь сама дошлёт через минуту или пометит error в статусе."""
+        delay = HARNESS_SEND_RETRY_DELAY
+        for attempt in range(1, HARNESS_SEND_RETRIES + 1):
+            try:
+                self.api.send_message(cid, text)
+                return True
+            except TelegramError as e:
+                self.log.error('harness: не отправлен ответ чат=%s (попытка %s/%s): %s',
+                               cid, attempt, HARNESS_SEND_RETRIES, e)
+                if attempt < HARNESS_SEND_RETRIES:
+                    time.sleep(delay)
+                    delay *= 2
+        # Все попытки исчерпаны — страховка через очередь отложенной отправки
+        with self.lock:
+            self.queue.append({
+                'send_at': time.time() + 60,
+                'chat': cid, 'text': text, 'kwargs': {}, 'tries': 2
+            })
+        self.log.warning('harness: ответ чат=%s не доставлен, передан в '
+                         'очередь отложенной отправки', cid)
+        return False
+
     def _harness_answer(self, cid, d):
         """Сообщение → LLM → ответ в чат. «Печатает…» держится во
         время генерации; ошибка модели — честный ответ в чат
@@ -1292,11 +1325,7 @@ class AgentDaemon:
             done.set()
         if not answer:
             return
-        try:
-            self.api.send_message(cid, answer)
-        except TelegramError as e:
-            self.log.error('harness: не отправлен ответ чат=%s: %s', cid, e)
-            return
+        self._send_answer(cid, answer)
         self.log.info('harness: ответ чат=%s длина=%s итераций=%s токенов=%s',
                       cid, len(answer), (r or {}).get('iterations'),
                       ((r or {}).get('usage') or {}).get('total_tokens'))
