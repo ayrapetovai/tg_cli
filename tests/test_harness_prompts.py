@@ -39,6 +39,11 @@ check('админ-промпт: есть правила безопасности
       '# Security rules' in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: язык ответа — язык пользователя',
       'language the user writes' in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: анонс намерения для нетривиальных задач — '
+      'одно предложение (решение владельца 2026-12-18)',
+      'non-trivial tasks' in SYSTEM_PROMPT_ADMIN
+      and 'single short sentence' in SYSTEM_PROMPT_ADMIN
+      and 'no announcement' in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: запрет второго демона через shell '
       '(правило инцидента 2026-12-18)',
       'do not start a second bot daemon via shell' in SYSTEM_PROMPT_ADMIN
