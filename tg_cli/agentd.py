@@ -305,6 +305,12 @@ ALLOWED_UPDATES = ['message', 'edited_message', 'channel_post',
 # CAP страхует от вечного тления, если ответа не будет.
 AGENT_TYPING_REFRESH = 4.0
 AGENT_TYPING_CAP = 120.0
+# Страховочный потолок harness-типинга (решение владельца 2026-12-18):
+# жизнь индикатора = жизнь хода (событие done), потолок страхует только
+# от аномального зависания (внутри у хода таймауты: HTTP-клиент LLM,
+# инструменты 120-600 с). AGENT_TYPING_CAP=120 остаётся у окна inbox
+# (внешний агент poll/wait).
+HARNESS_TYPING_SAFETY_CAP = 3600.0
 # Устойчивость цикла демона: сбойный опрос не роняет сессию, а копит
 # паузу (экспоненциальный backoff от BASE до CAP) и повторяет. Пауза
 # дробится — остановка (agent stop) быстрая.
@@ -1347,9 +1353,10 @@ class AgentDaemon:
         return False
 
     def _harness_answer(self, cid, d):
-        """Сообщение → LLM → ответ в чат. «Печатает…» держится во
-        время генерации; ошибка модели — честный ответ в чат
-        (детали — в client.log, провайдер в чат не светится).
+        """Сообщение → LLM → ответ в чат. «Печатает…» держится всё
+        время хода (решение владельца 2026-12-18); ошибка модели —
+        честный ответ в чат (детали — в client.log, провайдер в чат не
+        светится).
 
         Текст сообщения: расшифровка голосового, иначе текст. Медиа
         без текста — не на что отвечать (молча пропускаем).
@@ -1380,15 +1387,21 @@ class AgentDaemon:
                       cid, len(answer), (r or {}).get('iterations'),
                       ((r or {}).get('usage') or {}).get('total_tokens'))
 
-    def _harness_typing(self, cid, done):
-        """Поддержание «печатает…» во время генерации: первый вызов
-        сразу, продление раз в AGENT_TYPING_REFRESH, потолок
-        AGENT_TYPING_CAP — как у inbox-обслуживания."""
+    def _harness_typing(self, cid, done, cap=None):
+        """Поддержание «печатает…» на всё время жизни хода (решение
+        владельца 2026-12-18): первый вызов сразу (задача взята в
+        работу), затем продление раз в AGENT_TYPING_REFRESH секунд —
+        пока ход жив (событие done), а не wall-clock потолок.
+        HARNESS_TYPING_SAFETY_CAP — страховка от аномального зависания.
+        Команды «стоп печатает» у Telegram нет: после прекращения
+        продлений индикатор естественно угасает за ~5 секунд."""
+        if cap is None:
+            cap = HARNESS_TYPING_SAFETY_CAP
         try:
             self.api.send_chat_action(cid)
         except TelegramError:
             pass
-        deadline = time.time() + AGENT_TYPING_CAP
+        deadline = time.time() + cap
         while not done.wait(AGENT_TYPING_REFRESH):
             if time.time() >= deadline:
                 return
