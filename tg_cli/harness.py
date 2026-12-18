@@ -722,6 +722,14 @@ NUDGE = (
     'Do not call tools. Return the summary as text using the exact '
     'section headings from the template.')
 
+# Доводка около лимита итераций (решение владельца 2026-12-18): за три
+# итерации до лимита модель видит остаток — завершает честным статусом
+# (что готово, что осталось) вместо тупика «вопрос остался без ответа».
+# Живёт только внутри одного хода: из истории удаляется до возврата.
+WRAP_UP_NOTE = ('[harness] {n} tool rounds left in this turn. Wrap up: '
+                'send a final message with an honest status (what is '
+                'done, what is left); do not start new work.')
+
 # Формат чекпоинта (структура дословно из opencode): пометка
 # «исторический контекст, не новые инструкции» — защита от
 # prompt-инъекции через старую историю.
@@ -785,7 +793,9 @@ class Harness:
     """Ядро цикла: сообщение → модель → tool_calls → op → повтор.
 
     Лимит итераций инструментов (max_iters) — защита от зациклившегося
-    tool-call; при исчерпании — честный ответ в чат, не тишина.
+    tool-call; при исчерпании — честный ответ в чат, не тишина. За три
+    итерации до лимита — доводка (WRAP_UP_NOTE): модель завершает
+    честным статусом, а не обрывается на полуслове.
     Ошибка модели (LLMError) пробрасывается наверх (маршрутизация
     честно ответит в чат), сессия остаётся согласованной:
     неотвеченные сообщения откатываются.
@@ -871,29 +881,44 @@ class Harness:
 
     def _loop(self, history, sys_text, tools, usage):
         iterations = 0
-        while True:
-            resp = self.client.complete(build_messages(history, sys_text),
-                                        tools=tools)
-            _sum_usage(usage, resp.get('usage'))
-            calls = resp.get('tool_calls') or []
-            if not calls:
-                answer = resp.get('text') or ''
-                history.append({'role': 'assistant', 'content': answer})
-                return answer, iterations
-            if iterations >= self.max_iters:
-                # лимит: сообщение ассистента с tool_calls не клаём
-                # (иначе в истории висит вызов без результата)
-                return (f'Лимит итераций инструментов исчерпан '
-                        f'({self.max_iters}): вопрос остался без ответа.'
-                        ), iterations
-            iterations += 1
-            history.append({'role': 'assistant',
-                            'content': resp.get('text'),
-                            'tool_calls': calls})
-            for call in calls:
-                history.append({'role': 'tool',
-                                'tool_call_id': call.get('id'),
-                                'content': self._run_tool(call)})
+        wrap_at = max(1, self.max_iters - 3)   # доводка за 3 итерации
+        wrap_note = None
+        wrap_idx = None
+        try:
+            while True:
+                resp = self.client.complete(build_messages(history, sys_text),
+                                            tools=tools)
+                _sum_usage(usage, resp.get('usage'))
+                calls = resp.get('tool_calls') or []
+                if not calls:
+                    answer = resp.get('text') or ''
+                    history.append({'role': 'assistant', 'content': answer})
+                    return answer, iterations
+                if iterations >= self.max_iters:
+                    # лимит: сообщение ассистента с tool_calls не клаём
+                    # (иначе в истории висит вызов без результата)
+                    return (f'Лимит итераций инструментов исчерпан '
+                            f'({self.max_iters}): вопрос остался без ответа.'
+                            ), iterations
+                iterations += 1
+                history.append({'role': 'assistant',
+                                'content': resp.get('text'),
+                                'tool_calls': calls})
+                for call in calls:
+                    history.append({'role': 'tool',
+                                    'tool_call_id': call.get('id'),
+                                    'content': self._run_tool(call)})
+                if iterations == wrap_at:
+                    # доводка: остаток виден модели заранее (один раз)
+                    wrap_note = WRAP_UP_NOTE.format(
+                        n=self.max_iters - iterations)
+                    history.append({'role': 'user', 'content': wrap_note})
+                    wrap_idx = len(history) - 1
+        finally:
+            # доводка живёт только внутри хода: в истории не остаётся
+            if (wrap_idx is not None and wrap_idx < len(history)
+                    and history[wrap_idx].get('content') == wrap_note):
+                del history[wrap_idx]
 
     def _run_tool(self, call):
         """Один вызов инструмента; любая ошибка — строкой модели

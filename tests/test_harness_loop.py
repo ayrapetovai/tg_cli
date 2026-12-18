@@ -5,7 +5,8 @@
 (раздельные истории, контекст только своего чата), tool-call -> op ->
 продолжение (executor вызван, результат в истории и в контексте),
 лимит итераций (честный ответ, не тишина; executor не дёргается
-после исчерпания), ошибка инструмента не роняет цикл, откат сессии
+после исчерпания), доводка около лимита (видна за 3 итерации, один
+раз, из истории удаляется), ошибка инструмента не роняет цикл, откат сессии
 при LLMError, накопление usage, админ с инструментами / не-админ без,
 системный промпт по роли.
 
@@ -139,6 +140,50 @@ check('лимит: вызов без результата в историю не
                and m.get('content') is None)
           for m in h.sessions.get(9).history[-1:])
       or h.sessions.get(9).history[-1]['role'] == 'tool')
+
+# 4b. Доводка около лимита (решение владельца 2026-12-18): появляется
+# за 3 итерации до лимита, модель видит её ровно один раз, из истории
+# удаляется до возврата (живёт только внутри хода)
+llm = FakeLLM([tool_resp([{'id': 'w', 'name': 'wraptool', 'arguments': {}}])])
+h = Harness(llm, executor=executor, max_iters=5)
+r = h.handle(91, 'почти лимит', is_admin=True)
+check('доводка: сообщение лимита как обычно', 'Лимит итераций' in r['text'])
+check('доводка: видна в контексте третьего вызова (wrap_at = 5-3 = 2)',
+      any((m.get('content') or '').startswith('[harness]')
+          for m in llm.calls[2]['messages']))
+check('доводка: во втором вызове её ещё нет',
+      not any((m.get('content') or '').startswith('[harness]')
+              for m in llm.calls[1]['messages']))
+check('доводка: текст — остаток 3 раунда',
+      any('[harness] 3 tool rounds left' in (m.get('content') or '')
+          for m in llm.calls[2]['messages']))
+check('доводка: ровно одна на каждый контекст',
+      all(sum(1 for m in c['messages']
+              if (m.get('content') or '').startswith('[harness]')) <= 1
+          for c in llm.calls))
+check('доводка: из истории сессии удалена',
+      not any((m.get('content') or '').startswith('[harness]')
+              for m in h.sessions.get(91).history))
+
+# 4c. Доводка при обычном завершении (успели до лимита) — историю чистит
+llm = FakeLLM([tool_resp([{'id': 'w', 'name': 'wraptool', 'arguments': {}}]),
+               text_resp('готово')])
+h = Harness(llm, executor=executor, max_iters=5)
+r = h.handle(92, 'успел вовремя', is_admin=True)
+check('доводка: обычное завершение — ответ цел', r['text'] == 'готово')
+check('доводка: после обычного завершения история чистая',
+      not any((m.get('content') or '').startswith('[harness]')
+              for m in h.sessions.get(92).history))
+
+# 4d. Малый лимит: guard wrap_at=1, остаток 1
+llm = FakeLLM([tool_resp([{'id': 'w', 'name': 'wraptool', 'arguments': {}}])])
+h = Harness(llm, executor=executor, max_iters=2)
+r = h.handle(93, 'малый лимит', is_admin=True)
+check('доводка: max_iters=2 — остаток 1 во втором вызове',
+      any('[harness] 1 tool rounds left' in (m.get('content') or '')
+          for m in llm.calls[1]['messages']))
+check('доводка: max_iters=2 — сообщение лимита',
+      'Лимит итераций' in r['text'])
 
 # 5. Ошибка инструмента не роняет цикл
 def bad_executor(name, arguments):
