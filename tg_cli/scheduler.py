@@ -95,13 +95,23 @@ class Scheduler:
         self.retention_days = retention_days
         self._jobs = {}       # id → задание
         self._loaded = False
+        self._mtime = None    # mtime файла при последней загрузке
 
     # ---- загрузка/сохранение ---------------------------------------------
 
     def _load(self):
-        if self._loaded:
-            return
+        """Загрузить расписание. Повторно — только если файл изменился
+        на диске (mtime): задания создаёт CLI (отдельный процесс), а
+        демон держит своё состояние — без проверки mtime он бы не
+        увидел CLI-задание до рестарта."""
+        try:
+            mtime = self.path.stat().st_mtime
+        except OSError:
+            mtime = None
+        if self._loaded and mtime == self._mtime:
+            return    # файл не менялся — состояние в памяти актуально
         self._loaded = True
+        self._mtime = mtime
         try:
             raw = json.loads(self.path.read_text(encoding='utf-8'))
             if isinstance(raw, dict) and isinstance(raw.get('jobs'),
@@ -120,6 +130,10 @@ class Scheduler:
             tmp.write_text(json.dumps(data, ensure_ascii=False,
                                       indent=1), encoding='utf-8')
             os.replace(tmp, self.path)
+            try:
+                self._mtime = self.path.stat().st_mtime
+            except OSError:
+                pass
         except OSError:
             pass    # расписание — не критично ронять демон записью
 
