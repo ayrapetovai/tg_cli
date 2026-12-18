@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Юнит-тесты фазы 6 харнеса: дневной токен-потолок на пользователя.
 
 Проверяет: потолок достигнут — модель не вызывается, честный ответ;
@@ -164,7 +164,7 @@ class FakeAPI:
 
 api = FakeAPI()
 ctx = SimpleNamespace(config=cfg, api=api)
-d = agentd.AgentDaemon(ctx, None, None, 'open')
+d = agentd.AgentDaemon(ctx, None, 'open')
 d.harness.client = FakeLLM(resp_text('первый ответ', 15))
 threading.Thread(target=d._harness_loop, daemon=True).start()
 

@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Юнит-тесты фазы 16: перезапуск демона без гонки.
 
 Проверяет: wait_port_free (свободен/занят/освобождение в процессе;
@@ -119,7 +119,7 @@ class FakeCtx:
 
 
 def make_daemon():
-    return agentd.AgentDaemon(FakeCtx(), None, None, 'allow')
+    return agentd.AgentDaemon(FakeCtx(), None, 'allow')
 
 
 # 4. op_restart: квитанция; spawn с флагом ожидания

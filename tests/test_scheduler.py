@@ -302,7 +302,6 @@ d2.cfg = cfg
 d2.api = FakeAPI()
 d2.log = __import__('logging').getLogger('test2')
 d2.lock = __import__('threading').RLock()
-d2.filt_chat = None
 d2.started = time.time()
 d2.received = 0
 d2.mode = 'allow'

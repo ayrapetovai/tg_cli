@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Юнит-тесты фазы 8 харнеса: инструменты админа.
 
 Проверяет: вызов op из цикла модели (результат доехал до модели);
@@ -106,7 +106,7 @@ def make_daemon():
     cfg = Config(p)
     api = FakeAPI()
     ctx = SimpleNamespace(config=cfg, api=api)
-    d = agentd.AgentDaemon(ctx, None, {ALLOW_ID}, 'allow')
+    d = agentd.AgentDaemon(ctx, {ALLOW_ID}, 'allow')
     return d, api
 
 

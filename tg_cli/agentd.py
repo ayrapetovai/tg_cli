@@ -740,7 +740,7 @@ class AgentDaemon:
     живёт в памяти и сбрасывается при перезапуске демона.
     """
 
-    def __init__(self, ctx, filt_chat, filt_allow, mode, offset=0):
+    def __init__(self, ctx, filt_allow, mode, offset=0):
         self.ctx = ctx
         self.cfg = ctx.config
         # Валидация харнес-конфига (HARNESS.md «Конфиг»): enabled=true
@@ -752,7 +752,6 @@ class AgentDaemon:
             _get_log().error('демон: харнес — %s', h_err)
             raise CommandError(f'harness: {h_err}')
         self.api = ctx.api          # строим сразу: ошибка токена — на старте
-        self.filt_chat = filt_chat
         self.filt_allow = filt_allow
         self.mode = mode
         self.admins = list(self.cfg.admins or [])
@@ -859,7 +858,7 @@ class AgentDaemon:
             self.log.info('harness: включён модель=%s лимит_итераций=%s',
                           self.cfg.harness_model, self.cfg.harness_max_iters)
         receipt = {'ok': True, 'serving': True, 'pid': os.getpid(),
-                   'chat': self.filt_chat, 'mode': self.mode,
+                   'mode': self.mode,
                    'detached': detached(), 'port': self.cfg.agent_port}
         if self.filt_allow:
             receipt['allow'] = sorted(self.filt_allow)
@@ -867,9 +866,9 @@ class AgentDaemon:
             receipt['admins'] = self.admins
         _agent_out(receipt)
         sys.stdout.flush()
-        self.log.info('демон: старт pid=%s mode=%s chat=%s allow=%s '
+        self.log.info('демон: старт pid=%s mode=%s allow=%s '
                       'admins=%s порт=%s', os.getpid(), self.mode,
-                      self.filt_chat, receipt.get('allow'),
+                      receipt.get('allow'),
                       self.admins or None, self.cfg.agent_port)
         try:
             while not self.stop_event.is_set():
@@ -969,14 +968,11 @@ class AgentDaemon:
             # (нажатия его кнопок отвечаем — «крутилку» гасим)
             if aid_s is not None and aid_s in self.banned:
                 continue
-            # Белый список: filt_chat — только один чат; filt_allow — чат
-            # ИЛИ автор в списке. Админы и временно разрешённые незнакомцы
-            # проходят всегда — поэтому админ не может попасть в список
-            # незнакомцев (запись ниже до админов не доходит)
-            if self.filt_chat is not None:
-                if cid_s != self.filt_chat:
-                    continue   # чужой чат сессии
-            elif self.filt_allow is not None:
+            # Белый список: filt_allow — чат ИЛИ автор в списке. Админы
+            # и временно разрешённые незнакомцы проходят всегда —
+            # поэтому админ не может попасть в список незнакомцев
+            # (запись ниже до админов не доходит)
+            if self.filt_allow is not None:
                 if not ((cid_s is not None and cid_s in self.filt_allow)
                         or (aid_s is not None and aid_s in self.filt_allow)
                         or (aid_s is not None and aid_s in self.admins_set)
@@ -1533,7 +1529,7 @@ class AgentDaemon:
         with self.lock:
             unread = max(0, len(self.inbox)
                          - min(self.cursor, len(self.inbox)))
-            out = {'pid': os.getpid(), 'chat': self.filt_chat,
+            out = {'pid': os.getpid(),
                    'started': self.started,
                    'received': self.received, 'unread': unread,
                    'mode': self.mode,
@@ -1734,8 +1730,7 @@ class AgentDaemon:
             fresh = self.inbox[read:]
             if fresh:
                 self.cursor = len(self.inbox)
-        out = {'count': len(fresh), 'messages': fresh,
-               'chat': self.filt_chat}
+        out = {'count': len(fresh), 'messages': fresh}
         with self.lock:
             # флаг прерывания: доезжает квитанцией и потребляется здесь
             if self.interrupt:
@@ -1771,7 +1766,7 @@ class AgentDaemon:
             if fresh:
                 self.cursor = len(self.inbox)
         out = {'timed_out': timed_out, 'count': len(fresh),
-               'messages': fresh, 'chat': self.filt_chat}
+               'messages': fresh}
         with self.lock:
             # флаг прерывания: доезжает квитанцией и потребляется здесь
             if self.interrupt:
@@ -1999,7 +1994,7 @@ class AgentDaemon:
         """Белый список на лету (PROPOSALS.md п19): add/del ID автора в
         filt_allow памяти демона. Конфиг пишет клиент (agent
         whitelist-add/del) — демон только память, перечитывания конфига
-        на лету нет (решение владельца 2026-12-18). Режимы chat/open:
+        на лету нет (решение владельца 2026-12-18). Режим open:
         список не используется — отказ."""
         action = str(req.get('action') or '').strip().lower()
         author = str(req.get('id') or '').strip()
@@ -2007,9 +2002,9 @@ class AgentDaemon:
             raise CommandError('whitelist: action — add или del')
         if not author:
             raise CommandError('whitelist: не указан id')
-        if self.mode in ('chat', 'open'):
+        if self.mode == 'open':
             raise CommandError(
-                'whitelist: список не используется (режим chat/open — '
+                'whitelist: список не используется (режим open — '
                 'белый список не задан)')
         with self.lock:
             if action == 'add':

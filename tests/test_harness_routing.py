@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Юнит-тесты фазы 5 харнеса: маршрутизация в agentd.
 
 Матрица: админ (с админской ролью) / не-админ из белого списка (роль
@@ -59,7 +59,7 @@ def make_daemon(harness_on=True):
     cfg = Config(p)
     api = FakeAPI()
     ctx = SimpleNamespace(config=cfg, api=api)
-    d = agentd.AgentDaemon(ctx, None, {ALLOW_ID}, 'allow')
+    d = agentd.AgentDaemon(ctx, {ALLOW_ID}, 'allow')
     return d, api
 
 

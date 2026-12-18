@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Юнит-тесты фазы 1 харнеса: секция harness в конфиге + валидация.
 
 Матрица (HARNESS.md, «План реализации», фаза 1):
@@ -221,14 +221,14 @@ class _Ctx:
 
 bad = cfg_with({'token': 'x', 'harness': {'enabled': True}})
 try:
-    agentd.AgentDaemon(_Ctx(bad), None, None, 'open')
+    agentd.AgentDaemon(_Ctx(bad), None, 'open')
     check('демон: enabled без модели — отказ старта', False)
 except CommandError as e:
     check('демон: enabled без модели — отказ старта', 'model' in str(e))
 
 bad2 = cfg_with({'token': 'x', 'harness': {'enabled': True, 'api_key': 'k'}})
 try:
-    agentd.AgentDaemon(_Ctx(bad2), None, None, 'open')
+    agentd.AgentDaemon(_Ctx(bad2), None, 'open')
     check('демон: enabled без модели — отказ старта', False)
 except CommandError as e:
     check('демон: enabled без модели — отказ старта', 'model' in str(e))
@@ -236,7 +236,7 @@ except CommandError as e:
 no_key = cfg_with({'token': 'x',
                    'harness': {'enabled': True, 'model': 'm'}})
 try:
-    d = agentd.AgentDaemon(_Ctx(no_key), None, None, 'open')
+    d = agentd.AgentDaemon(_Ctx(no_key), None, 'open')
     check('демон: enabled без ключа — старт проходит', d.cfg.harness_enabled)
 except Exception as e:
     check('демон: enabled без ключа — старт проходит', False)
@@ -245,7 +245,7 @@ except Exception as e:
 ok_cfg = cfg_with({'token': 'x', 'harness': {'enabled': True,
                                              'api_key': 'k', 'model': 'm'}})
 try:
-    d = agentd.AgentDaemon(_Ctx(ok_cfg), None, None, 'open')
+    d = agentd.AgentDaemon(_Ctx(ok_cfg), None, 'open')
     check('демон: корректная секция — старт проходит', d.cfg.harness_enabled)
 except Exception as e:
     check('демон: корректная секция — старт проходит', False)
@@ -253,7 +253,7 @@ except Exception as e:
 
 no_h = cfg_with({'token': 'x'})
 try:
-    agentd.AgentDaemon(_Ctx(no_h), None, None, 'open')
+    agentd.AgentDaemon(_Ctx(no_h), None, 'open')
     check('демон: без секции harness — старт проходит (CLI-режим)', True)
 except Exception:
     check('демон: без секции harness — старт проходит (CLI-режим)', False)

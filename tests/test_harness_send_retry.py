@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Юнит-тесты ретрая доставки ответа харнеса в чат (фикс LLM 2026-12-18).
 
 Проверяет _send_answer: повтор при TelegramError (сетевой сбой —
@@ -76,7 +76,7 @@ def make_daemon(api):
         ensure_ascii=False), encoding='utf-8')
     cfg = Config(p)
     ctx = SimpleNamespace(config=cfg, api=api)
-    return agentd.AgentDaemon(ctx, None, None, 'open')
+    return agentd.AgentDaemon(ctx, None, 'open')
 
 
 # time.sleep — в журнал (паузы ретрая не ждём по-настоящему)

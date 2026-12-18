@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Юнит-тесты markdown-политики по умолчанию на путях харнеса
 (коммит 2cbf024 + фаза-фикс владельца 2026-12-18).
 
@@ -109,7 +109,7 @@ def make_daemon(send_md=True, send_fails=0, edit_text_error=None):
     p.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
     api = FakeAPI(send_fails=send_fails, edit_text_error=edit_text_error)
     ctx = SimpleNamespace(config=Config(p), api=api)
-    return api, agentd.AgentDaemon(ctx, None, None, 'allow')
+    return api, agentd.AgentDaemon(ctx, None, 'allow')
 
 
 # time.sleep — в журнал (паузы ретрая не ждём по-настоящему)

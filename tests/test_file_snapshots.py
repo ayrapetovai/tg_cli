@@ -223,7 +223,7 @@ p.write_text(json.dumps({'token': 'x', 'admins': [ADMIN_ID],
                         ensure_ascii=False), encoding='utf-8')
 cfg = Config(p)
 d = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
-                       None, {ADMIN_ID}, 'allow')
+                       {ADMIN_ID}, 'allow')
 names = {s['function']['name'] for s in agentd.HARNESS_TOOL_SCHEMAS}
 check('демон: схемы snapshots/revert в наборе',
       {'snapshots', 'revert'} <= names)

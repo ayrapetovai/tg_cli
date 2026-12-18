@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Юнит-тесты команды /wipe (команды чата, решение владельца 2026-12-18).
 
 Проверяет: SessionStore.delete (ОЗУ + файл, не воскресает после
@@ -163,7 +163,7 @@ class FakeAPI:
 
 api = FakeAPI()
 ctx = SimpleNamespace(config=cfg, api=api)
-d = agentd.AgentDaemon(ctx, None, None, 'open')
+d = agentd.AgentDaemon(ctx, None, 'open')
 d.harness.client = FakeLLM(resp_text('первый ответ', 15))
 threading.Thread(target=d._harness_loop, daemon=True).start()
 

@@ -989,7 +989,7 @@ def _agent_whitelist(ctx, args, ui, action):
     except agentd.SessionNotRunning:
         allow_snapshot = allow_list
     except Exception as e:
-        # демон есть, но отказал (режим chat/open и т.п.) — конфиг уже
+        # демон есть, но отказал (режим open и т.п.) — конфиг уже
         # записан; честно сообщаем, что память не обновилась
         _agent_out({'ok': False, 'action': action, 'id': author,
                     'config': True, 'daemon': False,
@@ -1199,7 +1199,7 @@ def _agent_wait(ctx, args, ui):
 
 
 def _agent_serve(ctx, args, ui):
-    """agent serve [chat_id] [--allow ID1,ID2] [--open] [--detach]:
+    """agent serve [--allow ID1,ID2] [--open] [--detach]:
     постоянная сессия — непрерывный приём сообщений.
 
     Архитектура (решение владельца, 2026-12-17): сессия — демон (модуль
@@ -1209,8 +1209,7 @@ def _agent_serve(ctx, args, ui):
     сессия) и вернуться; без флага сессия работает в вызывающем
     процессе (foreground, останов — Ctrl+C или agent stop).
 
-    Белый список (решение владельца, 2026-12-17) — три режима:
-      * позиционный chat_id — только один чат (старая форма);
+    Белый список (решение владельца, 2026-12-17) — два режима:
       * --allow ID1,ID2 (или agent_allow в конфиге) — список: чат или
         автор сообщения в списке (CLI перекрывает конфиг);
       * --open — для всех, без фильтра.
@@ -1265,29 +1264,25 @@ def _agent_serve(ctx, args, ui):
     args, detach = _pop_flag(args, ('--detach',))
     args, allow_spec = _pop_opt(args, '--allow')
     args, open_flag = _pop_flag(args, ('--open',))
-    if len(args) > 1 or (args and not _looks_like_chat(args[0])):
-        raise CommandError('У serve может быть только chat_id '
+    if args:
+        raise CommandError('У serve нет позиционных аргументов — '
+                           'используй --allow ID1,ID2 или --open '
                            '(см. help agent)')
-    chat = args[0] if args else None
     allow = (_agent_allow_parse(allow_spec)
              if allow_spec is not None else None)
-    if open_flag and (allow or chat or ctx.config.agent_allow):
-        raise CommandError('--open несовместим со списком/чатом — '
+    if open_flag and (allow or ctx.config.agent_allow):
+        raise CommandError('--open несовместим со списком — '
                            'выбери один режим запуска')
-    if chat and allow:
-        raise CommandError('Укажи одно: позиционный chat_id или --allow')
-    filt_chat = str(chat) if chat else None
     filt_allow = None
     if allow:
         filt_allow = set(allow)
     elif ctx.config.agent_allow:
         filt_allow = set(ctx.config.agent_allow)
-    if not (open_flag or filt_chat or filt_allow):
+    if not (open_flag or filt_allow):
         raise CommandError(
             'Белый список не задан: укажи --allow ID1,ID2 (список чатов/'
             'авторов) или --open (для всех), либо agent_allow в конфиге')
-    mode = ('open' if open_flag
-            else 'chat' if filt_chat else 'allow')
+    mode = 'open' if open_flag else 'allow'
     admins = ctx.config.admins or []    # ID админов (маркер admin в inbox)
     # Живая сессия этого же конфига — не поднимаем вторую (порт занят).
     # Таймаут с запасом: отказ loopback-сокета может доходить ~2 с.
@@ -1327,7 +1322,7 @@ def _agent_serve(ctx, args, ui):
             raise CommandError('демон не ответил за 15 секунд — '
                                'см. client.log')
         receipt = {'ok': True, 'serving': True, 'pid': pid,
-                   'chat': chat, 'mode': mode, 'detached': True,
+                   'mode': mode, 'detached': True,
                    'port': ctx.config.agent_port}
         if filt_allow:
             receipt['allow'] = (allow if allow is not None
@@ -1348,7 +1343,7 @@ def _agent_serve(ctx, args, ui):
             _get_log().warning('перезапуск: порт %s не освободился за '
                                '%g с — пробуем bind',
                                ctx.config.agent_port, agentd.RESTART_PORT_WAIT)
-    agentd.AgentDaemon(ctx, filt_chat, filt_allow, mode).run()
+    agentd.AgentDaemon(ctx, filt_allow, mode).run()
 
 
 def _agent_status(ctx, args, ui):
@@ -1356,7 +1351,7 @@ def _agent_status(ctx, args, ui):
 
     Живость — по факту подключения к сокету (точки встречи нет): порт
     отказал — сессия не запущена (running:false); демон не отвечает —
-    ошибка команды. Для живой сессии — pid, чат, получено/непрочитано,
+    ошибка команды. Для живой сессии — pid, получено/непрочитано,
     режим белого списка (mode/allow), админы, промпт-хаки
     (hacks/banned — счётчики попыток и бан-лист живут в памяти
     демона; сообщения забаненных молча отбрасываются), незнакомцы (strangers/stranger_ok; подробности — команда
@@ -1375,7 +1370,7 @@ def _agent_status(ctx, args, ui):
         _agent_out({'ok': True, 'running': False})
         return
     out = {'ok': True, 'running': True}
-    for k in ('pid', 'chat', 'started', 'received', 'unread'):
+    for k in ('pid', 'started', 'received', 'unread'):
         out[k] = resp.get(k)
     for k in ('mode', 'allow', 'admins', 'banned', 'hacks',
               'strangers', 'stranger_ok', 'fails',
@@ -2300,7 +2295,7 @@ def cmd_agent(ctx, args, ui):
     try:
         if not args:
             raise CommandError(
-                'Использование: agent serve [chat_id] [--allow ID1,ID2] '
+                'Использование: agent serve [--allow ID1,ID2] '
                 '[--open] [--detach] | '
                 'agent poll [--typing] | '
                 'agent wait [--timeout N] [--chat ID] [--typing] | '

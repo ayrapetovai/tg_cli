@@ -75,10 +75,10 @@ class FakeAPI:
         return True
 
 
-def make_daemon(allow=None, mode='allow', filt_chat=None):
+def make_daemon(allow=None, mode='allow'):
     cfg = make_cfg(allow=allow)
     return agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
-                              filt_chat, set(allow or []), mode)
+                              set(allow or []), mode)
 
 
 d = make_daemon(allow=['111'])
@@ -101,14 +101,7 @@ try:
 except CommandError:
     check('демон: неверный action — ошибка', True)
 
-# Режимы chat/open — список не используется
-d_chat = make_daemon(mode='chat', filt_chat='555')
-try:
-    d_chat.op_whitelist({'action': 'add', 'id': '222'})
-    check('демон chat: отказ (список не используется)', False)
-except CommandError as e:
-    check('демон chat: отказ (список не используется)',
-          'не используется' in str(e))
+# Режим open — список не используется
 d_open = make_daemon(mode='open')
 try:
     d_open.op_whitelist({'action': 'add', 'id': '222'})

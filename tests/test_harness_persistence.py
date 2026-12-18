@@ -101,7 +101,7 @@ def make_cfg():
 cfg = make_cfg()
 sess_file = TMP / 'harness.session'
 d = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
-                       None, None, 'allow')
+                       None, 'allow')
 check('демон: хранилище сессий указывает на harness.session',
       d.harness.sessions._path == str(sess_file))
 d.harness.client = FakeLLM([txt('ок')])
@@ -115,7 +115,7 @@ check('демон: история в ОЗУ (user+assistant)',
 
 # 2. «Рестарт»: новое хранилище из того же файла восстанавливает сессию
 d2 = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
-                        None, None, 'allow')
+                        None, 'allow')
 hist2 = d2.harness.sessions.get(CHAT).history
 check('рестарт: сессия восстановлена из файла',
       len(hist2) == 2 and hist2[0]['content'] == 'первое сообщение'
@@ -144,7 +144,7 @@ p4.write_text(json.dumps(
     ensure_ascii=False), encoding='utf-8')
 cfg4 = Config(p4)
 d4 = agentd.AgentDaemon(SimpleNamespace(config=cfg4, api=FakeAPI()),
-                        None, None, 'allow')
+                        None, 'allow')
 check('демон: кастомный session_path — хранилище указывает на файл',
       d4.harness.sessions._path == str(custom_sess))
 # Относительный путь — от каталога конфига
@@ -155,7 +155,7 @@ p5.write_text(json.dumps(
                  'session_path': 'rel_dir/sess.db'}},
     ensure_ascii=False), encoding='utf-8')
 d5 = agentd.AgentDaemon(SimpleNamespace(config=Config(p5), api=FakeAPI()),
-                        None, None, 'allow')
+                        None, 'allow')
 check('демон: относительный session_path — от каталога конфига',
       d5.harness.sessions._path == str(TMP / 'rel_dir' / 'sess.db'))
 # Аудит накрывает кастомный файл (glob по имени + sidecar'ы SQLite)

@@ -81,7 +81,7 @@ def make(harness_on=True):
     cfg = Config(p)
     api = FakeAPI()
     return agentd.AgentDaemon(SimpleNamespace(config=cfg, api=api),
-                              None, None, 'open'), api
+                              None, 'open'), api
 
 
 def upd(uid, text='привет'):

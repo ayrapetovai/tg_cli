@@ -145,7 +145,7 @@ ctx._api = FakeApi()
 api = ctx.api
 
 config.ensure_agent_auth()
-daemon = agentd.AgentDaemon(ctx, None, None, 'open', None)
+daemon = agentd.AgentDaemon(ctx, None, 'open', None)
 t = threading.Thread(target=daemon.run, daemon=True)
 t.start()
 

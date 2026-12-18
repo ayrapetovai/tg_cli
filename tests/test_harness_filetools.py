@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Юнит-тесты фазы 10 харнеса: файловые инструменты read/write/edit.
 
 Проверяет: read (номера строк, пагинация offset/limit, потолки 2000
@@ -339,7 +339,7 @@ def make_daemon():
     cfg = Config(p)
     api = FakeAPI()
     ctx = SimpleNamespace(config=cfg, api=api)
-    return agentd.AgentDaemon(ctx, None, {ADMIN_ID}, 'allow'), api
+    return agentd.AgentDaemon(ctx, {ADMIN_ID}, 'allow'), api
 
 
 def upd(uid, text='привет'):
