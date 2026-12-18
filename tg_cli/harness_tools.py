@@ -24,6 +24,7 @@ KILL_ON_JOB_CLOSE); вывод сверх
 русские (единый конвейер «Ошибка инструмента»). Shell-операции
 пишутся в журнал client.log (аудит).
 """
+import difflib
 import fnmatch
 import os
 import re
@@ -128,6 +129,13 @@ SHELL_PREVIEW_LINES = 500
 # и токены). Реальный потолок задаётся конфигом harness.read_line_limit
 # (дефолт — это значение; 0 — строки целиком); PROPOSALS.md п32.
 MAX_LINE_LENGTH = 2000
+
+# Контекст diff в результате edit (PROPOSALS.md п33): сколько строк
+# вокруг изменения показывает unified diff (как у git diff /
+# opencode edit). Настройка конфига harness.edit_diff_context
+# (дефолт 3; 0 — diff без контекста; выключен — конфиг
+# harness.edit_diff=false).
+EDIT_DIFF_CONTEXT = 3
 
 # Имена файловых инструментов (как у opencode) + снимки/откат (п35:
 # страховка write/edit для файлов вне git-репозитория)
@@ -284,12 +292,37 @@ def write_file(arguments, workdir, store=None):
     return f'{word} file successfully: {abs_path}{tail}'
 
 
-def edit_file(arguments, workdir, store=None):
+def _edit_diff(before, after, context=EDIT_DIFF_CONTEXT):
+    """Unified diff «до → после» для результата edit (п33): модель
+    видит, что именно изменилось, без лишнего read (экономия итераций
+    и токенов; ловля правки не туда на месте). Формат как git diff:
+    заголовок ---/+++, блоки @@ с номерами строк; context — строк
+    вокруг изменения (0 — только изменённые). Длинная выдача
+    ограничена: свыше _DIFF_MAX_LINES строк — усечение с пометкой
+    (одна правка не должна съедать страницу результата)."""
+    lines_before = before.splitlines()
+    lines_after = after.splitlines()
+    diff = list(difflib.unified_diff(
+        lines_before, lines_after,
+        fromfile='before', tofile='after', lineterm='', n=context))
+    if not diff:
+        return ''
+    MAX_DIFF_LINES = 200
+    if len(diff) > MAX_DIFF_LINES:
+        diff = diff[:MAX_DIFF_LINES] + [
+            f'... (truncated: {len(diff) - MAX_DIFF_LINES} more '
+            'lines; read the file for the full picture)']
+    return '\n'.join(diff)
+
+
+def edit_file(arguments, workdir, store=None, diff_context=None,
+              diff_enabled=True):
     """edit: точная замена строки (семантика opencode edit): без
     replaceAll требуется уникальность совпадения; для CRLF-файла
     oldString/newString пробуются как есть и с адаптированными
     переводами строк. store — хранилище снимков (п35): прежняя
-    версия фиксируется до правки."""
+    версия фиксируется до правки. diff_context/diff_enabled —
+    параметры diff в результате (п33; конфиг harness.edit_diff*)."""
     path = arguments.get('path')
     abs_path = _resolve(path, workdir)
     old = arguments.get('oldString')
@@ -340,7 +373,13 @@ def edit_file(arguments, workdir, store=None):
     tail = f' ({n} replacements)' if n > 1 else ''
     if snap_id:
         tail += f' (snapshot {snap_id})'
-    return f'Edited: {abs_path}{tail}'
+    result = f'Edited: {abs_path}{tail}'
+    if diff_enabled:
+        ctx = EDIT_DIFF_CONTEXT if diff_context is None else diff_context
+        diff = _edit_diff(content, updated, context=ctx)
+        if diff:
+            result += '\n\n' + diff
+    return result
 
 
 def _walk_files(abs_root, hidden, deadline=None):
@@ -735,11 +774,14 @@ def revert_file(arguments, workdir, store=None):
 
 
 def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
-            read_line_limit=0, store=None):
+            read_line_limit=0, store=None, diff_context=None,
+            diff_enabled=True):
     """Диспетч файлового инструмента по имени; неизвестное имя —
     ToolError. chat_id/shell_exe — только для shell;
     read_line_limit — только для read (конфиг harness.read_line_limit);
-    store — хранилище снимков (write/edit/snapshots/revert, п35)."""
+    store — хранилище снимков (write/edit/snapshots/revert, п35);
+    diff_context/diff_enabled — только для edit (п33, конфиг
+    harness.edit_diff*)."""
     key = str(name or '')
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
           'glob': glob_files, 'grep': grep_files,
@@ -752,6 +794,9 @@ def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
     args = arguments if isinstance(arguments, dict) else {}
     if key == 'read':
         return fn(args, workdir, line_limit=read_line_limit)
-    if key in ('write', 'edit', 'snapshots', 'revert'):
+    if key == 'edit':
+        return fn(args, workdir, store=store, diff_context=diff_context,
+                  diff_enabled=diff_enabled)
+    if key in ('write', 'snapshots', 'revert'):
         return fn(args, workdir, store=store)
     return fn(args, workdir)

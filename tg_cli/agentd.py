@@ -1289,7 +1289,9 @@ class AgentDaemon:
                 chat_id=getattr(self, '_harness_chat', None),
                 shell_exe=self.cfg.harness_shell,
                 read_line_limit=self.cfg.harness_read_line_limit,
-                store=self.snapshots)
+                store=self.snapshots,
+                diff_context=self.cfg.harness_edit_diff_context,
+                diff_enabled=self.cfg.harness_edit_diff)
         fn = getattr(self, 'op_' + HARNESS_TOOL_OP_ALIAS.get(op, op),
                      None)
         if fn is None or not callable(fn):

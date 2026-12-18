@@ -150,6 +150,46 @@ try:
 except ToolError:
     check('edit: одинаковые строки — ошибка', True)
 
+# 5a. Diff в результате edit (PROPOSALS.md п33): модель видит, что
+# изменилось, без лишнего read. Формат unified diff (как git diff):
+# заголовок ---/+++, блоки @@ с номерами строк; контекст — конфиг
+# harness.edit_diff_context (дефолт 3); выключен — только «Edited».
+d = TMP / 'diff.txt'
+d.write_text('one\ntwo\nthree\nfour\nfive\nsix\nseven\n', encoding='utf-8')
+r = execute('edit', {'path': 'diff.txt', 'oldString': 'three',
+                     'newString': 'THREE'}, WD)
+check('edit: diff — заголовок и блоки @@',
+      r.startswith('Edited') and '--- before' in r
+      and '+++ after' in r and '@@' in r)
+check('edit: diff — удалённая и добавленная строки',
+      '-three' in r and '+THREE' in r)
+check('edit: diff — контекст вокруг изменения (дефолт 3)',
+      ' one' in r and ' two' in r and ' four' in r and ' six' in r)
+# контекст настраивается
+r = execute('edit', {'path': 'diff.txt', 'oldString': 'THREE',
+                     'newString': '3'}, WD, diff_context=1)
+check('edit: diff_context=1 — один рядок контекста с каждой стороны',
+      ' two' in r and ' four' in r and ' five' not in r)
+# выключение
+r = execute('edit', {'path': 'diff.txt', 'oldString': '3',
+                     'newString': 'three'}, WD, diff_enabled=False)
+check('edit: diff_enabled=False — только «Edited»',
+      r.startswith('Edited') and '@@' not in r)
+# replaceAll со счётчиком и diff
+d.write_text('x\nx\nx\n', encoding='utf-8')
+r = execute('edit', {'path': 'diff.txt', 'oldString': 'x',
+                     'newString': 'y', 'replaceAll': True}, WD)
+check('edit: replaceAll — счётчик и diff',
+      '3 replacements' in r and '+y' in r and '@@' in r)
+# длинный diff — усечение (контекст 150 → ~300 строк diff > 200)
+big = TMP / 'bigdiff.txt'
+big.write_text('\n'.join(f'line {i}' for i in range(500)) + '\n',
+               encoding='utf-8')
+r = execute('edit', {'path': 'bigdiff.txt', 'oldString': 'line 250',
+                     'newString': 'CHANGED'}, WD, diff_context=150)
+check('edit: большой diff — усечение с пометкой',
+      'truncated' in r and 'read the file' in r)
+
 # 6. edit: адаптация CRLF (файл CRLF, аргументы с LF)
 c = TMP / 'crlf_edit.txt'
 c.write_bytes(b'one\r\ntwo\r\nthree')

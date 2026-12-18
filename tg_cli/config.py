@@ -77,6 +77,13 @@ HARNESS_DEFAULTS = {
     'snapshot_retention_days': 30,  # TTL снимков (дни; чистка при
                                   # загрузке демона; 0 — не чистить
                                   # по возрасту)
+    'edit_diff': True,            # diff в результате edit (PROPOSALS.md
+                                  # п33): модель видит, что изменилось,
+                                  # без лишнего read; false — только
+                                  # «Edited: <путь>»
+    'edit_diff_context': 3,       # строк контекста вокруг изменения в
+                                  # diff (как git diff; 0 — только
+                                  # изменённые строки)
 }
 
 
@@ -523,6 +530,17 @@ class Config:
         """Потолок длины строки в инструменте read (символы; 0 — без
         усечения); мусор/ниже 0 — дефолт."""
         return self._harness_num('read_line_limit')
+
+    @property
+    def harness_edit_diff(self):
+        """Diff в результате edit (bool; дефолт True)."""
+        return bool(self.harness.get('edit_diff', True))
+
+    @property
+    def harness_edit_diff_context(self):
+        """Строк контекста вокруг изменения в diff (0 — только
+        изменённые); мусор/ниже 0 — дефолт."""
+        return self._harness_num('edit_diff_context')
 
     @property
     def harness_session_max_mb(self):
