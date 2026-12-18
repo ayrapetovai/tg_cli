@@ -43,6 +43,8 @@ HARNESS_DEFAULTS = {
     'max_iters': 25,              # максимум итераций инструментов на сообщение
     'prompts': {'admin': None, 'user': None},  # override системных промптов
                                   # (None — дефолт в коде)
+    'workdir': None,              # рабочий каталог файловых инструментов
+                                  # (дефолт — cwd процесса демона)
 }
 
 
@@ -446,6 +448,13 @@ class Config:
             s = str(p.get(role) or '').strip()
             out[role] = s or None
         return out
+
+    @property
+    def harness_workdir(self):
+        """Рабочий каталог файловых инструментов (строка; дефолт — cwd
+        процесса демона)."""
+        s = str(self.harness.get('workdir') or '').strip()
+        return s or os.getcwd()
 
     # ---- список администраторов ---------------------------------------------
     @property

@@ -32,6 +32,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from . import harness_tools
 from .api import TelegramError
 from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir)
@@ -74,14 +75,22 @@ RESUME_RETRY_DELAY = 0.5
 HARNESS_ERROR_TEXT = ('Временно не могу ответить: модель недоступна. '
                       'Попробуйте позже.')
 
-# Инструменты харнеса для модели (фаза 8): subset ops демона для
-# админа + просмотр сессий («админу все сообщения и все истории»).
-# Ops сокет-протокола вне subset (poll/wait/stop/skip/...) модели
-# недоступны — белый список на уровне вызова.
+# Инструменты харнеса для модели (фазы 8 и 10): subset ops демона для
+# админа + просмотр сессий («админу все сообщения и все истории») +
+# файловые инструменты read/write/edit (такие же, как в opencode;
+# модуль harness_tools, пути ограничены рабочим каталогом). Ops
+# сокет-протокола вне subset (poll/wait/stop/skip/...) модели
+# недоступны — белый список на уровне вызова. Правка сообщения: имя
+# инструмента edit_message (оп остаётся «edit» — сокет-протокол не
+# трогаем; имя «edit» занято файловым инструментом).
 HARNESS_TOOL_NAMES = frozenset({
-    'send', 'send_media', 'edit', 'delete', 'react', 'forward',
+    'send', 'send_media', 'edit_message', 'delete', 'react', 'forward',
     'export_records', 'chats', 'status', 'flag', 'strangers',
-    'allow_stranger', 'sessions', 'session_history'})
+    'allow_stranger', 'sessions', 'session_history',
+    'read', 'write', 'edit'})
+
+# Имя инструмента → имя оп демона (edit_message — это оп edit)
+HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
 
 
 def _tool(name, desc, props, required=()):
@@ -107,7 +116,7 @@ HARNESS_TOOL_SCHEMAS = [
            'caption': {'type': 'string'},
            'reply_to': {'type': 'integer'}},
           ('kind', 'chat', 'source')),
-    _tool('edit', 'Править своё отправленное сообщение',
+    _tool('edit_message', 'Править своё отправленное сообщение',
           {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'},
            'text': {'type': 'string'}},
           ('chat', 'mid', 'text')),
@@ -142,6 +151,48 @@ HARNESS_TOOL_SCHEMAS = [
            'limit': {'type': 'integer',
                      'description': 'хвост истории (по умолчанию 50)'}},
           ('chat',)),
+    # Файловые инструменты (фаза 10): как в opencode; пути ограничены
+    # рабочим каталогом демона (harness.workdir)
+    _tool('read', 'Прочитать содержимое файла или каталога. Текстовый '
+                  'файл возвращается с номерами строк «<line>: '
+                  '<content>» (номера — для ссылки, не содержимое); '
+                  'каталог — по записи в строке. Для больших файлов — '
+                  'offset/limit (потолок: 2000 строк / 50 KB за вызов).',
+          {'path': {'type': 'string',
+                    'description': 'файл или каталог для чтения'},
+           'offset': {'type': 'integer',
+                      'description': 'номер строки или записи каталога, '
+                                     'с которой начать чтение (1-based)'},
+           'limit': {'type': 'integer',
+                     'description': 'максимум строк или записей к '
+                                    'чтению (по умолчанию и потолок: '
+                                    '2000)'}},
+          ('path',)),
+    _tool('write', 'Создать или перезаписать файл (пропущенные '
+                   'родительские каталоги создаются автоматически). Для '
+                   'частичных правок существующего файла — edit.',
+          {'path': {'type': 'string',
+                    'description': 'путь к файлу для записи'},
+           'content': {'type': 'string',
+                       'description': 'содержимое для записи в файл'}},
+          ('path', 'content')),
+    _tool('edit', 'Точная замена строки в файле. Без replaceAll '
+                  'oldString должна совпасть ровно один раз; с '
+                  'replaceAll — заменяются все вхождения. newString '
+                  'обязана отличаться от oldString.',
+          {'path': {'type': 'string', 'description': 'файл для правки'},
+           'oldString': {'type': 'string',
+                         'description': 'точный текст для поиска и '
+                                        'замены'},
+           'newString': {'type': 'string',
+                         'description': 'текст замены oldString '
+                                        '(обязан отличаться)'},
+           'replaceAll': {'type': 'boolean',
+                          'description': 'заменять все вхождения '
+                                         'oldString (по умолчанию false '
+                                         '— тогда требуется ровно одно '
+                                         'совпадение)'}},
+          ('path', 'oldString', 'newString')),
 ]
 
 # Вызовы CLI opencode — без консольного окна (Windows): демон
@@ -1043,20 +1094,26 @@ class AgentDaemon:
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
 
     def _harness_tool(self, name, arguments):
-        """Вызов инструмента моделью: имя → op демона. Безопасность —
-        как у сокет-протокола: проверка набора символов + белый
-        список (вне subset админских инструментов модель не имеет
-        доступа: poll/wait/stop и прочее). Ошибка — CommandError:
-        харнес превратит её в строку для модели, цикл не падает."""
+        """Вызов инструмента моделью: имя → op демона или файловый
+        инструмент (модуль harness_tools). Безопасность — как у
+        сокет-протокола: проверка набора символов + белый список
+        (вне subset админских инструментов модель не имеет доступа:
+        poll/wait/stop и прочее); файловые ограничены рабочим
+        каталогом. Ошибка — исключение: харнес превратит его в
+        строку для модели, цикл не падает."""
         op = str(name or '').strip()
         if not op or not all(c.isalnum() or c == '_' for c in op):
             raise CommandError(f'неизвестный инструмент: {name!r}')
         if op not in HARNESS_TOOL_NAMES:
             raise CommandError(f'инструмент модели недоступен: {op}')
-        fn = getattr(self, 'op_' + op, None)
+        req = arguments if isinstance(arguments, dict) else {}
+        if op in harness_tools.TOOL_NAMES:
+            return harness_tools.execute(op, arguments,
+                                         self.cfg.harness_workdir)
+        fn = getattr(self, 'op_' + HARNESS_TOOL_OP_ALIAS.get(op, op),
+                     None)
         if fn is None or not callable(fn):
             raise CommandError(f'неизвестный инструмент: {op}')
-        req = arguments if isinstance(arguments, dict) else {}
         return fn(req)
 
     def _harness_loop(self):
