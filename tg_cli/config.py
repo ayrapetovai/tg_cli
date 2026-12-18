@@ -98,6 +98,22 @@ HARNESS_DEFAULTS = {
                                     # меньше дефолтного таймаута shell
                                     # (120) — риск форс-стопа хода
                                     # посреди дефолтной команды
+    # Веб-инструменты (п48 PROPOSALS.md): webfetch / websearch
+    'websearch_provider': 'tavily',  # провайдер поиска (реестр
+                                    # harness_tools._WEBSEARCH_PROVIDERS;
+                                    # добавление провайдера — адаптер
+                                    # + запись в реестр)
+    'websearch_api_key': None,       # ключ поиска (None — keyless-
+                                    # режим Tavily: бесплатно с
+                                    # рейт-лимитом; ключ — приоритет,
+                                    # более высокие лимиты)
+    'websearch_max_per_day': 100,    # дневной потолок поисков на
+                                    # демон (защита от зациклившегося
+                                    # tool-call; 0 — не ограничен;
+                                    # счётчик в памяти, сброс при
+                                    # рестарте — как TokenBudget)
+    'webfetch_max_chars': 20000,     # потолок усечения текста
+                                    # страницы webfetch (символы)
 }
 
 
@@ -620,6 +636,31 @@ class Config:
         координация потолков). Мусор/ниже 0 — дефолт; 0 — форс-стоп
         сразу (дренаж отключён)."""
         return self._harness_float('restart_drain_timeout')
+
+    @property
+    def harness_websearch_provider(self):
+        """Провайдер websearch (строка; дефолт tavily; регистр —
+        нижний). Плейсхолдер/мусор — дефолт."""
+        s = str(self.harness.get('websearch_provider') or '').strip().lower()
+        return s or HARNESS_DEFAULTS['websearch_provider']
+
+    @property
+    def harness_websearch_api_key(self):
+        """Ключ websearch (строка; None — keyless-режим)."""
+        s = str(self.harness.get('websearch_api_key') or '').strip()
+        return s or None
+
+    @property
+    def harness_websearch_max_per_day(self):
+        """Дневной потолок websearch (поисков на демон; 0 — не
+        ограничен); мусор/ниже 0 — дефолт."""
+        return self._harness_num('websearch_max_per_day')
+
+    @property
+    def harness_webfetch_max_chars(self):
+        """Потолок усечения текста страницы webfetch (символы);
+        мусор/ниже 0 — дефолт."""
+        return self._harness_num('webfetch_max_chars')
 
     # ---- список администраторов ---------------------------------------------
     @property

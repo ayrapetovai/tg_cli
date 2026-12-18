@@ -54,6 +54,10 @@
     "schedule_max_jobs": 20,
     "schedule_min_interval": 60,
     "schedule_retention_days": 7,
-    "restart_drain_timeout": 150.0
+    "restart_drain_timeout": 150.0,
+    "websearch_provider": "tavily",
+    "websearch_api_key": null,
+    "websearch_max_per_day": 100,
+    "webfetch_max_chars": 20000
   }
 }

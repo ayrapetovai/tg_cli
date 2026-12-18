@@ -38,7 +38,7 @@ from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir, md_to_html)
 from .config import harness_config_error
 from .harness import (Harness, LLMClient, LLMError, SessionStore,
-                      TokenBudget)
+                      TokenBudget, WebSearchBudget)
 from .logging_setup import get_logger as _get_log
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
@@ -111,7 +111,7 @@ HARNESS_TOOL_NAMES = frozenset({
     'export_records', 'sent', 'chats', 'status', 'restart', 'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
     'read', 'write', 'edit', 'glob', 'grep', 'shell',
-    'snapshots', 'revert'})
+    'snapshots', 'revert', 'webfetch', 'websearch'})
 
 # Имя инструмента → имя оп демона (edit_message — это оп edit)
 HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
@@ -308,6 +308,27 @@ HARNESS_TOOL_SCHEMAS = [
            'snapshot': {'type': 'string',
                         'description': 'id снимка (без — последний)'}},
           ('path',)),
+    # Веб-инструменты (п48 PROPOSALS.md): по образцу opencode
+    # webfetch/websearch; поиск работает без API-ключа (keyless-
+    # режим Tavily)
+    _tool('webfetch', 'Прочитать страницу как текст по URL (только '
+                      'http/https). HTML снимается в текст (скрипты и '
+                      'стили вырезаются); длинная страница усекается. '
+                      'Для поиска по интернету — websearch.',
+           {'url': {'type': 'string',
+                    'description': 'URL страницы (http или https)'}},
+           ('url',)),
+    _tool('websearch', 'Поиск в интернете (провайдер настраивается в '
+                        'конфиге демона; работает без API-ключа). '
+                        'Результат — JSON: для каждого совпадения '
+                        'заголовок, URL и фрагмент. Для чтения '
+                        'конкретной страницы — webfetch.',
+           {'query': {'type': 'string',
+                      'description': 'поисковый запрос'},
+            'max_results': {'type': 'integer',
+                            'description': 'максимум результатов '
+                                           '(1..10, по умолчанию 5)'}},
+           ('query',)),
 ]
 
 # Вызовы CLI opencode — без консольного окна (Windows): демон
@@ -880,6 +901,11 @@ class AgentDaemon:
                 compact_keep=self.cfg.harness_compact_keep,
                 executor=self._harness_tool,
                 tool_schemas=HARNESS_TOOL_SCHEMAS)
+            # Дневной потолок websearch (п48): счётчик в памяти,
+            # сброс при рестарте — как TokenBudget; инструменты
+            # только у админа — по-user счётчик не нужен
+            self._web_search_budget = WebSearchBudget(
+                self.cfg.harness_websearch_max_per_day)
             self._harness_q = queue.Queue()
 
     # ---- жизненный цикл ------------------------------------------------------
@@ -1385,12 +1411,14 @@ class AgentDaemon:
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
 
     def _harness_tool(self, name, arguments):
-        """Вызов инструмента моделью: имя → op демона или файлово-
-        оболочечный инструмент (модуль harness_tools). Безопасность —
-        как у сокет-протокола: проверка набора символов + белый
-        список (вне subset админских инструментов модель не имеет
-        доступа: poll/wait/stop и прочее); файловые/оболочные — по
-        всей системе (относительные пути — от harness.workdir).
+        """Вызов инструмента моделью: имя → op демона, файлово-
+        оболочечный инструмент (модуль harness_tools) или веб-
+        инструмент (webfetch/websearch, п48). Безопасность — как у
+        сокет-протокола: проверка набора символов + белый список
+        (вне subset админских инструментов модель не имеет доступа:
+        poll/wait/stop и прочее); файловые/оболочные — по всей
+        системе (относительные пути — от harness.workdir); веб-
+        поиск — под дневным потолком (_web_search_budget).
         Ошибка — исключение: харнес превратит его в строку для
         модели, цикл не падает."""
         op = str(name or '').strip()
@@ -1408,6 +1436,23 @@ class AgentDaemon:
                 store=self.snapshots,
                 diff_context=self.cfg.harness_edit_diff_context,
                 diff_enabled=self.cfg.harness_edit_diff)
+        if op in harness_tools.WEB_TOOL_NAMES:
+            if op == 'websearch':
+                if not self._web_search_budget.allowed():
+                    raise CommandError(
+                        'дневной потолок websearch исчерпан '
+                        f'({self._web_search_budget.used_today()}/'
+                        f'{self._web_search_budget.cap}) — сообщи '
+                        'владельцу')
+                # Попытка учитывается сразу (включая упавшие —
+                # наблюдаемость, как расход токенов у админа)
+                self._web_search_budget.add()
+            return harness_tools.web_execute(
+                op, arguments,
+                provider=self.cfg.harness_websearch_provider,
+                api_key=self.cfg.harness_websearch_api_key,
+                fetch_max_chars=self.cfg.harness_webfetch_max_chars,
+                chat_id=getattr(self, '_harness_chat', None))
         fn = getattr(self, 'op_' + HARNESS_TOOL_OP_ALIAS.get(op, op),
                      None)
         if fn is None or not callable(fn):

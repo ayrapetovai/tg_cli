@@ -227,18 +227,22 @@ d._process_updates([upd(7, ADMIN_ID)])
 check('кривые аргументы: цикл жив, ответ дошёл',
       wait_for(lambda: len(api.sent) == 1) and api.sent[0][1] == 'ладо')
 
-# 8. Белый список совпадает с реализациями: ops (с алиасами) или
+# 8. Белый список совпадает с реализациями: ops (с алиасами),
 #    файловые инструменты (фаза 10: read/write/edit — harness_tools)
+#    или веб-инструменты (п48: webfetch/websearch — harness_tools
+#    + веб-ветка диспетчера)
 from tg_cli import harness_tools  # noqa: E402
 
 missing = []
 for name in sorted(agentd.HARNESS_TOOL_NAMES):
     if name in harness_tools.TOOL_NAMES:
         continue
+    if name in harness_tools.WEB_TOOL_NAMES:
+        continue
     op_name = agentd.HARNESS_TOOL_OP_ALIAS.get(name, name)
     if not hasattr(d, 'op_' + op_name):
         missing.append(name)
-check('whitelist: все имена реализованы (ops или файловые инструменты)',
+check('whitelist: все имена реализованы (ops, файловые или веб)',
       not missing)
 
 # Итог
