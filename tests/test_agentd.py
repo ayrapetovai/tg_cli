@@ -784,6 +784,160 @@ finally:
 
 print('17. вход харнеса (reply-контекст) и маркировка планировщика OK')
 
+# 18. agent ask — прямой запрос к LLM харнеса (п42, решение владельца
+# 2026-12-18): текст уходит в harness.handle как настоящее сообщение,
+# ответ возвращается вызывающему; таймаут не отменяет ход
+import queue as queue18
+from types import SimpleNamespace as SN18
+from tg_cli.commands import CommandError as CE18, _agent_ask
+
+
+class _Api18:
+    def __init__(self):
+        self.sent18 = []
+
+    def send_chat_action(self, chat_id, action='typing'):
+        return True
+
+    def send_message(self, chat_id, text, **kw):
+        self.sent18.append((chat_id, text))
+        return {'message_id': 1, 'date': int(time.time()), 'text': text}
+
+
+class _Harness18:
+    """Фейковый харнес: вызывает handle и пишет в лог; опционально
+    тормозит (проверка таймаута)."""
+
+    def __init__(self, delay=0.0, answer='ответ модели'):
+        self.calls18 = []
+        self.delay18 = delay
+        self.answer18 = answer
+
+    def handle(self, chat_id, text, is_admin=False, author_id=None):
+        self.calls18.append((chat_id, text, is_admin, author_id))
+        if self.delay18:
+            time.sleep(self.delay18)
+        return {'text': self.answer18, 'iterations': 2,
+                'usage': {'total_tokens': 100}, 'limited': False}
+
+
+def _mk18(harness_obj):
+    """Голый демон для секции 18: очередь + worker _harness_loop."""
+    d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    d.log = logging.getLogger('test18')
+    d.admins_set = {'42'}
+    d.stop_event = threading.Event()
+    d._harness_q = queue18.Queue()
+    d._harness_busy = False
+    d._harness_chat = None
+    d.cfg = SN18(send_md=False)
+    d.api = _Api18()
+    d.harness = harness_obj
+    threading.Thread(target=d._harness_loop, daemon=True).start()
+    return d
+
+
+# 18a. успех: handle получил текст и автоматический admin-флаг;
+# ответ вернулся вызывающему; вариант А — ответ доехал и в чат
+h18 = _Harness18()
+d18 = _mk18(h18)
+resp18 = d18.op_ask({'chat': 42, 'text': 'привет', 'timeout': 5})
+assert resp18['timed_out'] is False, resp18
+assert resp18['text'] == 'ответ модели', resp18
+assert resp18['iterations'] == 2, resp18
+assert resp18['usage'] == {'total_tokens': 100}, resp18
+assert resp18['chat_id'] == 42, resp18
+# чат ушёл строкой; admin-флаг вычисляется автоматически (42 — админ)
+assert h18.calls18 == [('42', 'привет', True, 42)], h18.calls18
+assert d18.api.sent18 == [('42', 'ответ модели')], d18.api.sent18
+# не-админский id — admin-флаг False
+resp18b = d18.op_ask({'chat': 111, 'text': 'здравствуй', 'timeout': 5})
+assert resp18b['timed_out'] is False, resp18b
+assert h18.calls18[-1] == ('111', 'здравствуй', False, 111), h18.calls18
+# дефолтный таймаут (не передан) — работает
+resp18d0 = d18.op_ask({'chat': 42, 'text': 'дефолт'})
+assert resp18d0['timed_out'] is False, resp18d0
+
+# 18b. таймаут: ход тормозит дольше таймаута — timed_out-флаг; ход НЕ
+# отменяется: handle дорабатывает, ответ доезжает в чат (п42)
+h18c = _Harness18(delay=1.0, answer='поздно')
+d18c = _mk18(h18c)
+t0 = time.time()
+resp18c = d18c.op_ask({'chat': 42, 'text': 'терпеливый?', 'timeout': 0.3})
+dt = time.time() - t0
+assert resp18c['timed_out'] is True, resp18c
+assert resp18c['text'] is None, resp18c
+assert dt < 0.9, dt
+for _ in range(30):
+    if d18c.api.sent18:
+        break
+    time.sleep(0.1)
+assert d18c.api.sent18 == [('42', 'поздно')], d18c.api.sent18
+
+# 18c. останов демона во время ожидания — не висим вечно
+h18d = _Harness18(delay=2.0)
+d18d = _mk18(h18d)
+threading.Timer(0.2, d18d.stop_event.set).start()
+t0 = time.time()
+resp18d = d18d.op_ask({'chat': 42, 'text': 'x', 'timeout': 10})
+dt = time.time() - t0
+assert resp18d['timed_out'] is True, resp18d
+assert dt < 1.5, dt
+
+# 18d. валидация op_ask
+d18e = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+d18e.log = logging.getLogger('test18')
+d18e.harness = None
+try:
+    d18e.op_ask({'chat': 42, 'text': 'x'})
+    raise AssertionError('ожидалась ошибка: харнес выключен')
+except CE18 as e:
+    assert 'харнес выключен' in str(e), e
+for bad, frag in (
+        ({'text': 'x'}, 'Использование'),                       # нет id
+        ({'chat': '  ', 'text': 'x'}, 'Использование'),         # пустой id
+        ({'chat': 'abc', 'text': 'x'}, 'целым числом'),         # не число
+        ({'chat': 42, 'text': ''}, 'пустой текст'),             # пустой текст
+        ({'chat': 42, 'text': '   '}, 'пустой текст'),          # пробелы
+        ({'chat': 42, 'text': 'x', 'timeout': 0}, 'таймаут'),   # граница
+        ({'chat': 42, 'text': 'x', 'timeout': 99999}, 'таймаут'),
+):
+    try:
+        d18.op_ask(bad)
+        raise AssertionError(f'ожидалась ошибка: {bad}')
+    except CE18 as e:
+        assert frag in str(e), (bad, str(e))
+
+# 18e. CLI-парсинг _agent_ask (паттерн test_scheduler: ошибки — до
+# client_call, ctx.config=None не нужен)
+import io as _io18
+import contextlib as _ctx18
+
+
+def run_cli18(args):
+    buf = _io18.StringIO()
+    try:
+        with _ctx18.redirect_stdout(buf):
+            _agent_ask(SN18(config=None), args, None)
+        return True, json.loads(buf.getvalue())
+    except CE18 as e:
+        return False, str(e)
+
+
+for args, frag in (
+        ([], 'Использование'),
+        (['42'], 'Использование'),                    # нет текста
+        (['abc', 'текст'], 'целым числом'),           # id не число
+        (['42', 'текст', '--timeout', '0'], '--timeout'),
+        (['42', 'текст', '--timeout', '99999'], '--timeout'),
+        (['42', 'текст', '--timeout', 'abc'], 'числом'),
+        (['42', '   '], 'Пустой текст'),
+):
+    ok, msg = run_cli18(args)
+    assert not ok and frag in msg, (args, ok, msg)
+
+print('18. agent ask (прямой запрос к LLM харнеса) OK')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'

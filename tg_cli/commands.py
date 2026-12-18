@@ -1198,6 +1198,56 @@ def _agent_wait(ctx, args, ui):
     _agent_out(out)
 
 
+def _agent_ask(ctx, args, ui):
+    """agent ask <id> <текст...> [--timeout N]: прямой запрос к LLM
+    харнеса (п42, решение владельца 2026-12-18) — отладка без Telegram.
+
+    id — идентификатор пользователя (личный чат: chat_id == id
+    пользователя, в том числе админский); --chat не нужен — чат
+    выводится из идентификатора. Текст уходит в харнес этого чата
+    ровно как настоящее сообщение (та же сессия, промпт, инструменты);
+    флаг admin вычисляется автоматически (id в списке админов). Демон
+    ждёт ответ хода до --timeout (дефолт 120 с, границы как у wait):
+    ответ — JSON {timed_out, text, iterations, usage}. Таймаут НЕ
+    отменяет ход: ход доработает, ответ придёт в чат по обычным
+    правилам. ask в inbox не записывается (инъекция, не приём —
+    п42). Сокет живёт дольше, чем ждёт демон (у демона свой дедлайн).
+    """
+    from . import agentd
+    args, tmo = _pop_opt(args, '--timeout')
+    if len(args) < 2:
+        raise CommandError('Использование: agent ask <id> <текст...> '
+                           '[--timeout N] (см. help agent)')
+    chat, rest = args[0], args[1:]
+    try:
+        int(chat)
+    except ValueError:
+        raise CommandError(f'id должен быть целым числом: {chat!r}') from None
+    text = ' '.join(rest)
+    if not text.strip():
+        raise CommandError('Пустой текст ask-запроса')
+    timeout = agentd.ASK_TIMEOUT_DEFAULT
+    if tmo is not None:
+        try:
+            timeout = float(tmo)
+        except ValueError:
+            raise CommandError(
+                f'--timeout должен быть числом: {tmo!r}') from None
+        if not 0 < timeout <= agentd.ASK_TIMEOUT_MAX:
+            raise CommandError('--timeout должен быть от 0 до '
+                               f'{agentd.ASK_TIMEOUT_MAX:g} секунд')
+    resp = agentd.client_call(ctx.config, 'ask',
+                              {'chat': chat, 'text': text,
+                               'timeout': timeout},
+                              timeout=timeout + 15.0)
+    _agent_out({'ok': True,
+                'timed_out': resp.get('timed_out', True),
+                'text': resp.get('text'),
+                'iterations': resp.get('iterations'),
+                'usage': resp.get('usage'),
+                'chat_id': resp.get('chat_id')})
+
+
 def _agent_serve(ctx, args, ui):
     """agent serve [--allow ID1,ID2] [--open] [--detach]:
     постоянная сессия — непрерывный приём сообщений.
@@ -2204,7 +2254,7 @@ def _agent_msg_op(ctx, op, args, ui):
                     'reaction': emoji})
 
 
-@command('agent', 'agent <serve|poll|wait|typing|skip|send|send-later|'
+@command('agent', 'agent <serve|poll|wait|ask|typing|skip|send|send-later|'
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
           'react|chats|flag|strangers|allow-stranger|export|status|tail|'
           'forward|copy|download|search|batch|doctor|pin|unpin|'
@@ -2225,6 +2275,10 @@ def _agent_msg_op(ctx, op, args, ui):
          'к исполнению); '
          'poll/wait — непрочитанные/ждать новых ([--typing] — поднять '
          '«печатает…» при возврате сообщений); '
+         'ask <id> <текст...> [--timeout N] — прямой запрос к LLM '
+         'харнеса чата с этим id (п42): текст уходит в харнес как '
+         'настоящее сообщение; ответ — JSON {timed_out, text, '
+         'iterations, usage}; таймаут не отменяет ход; '
          'typing <chat> — индикатор «печатает…» (продление при долгой '
          'обработке); skip — «взяли, но отвечать не будем» (гасит '
          'индикатор); send <chat_id> <текст> [--md|--no-md] [--buttons '
@@ -2299,6 +2353,7 @@ def cmd_agent(ctx, args, ui):
                 '[--open] [--detach] | '
                 'agent poll [--typing] | '
                 'agent wait [--timeout N] [--chat ID] [--typing] | '
+                'agent ask <id> <текст...> [--timeout N] | '
                 'agent send <chat_id> <текст...> [--md|--no-md] '
                 '[--buttons "Метка=данные;..."] [--reply-buttons "Метка1;Метка2" | '
                 '[--one-time] | '
@@ -2329,6 +2384,8 @@ def cmd_agent(ctx, args, ui):
             _agent_poll(ctx, rest, ui)
         elif sub == 'wait':
             _agent_wait(ctx, rest, ui)
+        elif sub == 'ask':
+            _agent_ask(ctx, rest, ui)
         elif sub == 'typing':
             _agent_typing(ctx, rest, ui)
         elif sub == 'skip':
@@ -2379,7 +2436,7 @@ def cmd_agent(ctx, args, ui):
         else:
             raise CommandError(
                 f'Неизвестная субкоманда: {sub}. '
-                'Доступны: serve, poll, wait, send, send-later, typing, '
+                'Доступны: serve, poll, wait, ask, send, send-later, typing, '
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '

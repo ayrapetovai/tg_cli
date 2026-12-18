@@ -316,6 +316,12 @@ AGENT_TYPING_CAP = 120.0
 # инструменты 120-600 с). AGENT_TYPING_CAP=120 остаётся у окна inbox
 # (внешний агент poll/wait).
 HARNESS_TYPING_SAFETY_CAP = 3600.0
+# agent ask (предложение п42, решение владельца 2026-12-18): прямой
+# запрос к LLM харнеса через сокет. Границы таймаута как у agent wait;
+# дефолт — простой ход укладывается, тяжёлому ходу (инструменты
+# 120-600 с) может понадобиться побольше --timeout.
+ASK_TIMEOUT_DEFAULT = 120.0
+ASK_TIMEOUT_MAX = 3600.0
 # Устойчивость цикла демона: сбойный опрос не роняет сессию, а копит
 # паузу (экспоненциальный backoff от BASE до CAP) и повторяет. Пауза
 # дробится — остановка (agent stop) быстрая.
@@ -1439,6 +1445,7 @@ class AgentDaemon:
         threading.Thread(target=self._harness_typing, args=(cid, done),
                          daemon=True).start()
         r = None
+        ask_slot = d.get('ask_slot')
         try:
             r = self.harness.handle(cid, text, is_admin=bool(d.get('admin')),
                                     author_id=d.get('author_id'))
@@ -1448,6 +1455,18 @@ class AgentDaemon:
             answer = HARNESS_ERROR_TEXT
         finally:
             done.set()
+        if ask_slot is not None:
+            # ask (п42): результат уходит сокет-клиенту (CLI). done.set()
+            # ДО _send_answer — CLI не блокируется ретраями доставки в
+            # чат; ход при этом обычный (вариант А: ответ доедет и в
+            # чат). Ветка LLMError: CLI получает ту же ошибку, что чат.
+            # Аномальные сбои (не LLMError) слот не заполняют — CLI
+            # получит timed_out (безопасно by design, п42).
+            ask_slot['result'] = {
+                'text': answer,
+                'iterations': (r or {}).get('iterations'),
+                'usage': (r or {}).get('usage')}
+            ask_slot['done'].set()
         if not answer:
             return
         self._send_answer(cid, answer)
@@ -1777,6 +1796,71 @@ class AgentDaemon:
         if req.get('typing') and fresh:
             out['typing'] = self._typing_raise(fresh)
         return out
+
+    def op_ask(self, req):
+        """ask (п42, решение владельца 2026-12-18): прямой запрос к LLM
+        харнеса чата с данным id — отладка без Telegram.
+
+        Текст уходит в харнес ровно как настоящее сообщение:
+        _harness_q → _harness_answer → handle (та же сессия, промпт,
+        инструменты); флаг admin вычисляется автоматически (id в
+        списке админов). В inbox НЕ кладём: inbox — аудит ПОЛУЧЕННЫХ
+        от Telegram сообщений и feed внешних агентов (poll/wait); ask
+        — инъекция через сокет, не приём; аудит покрыт лог-строкой и
+        историей сессии (текст остаётся в истории — модель помнит).
+
+        Ожидание ответа хода до таймаута (дедлайн + stop_event —
+        паттерн op_wait: демон остановился, не висим вечно). Таймаут
+        НЕ отменяет ход: ход доедет, ответ придёт в чат по обычным
+        правилам, CLI просто получит timed_out.
+        """
+        if self.harness is None:
+            raise CommandError('харнес выключен — ask недоступен '
+                               '(конфиг: harness.enabled)')
+        chat = req.get('chat')
+        if chat is None or not str(chat).strip():
+            raise CommandError('Использование: agent ask <id> <текст...> '
+                               '[--timeout N] (см. help agent)')
+        try:
+            chat_id = int(str(chat).strip())
+        except ValueError:
+            raise CommandError(f'id должен быть целым числом: {chat!r}'
+                               ) from None
+        text = str(req.get('text') or '').strip()
+        if not text:
+            raise CommandError('пустой текст ask-запроса')
+        try:
+            timeout = float(req.get('timeout', ASK_TIMEOUT_DEFAULT))
+        except (TypeError, ValueError):
+            timeout = ASK_TIMEOUT_DEFAULT
+        if not 0 < timeout <= ASK_TIMEOUT_MAX:
+            raise CommandError(f'таймаут должен быть от 0 до '
+                               f'{ASK_TIMEOUT_MAX:g} секунд: {timeout}')
+        slot = {'done': threading.Event(), 'result': None}
+        is_admin = str(chat_id) in self.admins_set
+        self.log.info('harness: ask-запрос чат=%s длина=%s админ=%s',
+                      chat_id, len(text), is_admin)
+        self._harness_q.put((str(chat_id), {
+            'text': text,
+            'admin': is_admin,
+            'author_id': chat_id,
+            'message_id': None,
+            'ask_slot': slot}))
+        deadline = time.time() + timeout
+        while (not slot['done'].is_set()
+               and not self.stop_event.is_set()
+               and time.time() < deadline):
+            slot['done'].wait(min(0.3, max(0.05, deadline - time.time())))
+        if not slot['done'].is_set():
+            return {'chat_id': chat_id, 'timed_out': True, 'text': None,
+                    'iterations': None, 'usage': None,
+                    'note': 'ход не уложился в таймаут — он доработает, '
+                            'ответ придёт в чат по обычным правилам'}
+        result = slot['result'] or {}
+        return {'chat_id': chat_id, 'timed_out': False,
+                'text': result.get('text'),
+                'iterations': result.get('iterations'),
+                'usage': result.get('usage')}
 
     def _md_kwargs(self, kwargs):
         """Markdown по умолчанию для текстовых инструментов харнеса
