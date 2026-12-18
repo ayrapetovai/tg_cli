@@ -1,0 +1,251 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты фазы 8 харнеса: инструменты админа.
+
+Проверяет: вызов op из цикла модели (результат доехал до модели);
+ошибка op не роняет цикл (строка модели); белый список инструментов
+(stop/poll модели недоступны, демон жив); не-админу инструменты не
+передаются; сессии и история сессии (список, чтение чужого диалога,
+неизвестный чат — ошибка); харнес выключен — честная ошибка;
+схемы инструментов доходят до модели; кривые аргументы — строка
+ошибки, цикл жив.
+
+Запуск: python test_harness_tools.py (cwd не важен).
+"""
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd
+from tg_cli.commands import CommandError
+from tg_cli.config import Config
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_tools_unit'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(parents=True)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+ADMIN_ID = '777'
+ALLOW_ID = '888'
+CHAT = '100'
+
+
+class FakeAPI:
+    def __init__(self):
+        self.sent = []
+
+    def send_message(self, chat, text, **kw):
+        self.sent.append((chat, text))
+        return {'message_id': len(self.sent), 'text': text}
+
+    def send_chat_action(self, chat):
+        return True
+
+
+class FakeLLM:
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+
+    def complete(self, messages, tools=None):
+        self.calls.append({'messages': [dict(m) for m in messages],
+                           'tools': tools})
+        item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def txt(text):
+    return {'text': text, 'tool_calls': [],
+            'usage': {'prompt_tokens': 1, 'completion_tokens': 1,
+                      'total_tokens': 2}}
+
+
+def tool(name, arguments):
+    return {'text': None,
+            'tool_calls': [{'id': 'c1', 'name': name,
+                            'arguments': arguments}],
+            'usage': {'prompt_tokens': 1, 'completion_tokens': 1,
+                      'total_tokens': 2}}
+
+
+# С фазы 14 сессии персистентны: файл harness.session живёт рядом с
+# конфигом — каждому демону теста свой каталог, иначе сессии одного
+# демона «протекают» в другой (общий файл на все make_daemon)
+_n_dirs = [0]
+
+
+def make_daemon():
+    cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
+                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
+    _n_dirs[0] += 1
+    d_dir = TMP / f'd{_n_dirs[0]}'
+    d_dir.mkdir(exist_ok=True)
+    p = d_dir / 'cfg.json'
+    p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
+    cfg = Config(p)
+    api = FakeAPI()
+    ctx = SimpleNamespace(config=cfg, api=api)
+    d = agentd.AgentDaemon(ctx, None, {ALLOW_ID}, 'allow')
+    return d, api
+
+
+def upd(uid, author_id, text='привет'):
+    return {'update_id': uid, 'message': {
+        'message_id': uid, 'date': 1700000000 + uid,
+        'chat': {'id': 100, 'type': 'private', 'first_name': 'Юзер'},
+        'from': {'id': author_id, 'first_name': 'Юзер'}, 'text': text}}
+
+
+def wait_for(pred, timeout=5.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return pred()
+
+
+# 1. Вызов op из цикла: результат доехал до модели, ответ отправлен
+d, api = make_daemon()
+llm = FakeLLM([tool('chats', {}), txt('готово')])
+d.harness.client = llm
+threading.Thread(target=d._harness_loop, daemon=True).start()
+d._process_updates([upd(1, ADMIN_ID)])
+check('цикл: ответ после инструмента отправлен',
+      wait_for(lambda: len(api.sent) == 1) and api.sent[0][1] == 'готово')
+hist = d.harness.sessions.get(CHAT).history
+tool_msgs = [m for m in hist if m['role'] == 'tool']
+check('цикл: результат op в истории', tool_msgs and
+      'total_unread' in tool_msgs[0]['content'])
+check('цикл: схема инструментов админа верная', llm.calls[0]['tools']
+      == agentd.HARNESS_TOOL_SCHEMAS)
+
+# 2. Ошибка op не роняет цикл
+d, api = make_daemon()
+llm = FakeLLM([tool('send', {'text': 'без чата'}), txt('понял, ошибки')])
+d.harness.client = llm
+threading.Thread(target=d._harness_loop, daemon=True).start()
+d._process_updates([upd(2, ADMIN_ID)])
+check('ошибка op: цикл дожил до ответа',
+      wait_for(lambda: len(api.sent) == 1) and api.sent[0][1] == 'понял, ошибки')
+hist = d.harness.sessions.get(CHAT).history
+check('ошибка op: строка ошибки у модели',
+      any('Ошибка инструмента' in str(m.get('content'))
+          for m in hist if m['role'] == 'tool'))
+
+# 3. Белый список: stop/poll модели недоступны, демон жив
+d, api = make_daemon()
+llm = FakeLLM([tool('stop', {}), txt('мне это недоступно')])
+d.harness.client = llm
+threading.Thread(target=d._harness_loop, daemon=True).start()
+d._process_updates([upd(3, ADMIN_ID)])
+check('whitelist: ответ дошёл',
+      wait_for(lambda: len(api.sent) == 1))
+hist = d.harness.sessions.get(CHAT).history
+check('whitelist: stop заблокирован строкой ошибки',
+      any('недоступен' in str(m.get('content'))
+          for m in hist if m['role'] == 'tool'))
+check('whitelist: демон не остановлен', not d.stop_event.is_set())
+check('whitelist: poll вне subset', 'poll' not in agentd.HARNESS_TOOL_NAMES
+      and 'wait' not in agentd.HARNESS_TOOL_NAMES)
+
+# 4. Не-админу инструменты не передаются
+d, api = make_daemon()
+llm = FakeLLM([txt('и тебе')])
+d.harness.client = llm
+threading.Thread(target=d._harness_loop, daemon=True).start()
+d._process_updates([upd(4, ALLOW_ID)])
+check('не-админ: tools=None', wait_for(lambda: llm.calls) and
+      llm.calls[0]['tools'] is None)
+
+# 5. Сессии и история сессии
+d, api = make_daemon()
+llm = FakeLLM([txt('ок')])
+d.harness.client = llm
+threading.Thread(target=d._harness_loop, daemon=True).start()
+d._process_updates([upd(5, ADMIN_ID, 'первое сообщение')])
+check('сессии: дождались обработки', wait_for(lambda: len(api.sent) == 1))
+snap = d.op_sessions({})
+check('sessions: чат в списке',
+      snap['sessions'] == [{'chat_id': CHAT, 'messages': 2}])
+h = d.op_session_history({'chat': CHAT})
+check('session_history: сообщения на месте',
+      h['count'] == 2 and h['messages'][0]['content'] == 'первое сообщение')
+h2 = d.op_session_history({'chat': CHAT, 'limit': 1})
+check('session_history: limit — хвост', h2['count'] == 2
+      and len(h2['messages']) == 1)
+try:
+    d.op_session_history({'chat': '999999'})
+    check('session_history: чужой чат — ошибка', False)
+except CommandError:
+    check('session_history: чужой чат — ошибка', True)
+try:
+    d.op_session_history({})
+    check('session_history: без chat — ошибка', False)
+except CommandError:
+    check('session_history: без chat — ошибка', True)
+
+# 6. Харнес выключен — честная ошибка
+cfg_data = {'token': 'x', 'admins': [ADMIN_ID]}
+p = TMP / 'cfg_off.json'
+p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
+d_off = agentd.AgentDaemon(SimpleNamespace(config=Config(p), api=FakeAPI()),
+                           None, None, 'open')
+try:
+    d_off.op_sessions({})
+    check('выключен: sessions — ошибка', False)
+except CommandError as e:
+    check('выключен: sessions — ошибка', 'харнес не запущен' in str(e))
+
+# 7. Кривые аргументы (строка вместо dict) — ошибка инструмента, цикл жив
+d, api = make_daemon()
+llm = FakeLLM([tool('send', '{сломанный json'), txt('ладо')])
+d.harness.client = llm
+threading.Thread(target=d._harness_loop, daemon=True).start()
+d._process_updates([upd(7, ADMIN_ID)])
+check('кривые аргументы: цикл жив, ответ дошёл',
+      wait_for(lambda: len(api.sent) == 1) and api.sent[0][1] == 'ладо')
+
+# 8. Белый список совпадает с реализациями: ops (с алиасами) или
+#    файловые инструменты (фаза 10: read/write/edit — harness_tools)
+from tg_cli import harness_tools  # noqa: E402
+
+missing = []
+for name in sorted(agentd.HARNESS_TOOL_NAMES):
+    if name in harness_tools.TOOL_NAMES:
+        continue
+    op_name = agentd.HARNESS_TOOL_OP_ALIAS.get(name, name)
+    if not hasattr(d, 'op_' + op_name):
+        missing.append(name)
+check('whitelist: все имена реализованы (ops или файловые инструменты)',
+      not missing)
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

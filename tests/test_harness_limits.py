@@ -1,0 +1,208 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты фазы 6 харнеса: дневной токен-потолок на пользователя.
+
+Проверяет: потолок достигнут — модель не вызывается, честный ответ;
+счётчик растёт по расходу; 0 — не ограничен; изоляция пользователей;
+админ под потолок не подпадает (решение владельца 2026-12-18) —
+вызов есть, расход учитается; сброс при смене даты; мусор/отрицательные
+в счётчик; история сессии при лимите не засоряется; на уровне демона —
+лимит доезжает ответом в чат, админ — обычный ответ.
+
+Запуск: python test_harness_limits.py (cwd не важен).
+"""
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd
+from tg_cli.config import Config
+from tg_cli.harness import BUDGET_TEXT, Harness, TokenBudget
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_limits_unit'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(parents=True)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+class FakeLLM:
+    def __init__(self, resp):
+        self.resp = resp
+        self.calls = 0
+
+    def complete(self, messages, tools=None):
+        self.calls += 1
+        return self.resp
+
+
+def resp_text(text, total):
+    return {'text': text, 'tool_calls': [],
+            'usage': {'prompt_tokens': total // 2,
+                      'completion_tokens': total - total // 2,
+                      'total_tokens': total}}
+
+
+class FakeDay:
+    def __init__(self):
+        self.day = '2026-12-18'
+
+    def __call__(self):
+        return self.day
+
+
+# 1-3. Потолок: счётчик, отказ, честный ответ
+day = FakeDay()
+budget = TokenBudget(10, day_fn=day)
+llm = FakeLLM(resp_text('ок', 15))
+h = Harness(llm, budget=budget)
+r1 = h.handle(1, 'первое', author_id='author-1')
+check('до потолка: ответ обычный', r1['text'] == 'ок' and not r1['limited'])
+check('счётчик: расход учтён', budget.spent('author-1') == 15)
+r2 = h.handle(1, 'второе', author_id='author-1')
+check('потолок: честный ответ', r2['text'] == BUDGET_TEXT
+      and r2['limited'] and r2['iterations'] == 0)
+check('потолок: модель второй раз не вызывалась', llm.calls == 1)
+check('потолок: история сессии не засорена',
+      len(h.sessions.get(1).history) == 2)   # только первая пара
+
+# 4. Потолок 0 — не ограничен
+budget0 = TokenBudget(0, day_fn=day)
+llm = FakeLLM(resp_text('ок', 10 ** 6))
+h = Harness(llm, budget=budget0)
+r = h.handle(2, 'много', author_id='x')
+check('потолок 0: не ограничен', r['text'] == 'ок' and not r['limited'])
+
+# 5. Изоляция пользователей
+day2 = FakeDay()
+budget = TokenBudget(10, day_fn=day2)
+llm = FakeLLM(resp_text('ок', 15))
+h = Harness(llm, budget=budget)
+h.handle(3, 'от первого', author_id='a')
+r = h.handle(3, 'от второго', author_id='b')
+check('изоляция: второй пользователь не задет',
+      r['text'] == 'ок' and not r['limited'])
+check('изоляция: счётчики раздельные',
+      budget.spent('a') == 15 and budget.spent('b') == 15)
+
+# 5b. Админ под потолок не подпадает (решение владельца 2026-12-18):
+# ключ token_cap_per_day только для остальных; расход админа учитается
+day3 = FakeDay()
+budget = TokenBudget(10, day_fn=day3)
+llm_adm = FakeLLM(resp_text('ок', 15))
+h = Harness(llm_adm, budget=budget)
+h.handle(6, 'первое', is_admin=True, author_id='boss')
+r = h.handle(6, 'второе', is_admin=True, author_id='boss')
+check('админ: потолок не действует (даже сверх)',
+      r['text'] == 'ок' and not r['limited'])
+check('админ: модель вызвана дважды', llm_adm.calls == 2)
+check('админ: расход всё равно учитается', budget.spent('boss') == 30)
+r2 = h.handle(6, 'третье', author_id='boss')
+check('не-админ: потолок действует', r2['text'] == BUDGET_TEXT
+      and r2['limited'])
+
+# 6. Сброс при смене даты
+day.day = '2026-12-19'
+check('смена даты: счётчик сброшен', budget.spent('author-1') == 0)
+llm2 = FakeLLM(resp_text('снова ок', 5))
+h2 = Harness(llm2, budget=TokenBudget(10, day_fn=day))
+h2.budget.add('author-1', 9)
+r = h2.handle(4, 'новый день', author_id='author-1')
+check('смена даты: вызов снова разрешён', r['text'] == 'снова ок')
+
+# 7. Мусор и отрицательные в счётчик
+b = TokenBudget(100, day_fn=FakeDay())
+b.add('k', -5)
+b.add('k', 'abc')
+b.add('k', None)
+check('счётчик: мусор и отрицательные — ноль', b.spent('k') == 0)
+
+# 8. Ключ по умолчанию — chat_id (нет author_id)
+b = TokenBudget(100, day_fn=FakeDay())
+h = Harness(FakeLLM(resp_text('ок', 7)), budget=b)
+h.handle(55, 'без автора')
+check('ключ без author_id — chat_id', b.spent('55') == 7)
+
+# 9. Уровень демона: лимит доезжает ответом в чат (автор 777 —
+#    НЕ админ: админы под потолок не подпадают, п. 5b)
+cfg_data = {'token': 'x', 'admins': ['888'],
+            'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+                        'token_cap_per_day': 10}}
+p = TMP / 'cfg.json'
+p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
+cfg = Config(p)
+
+
+class FakeAPI:
+    def __init__(self):
+        self.sent = []
+
+    def send_message(self, chat, text, **kw):
+        self.sent.append((chat, text))
+        return {'message_id': len(self.sent), 'text': text}
+
+    def send_chat_action(self, chat):
+        return True
+
+
+api = FakeAPI()
+ctx = SimpleNamespace(config=cfg, api=api)
+d = agentd.AgentDaemon(ctx, None, None, 'open')
+d.harness.client = FakeLLM(resp_text('первый ответ', 15))
+threading.Thread(target=d._harness_loop, daemon=True).start()
+
+
+def upd(uid, text, author='777'):
+    return {'update_id': uid, 'message': {
+        'message_id': uid, 'date': 1700000000 + uid,
+        'chat': {'id': 100, 'type': 'private', 'first_name': 'Юзер'},
+        'from': {'id': int(author), 'first_name': 'Юзер'}, 'text': text}}
+
+
+d._process_updates([upd(1, 'первое')])
+t0 = time.time()
+while time.time() - t0 < 5 and not api.sent:
+    time.sleep(0.05)
+check('демон: первый ответ отправлен',
+      api.sent and api.sent[0][1] == 'первый ответ')
+d._process_updates([upd(2, 'второе')])
+t0 = time.time()
+while time.time() - t0 < 5 and len(api.sent) < 2:
+    time.sleep(0.05)
+check('демон: при лимите — честный ответ в чат',
+      len(api.sent) == 2 and api.sent[1][1] == BUDGET_TEXT)
+check('демон: бюджет демона привязан к конфиг-ключу',
+      d.harness.budget.cap == 10)
+# Админ под потолок не подпадает даже на уровне демона
+d._process_updates([upd(3, 'от админа', author='888')])
+t0 = time.time()
+while time.time() - t0 < 5 and len(api.sent) < 3:
+    time.sleep(0.05)
+check('демон: админ сверх потолка — обычный ответ',
+      len(api.sent) == 3 and api.sent[2][1] == 'первый ответ')
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

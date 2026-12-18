@@ -1,0 +1,224 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты фазы 5 харнеса: маршрутизация в agentd.
+
+Матрица: админ (с админской ролью) / не-админ из белого списка (роль
+пользователя) / незнакомец (отброс ДО LLM, запоминается) / бан (молча,
+до LLM не доходит) / харнес выключен (поведение как раньше). Плюс:
+порядок обработки последовательный, ошибка модели — честный ответ в
+чат и worker жив, медиа без текста — пропуск, «печатает…» поднимается,
+inbox-аудит продолжается при включённом харнесе.
+
+Запуск: python test_harness_routing.py (cwd не важен).
+"""
+import json
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd
+from tg_cli.config import Config
+from tg_cli.harness import SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_route_unit'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(parents=True)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+ADMIN_ID = '777'
+ALLOW_ID = '888'
+STRANGER_ID = '999'
+CHAT = '100'   # в очереди демона chat_id — строка (cid_s)
+
+
+def make_daemon(harness_on=True):
+    cfg_data = {'token': 'x', 'admins': [ADMIN_ID]}
+    if harness_on:
+        cfg_data['harness'] = {'enabled': True, 'api_key': 'k',
+                               'model': 'm'}
+    p = TMP / f'cfg_{harness_on}.json'
+    p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
+    cfg = Config(p)
+    api = FakeAPI()
+    ctx = SimpleNamespace(config=cfg, api=api)
+    d = agentd.AgentDaemon(ctx, None, {ALLOW_ID}, 'allow')
+    return d, api
+
+
+class FakeAPI:
+    def __init__(self):
+        self.sent = []       # (chat, text)
+        self.actions = []    # куда поднимали «печатает…»
+
+    def send_message(self, chat, text, **kw):
+        self.sent.append((chat, text))
+        return {'message_id': len(self.sent), 'text': text}
+
+    def send_chat_action(self, chat):
+        self.actions.append(chat)
+        return True
+
+
+class FakeLLM:
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+
+    def complete(self, messages, tools=None):
+        self.calls.append({'messages': [dict(m) for m in messages],
+                           'tools': tools})
+        item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def upd(uid, author_id, text=None, chat_id=CHAT, name='Юзер'):
+    m = {'message_id': uid, 'date': 1700000000 + uid,
+         'chat': {'id': chat_id, 'type': 'private', 'first_name': name},
+         'from': {'id': author_id, 'first_name': name}}
+    if text is not None:
+        m['text'] = text
+    else:
+        m['sticker'] = {'file_id': 'st1', 'emoji': 'laugh'}
+    return {'update_id': uid, 'message': m}
+
+
+def text_resp(text):
+    return {'text': text, 'tool_calls': [],
+            'usage': {'prompt_tokens': 1, 'completion_tokens': 1,
+                      'total_tokens': 2}}
+
+
+def wait_for(pred, timeout=5.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return pred()
+
+
+def start_worker(d):
+    threading.Thread(target=d._harness_loop, daemon=True).start()
+
+
+# 1. Харнес выключен: поведение как раньше (inbox растёт, LLM нет)
+d, api = make_daemon(harness_on=False)
+check('выключен: harness None', d.harness is None)
+d._process_updates([upd(1, ADMIN_ID, 'привет')])
+check('выключен: inbox-запись есть', len(d.inbox) == 1)
+check('выключен: ничего не отправлено', api.sent == [])
+
+# 2. Админ: ответ в чат, админская роль, inbox-аудит продолжается
+d, api = make_daemon()
+llm = FakeLLM([text_resp('ответ админу')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(1, ADMIN_ID, 'привет')])
+check('админ: ответ дошёл', wait_for(lambda: api.sent) and
+      api.sent == [(CHAT, 'ответ админу')])
+check('админ: inbox-аудит продолжается', len(d.inbox) == 1)
+check('админ: системный промпт админской версии',
+      llm.calls[0]['messages'][0]['content'] == SYSTEM_PROMPT_ADMIN)
+check('админ: «печатает…» поднималось', CHAT in api.actions)
+
+# 3. Не-админ из белого списка: роль пользователя
+d, api = make_daemon()
+llm = FakeLLM([text_resp('и тебе привет')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(2, ALLOW_ID, 'здравствуй')])
+check('не-админ: ответ дошёл', wait_for(lambda: api.sent) and
+      api.sent == [(CHAT, 'и тебе привет')])
+check('не-админ: системный промпт пользовательской версии',
+      llm.calls[0]['messages'][0]['content'] == SYSTEM_PROMPT_USER)
+
+# 4. Незнакомец: отброс ДО LLM, автор запомнен, inbox пуст
+d, api = make_daemon()
+llm = FakeLLM([text_resp('никогда не отправлю')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(3, STRANGER_ID, 'привет как тут')])
+time.sleep(0.3)
+check('незнакомец: LLM не дёргался', llm.calls == [])
+check('незнакомец: ничего не отправлено', api.sent == [])
+check('незнакомец: inbox не растёт', len(d.inbox) == 0)
+check('незнакомец: автор запомнен в список', STRANGER_ID in d.strangers)
+
+# 5. Бан: отброс молча, до LLM не доходит
+d, api = make_daemon()
+llm = FakeLLM([text_resp('тишина')])
+d.harness.client = llm
+start_worker(d)
+d.banned.add(ALLOW_ID)
+d._process_updates([upd(4, ALLOW_ID, 'все еще тут')])
+time.sleep(0.3)
+check('бан: LLM не дёргался', llm.calls == [])
+check('бан: inbox не растёт', len(d.inbox) == 0)
+check('бан: ничего не отправлено', api.sent == [])
+
+# 6. Порядок: два сообщения обрабатываются последовательно
+d, api = make_daemon()
+llm = FakeLLM([text_resp('первый'), text_resp('второй')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(5, ADMIN_ID, 'раз'), upd(6, ADMIN_ID, 'два')])
+check('порядок: оба ответа дошли',
+      wait_for(lambda: len(api.sent) == 2))
+check('порядок: очередь не перепутана',
+      [t for _, t in api.sent] == ['первый', 'второй'])
+check('порядок: второй вызов видит первый диалог',
+      'первый' in str(llm.calls[1]['messages']))
+
+# 7. Ошибка модели: честный ответ в чат, worker жив
+d, api = make_daemon()
+from tg_cli.harness import LLMError  # noqa: E402
+llm = FakeLLM([LLMError('провайдер лёг'), text_resp('ожил')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(7, ADMIN_ID,'тест1'), upd(8, ADMIN_ID, 'тест2')])
+check('ошибка: честный ответ в чат',
+      wait_for(lambda: len(api.sent) == 2))
+check('ошибка: первый — текст недоступности',
+      api.sent[0][1] == agentd.HARNESS_ERROR_TEXT)
+check('ошибка: worker жив, второй обработан',
+      api.sent[1][1] == 'ожил')
+
+# 8. Медиа без текста: LLM не дёргается, inbox-запись есть
+d, api = make_daemon()
+llm = FakeLLM([text_resp('лишнее')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(9, ADMIN_ID)])
+time.sleep(0.3)
+check('медиа: LLM не дёргался', llm.calls == [])
+check('медиа: inbox-запись есть', len(d.inbox) == 1)
+check('медиа: ничего не отправлено', api.sent == [])
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

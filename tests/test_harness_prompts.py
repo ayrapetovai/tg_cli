@@ -1,0 +1,101 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты фазы 3 харнеса: системные промпты и сборка контекста.
+
+Проверяет: дефолты админа (на английском, ответ на языке
+пользователя) и пользователя (тоже на английском, ответ на языке
+пользователя) (содержание, различие),
+override из конфига (по роли, независимый, пустой — дефолт), чужая
+роль — версия пользователя, build_messages (системный первым,
+порядок истории, пустая история, исходный список не мутирует).
+
+Запуск: python test_harness_prompts.py (cwd не важен).
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tg_cli.harness import (SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER,
+                            build_messages, system_prompt)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+# 1. Дефолты: содержание и различие (админская версия — на английском,
+#    ответ на языке пользователя: решение владельца 2026-12-18)
+check('админ-промпт: есть перечень инструментов',
+      '# Tools' in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: есть правила безопасности',
+      '# Security rules' in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: язык ответа — язык пользователя',
+      'language the user writes' in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: запрет второго демона через shell '
+      '(правило инцидента 2026-12-18)',
+      'do not start a second bot daemon via shell' in SYSTEM_PROMPT_ADMIN
+      and 'getUpdates' in SYSTEM_PROMPT_ADMIN
+      and 'test config' in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: требования «по-русски» больше нет',
+      'по-русски' not in SYSTEM_PROMPT_ADMIN)
+check('пользовательский короче админского',
+      len(SYSTEM_PROMPT_USER) < len(SYSTEM_PROMPT_ADMIN))
+check('пользовательский: инструментов не обещает (English)',
+      'no tools' in SYSTEM_PROMPT_USER
+      and '# Tools' not in SYSTEM_PROMPT_USER)
+check('пользовательский: язык ответа — язык пользователя',
+      'language the user writes' in SYSTEM_PROMPT_USER
+      and 'in Russian' not in SYSTEM_PROMPT_USER)
+check('промпты различаются', SYSTEM_PROMPT_USER != SYSTEM_PROMPT_ADMIN)
+
+# 2. Выбор роли
+check('роль admin — админская версия',
+      system_prompt('admin') == SYSTEM_PROMPT_ADMIN)
+check('роль user — пользовательская версия',
+      system_prompt('user') == SYSTEM_PROMPT_USER)
+check('чужая роль — версия пользователя (безопаснее)',
+      system_prompt('робот') == SYSTEM_PROMPT_USER
+      and system_prompt(None) == SYSTEM_PROMPT_USER)
+
+# 3. Override из конфига
+check('override admin заменяет дефолт',
+      system_prompt('admin', {'admin': 'свой промпт'}) == 'свой промпт')
+check('override не задевает другую роль',
+      system_prompt('user', {'admin': 'свой промпт'}) == SYSTEM_PROMPT_USER)
+check('override user работает независимо',
+      system_prompt('user', {'user': 'friend-mode'}) == 'friend-mode')
+check('пустой override — дефолт',
+      system_prompt('admin', {'admin': ''}) == SYSTEM_PROMPT_ADMIN
+      and system_prompt('user', {'user': '  '}) == SYSTEM_PROMPT_USER)
+check('prompts=None — дефолты',
+      system_prompt('admin', None) == SYSTEM_PROMPT_ADMIN)
+
+# 4. Сборка контекста
+hist = [{'role': 'user', 'content': 'привет'},
+        {'role': 'assistant', 'content': 'здравствуй'}]
+msgs = build_messages(hist, 'SYS')
+check('build_messages: системный первым',
+      msgs[0] == {'role': 'system', 'content': 'SYS'})
+check('build_messages: история сохранена и по порядку',
+      msgs[1:] == hist)
+check('build_messages: пустая история — только системный',
+      build_messages([], 'SYS') == [{'role': 'system', 'content': 'SYS'}])
+check('build_messages: исходный список не мутирует',
+      len(hist) == 2 and hist[0]['role'] == 'user')
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

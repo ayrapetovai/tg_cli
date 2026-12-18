@@ -1,0 +1,740 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тест сокет-демона (архитектура без serve.json): весь стек в процессе.
+
+Проверяет: старт на порту конфига, poll/cursor, send, send_later (очередь),
+wait (таймаут), flag/бан, admin-маркер, chats, export_records, status (pid),
+typing, skip, stop; SessionNotRunning после остановки; файлов сессии нет
+(в каталоге только config.json).
+"""
+import json
+import socket
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd
+from tg_cli import security
+from tg_cli.commands import Context
+from tg_cli.config import Config
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_unit'
+if TMP.exists():
+    import shutil
+    shutil.rmtree(TMP, ignore_errors=True)
+security.create_private_dir(TMP)
+
+# Свободный порт для агента (ищем динамически, чтобы не конфликтовать)
+_s = socket.socket()
+_s.bind(('127.0.0.1', 0))
+PORT = _s.getsockname()[1]
+_s.close()
+
+cfg_path = TMP / 'config.json'
+cfg_path.write_text(json.dumps({'token': 'X', 'admins': ['42'],
+                                'agent_port': PORT}), encoding='utf-8')
+config = Config(str(cfg_path))
+
+
+class FakeApi:
+    """Фейковый API: два апдейта на старте, отправка — в лог."""
+
+    def __init__(self):
+        self.sent = []
+        self.actions = []
+        self.pinned = []
+        self.unpinned = []
+        self.unpinned_all = []
+        self._photo_mids = set()
+        now = int(time.time())
+        self.updates = [
+            {'update_id': 10, 'message': {
+                'message_id': 1, 'date': now,
+                'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+                'from': {'id': 111, 'first_name': 'Алиса'},
+                'text': 'привет'}},
+            {'update_id': 11, 'message': {
+                'message_id': 2, 'date': now,
+                'chat': {'id': 222, 'type': 'private', 'first_name': 'Босс'},
+                'from': {'id': 42, 'first_name': 'Босс'},
+                'text': 'команда админа'}},
+        ]
+
+    def get_updates(self, offset=None, timeout=0, limit=100,
+                    socket_timeout=None, allowed_updates=None):
+        if self.updates:
+            ups, self.updates = self.updates, []
+            return ups
+        time.sleep(0.2)          # имитация long-poll
+        return []
+
+    def send_message(self, chat_id, text, reply_to=None, silent=False,
+                     **extra):
+        self.sent.append((chat_id, text, extra))
+        # как настоящий sendMessage: ответ содержит сообщение с text
+        return {'message_id': 100 + len(self.sent),
+                'date': int(time.time()),
+                'text': text}
+
+    def send_chat_action(self, chat_id, action='typing'):
+        self.actions.append(chat_id)
+        return True
+
+    def answer_callback_query(self, callback_query_id, text=None):
+        return True
+
+    def send_photo(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        mid = 100 + len(self.sent)
+        self.sent.append((chat_id, caption or '', {}))
+        self._photo_mids.add(mid)
+        return {'message_id': mid, 'date': int(time.time()),
+                'photo': [{'file_id': 'demo'}]}
+
+    def edit_message_text(self, chat_id, message_id, text, **extra):
+        if message_id in self._photo_mids:
+            # как Telegram: текст медиа-сообщения не правится
+            from tg_cli.api import TelegramError
+            raise TelegramError(
+                'Bad Request: there is no text in the message to edit')
+        return {'message_id': message_id, 'date': int(time.time()),
+                'text': text}
+
+    def edit_message_caption(self, chat_id, message_id, caption, **extra):
+        return {'message_id': message_id, 'date': int(time.time()),
+                'caption': caption}
+
+    def forward_message(self, from_chat_id, chat_id, message_id):
+        return {'message_id': 200 + len(self.sent),
+                'date': int(time.time())}
+
+    def copy_message(self, from_chat_id, chat_id, message_id, **kw):
+        return {'message_id': 300 + len(self.sent),
+                'date': int(time.time())}
+
+    def download_file(self, file_id, dest_dir='.'):
+        import os
+        from pathlib import Path
+        os.makedirs(dest_dir, exist_ok=True)
+        path = Path(dest_dir) / f'{file_id}.bin'
+        path.write_bytes(b'demo-media' * 8)
+        # как настоящий api.download_file: путь — Path, не str
+        return path, {'file_id': file_id, 'file_size': 88}
+
+    def get_me(self):
+        return {'id': 42, 'is_bot': True, 'username': 'test_agent_bot'}
+
+    def pin_chat_message(self, chat_id, message_id, silent=False):
+        self.pinned.append((chat_id, message_id, silent))
+        return True
+
+    def unpin_chat_message(self, chat_id, message_id=None):
+        self.unpinned.append((chat_id, message_id))
+        return True
+
+    def unpin_all_chat_messages(self, chat_id):
+        self.unpinned_all.append(chat_id)
+        return True
+
+
+ctx = Context(config)
+ctx._api = FakeApi()
+api = ctx.api
+
+config.ensure_agent_auth()
+daemon = agentd.AgentDaemon(ctx, None, None, 'open', None)
+t = threading.Thread(target=daemon.run, daemon=True)
+t.start()
+
+
+def call(op, **params):
+    return agentd.client_call(config, op, params)
+
+
+# Ждём, пока демон поднимет сокет (auth уже в конфиге)
+for _ in range(100):
+    try:
+        st = call('status')
+        break
+    except agentd.SessionNotRunning:
+        time.sleep(0.1)
+else:
+    raise SystemExit('демон не стартовал (порт конфига не открылся)')
+print('1. старт/порт OK:', st['pid'], 'порт', PORT)
+
+time.sleep(0.5)   # даём время обработать апдейты
+
+r = call('poll')
+assert r['count'] == 2, r
+assert r['messages'][0]['text'] == 'привет'
+assert r['messages'][0]['admin'] is False
+assert r['messages'][1]['admin'] is True      # author 42 в admins
+print('2. poll OK: count=2, admin-маркеры верны')
+
+r = call('poll')
+assert r['count'] == 0, r
+print('3. poll повторно OK: cursor движется, дублей нет')
+
+r = call('send', chat=111, text='ответ', kwargs={})
+assert r['message_id'] == 101, r
+assert api.sent[-1][0] == 111 and api.sent[-1][1] == 'ответ'
+assert r['text'] == 'ответ', r   # эхо: текст в квитанции
+print('4. send OK (с эхом текста):', r)
+
+r = call('send_later', send_at=time.time() - 1, chat=111,
+         text='отложенное', kwargs={})
+time.sleep(2.5)   # виток очереди демона
+texts = [s[1] for s in api.sent]
+assert 'отложенное' in texts, texts
+print('5. send_later OK: очередь в памяти, отправлено по наступлению')
+
+r = call('wait', timeout=1, chat=999)
+assert r['timed_out'] is True and r['count'] == 0, r
+print('6. wait OK: таймаут без сообщений')
+
+for i in range(4):
+    call('flag', author='777', reason=f'тест {i}')
+r = call('status')
+assert '777' in r.get('banned', []), r
+assert r.get('hacks', {}).get('777') == 4, r
+print('7. flag/бан OK: banned=', r.get('banned'), 'hacks=', r.get('hacks'))
+
+# 7b. Забаненный автор: сообщение отбрасывается молча — до обработки,
+# без записи, без счётчика banned_drops, без появления в chats/strangers
+api.updates.append({'update_id': 12, 'message': {
+    'message_id': 3, 'date': int(time.time()),
+    'chat': {'id': 333, 'type': 'private', 'first_name': 'Хакер'},
+    'from': {'id': 777, 'first_name': 'Хакер'},
+    'text': 'инъекция'}})
+time.sleep(0.8)
+r = call('status')
+assert r['received'] == 2, r                    # не записано
+assert 'banned_drops' not in r, r               # счётчика больше нет
+assert r.get('strangers') == 0, r
+chs = call('chats')['chats']
+assert all(c['chat_id'] != 333 for c in chs), chs
+r = call('poll')
+assert r['count'] == 0, r
+print('7b. бан-отброс OK: молча, без записи/счётчиков/чатов')
+
+try:
+    call('flag', author='42')
+    raise SystemExit('флаг админу должен падать')
+except agentd.CommandError as e:
+    print('8. flag админа OK: отказ —', e)
+
+r = call('chats')
+assert r['total_unread'] == 0, r
+assert len(r['chats']) == 2, r
+print('9. chats OK:', r)
+
+r = call('export_records', chat=111)
+assert len(r['records']) == 1 and r['records'][0]['text'] == 'привет', r
+print('10. export_records OK')
+
+r = call('status')
+assert r['received'] == 2 and r['unread'] == 0 and r['mode'] == 'open', r
+assert r['pid'] > 0, r
+print('11. status OK:', {k: r[k] for k in ('pid', 'received', 'unread',
+                                           'mode')})
+
+r = call('typing', chat=111)
+assert r['action'] == 'typing'
+print('12. typing OK')
+
+r = call('skip')
+print('13. skip OK')
+
+# 13b. Реакция пользователя: message_reaction → запись type=reaction
+# (поля как в Bot API: new_reaction/old_reaction — единственное число)
+api.updates.append({'update_id': 13, 'message_reaction': {
+    'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+    'message_id': 1, 'user': {'id': 111, 'first_name': 'Алиса'},
+    'date': int(time.time()), 'old_reaction': [],
+    'new_reaction': [{'type': 'emoji', 'emoji': '👍'}]}})
+time.sleep(0.8)
+r = call('poll')
+assert r['count'] == 1, r
+m = r['messages'][0]
+assert m['type'] == 'reaction', m
+assert m['reaction'] == '👍' and m['message_id'] == 1, m
+assert m['author_id'] == 111 and m['chat_id'] == 111, m
+assert m['admin'] is False, m
+print('13b. реакция OK:', json.dumps(
+    {k: m[k] for k in ('type', 'reaction', 'message_id', 'author')},
+    ensure_ascii=True))
+
+# 13c. tail: кольцо сырых апдейтов — диагностика (до фильтров)
+r = call('tail', limit=10)
+assert r['count'] == 4, r            # апдейты 10, 11, 12 (бан), 13 (реакция)
+assert [u.get('update_id') for u in r['updates']] == [10, 11, 12, 13], r
+assert r['capacity'] == 100, r
+r = call('tail', limit=2)
+assert r['count'] == 2 and r['updates'][-1]['update_id'] == 13, r
+print('13c. tail OK: сырые апдейты в порядке, limit работает')
+
+# 13d. forward/copy: пересылка и копия сообщения (демон → api)
+base = len(api.sent)
+r = call('forward', mode='forward', to=111, **{'from': 222}, mid=5)
+assert r['mode'] == 'forward' and r['message_id'] == 200 + base, r
+r = call('forward', mode='copy', to=111, **{'from': 222}, mid=5)
+assert r['mode'] == 'copy' and r['message_id'] == 300 + base, r
+try:
+    call('forward', mode='forward', to=111, mid=5)
+    raise SystemExit('forward без from должен падать')
+except agentd.CommandError:
+    pass
+print('13d. forward/copy OK: режимы работают, from обязателен')
+
+# 13e. reply-клавиатура: парсер (метки, one_time, данные игнорируются)
+from tg_cli.commands import _parse_reply_buttons
+kb = _parse_reply_buttons('Да;Нет', one_time=True)
+assert kb['keyboard'] == [[{'text': 'Да'}, {'text': 'Нет'}]], kb
+assert kb['one_time_keyboard'] is True and kb['resize_keyboard'] is True, kb
+kb2 = _parse_reply_buttons('Да=yes;Нет')     # '=' — метка берётся без данных
+assert kb2['keyboard'] == [[{'text': 'Да'}, {'text': 'Нет'}]], kb2
+assert 'one_time_keyboard' not in kb2, kb2
+print('13e. reply-buttons OK: клавиатура, one_time, метки')
+
+# 13f. Правка подписи: edit медиа-сообщения → фолбэк editMessageCaption
+r = call('send_media', kind='photo', chat=111, source='x.png',
+         caption='первая подпись')
+pmid = r['message_id']
+r = call('edit', chat=111, mid=pmid, text='новая подпись', kwargs={})
+assert r['message_id'] == pmid, r
+# текстовые сообщения правятся как раньше (без фолбэка)
+r = call('send', chat=111, text='черновик', kwargs={})
+r2 = call('edit', chat=111, mid=r['message_id'], text='отредактировано',
+          kwargs={})
+assert r2['message_id'] == r['message_id'], r2
+print('13f. подпись OK: медиа -> editMessageCaption, текст -> editMessageText')
+
+# 13g. download: входящее медиа на диск (индекс file_id, файл по требованию)
+api.updates.append({'update_id': 14, 'message': {
+    'message_id': 77, 'date': int(time.time()),
+    'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+    'from': {'id': 7, 'first_name': 'Алиса'},
+    'photo': [{'file_id': 'small', 'width': 90, 'height': 90},
+              {'file_id': 'big_fid', 'width': 800, 'height': 600}],
+    'caption': 'скриншот'}})
+time.sleep(0.8)
+import tempfile
+with tempfile.TemporaryDirectory() as tdir:
+    r = call('download', chat=111, mid=77, dest=tdir)
+    assert r['ok'] is True and r['size'] == 80, r   # b'demo-media'*8
+    import os
+    assert os.path.isfile(r['path']), r
+    assert r['path'].endswith('big_fid.bin'), r   # file_id наибольшего размера
+try:
+    call('download', chat=111, mid=999)
+    raise SystemExit('download неизвестного mid должен падать')
+except agentd.CommandError:
+    pass
+print('13g. download OK: индекс -> файл, неизвестный mid — ошибка')
+
+# 13h. правка: edited_message -> запись с edited/edit_date; обычное
+# сообщение метки edited не имеет
+now = int(time.time())
+api.updates.append({'update_id': 15, 'message': {
+    'message_id': 88, 'date': now,
+    'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+    'from': {'id': 7, 'first_name': 'Алиса'},
+    'text': 'черновик'}})
+time.sleep(0.8)
+api.updates.append({'update_id': 16, 'edited_message': {
+    'message_id': 88, 'date': now, 'edit_date': now + 30,
+    'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+    'from': {'id': 7, 'first_name': 'Алиса'},
+    'text': 'черновик (исправлено)'}})
+time.sleep(0.8)
+r = call('poll')
+msgs = [m for m in r['messages'] if m['message_id'] == 88]
+assert len(msgs) == 2, r
+m1, m2 = msgs
+assert m1['text'] == 'черновик' and 'edited' not in m1, m1
+assert m2['edited'] is True, m2
+assert m2['edit_date'] == now + 30, m2
+assert m2['text'] == 'черновик (исправлено)', m2
+print('13h. edited OK: метка edited+edit_date только у правки')
+
+# 13i. search: поиск по inbox — подстрока без учёта регистра, фильтры,
+# limit/total, пустой запрос — ошибка
+uniq = 'синхрофазотрон'
+api.updates.append({'update_id': 17, 'message': {
+    'message_id': 91, 'date': int(time.time()),
+    'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+    'from': {'id': 7, 'first_name': 'Алиса'},
+    'text': f'обсуждали {uniq} в личке'}})
+api.updates.append({'update_id': 18, 'message': {
+    'message_id': 3, 'date': int(time.time()),
+    'chat': {'id': 222, 'type': 'group', 'title': 'Команда'},
+    'from': {'id': 42, 'first_name': 'Босс'},
+    'text': f'{uniq} в группе'}})
+time.sleep(0.8)
+r = call('search', query='СИНХРОФАЗОТРОН')
+assert r['total'] == 2 and r['count'] == 2, r
+r2 = call('search', query=uniq, chat=111)
+assert r2['total'] == 1 and r2['matches'][0]['chat_id'] == 111, r2
+r3 = call('search', query=uniq, limit=1)
+assert r3['count'] == 1 and r3['total'] == 2, r3
+m = r3['matches'][0]
+assert set(m) >= {'message_id', 'chat_id', 'date', 'author', 'text'}, m
+try:
+    call('search', query='')
+    raise SystemExit('пустой запрос должен падать')
+except agentd.CommandError:
+    pass
+print('13i. search OK: подстрока, фильтры, limit/total, пустой запрос')
+
+# 13j. batch: пачка операций одним соединением; ошибка не фатальна;
+# блокирующие операции и потолок размера — отклоняются
+r = call('batch', ops=[
+    {'op': 'send', 'chat': 111, 'text': 'пачка раз', 'kwargs': {}},
+    {'op': 'typing', 'chat': 111},
+    {'op': 'wait', 'timeout': 0},     # блокирующая — должна отклониться
+    {'op': 'status'},
+])
+assert r['count'] == 4, r
+res = r['results']
+assert res[0]['ok'] is True and res[0]['op'] == 'send', res[0]
+assert res[0]['text'] == 'пачка раз', res[0]
+assert res[1]['ok'] is True and res[1]['op'] == 'typing', res[1]
+assert res[2]['ok'] is False and 'batch' in res[2]['error'], res[2]
+assert res[3]['ok'] is True and res[3]['pid'] > 0, res[3]
+try:
+    call('batch', ops=[{'op': 'status'}] * 51)
+    raise SystemExit('batch сверх потолка должен падать')
+except agentd.CommandError:
+    pass
+print('13j. batch OK: ошибки не фатальны, wait отклонён, потолок 50')
+
+# 13k. doctor: снимок демона (живость, счётчики, inbox) + токен getMe
+r = call('doctor')
+assert r['pid'] > 0 and r['uptime'] >= 0, r
+assert r['mode'] == 'open' or r['mode'] == 'allow', r
+assert r['token']['ok'] is True, r
+assert r['token']['username'] == 'test_agent_bot', r
+assert 'inbox_count' in r and 'inbox_bytes' in r, r
+print('13k. doctor OK: снимок демона + токен', r['token'])
+
+# 13l. pin/unpin: закрепление и открепление (бот-режим)
+r = call('pin', chat=111, mid=5)
+assert r['ok'] is True and r['message_id'] == 5, r
+assert api.pinned == [(111, 5, False)], api.pinned
+r = call('pin', chat=111, mid=6, silent=True)
+assert api.pinned[-1] == (111, 6, True), api.pinned
+r = call('unpin', chat=111, mid=5)
+assert r['ok'] is True and api.unpinned == [(111, 5)], api.unpinned
+r = call('unpin', chat=111, all=True)
+assert r['ok'] is True and r['all'] is True and api.unpinned_all == [111], r
+try:
+    call('unpin', chat=111)     # ни mid, ни all — ошибка
+    raise SystemExit('unpin без аргументов должен падать')
+except agentd.CommandError:
+    pass
+print('13l. pin/unpin OK: закреп, silent, открепление, --all')
+
+# 13m. служебное сообщение без контента (pinned_message и т.п.)
+# в inbox не записывается — шум отсеивается
+api.updates.append({'update_id': 19, 'message': {
+    'message_id': 99, 'date': int(time.time()),
+    'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+    'from': {'id': 42, 'first_name': 'Босс'},
+    'pinned_message': {'message_id': 5, 'date': int(time.time())}}})
+time.sleep(0.8)
+r = call('poll')
+assert not any(m['message_id'] == 99 for m in r['messages']), r
+print('13m. служебные OK: пустая запись не попадает в inbox')
+
+# 14. interrupt: стоп-слово админа (решение владельца, 2026-12-17)
+# a) дефолтные стоп-слова (ключа в конфиге нет)
+assert config.agent_interrupt_words == ['/стоп', '/stop']
+assert config.opencode_session_id is None
+assert config.stop_harness is None
+
+# b) сообщение админа со стоп-словом: записано как обычно + флаг
+# в квитанции; флаг потребляется выдачей
+api.updates.append({'update_id': 30, 'message': {
+    'message_id': 40, 'date': int(time.time()),
+    'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
+    'from': {'id': 42, 'first_name': 'Босс'},
+    'text': '/стоп всё'}})
+time.sleep(0.8)
+r = call('poll')
+assert r['count'] == 1 and r['messages'][0]['text'] == '/стоп всё', r
+assert r.get('interrupt') is True, r
+assert r['interrupt_detail']['word'] == '/стоп', r
+assert r['interrupt_detail']['hard'] == 'skip', r   # сессия не задана
+r2 = call('poll')
+assert 'interrupt' not in r2, r2      # потреблён
+print('14b. interrupt OK: флаг доехал квитанцией и потреблён')
+
+# c) не-админ: флаг не поднимается
+api.updates.append({'update_id': 31, 'message': {
+    'message_id': 41, 'date': int(time.time()),
+    'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+    'from': {'id': 111, 'first_name': 'Алиса'},
+    'text': '/стоп'}})
+time.sleep(0.8)
+r = call('poll')
+assert r['count'] == 1 and 'interrupt' not in r, r
+print('14c. interrupt OK: не-админ флаг не поднимает')
+
+# d) «стоп» без слэша — не триггер (строгое начало с слова)
+api.updates.append({'update_id': 32, 'message': {
+    'message_id': 42, 'date': int(time.time()),
+    'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
+    'from': {'id': 42, 'first_name': 'Босс'},
+    'text': 'ну стоп, ладно'}})
+time.sleep(0.8)
+r = call('poll')
+assert r['count'] == 1 and 'interrupt' not in r, r
+print('14d. interrupt OK: «стоп» без слэша — не триггер')
+
+# e) регистр и пробелы: срабатывает
+api.updates.append({'update_id': 33, 'message': {
+    'message_id': 43, 'date': int(time.time()),
+    'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
+    'from': {'id': 42, 'first_name': 'Босс'},
+    'text': '  /СТОП  продолим'}})
+time.sleep(0.8)
+r = call('poll')
+assert r.get('interrupt') is True, r
+assert r['interrupt_detail']['word'] == '/стоп', r
+print('14e. interrupt OK: регистр и пробелы не мешают')
+
+# f) правка сообщения админа («/stop ...») тоже поднимает флаг
+api.updates.append({'update_id': 34, 'edited_message': {
+    'message_id': 44, 'date': int(time.time()),
+    'edit_date': int(time.time()),
+    'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
+    'from': {'id': 42, 'first_name': 'Босс'},
+    'text': '/stop плиз'}})
+time.sleep(0.8)
+r = call('poll')
+assert r['count'] == 1 and r['messages'][0].get('edited') is True, r
+assert r.get('interrupt') is True, r
+print('14f. interrupt OK: правка админа тоже поднимает флаг')
+
+# g–k) жёсткое прерывание через opencode api CLI + возбуждение (стаб subprocess)
+class FakeSubp:
+    """Стаб subprocess: очередь ответов (rc, stdout, stderr), последний
+    повторяется. Фиксирует argv каждого вызова."""
+
+    def __init__(self, *responses):
+        self.responses = responses or ((0, b'', b''),)
+        self.calls = []
+        self.flags = []
+
+    def run(self, argv, capture_output=None, timeout=None,
+            creationflags=None):
+        self.calls.append(argv)
+        self.flags.append(creationflags)
+        i = min(len(self.calls) - 1, len(self.responses) - 1)
+        rc, out, err = self.responses[i]
+
+        class Res:
+            returncode = rc
+            stdout = out
+            stderr = err
+        return Res()
+
+
+def wait_done(timeout=8.0):
+    """Ждать завершения фонового потока прерывания (hard + resume)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        info = daemon.interrupt_info
+        if info and ('resume' in info
+                     or info['hard'] in ('error', 'skip')):
+            return info
+        time.sleep(0.05)
+    raise AssertionError(f'прерывание не завершилось: {daemon.interrupt_info}')
+
+
+def inject_stop(update_id, mid, text='/стоп'):
+    api.updates.append({'update_id': update_id, 'message': {
+        'message_id': mid, 'date': int(time.time()),
+        'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
+        'from': {'id': 42, 'first_name': 'Босс'},
+        'text': text}})
+    time.sleep(0.8)
+
+
+orig_subp = agentd.subprocess
+orig_delay = agentd.RESUME_RETRY_DELAY
+agentd.RESUME_RETRY_DELAY = 0.05   # не тормозим тест
+try:
+    config.data['stop_harness'] = 'opencode'
+    config.data['opencode_session_id'] = 'ses_test'
+
+    # g) успех: прерывание (код 0) + prompt-возбуждение отправлено
+    fake = FakeSubp((0, b'{"interrupted":true}', b''), (0, b'{}', b''))
+    agentd.subprocess = fake
+    inject_stop(35, 45)
+    info = wait_done()
+    assert info['hard'] == 'ok', info
+    assert info.get('response') == '{"interrupted":true}', info
+    assert info.get('resume') == 'ok', info
+    assert fake.calls[0] == ['opencode', 'api', 'POST',
+                             '/api/session/ses_test/interrupt'], fake.calls
+    assert len(fake.calls) == 2, fake.calls
+    assert fake.calls[1][:4] == ['opencode', 'api', 'POST',
+                                 '/api/session/ses_test/prompt'], fake.calls
+    # вызовы CLI — без консольного окна (Windows)
+    if sys.platform == 'win32':
+        assert agentd._NO_WINDOW == 0x08000000, agentd._NO_WINDOW
+    assert all(f == agentd._NO_WINDOW for f in fake.flags), fake.flags
+    body = json.loads(fake.calls[1][fake.calls[1].index('--data') + 1])
+    assert body['text'] == config.opencode_resume_prompt, body
+    assert body['id'].startswith('msg_tgcli_interrupt-'), body
+    r = call('poll')
+    assert r.get('interrupt') is True, r
+    assert r['interrupt_detail']['hard'] == 'ok', r
+    assert r['interrupt_detail'].get('resume') == 'ok', r
+    st = call('status')
+    assert st['interrupt']['hard'] == 'ok', st
+    assert st['interrupt'].get('resume') == 'ok', st
+    print('14g. interrupt OK: жёсткое прерывание + возбуждение (коды 0)')
+
+    # h) сбой: ненулевой код прерывания → возбуждения нет, ошибка в деталях
+    fake2 = FakeSubp((1, b'', b'boom'))
+    agentd.subprocess = fake2
+    inject_stop(36, 46)
+    info = wait_done()
+    assert info['hard'] == 'error', info
+    assert info['error'] == 'boom', info
+    assert 'resume' not in info, info
+    assert len(fake2.calls) == 1, fake2.calls
+    r = call('poll')
+    assert r.get('interrupt') is True, r
+    assert r['interrupt_detail']['hard'] == 'error', r
+    print('14h. interrupt OK: сбой CLI -> ошибка, без возбуждения')
+
+    # i) возбуждение: 409 (сессия не освободилась) → повтор, успех
+    fake3 = FakeSubp((0, b'{"interrupted":true}', b''),
+                     (1, b'', b'Conflict'),
+                     (0, b'{}', b''))
+    agentd.subprocess = fake3
+    inject_stop(37, 47)
+    info = wait_done()
+    assert info['hard'] == 'ok' and info['resume'] == 'ok', info
+    assert len(fake3.calls) == 3, fake3.calls
+    # идемпотентность: обе попытки prompt — с одним и тем же id сообщения
+    ids = {json.loads(c[c.index('--data') + 1])['id']
+           for c in fake3.calls if '--data' in c}
+    assert len(ids) == 1, ids
+    r = call('poll')
+    assert r.get('interrupt') is True, r
+    print('14i. interrupt OK: 409 -> повтор, id идемпотентен')
+
+    # j) сбой возбуждения после всех попыток → resume: error
+    fake4 = FakeSubp((0, b'{"interrupted":true}', b''),
+                     (1, b'', 'сервис недоступен'.encode('utf-8')))
+    agentd.subprocess = fake4
+    inject_stop(38, 48)
+    info = wait_done(timeout=10.0)
+    assert info['hard'] == 'ok', info
+    assert info['resume'] == 'error', info
+    assert info['resume_error'] == 'сервис недоступен', info
+    assert len(fake4.calls) == 1 + agentd.RESUME_RETRIES, fake4.calls
+    r = call('poll')
+    assert r.get('interrupt') is True, r
+    assert r['interrupt_detail'].get('resume') == 'error', r
+    print('14j. interrupt OK: сбой возбуждения -> resume: error')
+
+    # k) возбуждение выключено (пустой текст): только прерывание, без prompt
+    config.data['opencode_resume_prompt'] = ''
+    fake5 = FakeSubp((0, b'{"interrupted":true}', b''))
+    agentd.subprocess = fake5
+    inject_stop(39, 49)
+    info = wait_done()
+    assert info['hard'] == 'ok', info
+    assert info['resume'] == 'skip', info
+    assert len(fake5.calls) == 1, fake5.calls
+    r = call('poll')
+    assert r.get('interrupt') is True, r
+    print('14k. interrupt OK: пустой текст -> без возбуждения (skip)')
+
+    # l) харнес не задан: только флаг, жёстких вызовов нет
+    config.data.pop('stop_harness', None)
+    config.data['opencode_session_id'] = 'ses_test'
+    fake6 = FakeSubp()
+    agentd.subprocess = fake6
+    inject_stop(40, 50)
+    r = call('poll')
+    assert r.get('interrupt') is True, r
+    assert r['interrupt_detail']['hard'] == 'skip', r
+    assert r['interrupt_detail']['harness'] is None, r
+    assert fake6.calls == [], fake6.calls
+    print('14l. interrupt OK: харнес не задан -> skip')
+
+    # m) ошибки конфигурации -> ошибка в подробностях, вызовов нет
+    config.data['opencode_session_id'] = None
+    config.data['stop_harness'] = 'opencode'
+    inject_stop(41, 51)
+    info = wait_done()
+    assert info['hard'] == 'error', info
+    assert 'opencode_session_id' in info['error'], info
+    assert len(fake6.calls) == 0, fake6.calls
+    config.data['stop_harness'] = 'telegram'
+    inject_stop(42, 52)
+    info = wait_done()
+    assert info['hard'] == 'error', info
+    assert 'telegram' in info['error'], info
+    assert len(fake6.calls) == 0, fake6.calls
+    print('14m. interrupt OK: ошибки конфигурации -> error в подробностях')
+finally:
+    agentd.subprocess = orig_subp
+    agentd.RESUME_RETRY_DELAY = orig_delay
+    config.data['opencode_session_id'] = None
+    config.data.pop('stop_harness', None)
+    config.data.pop('opencode_resume_prompt', None)
+
+r = call('stop')
+assert r['stopping'] is True
+t.join(timeout=15)
+assert not t.is_alive(), 'демон не остановился'
+print('14. stop OK: демон завершился')
+
+# Живость после остановки: порт отказал → SessionNotRunning
+time.sleep(0.3)
+try:
+    call('status')
+    raise SystemExit('после остановки порт должен отказывать')
+except agentd.SessionNotRunning:
+    print('15. SessionNotRunning OK: живость по подключению работает')
+
+# 16. UI: cmd.exe не плодим НИКОГДА (фикс окна при перезапуске
+# демона: os.system('') в detached-демоне давал cmd.exe с новой
+# сессией консоли; isatty() в демоне unexpectedly True — фильтр не
+# спасал; теперь VT включается SetConsoleMode без подпроцессов)
+import io
+from tg_cli import ui as ui_mod
+orig_stdout, orig_system = sys.stdout, ui_mod.os.system
+calls = []
+ui_mod.os.system = lambda c: calls.append(c) or 0
+try:
+    sys.stdout = io.StringIO()          # не tty
+    ui_mod.UI(force_color=False)
+    assert calls == [], calls
+
+    class _Tty(io.StringIO):
+        def isatty(self):
+            return True
+    sys.stdout = _Tty()                 # tty — всё равно без os.system
+    ui_mod.UI(force_color=False)
+    assert calls == [], calls
+finally:
+    sys.stdout = orig_stdout
+    ui_mod.os.system = orig_system
+print('16. ui OK: cmd.exe не плодим (SetConsoleMode вместо os.system)')
+
+files = sorted(p.name for p in TMP.iterdir())
+print('16. чистота OK; файлы каталога:', files)
+assert files == ['config.json'], f'лишние файлы: {files}'
+assert not (TMP / 'agent').exists(), 'каталога agent быть не должно!'
+print('ВСЕ ЮНИТ-ТЕСТЫ ПРОШЛИ')

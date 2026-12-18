@@ -1,0 +1,177 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты фазы 11 харнеса: поисковые инструменты glob/grep.
+
+Проверяет: glob (шаблон по относительному пути и имени, hidden по
+умолчанию false и true, лимит с пометкой усечения, .git игнорируется,
+доступ по всей системе, пустой шаблон, отсутствующий путь, корень-
+файл); grep (регулярка, литерал, регистр, include-фильтр, лимит,
+битая регулярка — ошибка без падения, бинарные файлы пропускаются,
+формат «файл:строка:содержимое», окно длинной строки); схемы
+glob/grep доходят до модели; диспетч демона.
+
+Запуск: python test_harness_search.py (cwd не важен).
+"""
+import json
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd, harness_tools
+from tg_cli.config import Config
+from tg_cli.harness_tools import ToolError, execute
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_search_unit'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+# Дерево поиска
+(TMP / 'sub').mkdir(parents=True)
+(TMP / 'a.py').write_text('print("hello")\nprint("HELLO")\n', encoding='utf-8')
+(TMP / 'b.txt').write_text('hello world\n', encoding='utf-8')
+(TMP / 'sub' / 'c.py').write_text('x = 1\n', encoding='utf-8')
+(TMP / '.hidden.py').write_text('h = 1\n', encoding='utf-8')
+(TMP / '.git').mkdir()
+(TMP / '.git' / 'config').write_text('gitdir\n', encoding='utf-8')
+
+# Соседний каталог вне workdir — доступ по всей системе (confinement
+# снят решением владельца 2026-12-18)
+SIB = TMP.parent / 'tgcli_search_wide'
+if SIB.exists():
+    shutil.rmtree(SIB, ignore_errors=True)
+for _ in range(20):
+    if not SIB.exists():
+        break
+    time.sleep(0.1)
+SIB.mkdir(parents=True, exist_ok=True)
+(SIB / 's.txt').write_text('hello sibling\n', encoding='utf-8')
+
+FAILED = []
+TOTAL = 0
+WD = str(TMP)
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+# 1. glob: шаблон, hidden, лимит, .git
+r = execute('glob', {'pattern': '*.py'}, WD)
+check('glob: шаблон по имени — a.py и sub/c.py, скрытые нет',
+      'a.py' in r and 'sub/c.py' in r and '.hidden.py' not in r)
+r = execute('glob', {'pattern': '*.py', 'hidden': True}, WD)
+check('glob: hidden=true — точечные файлы видны',
+      '.hidden.py' in r)
+r = execute('glob', {'pattern': 'sub/*.py'}, WD)
+check('glob: шаблон по относительному пути',
+      r.startswith('sub/c.py'))
+r = execute('glob', {'pattern': '*.py', 'limit': 1}, WD)
+check('glob: лимит — пометка усечения',
+      r.count('\n') == 1 and 'truncated: showing 1 of' in r)
+r = execute('glob', {'pattern': '*'}, WD)
+check('glob: .git игнорируется', '.git' not in r)
+try:
+    execute('glob', {'pattern': ''}, WD)
+    check('glob: пустой шаблон — ошибка', False)
+except ToolError:
+    check('glob: пустой шаблон — ошибка', True)
+try:
+    execute('glob', {'pattern': '*', 'path': 'net.txt'}, WD)
+    check('glob: отсутствующий путь — ошибка', False)
+except ToolError as e:
+    check('glob: отсутствующий путь — ошибка', 'File not found' in str(e))
+r = execute('glob', {'pattern': '*.txt', 'path': str(SIB)}, WD)
+check('glob: абсолютный путь вне workdir — разрешён', 's.txt' in r)
+r = execute('glob', {'pattern': '*.txt', 'path': '../tgcli_search_wide'}, WD)
+check('glob: «..»-путь вне workdir — разрешён', 's.txt' in r)
+r = execute('glob', {'pattern': '*.py', 'path': 'sub'}, WD)
+check('glob: корень поиска — подкаталог', r.startswith('sub/c.py'))
+r = execute('glob', {'pattern': 'zzz'}, WD)
+check('glob: пустой результат — пометка', 'no files matched' in r)
+
+# 2. grep: регулярка, литерал, регистр, include, лимит, битая регулярка
+r = execute('grep', {'pattern': 'hello'}, WD)
+check('grep: формат «файл:строка:содержимое»',
+      'a.py:1:print("hello")' in r and 'b.txt:1:hello world' in r)
+r = execute('grep', {'pattern': 'hello', 'caseSensitive': False}, WD)
+check('grep: caseSensitive=false — ловит HELLO',
+      'a.py:2:print("HELLO")' in r)
+r = execute('grep', {'pattern': 'print("hello")', 'literal': True}, WD)
+check('grep: literal — спецсимволы регулярки дословно',
+      'a.py:1:print("hello")' in r and len(r.splitlines()) == 1)
+try:
+    execute('grep', {'pattern': '['}, WD)
+    check('grep: битая регулярка — ошибка, не падение', False)
+except ToolError as e:
+    check('grep: битая регулярка — ошибка, не падение',
+          'регулярн' in str(e))
+r = execute('grep', {'pattern': 'hello', 'include': '*.py'}, WD)
+check('grep: include-фильтр — только .py',
+      'a.py:' in r and 'b.txt' not in r)
+r = execute('grep', {'pattern': 'hello', 'limit': 1}, WD)
+check('grep: лимит — пометка усечения',
+      'truncated: showing 1 of' in r)
+r = execute('grep', {'pattern': 'зозор'}, WD)
+check('grep: нет совпадений — пометка', r == '(no matches)')
+(TMP / 'bin.dat').write_bytes(bytes([0, 1, 2, 255, 254]))
+r = execute('grep', {'pattern': 'hello'}, WD)
+check('grep: бинарный файл пропущен без падения',
+      'bin.dat' not in r and 'a.py:' in r)
+r = execute('grep', {'pattern': 'hello', 'path': str(SIB)}, WD)
+check('grep: абсолютный путь вне workdir — разрешён',
+      's.txt:1:hello sibling' in r)
+
+# 3. grep: окно длинной строки
+long_line = 'x' * 400 + 'needle' + 'y' * 400
+(TMP / 'long.txt').write_text(long_line + '\n', encoding='utf-8')
+r = execute('grep', {'pattern': 'needle', 'path': 'long.txt'}, WD)
+line = r.splitlines()[0]
+check('grep: длинная строка — окно с многоточием',
+      '...' in line and 'needle' in line
+      and len(line) <= harness_tools.GREP_LINE_WIDTH + 20)
+
+# 4. Демон: схемы и диспетч
+ADMIN_ID = '777'
+
+
+class FakeAPI:
+    def send_message(self, chat, text, **kw):
+        return {'message_id': 1, 'text': text}
+
+    def send_chat_action(self, chat):
+        return True
+
+
+p = TMP / 'cfg.json'
+p.write_text(json.dumps({'token': 'x', 'admins': [ADMIN_ID],
+                         'harness': {'enabled': True, 'model': 'm',
+                                     'workdir': WD}},
+                        ensure_ascii=False), encoding='utf-8')
+cfg = Config(p)
+d = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
+                       None, {ADMIN_ID}, 'allow')
+names = {s['function']['name'] for s in agentd.HARNESS_TOOL_SCHEMAS}
+check('демон: схемы glob/grep в наборе',
+      {'glob', 'grep'} <= names)
+r = d._harness_tool('glob', {'pattern': '*.py'})
+check('диспетч: glob через _harness_tool', 'a.py' in r)
+r = d._harness_tool('grep', {'pattern': 'hello'})
+check('диспетч: grep через _harness_tool', 'a.py:1:' in r)
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

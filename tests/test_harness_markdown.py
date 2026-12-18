@@ -1,0 +1,219 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты markdown-политики по умолчанию на путях харнеса
+(коммит 2cbf024 + фаза-фикс владельца 2026-12-18).
+
+Проверяет _md_kwargs/_md_text и их применение:
+- юнит: дефолт (parse_mode=HTML), свой parse_mode, send_md=false;
+- инструмент send (op_send): markdown → HTML (md_to_html),
+  экранирование спецсимволов, plain-идентичность (квитанции),
+  блоки кода (разметка внутри литералом);
+- ответ LLM (_send_answer): конвертация до отправки; при сетевых
+  сбоях в очередь встаёт уже сконвертированный текст + parse_mode;
+- edit (op_edit): конвертация + parse_mode; фолбэк на caption —
+  reply_markup отброшен, parse_mode сохранён;
+- медиа (op_send_media): подпись не тронута (plain).
+
+Запуск: python test_harness_markdown.py (cwd не важен).
+"""
+import json
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd
+from tg_cli.api import TelegramError
+from tg_cli.config import Config
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_markdown'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(parents=True)
+
+FAILED = []
+TOTAL = 0
+
+MD = '**жирный** и `код`, [ссылка](https://x.ru) <tag> & всё'
+MD_HTML = ('<b>жирный</b> и <code>код</code>, '
+           '<a href="https://x.ru">ссылка</a> &lt;tag&gt; &amp; всё')
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+class FakeAPI:
+    """Журналирует отправки/правки; send_fails — сетевые сбои send."""
+
+    def __init__(self, send_fails=0, edit_text_error=None):
+        self.send_fails = send_fails
+        self.edit_text_error = edit_text_error
+        self.sent_calls = 0
+        self.sent = []        # (chat, text, kwargs)
+        self.edits = []       # (chat, mid, text, kwargs)
+        self.captions = []    # (chat, mid, caption, kwargs)
+        self.media = []       # (kind, chat, caption)
+
+    def send_message(self, chat, text, **kw):
+        self.sent_calls += 1
+        if self.sent_calls <= self.send_fails:
+            raise TelegramError(f'сетевой сбой {self.sent_calls}')
+        self.sent.append((chat, text, kw))
+        return {'message_id': 1}
+
+    def edit_message_text(self, chat, mid, text, **kw):
+        if self.edit_text_error:
+            raise self.edit_text_error
+        self.edits.append((chat, mid, text, kw))
+        return {'message_id': mid}
+
+    def edit_message_caption(self, chat, mid, caption, **kw):
+        self.captions.append((chat, mid, caption, kw))
+        return {'message_id': mid}
+
+    def send_photo(self, chat, src, caption, reply_id, silent):
+        self.media.append(('photo', chat, caption))
+        return {'message_id': 1}
+
+    def send_document(self, chat, src, caption, reply_id, silent):
+        self.media.append(('document', chat, caption))
+        return {'message_id': 1}
+
+    def send_voice(self, chat, src, caption, reply_id, silent):
+        self.media.append(('voice', chat, caption))
+        return {'message_id': 1}
+
+    def send_chat_action(self, chat, action='typing'):
+        return True
+
+
+_cfg_n = [0]
+
+
+def make_daemon(send_md=True, send_fails=0, edit_text_error=None):
+    _cfg_n[0] += 1
+    p = TMP / f'cfg{_cfg_n[0]}.json'
+    data = {'token': 'x',
+            'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
+    if not send_md:
+        data['send_md'] = False
+    p.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+    api = FakeAPI(send_fails=send_fails, edit_text_error=edit_text_error)
+    ctx = SimpleNamespace(config=Config(p), api=api)
+    return api, agentd.AgentDaemon(ctx, None, None, 'allow')
+
+
+# time.sleep — в журнал (паузы ретрая не ждём по-настоящему)
+_real_sleep = time.sleep
+slept = []
+time.sleep = lambda s: slept.append(s)
+try:
+    # 1. Юнит _md_kwargs/_md_text
+    api, d = make_daemon()
+    kw, need = d._md_kwargs({})
+    check('_md_kwargs: дефолт — parse_mode=HTML + need_md',
+          kw == {'parse_mode': 'HTML'} and need is True)
+    kw, need = d._md_kwargs({'parse_mode': 'Markdown'})
+    check('_md_kwargs: свой parse_mode — без конвертации',
+          kw == {'parse_mode': 'Markdown'} and need is False)
+    api, d = make_daemon(send_md=False)
+    kw, need = d._md_kwargs({})
+    check('_md_kwargs: send_md=false — без конвертации',
+          kw == {} and need is False)
+
+    # 2. Инструмент send: markdown → HTML
+    api, d = make_daemon()
+    d.op_send({'chat': '100', 'text': MD})
+    check('send: markdown сконвертирован в HTML', api.sent[0][1] == MD_HTML)
+    check('send: parse_mode=HTML в API',
+          api.sent[0][2].get('parse_mode') == 'HTML')
+
+    # 3. Plain-текст (квитанции): идентичность
+    api, d = make_daemon()
+    d.op_send({'chat': '100', 'text': 'Сессия стёрта'})
+    check('send: plain-текст — идентичность + parse_mode',
+          api.sent[0][1] == 'Сессия стёрта'
+          and api.sent[0][2].get('parse_mode') == 'HTML')
+
+    # 4. send_md=false: литерал, parse_mode нет
+    api, d = make_daemon(send_md=False)
+    d.op_send({'chat': '100', 'text': MD})
+    check('send_md=false: текст литералом, parse_mode нет',
+          api.sent[0][1] == MD and 'parse_mode' not in api.sent[0][2])
+
+    # 5. Свой parse_mode у вызывающего: текст как есть
+    api, d = make_daemon()
+    d.op_send({'chat': '100', 'text': MD,
+               'kwargs': {'parse_mode': 'Markdown'}})
+    check('send: свой parse_mode уважается (текст не тронут)',
+          api.sent[0][1] == MD
+          and api.sent[0][2].get('parse_mode') == 'Markdown')
+
+    # 6. Ответ LLM: конвертация до отправки
+    api, d = make_daemon()
+    ok = d._send_answer('100', MD)
+    check('ответ: доставлен сконвертированным + parse_mode',
+          ok is True and api.sent[0][1] == MD_HTML
+          and api.sent[0][2].get('parse_mode') == 'HTML')
+
+    # 7. Ответ LLM при сбоях: в очередь — сконвертированный текст
+    api, d = make_daemon(send_fails=10 ** 9)
+    ok = d._send_answer('100', MD)
+    rec = d.queue[0]
+    check('ответ: попытки исчерпаны — False, одна запись очереди',
+          ok is False and len(d.queue) == 1)
+    check('ответ: в очередь — сконвертированный текст + parse_mode',
+          rec['text'] == MD_HTML
+          and rec['kwargs'] == {'parse_mode': 'HTML'})
+
+    # 8. Edit: конвертация + parse_mode
+    api, d = make_daemon()
+    d.op_edit({'chat': '100', 'mid': 5, 'text': MD})
+    check('edit: сконвертированный текст + parse_mode',
+          api.edits[0][2] == MD_HTML
+          and api.edits[0][3].get('parse_mode') == 'HTML')
+
+    # 9. Edit-фолбэк на caption: reply_markup отброшен
+    api, d = make_daemon(
+        edit_text_error=TelegramError("message can't be edited"))
+    d.op_edit({'chat': '100', 'mid': 5, 'text': MD,
+               'kwargs': {'reply_markup': {'inline_keyboard': []}}})
+    check('edit caption: reply_markup отброшен, parse_mode сохранён',
+          len(api.captions) == 1
+          and 'reply_markup' not in api.captions[0][3]
+          and api.captions[0][3].get('parse_mode') == 'HTML')
+    check('edit caption: текст сконвертирован',
+          api.captions[0][2] == MD_HTML)
+
+    # 10. Медиа: подпись не тронута (plain)
+    api, d = make_daemon()
+    d.op_send_media({'kind': 'photo', 'chat': '100', 'source': 'x',
+                     'caption': MD})
+    check('медиа: подпись литералом (политика не заявлена)',
+          api.media[0] == ('photo', '100', MD))
+
+    # 11. Блоки кода: разметка внутри остаётся литералом
+    api, d = make_daemon()
+    d.op_send({'chat': '100', 'text': '```\ncode **block**\n```'})
+    check('send: блок кода — разметка внутри литералом',
+          api.sent[0][1] == '<pre>code **block**</pre>')
+
+finally:
+    time.sleep = _real_sleep
+
+print(f'всего проверок: {TOTAL}')
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL}:')
+    for name in FAILED:
+        print(f'  - {name}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

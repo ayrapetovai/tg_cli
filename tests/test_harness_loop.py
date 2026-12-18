@@ -1,0 +1,205 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты фазы 4 харнеса: сессии и ядро цикла (FakeLLM).
+
+Проверяет: простой диалог (текст завершает цикл), сессии на чат
+(раздельные истории, контекст только своего чата), tool-call -> op ->
+продолжение (executor вызван, результат в истории и в контексте),
+лимит итераций (честный ответ, не тишина; executor не дёргается
+после исчерпания), ошибка инструмента не роняет цикл, откат сессии
+при LLMError, накопление usage, админ с инструментами / не-админ без,
+системный промпт по роли.
+
+Запуск: python test_harness_loop.py (cwd не важен).
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tg_cli.harness import (Harness, LLMError, SessionStore,
+                            SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+def text_resp(text, usage=None):
+    return {'text': text, 'tool_calls': [],
+            'usage': usage or {'prompt_tokens': 0, 'completion_tokens': 0,
+                               'total_tokens': 0}}
+
+
+def tool_resp(calls, usage=None):
+    return {'text': None, 'tool_calls': calls,
+            'usage': usage or {'prompt_tokens': 0, 'completion_tokens': 0,
+                               'total_tokens': 0}}
+
+
+class FakeLLM:
+    """Сценарные ответы: по одному на вызов; последний переиспользуется.
+    Элемент-исключение бросается при вызове."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+
+    def complete(self, messages, tools=None):
+        self.calls.append({'messages': [dict(m) for m in messages],
+                           'tools': tools})
+        item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+# 1. Простой диалог: текст завершает цикл
+llm = FakeLLM([text_resp('привет-привет')])
+h = Harness(llm)
+r = h.handle(111, 'залп')
+check('диалог: ответ модели', r['text'] == 'привет-привет')
+check('диалог: ноль итераций инструментов', r['iterations'] == 0)
+sess = h.sessions.get(111)
+check('диалог: история user+assistant',
+      [m['role'] for m in sess.history] == ['user', 'assistant']
+      and sess.history[0]['content'] == 'залп'
+      and sess.history[1]['content'] == 'привет-привет')
+check('диалог: системный промпт в контексте первым (не-админ)',
+      llm.calls[0]['messages'][0] == {'role': 'system',
+                                      'content': SYSTEM_PROMPT_USER})
+check('диалог: инструменты не-админу не положены',
+      llm.calls[0]['tools'] is None)
+
+# 2. Сессии на чат: раздельные истории
+llm = FakeLLM([text_resp('а'), text_resp('б')])
+h = Harness(llm)
+h.handle(1, 'чат-один')
+h.handle(2, 'чат-два')
+check('сессии: истории раздельные',
+      h.sessions.get(1).history[0]['content'] == 'чат-один'
+      and h.sessions.get(2).history[0]['content'] == 'чат-два')
+check('сессии: контекст второго чата без истории первого',
+      'чат-один' not in str(llm.calls[1]['messages']))
+check('сессии: список чатов', sorted(h.sessions.chats()) == [1, 2])
+
+# 3. tool-call -> op -> продолжение
+calls = [{'id': 'c1', 'name': 'echo', 'arguments': {'text': 'раз'}}]
+executed = []
+
+
+def executor(name, arguments):
+    executed.append((name, arguments))
+    return f'эхо: {arguments.get("text")}'
+
+
+llm = FakeLLM([tool_resp(calls),
+               text_resp('готово', {'prompt_tokens': 5,
+                                    'completion_tokens': 2,
+                                    'total_tokens': 7})])
+schemas = [{'type': 'function', 'function': {'name': 'echo'}}]
+h = Harness(llm, executor=executor, max_iters=5, tool_schemas=schemas)
+r = h.handle(7, 'сделай', is_admin=True)
+check('цикл с инструментом: итоговый текст', r['text'] == 'готово')
+check('цикл с инструментом: executor вызван один раз',
+      executed == [('echo', {'text': 'раз'})])
+check('цикл с инструментом: итераций одна', r['iterations'] == 1)
+hist = h.sessions.get(7).history
+check('цикл с инструментом: роли истории верные',
+      [m['role'] for m in hist]
+      == ['user', 'assistant', 'tool', 'assistant'])
+check('цикл с инструментом: результат инструмента в истории',
+      hist[2]['content'] == 'эхо: раз' and hist[2]['tool_call_id'] == 'c1')
+second_ctx = str(llm.calls[1]['messages'])
+check('цикл с инструментом: второй вызов видит результат',
+      'эхо: раз' in second_ctx)
+check('цикл с инструментом: админу схемы инструментов переданы',
+      llm.calls[0]['tools'] == schemas)
+check('цикл с инструментом: usage накоплен',
+      r['usage'] == {'prompt_tokens': 5, 'completion_tokens': 2,
+                     'total_tokens': 7})
+
+# 4. Лимит итераций: честный ответ, не тишина
+llm = FakeLLM([tool_resp([{'id': 'x', 'name': 'loop', 'arguments': {}}])])
+h = Harness(llm, executor=executor, max_iters=3)
+r = h.handle(9, 'зациклись', is_admin=True)
+check('лимит: честный ответ в чат', 'Лимит итераций' in r['text'])
+check('лимит: ровно 3 раунда', r['iterations'] == 3)
+check('лимит: executor дёргался 3 раза',
+      sum(1 for n, a in executed if n == 'loop') == 3)
+check('лимит: вызов без результата в историю не лёг',
+      all(not (m['role'] == 'assistant' and m.get('tool_calls') is not None
+               and m.get('content') is None)
+          for m in h.sessions.get(9).history[-1:])
+      or h.sessions.get(9).history[-1]['role'] == 'tool')
+
+# 5. Ошибка инструмента не роняет цикл
+def bad_executor(name, arguments):
+    raise ValueError('взрыв')
+
+
+llm = FakeLLM([tool_resp([{'id': 'b', 'name': 'f', 'arguments': {}}]),
+               text_resp('спасибо, всё')])
+h = Harness(llm, executor=bad_executor, max_iters=5)
+r = h.handle(3, 'тест', is_admin=True)
+check('ошибка инструмента: цикл жив, ответ дошёл', r['text'] == 'спасибо, всё')
+check('ошибка инструмента: модель видела текст ошибки',
+      'Ошибка инструмента' in str(h.sessions.get(3).history))
+
+# 6. LLMError: проброс + откат сессии
+llm = FakeLLM([tool_resp([{'id': 'c', 'name': 'f', 'arguments': {}}]),
+               LLMError('провайдер лёг')])
+h = Harness(llm, executor=executor, max_iters=5)
+try:
+    h.handle(5, 'падение', is_admin=True)
+    check('LLMError: проброшен наверх', False)
+except LLMError:
+    check('LLMError: проброшен наверх', True)
+check('LLMError: сессия откатана к состоянию до вызова',
+      h.sessions.get(5).history == [])
+
+# 7. Накопление usage по раундам
+llm = FakeLLM([tool_resp([{'id': 'c', 'name': 'f', 'arguments': {}}],
+                         {'prompt_tokens': 10, 'completion_tokens': 5,
+                          'total_tokens': 15}),
+               text_resp('fin', {'prompt_tokens': 3, 'completion_tokens': 2,
+                                 'total_tokens': 5})])
+h = Harness(llm, executor=executor, max_iters=5)
+r = h.handle(6, 'sum', is_admin=True)
+check('usage: сумма по раундам',
+      r['usage'] == {'prompt_tokens': 13, 'completion_tokens': 7,
+                     'total_tokens': 20})
+
+# 8. Системный промпт по роли: админ — своя версия
+llm = FakeLLM([text_resp('да')])
+h = Harness(llm)
+h.handle(8, 'привет', is_admin=True)
+check('роль админа: системный промпт админской версии',
+      llm.calls[0]['messages'][0]['content'] == SYSTEM_PROMPT_ADMIN)
+
+# 9. Пустой SessionStore и переиспользование сессии между сообщениями
+store = SessionStore()
+llm = FakeLLM([text_resp('один'), text_resp('два')])
+h = Harness(llm, sessions=store)
+h.handle(42, 'первое')
+h.handle(42, 'второе')
+check('сессия переиспользуется: история растёт',
+      len(store.get(42).history) == 4)
+check('второй вызов видит историю чата',
+      'первое' in str(llm.calls[1]['messages']))
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

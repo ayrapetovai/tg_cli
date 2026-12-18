@@ -1,0 +1,306 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты фазы 1 харнеса: секция harness в конфиге + валидация.
+
+Матрица (HARNESS.md, «План реализации», фаза 1):
+  * нет файла конфига — дефолты, ошибок нет;
+  * нет секции harness — дефолты, ошибок нет;
+  * enabled=true без model — ошибка (демон отказывается стартовать);
+    api_key опционален (локальный endpoint может не требовать ключ);
+    корректная секция — ошибок нет;
+  * битый файл и мусор в секции — load() терпит, дефолты;
+  * частичная секция — пропущенные ключи берут дефолты через свойства;
+  * числа: мусор/отрицательные — дефолт, token_cap_per_day=0 — выключен;
+  * prompts: override, обрезка пробелов, пустая строка — None;
+  * встраивание: AgentDaemon.__init__ падает при enabled без модели
+    и проходит при корректной секции (ключ не обязателен);
+  * save/load: секция переживает round-trip;
+  * session_path: дефолт None, относительный — от каталога конфига,
+    абсолютный — как есть; предупреждения «неизвестные ключи» нет.
+
+Запуск: python test_harness_config.py (cwd не важен).
+"""
+import json
+import logging
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd
+from tg_cli.commands import CommandError
+from tg_cli.config import HARNESS_DEFAULTS, Config, harness_config_error
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_harness_unit'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(parents=True)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+def cfg_with(data):
+    """Config с файлом: data — содержимое (None — файла нет)."""
+    p = TMP / f'cfg_{abs(hash(json.dumps(data, sort_keys=True, default=str)))}.json'
+    if data is not None:
+        p.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+    return Config(p)
+
+
+# 1. Нет файла — дефолты, ошибок нет
+c = cfg_with(None)
+check('нет файла: enabled=false', c.harness_enabled is False)
+check('нет файла: валидация молчит', harness_config_error(c.data.get('harness')) is None)
+check('нет файла: base_url по умолчанию',
+      c.harness_base_url == HARNESS_DEFAULTS['base_url'])
+check('нет файла: API-ключ/модель не заданы',
+      c.harness_api_key is None and c.harness_model is None)
+check('нет файла: числа по умолчанию',
+      (c.harness_context_tokens, c.harness_compact_keep,
+       c.harness_token_cap_per_day, c.harness_max_iters)
+      == (100000, 8000, 500000, 25))
+
+# 2. Конфиг есть, секции harness нет — дефолты, ошибок нет
+c = cfg_with({'token': 'x', 'admins': ['1']})
+check('нет секции: enabled=false', c.harness_enabled is False)
+check('нет секции: валидация молчит', harness_config_error(c.data.get('harness')) is None)
+check('нет секции: prompts по умолчанию',
+      c.harness_prompts == {'admin': None, 'user': None})
+
+# 3. enabled=true: обязательна только model; api_key опционален
+c = cfg_with({'harness': {'enabled': True}})
+err = harness_config_error(c.data.get('harness'))
+check('enabled без модели: ошибка про model',
+      err is not None and 'model' in err)
+c = cfg_with({'harness': {'enabled': True, 'api_key': 'sk-x'}})
+err = harness_config_error(c.data.get('harness'))
+check('enabled с ключом без модели: ошибка про model',
+      err is not None and 'model' in err)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm'}})
+check('enabled без ключа (локальный endpoint): ошибок нет',
+      harness_config_error(c.data.get('harness')) is None)
+c = cfg_with({'harness': {'enabled': True, 'api_key': '  ', 'model': 'm'}})
+check('пробельный ключ — это просто нет ключа: ошибок нет',
+      harness_config_error(c.data.get('harness')) is None)
+
+# 4. Корректная секция — ошибок нет, свойства читаются
+c = cfg_with({'harness': {'enabled': True, 'api_key': 'sk-x',
+                          'model': 'test-model',
+                          'base_url': 'http://127.0.0.1:9/v1'}})
+check('корректная секция: валидация молчит',
+      harness_config_error(c.data.get('harness')) is None)
+check('корректная секция: enabled=true', c.harness_enabled is True)
+check('корректная секция: ключ/модель/endpoint читаются',
+      (c.harness_api_key, c.harness_model, c.harness_base_url)
+      == ('sk-x', 'test-model', 'http://127.0.0.1:9/v1'))
+
+# 4b. Неизвестные ключи — не фатально: старт не блокируется,
+#     предупреждение пишется в лог (фикс LLM 2026-12-18, доработано)
+class _Capture(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
+cap = _Capture()
+_tglog = logging.getLogger('tg_cli')
+_tglog.addHandler(cap)
+try:
+    err = harness_config_error({'enabled': True, 'model': 'm',
+                                'лишний_ключ': 1})
+finally:
+    _tglog.removeHandler(cap)
+check('неизвестные ключи: старт не блокируется', err is None)
+check('неизвестные ключи: предупреждение в лог',
+      any('неизвестные ключи' in m for m in cap.messages))
+err = harness_config_error({'enabled': True, 'model': 'm',
+                            'workdir': 'x', 'context_tokens': 5})
+check('известные ключи (workdir/context_tokens): тихо', err is None)
+err = harness_config_error({'enabled': False, 'мусор': 1})
+check('enabled=false: неизвестные ключи игнорируются', err is None)
+
+# 5. enabled=false при пустой остальной секции — ошибок нет
+c = cfg_with({'harness': {'enabled': False}})
+check('enabled=false: валидация молчит',
+      harness_config_error(c.data.get('harness')) is None)
+
+# 6. Битый файл — load() терпит, дефолты
+p = TMP / 'broken.json'
+p.write_text('{не json', encoding='utf-8')
+c = Config(p)
+check('битый файл: не упал, enabled=false', c.harness_enabled is False)
+check('битый файл: валидация молчит', harness_config_error(c.data.get('harness')) is None)
+
+# 7. Мусор в секции (не dict) — дефолты, ошибок нет
+c = cfg_with({'harness': 'мусор'})
+check('секция-мусор: enabled=false', c.harness_enabled is False)
+check('секция-мусор: валидация молчит', harness_config_error(c.data.get('harness')) is None)
+check('секция-мусор: числа по умолчанию', c.harness_max_iters == 25)
+
+# 8. Частичная секция — пропущенные ключи = дефолты через свойства
+c = cfg_with({'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+                          'context_tokens': 5000}})
+check('частичная секция: заданное читается', c.harness_context_tokens == 5000)
+check('частичная секция: пропущенные — дефолты',
+      (c.harness_compact_keep, c.harness_token_cap_per_day,
+       c.harness_max_iters) == (8000, 500000, 25))
+
+# 9. Числа: мусор и отрицательные — дефолт; 0 для потолка — выключен
+c = cfg_with({'harness': {'context_tokens': 'abc', 'compact_keep': -5,
+                          'max_iters': 0, 'token_cap_per_day': 0}})
+check('мусорное число: дефолт', c.harness_context_tokens == 100000)
+check('отрицательное число: дефолт', c.harness_compact_keep == 8000)
+check('max_iters=0: дефолт (итерации нужны)', c.harness_max_iters == 25)
+check('token_cap_per_day=0: выключен', c.harness_token_cap_per_day == 0)
+
+# 10. prompts: override, обрезка, пустая строка — None
+c = cfg_with({'harness': {'prompts': {'admin': '  ты админ-ассистент ',
+                                      'user': '   '}}})
+check('prompts: admin override (обрезка)',
+      c.harness_prompts['admin'] == 'ты админ-ассистент')
+check('prompts: пустая строка — None', c.harness_prompts['user'] is None)
+c = cfg_with({'harness': {'prompts': 'мусор'}})
+check('prompts-мусор: оба None',
+      c.harness_prompts == {'admin': None, 'user': None})
+
+# 11. Строковое enabled: 'true' — истина, 'off' — ложь
+c = cfg_with({'harness': {'enabled': 'true'}})
+check("enabled='true' — истина", c.harness_enabled is True)
+c = cfg_with({'harness': {'enabled': 'off', 'api_key': 'k', 'model': 'm'}})
+check("enabled='off' — ложь, валидация молчит",
+      c.harness_enabled is False
+      and harness_config_error(c.data.get('harness')) is None)
+
+# 11b. session_path: кастомный путь к файлу сессий (доработка LLM;
+#      владелец 2026-12-18: оставить и довести до полноты)
+check('session_path: ключ есть в HARNESS_DEFAULTS',
+      'session_path' in HARNESS_DEFAULTS)
+c = cfg_with({'token': 'x'})
+check('session_path: дефолт None', c.harness_session_path is None)
+c = cfg_with({'token': 'x', 'harness': {'session_path': '  sess/my.db  '}})
+check('session_path: относительный — от каталога конфига',
+      c.harness_session_path == str(TMP / 'sess' / 'my.db'))
+c = cfg_with({'token': 'x',
+              'harness': {'session_path': r'C:\other\sess.db'}})
+check('session_path: абсолютный — как есть',
+      c.harness_session_path == r'C:\other\sess.db')
+c = cfg_with({'token': 'x', 'harness': {'session_path': '   '}})
+check('session_path: только пробелы — None', c.harness_session_path is None)
+cap2 = _Capture()
+_tglog.addHandler(cap2)
+try:
+    err = harness_config_error({'enabled': True, 'model': 'm',
+                                'session_path': 'x.db'})
+finally:
+    _tglog.removeHandler(cap2)
+check('session_path: без предупреждения «неизвестные ключи» '
+      '(ложное срабатывание 2026-12-18)',
+      err is None and not any('неизвестные ключи' in m for m in cap2.messages))
+
+# 12. Встраивание: демон отказывается стартовать при enabled без ключа
+class _Ctx:
+    def __init__(self, config):
+        self.config = config
+        self.api = None
+
+
+bad = cfg_with({'token': 'x', 'harness': {'enabled': True}})
+try:
+    agentd.AgentDaemon(_Ctx(bad), None, None, 'open')
+    check('демон: enabled без модели — отказ старта', False)
+except CommandError as e:
+    check('демон: enabled без модели — отказ старта', 'model' in str(e))
+
+bad2 = cfg_with({'token': 'x', 'harness': {'enabled': True, 'api_key': 'k'}})
+try:
+    agentd.AgentDaemon(_Ctx(bad2), None, None, 'open')
+    check('демон: enabled без модели — отказ старта', False)
+except CommandError as e:
+    check('демон: enabled без модели — отказ старта', 'model' in str(e))
+
+no_key = cfg_with({'token': 'x',
+                   'harness': {'enabled': True, 'model': 'm'}})
+try:
+    d = agentd.AgentDaemon(_Ctx(no_key), None, None, 'open')
+    check('демон: enabled без ключа — старт проходит', d.cfg.harness_enabled)
+except Exception as e:
+    check('демон: enabled без ключа — старт проходит', False)
+    print(f'       unexpected: {e!r}')
+
+ok_cfg = cfg_with({'token': 'x', 'harness': {'enabled': True,
+                                             'api_key': 'k', 'model': 'm'}})
+try:
+    d = agentd.AgentDaemon(_Ctx(ok_cfg), None, None, 'open')
+    check('демон: корректная секция — старт проходит', d.cfg.harness_enabled)
+except Exception as e:
+    check('демон: корректная секция — старт проходит', False)
+    print(f'       unexpected: {e!r}')
+
+no_h = cfg_with({'token': 'x'})
+try:
+    agentd.AgentDaemon(_Ctx(no_h), None, None, 'open')
+    check('демон: без секции harness — старт проходит (CLI-режим)', True)
+except Exception:
+    check('демон: без секции harness — старт проходит (CLI-режим)', False)
+
+# 13. save/load: секция переживает round-trip
+c = cfg_with({'token': 'x'})
+c.data['harness']['enabled'] = True
+c.data['harness']['model'] = 'roundtrip-model'
+c.save()
+c2 = Config(c.path)
+check('round-trip: enabled и модель сохранились',
+      c2.harness_enabled and c2.harness_model == 'roundtrip-model')
+
+# 14. workdir: дефолт — cwd процесса; явное значение читается
+import os  # noqa: E402
+
+c = cfg_with({'token': 'x'})
+check('workdir: дефолт — cwd процесса', c.harness_workdir == os.getcwd())
+c = cfg_with({'harness': {'workdir': 'D:\\some\\dir'}})
+check('workdir: явное значение читается',
+      c.harness_workdir == 'D:\\some\\dir')
+c = cfg_with({'harness': {'workdir': '   '}})
+check('workdir: пробелы — дефолт', c.harness_workdir == os.getcwd())
+
+# 15. Лимиты файла сессий: дефолты, явные значения, мусор, 0
+c = cfg_with({'token': 'x'})
+check('лимиты сессий: дефолты (10 МБ / 30 дней)',
+      c.harness_session_max_mb == 10
+      and c.harness_session_retention_days == 30)
+c = cfg_with({'harness': {'session_max_mb': 0, 'session_retention_days': 0}})
+check('лимиты сессий: 0 — лимиты выключены',
+      c.harness_session_max_mb == 0 and c.harness_session_retention_days == 0)
+c = cfg_with({'harness': {'session_max_mb': 'мусор',
+                          'session_retention_days': None}})
+check('лимиты сессий: мусор — дефолты',
+      c.harness_session_max_mb == 10 and c.harness_session_retention_days == 30)
+c = cfg_with({'harness': {'session_max_mb': -5}})
+check('лимиты сессий: отрицательное — дефолт',
+      c.harness_session_max_mb == 10)
+c = cfg_with({'harness': {'session_max_mb': 2.5}})
+check('лимиты сессий: дробное читается', c.harness_session_max_mb == 2.5)
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')
