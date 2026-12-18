@@ -63,9 +63,17 @@ class FakeLLM:
         return self.resp
 
 
+_sessions_n = [0]
+
+
 def make(harness_on=True):
+    # каждому демону свой файл сессий: дефолт лежит рядом с конфигом,
+    # при одном TMP секции делили бы общую историю
+    _sessions_n[0] += 1
     cfg_data = {'token': 'x', 'admins': ['777'],
-                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
+                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+                            'session_path': str(
+                                TMP / f'harness.{_sessions_n[0]}.session')}}
     if not harness_on:
         cfg_data.pop('harness')
     p = TMP / f'cfg_{harness_on}.json'
@@ -147,7 +155,12 @@ class ScriptLLM:
 
 
 d.harness.client = ScriptLLM()
-d.harness.context_tokens = 20      # маленький бюджет — компактификация
+# Оценка запроса ЦЕЛИКОМ (sys + схемы + история): маленький override
+# промпта и пустые схемы — арифметика предсказуема. Потолок 23 при
+# окне 26: оценка 23 после 2-го хода — компактификация суммаризацией
+d.harness.prompts = {'admin': 'S', 'user': 'S'}
+d.harness.tool_schemas = []
+d.harness.context_tokens = 26
 d.harness.compact_keep = 10
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(2, 'у' * 30)])

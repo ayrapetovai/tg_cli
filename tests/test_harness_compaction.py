@@ -1,13 +1,18 @@
 # -*- coding: utf-8 -*-
 """Юнит-тесты фазы 7 харнеса: компактификация контекста.
 
-Проверяет: триггер по бюджету (оценка по символам), хвост до
-compact_keep, чекпоинт первым сообщением (формат + пометка
-«исторический контекст»), промпт суммаризации (рамка + шаблон +
-правила последним сообщением, весь диалог включая хвост), NUDGE
-при непрошедшей валидации, сбой дважды — фолбэк-обрезка (сессия
-выживает), режим обновления на второй компактификации, служебные
-токены не входят в дневной потолок пользователя.
+Проверяет: триггер по потолку (оценка запроса ЦЕЛИКОМ: системный
+промпт + схемы инструментов + история с tool_calls; потолок = окно
+минус буфер — opencode), проверка бюджета посреди хода (длинный
+tool-ход), хвост до compact_keep, чекпоинт первым сообщением
+(формат + пометка «исторический контекст»), промпт суммаризации
+(рамка + шаблон + правила последним сообщением, весь диалог
+включая хвост), NUDGE при непрошедшей валидации, сбой дважды —
+фолбэк-обрезка (сессия выживает), режим обновления на второй
+компактификации, восстановление после отказа провайдера
+«слишком длинно» (принудительная компактификация), граница хвоста
+не внутри группы tool_calls, служебные токены не входят в дневной
+потолок пользователя.
 
 Запуск: python test_harness_compaction.py (cwd не важен).
 """
@@ -16,7 +21,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tg_cli.harness import (CHECKPOINT_MARK, NUDGE, Harness,
+from tg_cli.harness import (CHECKPOINT_MARK, LLMError, NUDGE, Harness,
                             SUMMARY_FRAME_PRIMARY, SUMMARY_FRAME_UPDATE,
                             TokenBudget)
 
@@ -56,6 +61,14 @@ def txt(text, total=1):
                       'total_tokens': total}}
 
 
+def tc_resp(cid, total=1):
+    """Ответ модели с одним вызовом инструмента (нормализованный вид)."""
+    return {'text': None,
+            'tool_calls': [{'id': cid, 'name': 't', 'arguments': {}}],
+            'usage': {'prompt_tokens': total, 'completion_tokens': 0,
+                      'total_tokens': total}}
+
+
 def msg(role, text):
     return {'role': role, 'content': text}
 
@@ -63,15 +76,20 @@ def msg(role, text):
 GOOD = '## Objective\n- цель теста\n\n## Next Move\n1. (none)'
 BAD = 'просто текст без заголовков шаблона'
 
+# Override системного промпта 'S': арифметика оценок предсказуема
+# (системный промпт — 1 токен). Оценка: символы/3.
+PROMPTS = {'admin': 'S', 'user': 'S'}
+
 # Оценка: est('х' * 30) = 10 — считаем в «символах/3».
 
 
 # 1. Триггер по бюджету: чекпоинт появляется, хвост дословно
-llm = FakeLLM([txt('о' * 30), txt('а' * 30), txt(GOOD)])
-h = Harness(llm, context_tokens=40, compact_keep=10)
-h.handle(1, 'у' * 30)                     # est 10 — мало
+#    (context_tokens=60: потолок 51; после 2-го хода оценка 57)
+llm = FakeLLM([txt('о' * 42), txt('а' * 42), txt(GOOD)])
+h = Harness(llm, context_tokens=60, compact_keep=10, prompts=PROMPTS)
+h.handle(1, 'у' * 42)                     # оценка 15 — мало
 check('мало: компактификации нет', len(h.sessions.get(1).history) == 2)
-h.handle(1, 'а' * 30)                     # +user(10)+asst(10) = 40 — триггер
+h.handle(1, 'а' * 42)                     # +user(14)+asst(14) = 57 — триггер
 sess = h.sessions.get(1)
 check('триггер: история стала одним чекпоинтом',
       len(sess.history) == 1
@@ -83,7 +101,7 @@ check('чекпоинт: пометка «исторический контек�
 check('чекпоинт: резюме в секции summary',
       '<summary>' in cp and GOOD in cp)
 check('чекпоинт: хвост дословно в recent-context',
-      '<recent-context>' in cp and ('а' * 30) in cp)
+      '<recent-context>' in cp and ('а' * 42) in cp)
 # Промпт суммаризации: весь диалог + рамка последним сообщением
 sumcall = llm.calls[2]['messages']
 check('суммаризация: весь диалог отправлен',
@@ -97,46 +115,48 @@ check('суммаризация: шаблон и правила внутри',
 
 # 2. Ниже бюджета — история не тронута
 llm = FakeLLM([txt('ок')])
-h = Harness(llm, context_tokens=100000, compact_keep=10)
-h.handle(2, 'у' * 30)
-h.handle(2, 'а' * 30)
+h = Harness(llm, context_tokens=100000, compact_keep=10, prompts=PROMPTS)
+h.handle(2, 'у' * 42)
+h.handle(2, 'а' * 42)
 check('ниже бюджета: история цела', len(h.sessions.get(2).history) == 4)
 
 # 3. NUDGE: нет заголовков — одно напоминание, потом успех
-llm = FakeLLM([txt('о' * 30), txt('а' * 30), txt(BAD), txt(GOOD)])
-h = Harness(llm, context_tokens=40, compact_keep=10)
-h.handle(3, 'у' * 30)
-h.handle(3, 'а' * 30)
+llm = FakeLLM([txt('о' * 42), txt('а' * 42), txt(BAD), txt(GOOD)])
+h = Harness(llm, context_tokens=60, compact_keep=10, prompts=PROMPTS)
+h.handle(3, 'у' * 42)
+h.handle(3, 'а' * 42)
 check('NUDGE: чекпоинт собран после напоминания',
       h.sessions.get(3).history[0]['content'].startswith(CHECKPOINT_MARK))
 check('NUDGE: второй вызов содержал напоминание',
       NUDGE in llm.calls[3]['messages'][-1]['content'])
 
 # 4. Валидация провалилась дважды — фолбэк-обрезка, сессия выживает
-llm = FakeLLM([txt('о' * 30), txt('а' * 30), txt(BAD)])
-h = Harness(llm, context_tokens=40, compact_keep=10)
-h.handle(4, 'у' * 30)
-h.handle(4, 'а' * 30)
+llm = FakeLLM([txt('о' * 42), txt('а' * 42), txt(BAD)])
+h = Harness(llm, context_tokens=60, compact_keep=10, prompts=PROMPTS)
+h.handle(4, 'у' * 42)
+h.handle(4, 'а' * 42)
 hist = h.sessions.get(4).history
 check('фолбэк: чекпоинта нет', not hist[0]['content'].startswith(CHECKPOINT_MARK))
 check('фолбэк: старые сообщения опущены, свежее осталось',
-      len(hist) < 4 and hist[-1]['content'] == 'а' * 30)
+      len(hist) < 4 and hist[-1]['content'] == 'а' * 42)
 # Сессия жива: следующее сообщение обрабатывается
 llm.script = [txt('после фолбэка')]
 r = h.handle(4, 'ещё')
 check('фолбэк: сессия выживает (следующий вызов работает)',
       r['text'] == 'после фолбэка')
 
-# 5. Режим обновления на второй компактификации
-llm = FakeLLM([txt('о' * 30), txt('а' * 30), txt(GOOD),
-               txt('в' * 30), txt(GOOD)])
-h = Harness(llm, context_tokens=40, compact_keep=10)
-h.handle(5, 'у' * 30)
-h.handle(5, 'а' * 30)                     # компактификация 1 (первичная)
+# 5. Режим обновления на второй компактификации (принудительная —
+#    чекпоинт сам по себе уже велик для маленького окна)
+llm = FakeLLM([txt('о' * 42), txt('а' * 42), txt(GOOD)])
+h = Harness(llm, context_tokens=60, compact_keep=10, prompts=PROMPTS)
+h.handle(5, 'у' * 42)
+h.handle(5, 'а' * 42)                     # компактификация 1 (первичная)
 check('обновление: первая — чекпоинт',
       h.sessions.get(5).history[0]['content'].startswith(CHECKPOINT_MARK))
-h.handle(5, 'в' * 30)                     # чекпоинт сам по себе уже
-                                          # выше бюджета — компактификация 2
+sess = h.sessions.get(5)
+sess.history.append(msg('user', 'в' * 42))
+h.context_tokens = 10000                  # чекпоинт влезает в окно
+h.maybe_compact(sess, force=True)         # компактификация 2 — обязательная
 calls = llm.calls
 update_prompts = [c['messages'][-1]['content'] for c in calls
                   if 'Update the existing checkpoint' in c['messages'][-1]['content']]
@@ -150,10 +170,10 @@ primary = [c for c in calls
 check('обновление: первый промпт — первичная рамка', len(primary) == 1)
 
 # 6. Сбой вызова суммаризации — фолбэк, демон жив
-llm = FakeLLM([txt('о' * 30), txt('а' * 30), RuntimeError('сеть отвалилась')])
-h = Harness(llm, context_tokens=40, compact_keep=10)
-h.handle(6, 'у' * 30)
-h.handle(6, 'а' * 30)
+llm = FakeLLM([txt('о' * 42), txt('а' * 42), RuntimeError('сеть отвалилась')])
+h = Harness(llm, context_tokens=60, compact_keep=10, prompts=PROMPTS)
+h.handle(6, 'у' * 42)
+h.handle(6, 'а' * 42)
 check('сбой суммаризации: фолбэк-обрезка без чекпоинта',
       not h.sessions.get(6).history[0]['content'].startswith(CHECKPOINT_MARK))
 llm.script = [txt('работает')]
@@ -165,20 +185,106 @@ budget = TokenBudget(1000)
 big = {'text': GOOD, 'tool_calls': [],
        'usage': {'prompt_tokens': 500, 'completion_tokens': 100,
                  'total_tokens': 600}}
-llm = FakeLLM([txt('о' * 30, 10), txt('а' * 30, 10), big])
-h = Harness(llm, context_tokens=40, compact_keep=10, budget=budget)
-h.handle(7, 'у' * 30)
-h.handle(7, 'а' * 30)
+llm = FakeLLM([txt('о' * 42, 10), txt('а' * 42, 10), big])
+h = Harness(llm, context_tokens=60, compact_keep=10, prompts=PROMPTS,
+            budget=budget)
+h.handle(7, 'у' * 42)
+h.handle(7, 'а' * 42)
 check('служебные токены: потолок пользователя не тронут суммаризацией',
       budget.spent('7') == 20)            # только два основных ответа
 check('служебные токены: учтены отдельно',
       h.service_usage['total_tokens'] == 600)
 
-# 8. Оценка по символам
-from tg_cli.harness import _est_tokens  # noqa: E402
+# 8. Оценка по символам: полная сериализация + запрос целиком
+#    (инцидент 2026-12-18: tool_calls и служебный контекст были
+#    невидимы для триггера)
+from tg_cli.harness import (_est_msg_tokens,  # noqa: E402
+                            _est_tokens)
 check('оценка: 30 символов — 10 токенов', _est_tokens('х' * 30) == 10)
 check('оценка: пусто — минимум 1', _est_tokens('') == 1
       and _est_tokens(None) == 1)
+m_tc = {'role': 'assistant', 'content': None,
+        'tool_calls': [{'id': '1', 'name': 'shell',
+                        'arguments': {'command': 'х' * 300}}]}
+check('оценка: tool_calls сообщения учитываются',
+      _est_msg_tokens(m_tc) > 100 and _est_msg_tokens(m_tc)
+      > _est_tokens(None))
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS)
+check('оценка: запрос включает системный промпт',
+      h._est_request('S', None, []) == 1)
+check('оценка: запрос включает схемы инструментов',
+      h._est_request('S', [{'type': 'function',
+                            'function': {'name': 'х' * 300}}], []) > 100)
+check('оценка: запрос включает историю с tool_calls',
+      h._est_request('S', None, [m_tc]) > 100)
+
+# 9. Потолок — окно минус буфер (opencode calculateCeiling: 15%,
+#    но для окон >= 32k не менее 16k)
+h_big = Harness(FakeLLM([txt('ок')]), context_tokens=256192)
+check('потолок: 15% окна', h_big._ceiling() == 256192 - 38428)
+h_mid = Harness(FakeLLM([txt('ок')]), context_tokens=32000)
+check('потолок: окно >= 32k — буфер не менее 16k',
+      h_mid._ceiling() == 16000)
+h_small = Harness(FakeLLM([txt('ок')]), context_tokens=20)
+check('потолок: малое окно — 15%', h_small._ceiling() == 17)
+
+# 10. Триггер посреди хода: длинный tool-ход (~55 оценок за итерацию;
+#     потолок 510 при окне 600 — достижим на 10-й итерации):
+#     компактификация ДО отправки, ход завершается ответом
+llm = FakeLLM([tc_resp('c1')] * 10 + [txt(GOOD), txt('готово')])
+h = Harness(llm, context_tokens=600, compact_keep=10, prompts=PROMPTS,
+            executor=lambda name, args: 'з' * 120, max_iters=15)
+r = h.handle(10, 'у' * 30)
+check('посреди хода: ход завершён ответом', r['text'] == 'готово')
+check('посреди хода: раунды инструментов посчитаны', r['iterations'] == 10)
+check('посреди хода: компактификация случилась внутри хода',
+      any(c['messages'][-1]['content'].startswith(CHECKPOINT_MARK)
+          for c in llm.calls))
+check('посреди хода: последний вызов — чекпоинт (+ системный)',
+      len(llm.calls[-1]['messages']) == 2)
+sess = h.sessions.get(10)
+check('посреди хода: история — чекпоинт + ответ',
+      len(sess.history) == 2
+      and sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+
+# 11. Переполнение: провайдер отказал «слишком длинно» — восстановление
+#     (принудительная компактификация после отката; следующий ход не падает)
+llm = FakeLLM([LLMError('HTTP 400: prompt is too long for the model'),
+               txt(GOOD)])
+h = Harness(llm, context_tokens=100, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get(11)
+sess.history = [msg('user' if i % 2 == 0 else 'assistant', 'х' * 3)
+                for i in range(60)]
+try:
+    h.handle(11, 'новый')
+    check('переполнение: LLMError проброшен', False)
+except LLMError:
+    check('переполнение: LLMError проброшен', True)
+sess = h.sessions.get(11)
+check('переполнение: история компактифицирована (восстановление)',
+      bool(sess.history)
+      and sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+check('переполнение: неотвеченный вопрос откачен',
+      'новый' not in sess.history[0]['content'])
+llm.script = [txt('ок')]
+r = h.handle(11, 'дальше')
+check('переполнение: следующий ход работает', r['text'] == 'ок')
+
+# 12. Граница хвоста не внутри группы tool_calls (осиротевший
+#     tool-результат сервер отвергнет запрос)
+llm = FakeLLM([txt('ок')])
+h = Harness(llm, context_tokens=100, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get(12)
+sess.history = [
+    msg('user', 'старый вопрос'),
+    {'role': 'assistant', 'content': None,
+     'tool_calls': [{'id': '1', 'name': 't', 'arguments': {}}]},
+    msg('tool', 'результат'),
+]
+h._truncate(sess)      # проверка границы напрямую (юнит)
+check('граница: хвост не начинается с осиротевшего tool',
+      bool(sess.history) and sess.history[0]['role'] == 'assistant'
+      and len(sess.history) == 2)
 
 # Итог
 print()

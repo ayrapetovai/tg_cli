@@ -766,6 +766,34 @@ def _est_tokens(text):
     return max(1, len(str(text or '')) // TOKEN_CHAR_RATIO)
 
 
+def _est_msg_tokens(m):
+    """Оценка полной сериализации сообщения: content + tool_calls
+    (аргументы функций — реальные токены для модели). Инцидент
+    2026-12-18: оценка считала только content — 232K символов
+    tool_calls сессии были невидимы для триггера компактификации,
+    переполнение всплыло только у провайдера."""
+    n = _est_tokens(m.get('content'))
+    tc = m.get('tool_calls')
+    if tc:
+        n += _est_tokens(json.dumps(tc, ensure_ascii=False))
+    return n
+
+
+# Маркеры отказа провайдера «слишком длинно» (opencode: ContextOverflow/
+# PayloadTooLarge → ступени сжатия). Инцидент 2026-12-18: переполнение
+# не распознавалось как отдельный случай — компактификация на пути
+# ошибки пропускалась, тяжёлые ходы падали по кругу.
+_OVERFLOW_MARKERS = ('context window', 'context_length', 'too long',
+                     'exceeds the maximum', 'prompt is too long',
+                     'reduce the length')
+
+
+def _is_context_overflow(e):
+    """Отклонил ли провайдер запрос как «слишком длинный»."""
+    s = str(e).lower()
+    return any(m in s for m in _OVERFLOW_MARKERS)
+
+
 def _has_heading(text):
     """Валидация резюме: хотя бы один заголовок шаблона («## »)."""
     return any(line.strip().startswith('## ')
@@ -823,7 +851,9 @@ class Harness:
         self.prompts = prompts        # override системных промптов (конфиг)
         self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
         self.budget = budget          # TokenBudget или None (без потолка)
-        self.context_tokens = context_tokens   # бюджет компактификации
+        # Окно контекста модели; потолок компактификации = окно минус
+        # буфер (15%, минимум 16k — как inputWindow у opencode): _ceiling()
+        self.context_tokens = context_tokens
         self.compact_keep = compact_keep       # хвост после компактификации
         # Служебный расход (суммаризация): отдельный учёт — в дневной
         # потолок пользователя НЕ входит (решение из HARNESS.md)
@@ -875,14 +905,30 @@ class Harness:
                  'total_tokens': 0}
         try:
             try:
-                answer, iterations = self._loop(history, sys_text, tools,
+                answer, iterations = self._loop(session, sys_text, tools,
                                                 usage)
-            except LLMError:
-                del history[mark:]    # неотвеченное — откат (согласованность)
+            except LLMError as e:
+                # неотвеченное — откат (согласованность); если компактификация
+                # за ход подменила историю — mark устарел, чекпоинт не трогаем
+                cur = session.history
+                if mark < len(cur):
+                    m0 = cur[mark]
+                    if (m0.get('role') == 'user' and not str(
+                            m0.get('content') or ''
+                            ).startswith(CHECKPOINT_MARK)):
+                        del cur[mark:]
+                # восстановление после переполнения (opencode): провайдер
+                # отказал «слишком длинно» — компактифицируем историю, чтобы
+                # следующий ход не падал снова (инцидент 2026-12-18: петля
+                # падений тяжёлых ходов — на пути ошибки компактификация
+                # пропускалась)
+                if _is_context_overflow(e):
+                    self.maybe_compact(session, sys_text=sys_text,
+                                       tools=tools, force=True)
                 raise
             if self.budget is not None:
                 self.budget.add(bkey, usage['total_tokens'])
-            self.maybe_compact(session)
+            self.maybe_compact(session, sys_text=sys_text, tools=tools)
             return {'text': answer, 'iterations': iterations,
                     'usage': usage, 'limited': False}
         finally:
@@ -891,20 +937,25 @@ class Harness:
             # и откат при LLMError
             self.sessions.persist(chat_id, session)
 
-    def _loop(self, history, sys_text, tools, usage):
+    def _loop(self, session, sys_text, tools, usage):
         iterations = 0
         wrap_at = max(1, self.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
-        wrap_idx = None
         try:
             while True:
-                resp = self.client.complete(build_messages(history, sys_text),
-                                            tools=tools)
+                # авто-триггер (opencode): перед каждой отправкой — бюджет
+                # запроса ЦЕЛИКОМ; дорос — компактификация до отправки
+                # (инцидент 2026-12-18: длинный ход переполнял окно
+                # посреди хода — проверка была только между ходами)
+                self.maybe_compact(session, sys_text=sys_text, tools=tools)
+                resp = self.client.complete(
+                    build_messages(session.history, sys_text), tools=tools)
                 _sum_usage(usage, resp.get('usage'))
                 calls = resp.get('tool_calls') or []
                 if not calls:
                     answer = resp.get('text') or ''
-                    history.append({'role': 'assistant', 'content': answer})
+                    session.history.append({'role': 'assistant',
+                                            'content': answer})
                     return answer, iterations
                 if iterations >= self.max_iters:
                     # лимит: сообщение ассистента с tool_calls не клаём
@@ -913,24 +964,30 @@ class Harness:
                             f'({self.max_iters}): вопрос остался без ответа.'
                             ), iterations
                 iterations += 1
-                history.append({'role': 'assistant',
-                                'content': resp.get('text'),
-                                'tool_calls': calls})
+                session.history.append({'role': 'assistant',
+                                        'content': resp.get('text'),
+                                        'tool_calls': calls})
                 for call in calls:
-                    history.append({'role': 'tool',
-                                    'tool_call_id': call.get('id'),
-                                    'content': self._run_tool(call)})
+                    session.history.append({'role': 'tool',
+                                            'tool_call_id': call.get('id'),
+                                            'content': self._run_tool(call)})
                 if iterations == wrap_at:
                     # доводка: остаток виден модели заранее (один раз)
                     wrap_note = WRAP_UP_NOTE.format(
                         n=self.max_iters - iterations)
-                    history.append({'role': 'user', 'content': wrap_note})
-                    wrap_idx = len(history) - 1
+                    session.history.append({'role': 'user',
+                                            'content': wrap_note})
         finally:
             # доводка живёт только внутри хода: в истории не остаётся
-            if (wrap_idx is not None and wrap_idx < len(history)
-                    and history[wrap_idx].get('content') == wrap_note):
-                del history[wrap_idx]
+            # (компактификация могла подменить историю за ход — ищем по
+            # содержимому в текущем списке)
+            if wrap_note is not None:
+                for i in range(len(session.history) - 1, -1, -1):
+                    m = session.history[i]
+                    if (m.get('role') == 'user'
+                            and m.get('content') == wrap_note):
+                        del session.history[i]
+                        break
 
     def _run_tool(self, call):
         """Один вызов инструмента; любая ошибка — строкой модели
@@ -945,13 +1002,42 @@ class Harness:
 
     # ---- компактификация (фаза 7) --------------------------------------------
 
-    def maybe_compact(self, session):
-        """Проверка бюджета контекста: история доросла — компактификация;
-        при любом сбое — фолбэк-обрезка (сессия должна выжить).
-        Возврат: была ли обработка."""
-        est = sum(_est_tokens(m.get('content')) for m in session.history)
-        if est < self.context_tokens:
+    def _ceiling(self):
+        """Потолок компактификации: окно минус буфер — как inputWindow
+        у opencode: 15% окна, но для окон >= 32k не менее 16k токенов.
+        Буфер — зазор под ответ модели и ошибку оценки (инцидент
+        2026-12-18: порог, равный окну, — переполнение посреди хода)."""
+        w = self.context_tokens
+        buf = w * 3 // 20
+        if w >= 32000:
+            buf = max(buf, 16000)
+        return max(1, w - buf)
+
+    def _est_request(self, sys_text, tools, history):
+        """Оценка запроса ЦЕЛИКОМ: системный промпт + схемы инструментов +
+        история (полная сериализация сообщений, включая tool_calls).
+        Инцидент 2026-12-18: оценка считала только content истории —
+        триггер срабатывал поздно даже по содержимому."""
+        total = _est_tokens(sys_text)
+        if tools:
+            total += _est_tokens(json.dumps(tools, ensure_ascii=False))
+        for m in history:
+            total += _est_msg_tokens(m)
+        return total
+
+    def maybe_compact(self, session, sys_text='', tools=None, force=False):
+        """Проверка бюджета контекста: оценка запроса целиком; достигнут
+        потолок (окно минус буфер) — компактификация; при любом сбое —
+        фолбэк-обрезка (сессия должна выжить). force — обязательная
+        обработка (восстановление после переполнения: провайдер отказал
+        «слишком длинно»). Возврат: была ли обработка."""
+        est = self._est_request(sys_text, tools, session.history)
+        if not force and est < self._ceiling():
             return False
+        if est >= self.context_tokens:
+            # запрос суммаризации сам не влезет в окно — сразу обрезка
+            self._truncate(session)
+            return True
         ok = False
         try:
             ok = self._compact(session)
@@ -965,18 +1051,24 @@ class Harness:
         """Граница хвоста: сообщения с конца до compact_keep токенов.
         Чекпоинт (первое сообщение, если есть) не режется; самое
         свежее сообщение — никогда не выбрасывается (даже если само
-        больше хвоста)."""
+        больше хвоста). Граница не попадает внутрь группы tool_calls:
+        хвост не начинается с осиротевшего tool-результата."""
         keep = self.compact_keep
         start = 1 if (msgs and str(msgs[0].get('content') or '')
                       .startswith(CHECKPOINT_MARK)) else 0
         cut = len(msgs)
         acc = 0
         for i in range(len(msgs) - 1, start - 1, -1):
-            size = _est_tokens(msgs[i].get('content'))
+            size = _est_msg_tokens(msgs[i])
             if acc + size > keep and cut < len(msgs):
                 break          # не влезает — граница после него
             acc += size
             cut = i
+        # сдвиг границы на весь вызов: осиротевший tool-результат в
+        # хвосте сервер отвергнет (инцидент 2026-12-18 — обрезка
+        # посреди группы tool_calls при компактификации посреди хода)
+        while start < cut < len(msgs) and msgs[cut].get('role') == 'tool':
+            cut -= 1
         return cut
 
     def _compact(self, session):
