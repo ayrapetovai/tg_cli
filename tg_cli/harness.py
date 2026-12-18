@@ -421,6 +421,29 @@ class SessionStore:
             return
         self._maybe_cleanup()
 
+    def delete(self, chat_id):
+        """Удалить сессию чата: из ОЗУ и строку из файла (команда /wipe,
+        решение владельца 2026-12-18). Возврат: число удалённых
+        сообщений истории (0 — сессии не было или она пуста). Ошибка
+        персистентности — warning: сессия уже стёрта из ОЗУ (цикл
+        живёт); файл почистит ближайшая чистка."""
+        s = self._sessions.pop(chat_id, None)
+        n = len(s.history) if s is not None else 0
+        if not self._path or not os.path.exists(self._path):
+            return n
+        try:
+            conn = self._connect()
+            try:
+                conn.execute('DELETE FROM sessions WHERE chat_id = ?',
+                             (str(chat_id),))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('harness: сессия %s не удалена из файла: %s',
+                         chat_id, e)
+        return n
+
     # ---- чистка старых записей и потолок файла ------------------------------
 
     def _maybe_cleanup(self, force=False):
@@ -513,6 +536,14 @@ def _tool_content(result):
 
 # Честный ответ при исчерпании дневного токен-потолка (не тишина)
 BUDGET_TEXT = 'Дневной лимит токенов исчерпан — отвечу после сброса.'
+
+# Команды чата (решение владельца 2026-12-18): стереть сессию текущего
+# чата. Доступны админу и пользователю; перехват в Harness.handle ДО
+# бюджет-гейта (команда токены не тратит — работает и под потолком).
+# Строгое совпадение после strip: «/wipe привет» — обычный текст.
+WIPE_COMMANDS = frozenset({'/wipe', '/стереть'})
+WIPE_TEXT_EMPTY = 'Сессия и так пуста — стирать нечего.'
+WIPE_TEXT_DONE = 'Сессия стёрта (удалено сообщений: {n}).'
 
 
 def _today():
@@ -781,7 +812,19 @@ class Harness:
         владельца 2026-12-18): ключ конфига token_cap_per_day —
         только для остальных пользователей; расход админа
         всё равно учитывается (наблюдаемость: tokens_today в
-        статусе)."""
+        статусе). Команды чата (WIPE_COMMANDS: /wipe, /стереть —
+        стирание сессии, решение владельца 2026-12-18) перехватываются
+        ДО бюджет-гейта: команда токены не тратит и в историю не
+        попадает — модель её не видит."""
+        cmd = text.strip()
+        if cmd in WIPE_COMMANDS:
+            n = self.sessions.delete(chat_id)
+            answer = (WIPE_TEXT_DONE.format(n=n) if n
+                      else WIPE_TEXT_EMPTY)
+            return {'text': answer, 'iterations': 0,
+                    'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
+                              'total_tokens': 0},
+                    'limited': False}
         bkey = str(author_id if author_id is not None else chat_id)
         if (self.budget is not None and not is_admin
                 and not self.budget.allowed(bkey)):
