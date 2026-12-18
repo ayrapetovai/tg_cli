@@ -101,9 +101,11 @@ class Scheduler:
 
     def _load(self):
         """Загрузить расписание. Повторно — только если файл изменился
-        на диске (mtime): задания создаёт CLI (отдельный процесс), а
-        демон держит своё состояние — без проверки mtime он бы не
-        увидел CLI-задание до рестарта."""
+        на диске (mtime): задания создаёт и удаляет CLI (отдельный
+        процесс), а демон держит своё состояние. Перечитывание —
+        ЗАМЕНА состояния, а не слияние: иначе задание, удалённое
+        через CLI, осталось бы в памяти демона и воскресало при
+        следующем сохранении (баг полных тестов п29, 2026-12-18)."""
         try:
             mtime = self.path.stat().st_mtime
         except OSError:
@@ -112,15 +114,17 @@ class Scheduler:
             return    # файл не менялся — состояние в памяти актуально
         self._loaded = True
         self._mtime = mtime
+        jobs = {}
         try:
             raw = json.loads(self.path.read_text(encoding='utf-8'))
             if isinstance(raw, dict) and isinstance(raw.get('jobs'),
                                                      list):
                 for j in raw['jobs']:
                     if isinstance(j, dict) and j.get('id'):
-                        self._jobs[str(j['id'])] = j
+                        jobs[str(j['id'])] = j
         except (OSError, ValueError):
-            self._jobs = {}    # битый файл — пустое расписание
+            pass       # битый файл — пустое расписание
+        self._jobs = jobs
 
     def _save(self):
         try:

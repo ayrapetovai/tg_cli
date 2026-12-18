@@ -380,6 +380,36 @@ ok, msg = run_cli(['add', '100', 'текст', '--in', 'abc'], cfg_cli)
 check('cli add: мусор в --in — CommandError', not ok
       and 'формат времени' in msg)
 
+# 15. Удаление через CLI не воскресает (баг слияния при перечитывании,
+# найден полными тестами п29, 2026-12-18): демон (A) держит состояние
+# в памяти, «CLI» (B) удаляет задание из файла; перечитывание A —
+# замена, а не слияние (иначе удалённое задание остаётся в памяти A
+# и возвращается в файл при следующем сохранении демона)
+path15 = TMP / 'sched_del.json'
+A15 = Scheduler(path15)
+A15.add('100', 'первое', when=time.time() - 1)     # сработает тиком
+A15.add('100', 'второе', when=time.time() + 600)
+B15 = Scheduler(path15)                            # процесс CLI
+job15 = [j for j in B15.list_jobs() if j['text'] == 'второе'][0]
+B15.delete(job15['id'])                            # квитанция deleted
+check('cli del: файл без удалённого',
+      sorted(j['text'] for j in Scheduler(path15).list_jobs())
+      == ['первое'])
+fired15 = A15.tick()                               # демон перечитал файл
+check('tick: сработало только первое',
+      len(fired15) == 1 and fired15[0]['text'] == 'первое')
+check('память демона: удалённое не воскресло',
+      sorted(j['text'] for j in A15.list_jobs()) == ['первое'])
+check('файл после тика демона: без воскресшего',
+      sorted(j['text'] for j in Scheduler(path15).list_jobs())
+      == ['первое'])
+# добавление через CLI по-прежнему видно (регрессия перечитывания
+# по mtime из 109c69d)
+C15 = Scheduler(path15)
+C15.add('100', 'третье', when=time.time() + 900)
+check('cli add после del демона: демон видит новое задание',
+      any(j['text'] == 'третье' for j in A15.list_jobs()))
+
 # Итог
 print()
 if FAILED:
