@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Файловые инструменты харнеса (фазы 10–12): read / write / edit /
-glob / grep / shell; веб-инструменты (п48): webfetch / websearch.
+glob / grep / shell; веб-инструменты (п48): webfetch / websearch
+(+ достройка SSL-цепочки через crypt32 Windows, п48.1).
 
 По образцу opencode (HARNESS.md, «Файловые инструменты и оболочка»,
 дополнение 2): те же входы и лимиты — read: номера строк, offset/limit
@@ -31,14 +32,17 @@ import os
 import re
 import signal
 import subprocess
+import ssl
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 
 from . import file_snapshots
+from . import system_chain
 from .logging_setup import get_logger
 
 # Потолки страницы read — как MAX_READ_LINES / MAX_READ_BYTES у
@@ -927,6 +931,8 @@ def revert_file(arguments, workdir, store=None):
 # страницы и поиск. Реализация — только стандартная библиотека
 # (urllib + html.parser). Аудит — client.log (как shell). Ошибки —
 # ToolError (текст уходит модели строкой «Ошибка инструмента: ...»).
+# webfetch при сбое верификации сертификата достраивает цепочку через
+# chain-движок Windows (system_chain, п48.1) и повторяет запрос.
 
 
 class _HtmlToText(HTMLParser):
@@ -980,13 +986,96 @@ def _http_error_text(e):
     return body[:500]
 
 
+class _RedirectRecorder(urllib.request.HTTPRedirectHandler):
+    """Записывает URL редиректов: упавшая верификация может случиться
+    на сайте-цели редиректа (другой CA — п48.1)."""
+
+    def __init__(self):
+        self.visited = []
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self.visited.append(newurl)
+        return super().redirect_request(req, fp, code, msg, headers,
+                                        newurl)
+
+
+def _open_with_chain_fix(url):
+    """GET страницы с достройкой цепочки при сбое верификации
+    (п48.1). Попытка 1 — стандартный контекст (urlopen); при
+    SSLCertVerificationError — цепочка строится ОС (system_chain,
+    только Windows), нелистовые сертификаты грузятся якорями в
+    SSL-контекст, запрос повторяется через opener с записью
+    редиректов (упасть можно и на цели редиректа — достраиваем и
+    её). Потолок — 3 попытки, каждый хост достраивается один раз;
+    без достройки — исходная ошибка. Бросает ToolError/HTTP-ошибки
+    как раньше."""
+    timeout = WEB_FETCH_TIMEOUT
+    context = None
+    recorder = None
+    fixed = set()
+    for _ in range(3):
+        req = urllib.request.Request(
+            url, headers={'User-Agent': WEB_FETCH_USER_AGENT,
+                          'Accept': '*/*'})
+        try:
+            if context is None:
+                # попытка 1: стандартный путь (urlopen)
+                with urllib.request.urlopen(req, timeout=timeout) \
+                        as resp:
+                    return (resp.headers.get('Content-Type') or '',
+                            resp.read(WEB_FETCH_MAX_BYTES + 1))
+            opener = urllib.request.build_opener(
+                recorder,
+                urllib.request.HTTPSHandler(context=context))
+            with opener.open(req, timeout=timeout) as resp:
+                return (resp.headers.get('Content-Type') or '',
+                        resp.read(WEB_FETCH_MAX_BYTES + 1))
+        except urllib.error.HTTPError as e:
+            detail = _http_error_text(e)
+            raise ToolError(f'HTTP {e.code} {e.reason}'
+                            + (f': {detail}' if detail else
+                               ' — страница не получена')) from e
+        except urllib.error.URLError as e:
+            reason = e.reason
+            if not isinstance(reason, ssl.SSLCertVerificationError):
+                raise ToolError(f'сетевая ошибка: {reason}') from e
+            # сбой верификации — достроить цепочку упавшего сайта
+            failed_url = (recorder.visited[-1]
+                          if recorder is not None and recorder.visited
+                          else url)
+            host = urllib.parse.urlsplit(failed_url).hostname
+            if host and host not in fixed:
+                ders = system_chain.anchors_for_host(host)
+                if ders:
+                    fixed.add(host)
+                    if context is None:
+                        context = ssl.create_default_context()
+                    for der in ders:
+                        try:
+                            context.load_verify_locations(cadata=der)
+                        except ssl.SSLError:
+                            pass    # якорь не загрузился — повтор
+                                    # покажет причину
+                    get_logger().info(
+                        'harness webfetch: цепочка достроена хост=%s '
+                        'якорей=%d', host, len(ders))
+                    recorder = _RedirectRecorder()
+                    continue
+            raise ToolError(f'не удалось проверить сертификат сайта: '
+                            f'{reason}') from e
+        except OSError as e:      # таймаут socket и прочее
+            raise ToolError(f'не удалось получить страницу: {e}') from e
+    raise ToolError('не удалось проверить сертификат сайта')
+
+
 def web_fetch(arguments, fetch_max_chars=WEB_FETCH_DEFAULT_CHARS,
               chat_id=None):
     """webfetch: страница по URL как текст (п48). Только http/https;
     User-Agent; таймаут WEB_FETCH_TIMEOUT; чтение до
     WEB_FETCH_MAX_BYTES; HTML — текст (script/style вырезаны);
     усечение до fetch_max_chars символов с пометкой. Бинарный контент
-    (картинки/архивы/видео) — ToolError. Аудит — client.log."""
+    (картинки/архивы/видео) — ToolError. При сбое верификации
+    сертификата цепочка достраивается ОС (п48.1). Аудит — client.log."""
     if not isinstance(arguments, dict):
         arguments = {}
     url = str(arguments.get('url') or '').strip()
@@ -994,24 +1083,11 @@ def web_fetch(arguments, fetch_max_chars=WEB_FETCH_DEFAULT_CHARS,
         raise ToolError('url: URL не задан')
     if not url.lower().startswith(('http://', 'https://')):
         raise ToolError('url: схемы http/https не поддерживаются')
-    req = urllib.request.Request(
-        url, headers={'User-Agent': WEB_FETCH_USER_AGENT, 'Accept': '*/*'})
     log = get_logger()
     # Старт — до запроса: висящий запрос виден в диагностике (как shell)
     log.info('harness webfetch: старт чат=%s url=%.300s', chat_id, url)
-    try:
-        with urllib.request.urlopen(req, timeout=WEB_FETCH_TIMEOUT) as resp:
-            ctype = (resp.headers.get('Content-Type') or '').lower()
-            data = resp.read(WEB_FETCH_MAX_BYTES + 1)
-    except urllib.error.HTTPError as e:
-        detail = _http_error_text(e)
-        raise ToolError(f'HTTP {e.code} {e.reason}'
-                        + (f': {detail}' if detail else
-                           ' — страница не получена')) from e
-    except urllib.error.URLError as e:
-        raise ToolError(f'сетевая ошибка: {e.reason}') from e
-    except OSError as e:      # таймаут socket и прочее
-        raise ToolError(f'не удалось получить страницу: {e}') from e
+    ctype, data = _open_with_chain_fix(url)
+    ctype = ctype.lower()
     # Только текстовый контент: image/*, audio/*, application/
     # octet-stream и т.п. — отклоняем (бинарь модели не нужен)
     text_like = (not ctype

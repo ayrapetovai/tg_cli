@@ -353,5 +353,102 @@ assert any('harness websearch' in m and 'результатов=2' in m
 print('10. Демон OK: схемы в наборе, диспетчер маршрутизирует, '
       'дневной потолок (2 поиска, webfetch не тратит), аудит в журнале')
 
+# 11. Достройка цепочки при сбое верификации (п48.1):
+#     _RedirectRecorder + _open_with_chain_fix (сеть застаблена)
+import ssl  # noqa: E402
+import urllib.request  # noqa: E402
+
+# 11a. _RedirectRecorder записывает URL редиректов
+rec = harness_tools._RedirectRecorder()
+req0 = urllib.request.Request('https://a.example/')
+rec.redirect_request(req0, None, 302, 'Found', {},
+                     'https://b.example/x')
+assert rec.visited == ['https://b.example/x'], rec.visited
+print('11a. _RedirectRecorder OK: URL редиректа записан')
+
+# 11b. сбой верификации → цепочка достроена → повтор успешен
+ssl_err = ssl.SSLCertVerificationError(
+    20, 'unable to get local issuer certificate')
+calls = {'urlopen': 0, 'anchors': [], 'build': 0}
+
+
+def fake_urlopen_ssl(req, timeout=None):
+    calls['urlopen'] += 1
+    raise urllib.error.URLError(ssl_err)
+
+
+class FakeOpener:
+    def open(self, req, timeout=None):
+        calls['build'] += 1
+        return FakeResp('<html><body><p>после достройки</p>'
+                        '</body></html>')
+
+
+def fake_build_opener(*handlers):
+    return FakeOpener()
+
+
+def fake_anchors(host):
+    calls['anchors'].append(host)
+    return [b'-----BEGIN CERTIFICATE-----\nAAAA\n'
+            b'-----END CERTIFICATE-----\n']
+
+
+with unittest.mock.patch('urllib.request.urlopen', fake_urlopen_ssl), \
+        unittest.mock.patch('urllib.request.build_opener',
+                            fake_build_opener), \
+        unittest.mock.patch.object(
+            harness_tools.system_chain, 'anchors_for_host',
+            fake_anchors):
+    ctype, data = harness_tools._open_with_chain_fix(
+        'https://broken.example/page')
+assert calls['urlopen'] == 1 and calls['build'] == 1, calls
+assert calls['anchors'] == ['broken.example'], calls
+assert 'после достройки' in data.decode('utf-8'), data
+print('11b. достройка цепочки OK: верификация упала → якоря ОС → '
+      'повтор через opener успешен')
+
+# 11c. цепочку достроить нельзя (пустой реестр) — понятная ошибка
+with unittest.mock.patch('urllib.request.urlopen', fake_urlopen_ssl), \
+        unittest.mock.patch.object(
+            harness_tools.system_chain, 'anchors_for_host',
+            lambda host: []):
+    try:
+        harness_tools._open_with_chain_fix('https://broken.example/')
+        raise AssertionError('ошибка не поднялась')
+    except harness_tools.ToolError as e:
+        assert 'сертификат' in str(e), e
+print('11c. без якорей OK: ToolError «не удалось проверить '
+      'сертификат сайта»')
+
+# 12. system_chain (п48.1): платформенный гейт + офлайн FFI
+from tg_cli import system_chain  # noqa: E402
+
+# 12a. crypt32 недоступен (вне Windows) — [] без сети
+with unittest.mock.patch.object(system_chain, '_crypt32', None):
+    assert system_chain.anchors_for_host('example.com') == []
+print('12a. гейт платформы OK: без crypt32 anchors_for_host == []')
+
+# 12b. офлайн FFI: сертификаты системных хранилищ через _chain_ders
+#     (без сети; на Windows — реальный crypt32)
+if system_chain._crypt32 is not None:
+    total = ok_n = 0
+    for store in ('CA', 'Root'):
+        for c in ssl.enum_certificates(store):
+            der = c[0] if isinstance(c, tuple) else c
+            ok, ders = system_chain._chain_ders(der)
+            total += 1
+            assert isinstance(ok, bool) and isinstance(ders, list)
+            if ok:
+                ok_n += 1
+            for d in ders:
+                assert isinstance(d, bytes) and d
+                ssl.DER_cert_to_PEM_cert(d)   # DER валиден
+    assert total > 0 and ok_n > 0, (total, ok_n)
+    print(f'12b. офлайн FFI OK: {total} сертификатов хранилищ, '
+          f'доверие у {ok_n}, FFI не падает, DER валидны')
+else:
+    print('12b. пропуск (crypt32 недоступен на этой платформе)')
+
 shutil.rmtree(TMP, ignore_errors=True)
 print('ВСЕ ЮНИТ-ТЕСТЫ ПРОШЛИ')
