@@ -317,6 +317,18 @@ def sensitive_targets(config):
         try:
             targets.extend(sorted(base.glob('user.session*')))
             targets.extend(sorted(base.glob('harness.session*')))
+            # Кастомный файл сессий (harness.session_path): glob по
+            # имени файла накрывает и sidecar'ы SQLite (-wal/-shm/
+            # -journal); дефолт в каталоге конфига уже покрыт
+            # предыдущим glob'ом — не дублируем
+            sp = getattr(config, 'harness_session_path', None)
+            if sp:
+                sp_path = Path(sp)
+                if not (sp_path.parent == base
+                        and sp_path.name.startswith('harness.session')):
+                    if sp_path.parent.exists():
+                        targets.extend(
+                            sorted(sp_path.parent.glob(sp_path.name + '*')))
         except OSError:
             pass
     hist = DEFAULT_HISTORY

@@ -56,6 +56,11 @@ HARNESS_DEFAULTS = {
                                   # harness.session (МБ; 0 — не ограничен)
     'session_retention_days': 30, # TTL сессий (дни; 0 — по возрасту
                                   # не удалять)
+    'session_path': None,         # путь к файлу сессий (SQLite);
+                                  # None — дефолт: harness.session
+                                  # рядом с конфигом. Относительные
+                                  # пути разрешаются от каталога
+                                  # конфига
 }
 
 
@@ -508,6 +513,19 @@ class Config:
         """TTL сессий harness.session (дни); 0 — по возрасту не
         удалять; мусор/ниже 0 — дефолт."""
         return self._harness_float('session_retention_days')
+
+    @property
+    def harness_session_path(self):
+        """Путь к файлу сессий (строка; None — дефолт: harness.session
+        рядом с конфигом). Относительный путь разрешается от каталога
+        конфига (файл сессий по умолчанию живёт рядом с конфигом)."""
+        s = str(self.harness.get('session_path') or '').strip()
+        if not s:
+            return None
+        p = Path(s)
+        if not p.is_absolute():
+            p = Path(self.path).parent / p
+        return str(p)
 
     # ---- список администраторов ---------------------------------------------
     @property

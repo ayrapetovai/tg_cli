@@ -766,12 +766,17 @@ class AgentDaemon:
         self.harness = None
         self._harness_q = None
         if self.cfg.harness_enabled:
+            # Файл сессий: harness.session_path из конфига или дефолт
+            # рядом с конфигом (относительный путь разрешается от
+            # каталога конфига — Config.harness_session_path)
+            session_file = (self.cfg.harness_session_path or
+                            str(Path(self.cfg.path).parent / 'harness.session'))
             self.harness = Harness(
                 LLMClient(self.cfg.harness_base_url,
                           self.cfg.harness_api_key,
                           self.cfg.harness_model),
                 sessions=SessionStore(
-                    Path(self.cfg.path).parent / 'harness.session',
+                    Path(session_file),
                     max_bytes=self.cfg.harness_session_max_mb * 1024 * 1024,
                     retention_days=self.cfg.harness_session_retention_days),
                 max_iters=self.cfg.harness_max_iters,
