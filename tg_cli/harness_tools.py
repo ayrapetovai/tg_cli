@@ -9,8 +9,11 @@ glob / grep / shell.
 совпадение, уникальность без replaceAll, replaceAll — замена всех
 вхождений, учёт CRLF; glob/grep: поиск путей и содержимого (дефолт
 лимита 100, пометка усечения как у opencode); shell: команда в
-системном шелле с таймаутом (дефолт 120 с, потолок 600 с), вывод
-сверх лимита — весь в временный файл + превью. Реализация — только
+системном шелле с таймаутом (дефолт 120 с, потолок 600 с), по
+таймауту — убийство всего дерева процессов (основной слой —
+taskkill /T /F / killpg группы; дополнительный — job-объект
+KILL_ON_JOB_CLOSE); вывод сверх
+лимита — весь в временный файл + превью. Реализация — только
 стандартная библиотека Python (os.walk + fnmatch/re + subprocess
 вместо ripgrep и шелл-рантайма opencode).
 
@@ -24,7 +27,9 @@ glob / grep / shell.
 import fnmatch
 import os
 import re
+import signal
 import subprocess
+import sys
 import tempfile
 
 from .logging_setup import get_logger
@@ -47,6 +52,65 @@ GREP_LINE_WIDTH = 300
 # tool-output: 2000 строк / 50 KB — те же потолки, что у read)
 SHELL_DEFAULT_TIMEOUT = 120
 SHELL_MAX_TIMEOUT = 600
+
+# Таймаут сбора вывода после убийства дерева процессов (grace): если
+# все держатели трубки закрыты — communicate возвращается почти сразу;
+# это страховка от вечно живущего осиротевшего держателя
+SHELL_KILL_GRACE = 10
+
+# Убийство дерева процессов по таймауту (инцидент 2026-12-18: демон-
+# внук, переживший убитый cmd.exe, держал stdout-трубку —
+# subprocess.run висел вечно, воркер харнеса вставал). Два слоя:
+# (1) ОСНОВНОЙ — taskkill /T /F (Windows) / killpg группы (POSIX):
+#     обходит связи родитель-потомок во время убийства, членство в
+#     job не нужно; (2) ДОПОЛНИТЕЛЬНЫЙ — Windows Job Object с флагом
+#     KILL_ON_JOB_CLOSE (ctypes из стандартной библиотеки): закрытие
+#     хендла убивает процессы job'а — покрывает прямые цепи (в т.ч.
+#     override шелла) и сирот после нормального завершения команды.
+#     ВАЖНО (эмпирика 2026-12-18): через cmd.exe членство в job НЕ
+#     наследуется потомками (сам cmd в job есть — а порождённые им
+#     процессы после закрытия job живут) — поэтому для shell-дерева
+#     основной слой именно taskkill. subprocess.run с timeout не
+#     годится: после убийства дочернего процесса communicate() ждёт
+#     EOF трубки, которую держит внук — зависание без таймаута.
+if sys.platform == 'win32':
+    import ctypes
+
+    _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+    _JOBOBJECT_EXTENDED_LIMIT_INFORMATION = 9  # класс информации
+
+    class _JOB_BASIC_LIMIT(ctypes.Structure):
+        _fields_ = [
+            ('PerProcessUserTimeLimit', ctypes.c_longlong),
+            ('PerJobUserTimeLimit', ctypes.c_longlong),
+            ('LimitFlags', ctypes.c_uint32),
+            ('MinimumWorkingSetSize', ctypes.c_size_t),
+            ('MaximumWorkingSetSize', ctypes.c_size_t),
+            ('ActiveProcessLimit', ctypes.c_uint32),
+            ('Affinity', ctypes.c_size_t),
+            ('PriorityClass', ctypes.c_uint32),
+            ('SchedulingClass', ctypes.c_uint32),
+        ]
+
+    class _JOB_IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ('ReadOperationCount', ctypes.c_ulonglong),
+            ('WriteOperationCount', ctypes.c_ulonglong),
+            ('OtherOperationCount', ctypes.c_ulonglong),
+            ('ReadTransferCount', ctypes.c_ulonglong),
+            ('WriteTransferCount', ctypes.c_ulonglong),
+            ('OtherTransferCount', ctypes.c_ulonglong),
+        ]
+
+    class _JOB_EXTENDED_LIMIT(ctypes.Structure):
+        _fields_ = [
+            ('BasicLimitInformation', _JOB_BASIC_LIMIT),
+            ('IoInfo', _JOB_IO_COUNTERS),
+            ('ProcessMemoryLimit', ctypes.c_size_t),
+            ('JobMemoryLimit', ctypes.c_size_t),
+            ('PeakProcessMemoryUsed', ctypes.c_size_t),
+            ('PeakJobMemoryUsed', ctypes.c_size_t),
+        ]
 SHELL_PREVIEW_LINES = 500
 
 # Имена файловых инструментов (как у opencode)
@@ -378,6 +442,92 @@ def _shell_preview(output):
     return preview + note, path
 
 
+def _new_kill_job():
+    """Создать Windows Job Object с флагом KILL_ON_JOB_CLOSE (хендл;
+    None — недоступен; основной слой убийства — taskkill/killpg).
+    На POSIX — None (группа процессов через start_new_session)."""
+    if sys.platform != 'win32':
+        return None
+    try:
+        k = ctypes.windll.kernel32
+        k.CreateJobObjectW.restype = ctypes.c_void_p
+        k.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        job = k.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = _JOB_EXTENDED_LIMIT()
+        info.BasicLimitInformation.LimitFlags = (
+            _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        k.SetInformationJobObject.restype = ctypes.c_int
+        k.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+        if not k.SetInformationJobObject(
+                job, _JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                ctypes.byref(info), ctypes.sizeof(info)):
+            _close_job(job)
+            return None
+        return job
+    except Exception:
+        return None
+
+
+def _close_job(handle):
+    """Закрыть хендл job'а/процесса (best effort: ошибка не критична)."""
+    try:
+        ctypes.windll.kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+    except Exception:
+        pass
+
+
+def _assign_to_job(job, pid):
+    """Поместить процесс в job (дочерние наследуют членство в job).
+    False — отказ не критичен: фолбэк taskkill /T /F. Гонка: между
+    CreateProcess и присвоением процесс мог успеть породить детей вне
+    job — для shell-команд это микросекунды (дочка только стартует)."""
+    try:
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = ctypes.c_void_p
+        k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int,
+                                  ctypes.c_uint32]
+        # PROCESS_TERMINATE | PROCESS_SET_QUOTA
+        h = k.OpenProcess(0x0001 | 0x0100, False, int(pid))
+        if not h:
+            return False
+        try:
+            k.AssignProcessToJobObject.restype = ctypes.c_int
+            k.AssignProcessToJobObject.argtypes = [ctypes.c_void_p,
+                                                   ctypes.c_void_p]
+            return bool(k.AssignProcessToJobObject(job, h))
+        finally:
+            _close_job(h)
+    except Exception:
+        return False
+
+
+def _kill_tree(proc):
+    """Убить дерево процессов по таймауту (основной слой): Windows —
+    taskkill /T /F обходит связи родитель-потомок во время убийства
+    (членство в job через cmd.exe не наследуется — эмпирика
+    2026-12-18); POSIX — SIGKILL группе (start_new_session). Плюс
+    proc.kill() прямого потомка на всякий случай."""
+    if sys.platform == 'win32':
+        try:
+            subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     """shell: выполнение команды в системном шелле (семантика opencode
     shell, v1 без фона): команда, рабочий каталог (любые пути),
@@ -409,28 +559,58 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     # воркер висел на serve 88 с — в логе ни следа)
     log.info('harness shell: старт чат=%s команда=%.200s cwd=%s таймаут=%gs',
              chat_id, command, cwd, timeout)
+    # Убийство дерева по таймауту — два слоя (инцидент 2026-12-18:
+    # демон-внук пережил убитый cmd.exe, communicate вечно ждал EOF —
+    # воркер харнеса встал): taskkill/killpg (основной) + job-объект
+    # (дополнительный; через cmd.exe членство не наследуется — см.
+    # комментарий к константам выше)
+    job = _new_kill_job()
     try:
         if shell_exe:
             # Override шелла (harness.shell): POSIX-стиль «-c» — для
             # bash/git bash; по умолчанию — системный шелл Windows
-            proc = subprocess.run([str(shell_exe), '-c', command],
-                                  cwd=cwd, env=env, timeout=timeout,
-                                  stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT)
+            proc = subprocess.Popen([str(shell_exe), '-c', command],
+                                    cwd=cwd, env=env,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT,
+                                    start_new_session=True)
         else:
-            proc = subprocess.run(command, shell=True, cwd=cwd, env=env,
-                                  timeout=timeout,
-                                  stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT)
-    except subprocess.TimeoutExpired:
-        log.warning('harness shell: чат=%s таймаут %gs команда=%.200s',
-                    chat_id, timeout, command)
-        raise ToolError(f'команда не завершилась за {timeout:g} с; '
-                        'процесс остановлен')
+            proc = subprocess.Popen(command, shell=True, cwd=cwd, env=env,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        if job is not None:
+            _assign_to_job(job, proc.pid)
+        try:
+            out = proc.communicate(timeout=timeout)[0]
+        except subprocess.TimeoutExpired:
+            # Сначала taskkill/killpg (основной слой), затем закрытие
+            # хендла job (дополнительный: прямые цепи, override шелла)
+            _kill_tree(proc)
+            if job is not None:
+                _close_job(job)
+                job = None
+            try:
+                out = proc.communicate(timeout=SHELL_KILL_GRACE)[0]
+            except subprocess.TimeoutExpired:
+                out = b''
+                log.warning('harness shell: чат=%s: вывод после убийства '
+                            'не собран (трубку держит осиротевший процесс)',
+                            chat_id)
+            log.warning('harness shell: чат=%s таймаут %gs команда=%.200s',
+                        chat_id, timeout, command)
+            raise ToolError(f'команда не завершилась за {timeout:g} с; '
+                            'процесс остановлен')
     except OSError as e:
         raise ToolError(f'не удалось запустить команду: {e}') from e
+    finally:
+        if job is not None:
+            # Нормальное завершение: закрытие хендла job — процессы
+            # job'а (прямые цепи) не переживают команду; осиротевшие
+            # через cmd.exe возможны (см. комментарий к константам)
+            _close_job(job)
     rc = proc.returncode
-    output = (proc.stdout or b'').decode('utf-8', errors='replace')
+    output = (out or b'').decode('utf-8', errors='replace')
     shown, full_path = _shell_preview(output)
     log.info('harness shell: чат=%s команда=%.200s cwd=%s код=%s%s',
              chat_id, command, cwd, rc,
