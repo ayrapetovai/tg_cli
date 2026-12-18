@@ -1204,6 +1204,17 @@ class AgentDaemon:
                 det = dict(self.interrupt_info)
                 det['flag'] = self.interrupt   # ещё не потреблён poll/wait
                 out['interrupt'] = det
+            if self.harness is not None:
+                # Состояние харнеса: модель, сессии, токены за день
+                # (пользовательские + служебный расход суммаризации)
+                out['harness'] = {
+                    'enabled': True,
+                    'model': self.cfg.harness_model,
+                    'sessions': len(self.harness.sessions.chats()),
+                    'tokens_today': self.harness.budget.total_today(),
+                    'service_tokens': self.harness.service_usage[
+                        'total_tokens'],
+                }
         return out
 
     def op_doctor(self, req):

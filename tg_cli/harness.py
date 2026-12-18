@@ -292,6 +292,11 @@ class TokenBudget:
         self._roll()
         return self._used.get(str(key), 0)
 
+    def total_today(self):
+        """Суммарный расход всех пользователей за сегодня (agent status)."""
+        self._roll()
+        return sum(self._used.values())
+
     def allowed(self, key):
         """Можно ли вызывать модель (есть ли место под потолком)."""
         if not self.cap:

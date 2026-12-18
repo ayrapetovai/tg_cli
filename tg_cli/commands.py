@@ -1179,8 +1179,10 @@ def _agent_status(ctx, args, ui):
     (hacks/banned — счётчики попыток и бан-лист живут в памяти
     демона; сообщения забаненных молча отбрасываются), незнакомцы (strangers/stranger_ok; подробности — команда
     agent strangers), очередь отложенной отправки (queued/queued_failed),
-    dropped (сообщения сверх лимита inbox) и degraded/fails/last_error
-    (жива, но перебирает сбои опроса).
+    dropped (сообщения сверх лимита inbox), degraded/fails/last_error
+    (жива, но перебирает сбои опроса) и harness (состояние LLM-
+    ассистента внутри демона: модель, сессии, токены за день — если
+    харнес включён).
     """
     if args:
         raise CommandError('У status нет аргументов (см. help agent)')
@@ -1196,7 +1198,7 @@ def _agent_status(ctx, args, ui):
     for k in ('mode', 'allow', 'admins', 'banned', 'hacks',
               'strangers', 'stranger_ok', 'fails',
               'last_error', 'dropped', 'queued', 'queued_failed',
-              'interrupt'):
+              'interrupt', 'harness'):
         v = resp.get(k)
         if v:      # непустое — показываем
             out[k] = v
