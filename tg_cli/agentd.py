@@ -36,7 +36,8 @@ from .api import TelegramError
 from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir)
 from .config import harness_config_error
-from .harness import Harness, LLMClient, LLMError, SessionStore
+from .harness import (Harness, LLMClient, LLMError, SessionStore,
+                      TokenBudget)
 from .logging_setup import get_logger as _get_log
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
@@ -524,7 +525,8 @@ class AgentDaemon:
                           self.cfg.harness_model),
                 sessions=SessionStore(),
                 max_iters=self.cfg.harness_max_iters,
-                prompts=self.cfg.harness_prompts)
+                prompts=self.cfg.harness_prompts,
+                budget=TokenBudget(self.cfg.harness_token_cap_per_day))
             self._harness_q = queue.Queue()
 
     # ---- жизненный цикл ------------------------------------------------------
@@ -1001,7 +1003,8 @@ class AgentDaemon:
                          daemon=True).start()
         r = None
         try:
-            r = self.harness.handle(cid, text, is_admin=bool(d.get('admin')))
+            r = self.harness.handle(cid, text, is_admin=bool(d.get('admin')),
+                                    author_id=d.get('author_id'))
             answer = r.get('text') or ''
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)

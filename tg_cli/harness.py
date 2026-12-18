@@ -13,8 +13,8 @@
 """
 
 import http.client
-import http.server
 import json
+import time
 import urllib.error
 import urllib.request
 from functools import partial
@@ -256,6 +256,57 @@ def _tool_content(result):
     return json.dumps(result, ensure_ascii=False)
 
 
+# Честный ответ при исчерпании дневного токен-потолка (не тишина)
+BUDGET_TEXT = 'Дневной лимит токенов исчерпан — отвечу после сброса.'
+
+
+def _today():
+    return time.strftime('%Y-%m-%d')
+
+
+class TokenBudget:
+    """Дневной токен-счётчик на пользователя (в памяти, при рестарте
+    демона сбрасывается — следствие решения 4).
+
+    Потолок на человека в день (0 — не ограничен). Счётчик сбрасывается
+    при смене даты (day_fn — текущая дата; в тестах подменяется).
+    """
+
+    def __init__(self, cap_per_day, day_fn=None):
+        self.cap = cap_per_day or 0
+        self._day_fn = day_fn or _today
+        self._day = None
+        self._used = {}
+
+    def _roll(self):
+        today = self._day_fn()
+        if self._day != today:
+            self._day = today
+            self._used.clear()
+
+    def spent(self, key):
+        """Сколько токенов пользователь израсходовал сегодня."""
+        self._roll()
+        return self._used.get(str(key), 0)
+
+    def allowed(self, key):
+        """Можно ли вызывать модель (есть ли место под потолком)."""
+        if not self.cap:
+            return True
+        self._roll()
+        return self._used.get(str(key), 0) < self.cap
+
+    def add(self, key, tokens):
+        """Прибавить расход (отрицательное/мусор — ноль)."""
+        self._roll()
+        k = str(key)
+        try:
+            n = int(tokens or 0)
+        except (TypeError, ValueError):
+            n = 0
+        self._used[k] = self._used.get(k, 0) + max(0, n)
+
+
 def _sum_usage(total, part):
     """Сложить usage ответа в накопитель (мусор — нули)."""
     if not isinstance(part, dict):
@@ -275,18 +326,31 @@ class Harness:
     """
 
     def __init__(self, client, sessions=None, executor=None,
-                 max_iters=25, prompts=None, tool_schemas=None):
+                 max_iters=25, prompts=None, tool_schemas=None,
+                 budget=None):
         self.client = client          # LLMClient или FakeLLM (тесты)
         self.sessions = sessions if sessions is not None else SessionStore()
         self.executor = executor      # fn(name, arguments) -> результат
         self.max_iters = max_iters    # максимум раундов вызовов инструментов
         self.prompts = prompts        # override системных промптов (конфиг)
         self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
+        self.budget = budget          # TokenBudget или None (без потолка)
 
-    def handle(self, chat_id, text, is_admin=False):
+    def handle(self, chat_id, text, is_admin=False, author_id=None):
         """Обработать одно сообщение до конца. Возврат:
-        {'text': ответ, 'iterations': раундов, 'usage': {токены}}.
-        LLMError пробрасывается — сессия откатана к состоянию до вызова."""
+        {'text': ответ, 'iterations': раундов, 'usage': {токены},
+         'limited': попалась на потолок или нет}.
+        LLMError пробрасывается — сессия откатана к состоянию до вызова.
+
+        author_id — ключ дневного счётчика токенов (нет — chat_id);
+        при исчерпании потолка модель не вызывается, возвращается
+        честный ответ."""
+        bkey = str(author_id if author_id is not None else chat_id)
+        if self.budget is not None and not self.budget.allowed(bkey):
+            return {'text': BUDGET_TEXT, 'iterations': 0,
+                    'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
+                              'total_tokens': 0},
+                    'limited': True}
         session = self.sessions.get(chat_id)
         history = session.history
         mark = len(history)
@@ -303,7 +367,10 @@ class Harness:
         except LLMError:
             del history[mark:]        # неотвеченное — откат (согласованность)
             raise
-        return {'text': answer, 'iterations': iterations, 'usage': usage}
+        if self.budget is not None:
+            self.budget.add(bkey, usage['total_tokens'])
+        return {'text': answer, 'iterations': iterations, 'usage': usage,
+                'limited': False}
 
     def _loop(self, history, sys_text, tools, usage):
         iterations = 0
