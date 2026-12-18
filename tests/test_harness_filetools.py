@@ -201,6 +201,17 @@ execute('edit', {'path': 'crlf_edit.txt', 'oldString': 'a\nb',
                  'newString': 'ab'}, WD)
 check('edit: многострочный oldString адаптирован к CRLF',
       c.read_bytes() == b'ab\r\n')
+# 6a. Дыра CRLF-адаптации (ревью п33, решение владельца
+#     2026-12-18): при точном совпадении oldString без переводов
+#     строк newString вставляется как есть — для CRLF-файла
+#     многострочная вставка должна быть CRLF
+h = TMP / 'crlf_hole.txt'
+h.write_bytes(b'one\r\ntwo\r\nthree\r\n')
+execute('edit', {'path': 'crlf_hole.txt', 'oldString': 'two',
+                 'newString': 'TWO\nTWO2\nTWO3'}, WD)
+check('edit: CRLF-файл, многострочная вставка при точном '
+      'совпадении — CRLF',
+      h.read_bytes() == b'one\r\nTWO\r\nTWO2\r\nTWO3\r\nthree\r\n')
 
 # 7. Доступ по всей системе (confinement снят решением владельца
 #    2026-12-18: «..», абсолютные пути вне workdir — разрешены)

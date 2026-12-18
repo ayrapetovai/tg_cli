@@ -298,7 +298,7 @@ def _edit_diff(before, after, context=EDIT_DIFF_CONTEXT):
     и токенов; ловля правки не туда на месте). Формат как git diff:
     заголовок ---/+++, блоки @@ с номерами строк; context — строк
     вокруг изменения (0 — только изменённые). Длинная выдача
-    ограничена: свыше _DIFF_MAX_LINES строк — усечение с пометкой
+    ограничена: свыше MAX_DIFF_LINES строк — усечение с пометкой
     (одна правка не должна съедать страницу результата)."""
     lines_before = before.splitlines()
     lines_after = after.splitlines()
@@ -353,6 +353,12 @@ def edit_file(arguments, workdir, store=None, diff_context=None,
             break
     if not count:
         raise ToolError('oldString не найден в файле')
+    if '\r\n' in content and new_v and '\n' in new_v.replace('\r\n', ''):
+        # Точное совпадение по oldString без переводов строк: new
+        # вставляется как есть — для CRLF-файла нормализуем его
+        # переводы, иначе в файл попадут LF-строки (ревью п33,
+        # решение владельца 2026-12-18)
+        new_v = new_v.replace('\r\n', '\n').replace('\n', '\r\n')
     if count > 1 and not replace_all:
         raise ToolError(f'oldString найден {count} раз(а): требуется '
                         'ровно одно совпадение (или replaceAll=true)')
