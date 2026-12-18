@@ -350,6 +350,37 @@ class Config:
                 out.append(s)
         return out or None
 
+    def whitelist_add(self, author_id):
+        """Добавить ID в белый список (agent_allow) и сохранить конфиг.
+        Возвращает (ok, allow) — False, если ID уже в списке (no-op,
+        конфиг не переписываем). Нормализация как agent_allow."""
+        s = str(author_id).strip()
+        if not s:
+            raise ValueError('пустой id')
+        current = self.data.get('agent_allow')
+        if not isinstance(current, list):
+            current = []
+        if s in [str(x).strip() for x in current]:
+            return False, current
+        current.append(s)
+        self.data['agent_allow'] = current
+        self.save()
+        return True, current
+
+    def whitelist_del(self, author_id):
+        """Удалить ID из белого списка (agent_allow) и сохранить конфиг.
+        Возвращает (ok, allow) — False, если ID не в списке."""
+        s = str(author_id).strip()
+        current = self.data.get('agent_allow')
+        if not isinstance(current, list):
+            return False, []
+        new = [x for x in current if str(x).strip() != s]
+        if len(new) == len(current):
+            return False, current
+        self.data['agent_allow'] = new
+        self.save()
+        return True, new
+
     # ---- сокет агент-демона --------------------------------------------------
     @property
     def agent_port(self):

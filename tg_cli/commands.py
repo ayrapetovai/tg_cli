@@ -952,6 +952,54 @@ def _agent_allow_stranger(ctx, args, ui):
     _agent_out({'ok': True, 'allowed': author})
 
 
+def _agent_whitelist(ctx, args, ui, action):
+    """agent whitelist-add|whitelist-del <author_id>: белый список на
+    лету (PROPOSALS.md п19, решение владельца 2026-12-18).
+
+    add: пишет ID в agent_allow конфига (персистентно) И добавляет в
+    filt_allow в памяти демона (сокет-оп whitelist) — работает сразу,
+    без рестарта. del: удаляет из обоих. Если демон не запущен —
+    только конфиг (перечитывания конфига на лету нет: фильтр демона —
+    как есть). Идентификаторы — пользователи (авторы), не чаты."""
+    if not args or not args[0].lstrip('-').isdigit():
+        raise CommandError(
+            f'Использование: agent whitelist-{action} <author_id> '
+            '(см. help agent)')
+    author = args[0].strip()
+    # 1. Конфиг (персистентно)
+    if action == 'add':
+        changed, allow_list = ctx.config.whitelist_add(author)
+    else:
+        changed, allow_list = ctx.config.whitelist_del(author)
+    if not changed:
+        if action == 'add':
+            _agent_out({'ok': True, 'action': 'add', 'id': author,
+                        'noop': True, 'allow': allow_list,
+                        'daemon': False})
+            return
+        raise CommandError(f'whitelist-del: id {author} не в списке')
+    # 2. Память демона (сокет-оп) — если демон жив
+    daemon_updated = False
+    try:
+        from . import agentd
+        resp = agentd.client_call(ctx.config, 'whitelist',
+                                  {'action': action, 'id': author})
+        daemon_updated = True
+        allow_snapshot = resp.get('allow')
+    except agentd.SessionNotRunning:
+        allow_snapshot = allow_list
+    except Exception as e:
+        # демон есть, но отказал (режим chat/open и т.п.) — конфиг уже
+        # записан; честно сообщаем, что память не обновилась
+        _agent_out({'ok': False, 'action': action, 'id': author,
+                    'config': True, 'daemon': False,
+                    'error': str(e)})
+        return
+    _agent_out({'ok': True, 'action': action, 'id': author,
+                'config': True, 'daemon': daemon_updated,
+                'allow': allow_snapshot})
+
+
 def _agent_strangers(ctx, args, ui):
     """agent strangers: список незнакомцев сессии.
 
@@ -2110,6 +2158,10 @@ def _agent_msg_op(ctx, op, args, ui):
          'allow-stranger <author_id> — разрешить незнакомцу писать до '
          'конца сессии (как будто он в белом списке; в памяти сессии, '
          'приоритет у бана); '
+         'whitelist-add|whitelist-del <author_id> — белый список на '
+         'лету (п19): add — ID в agent_allow конфига И в память демона '
+         '(работает сразу, без рестарта; демон не запущен — только '
+         'конфиг); del — из обоих; id — пользователь (автор), не чат; '
          'chats — inbox по чатам (какие ждут и сколько); '
          'tail [N] — хвост сырых апдейтов демона (диагностика: что '
           'Telegram прислал до фильтров — почему сообщение не дошло); '
@@ -2190,6 +2242,9 @@ def cmd_agent(ctx, args, ui):
             _agent_strangers(ctx, rest, ui)
         elif sub == 'allow-stranger':
             _agent_allow_stranger(ctx, rest, ui)
+        elif sub in ('whitelist-add', 'whitelist-del'):
+            _agent_whitelist(ctx, rest, ui,
+                             'add' if sub == 'whitelist-add' else 'del')
         elif sub == 'export':
             _agent_export(ctx, rest, ui)
         elif sub == 'status':

@@ -1920,6 +1920,41 @@ class AgentDaemon:
         self.log.info('незнакомец разрешён: author=%s', author)
         return {'allowed': author}
 
+    def op_whitelist(self, req):
+        """Белый список на лету (PROPOSALS.md п19): add/del ID автора в
+        filt_allow памяти демона. Конфиг пишет клиент (agent
+        whitelist-add/del) — демон только память, перечитывания конфига
+        на лету нет (решение владельца 2026-12-18). Режимы chat/open:
+        список не используется — отказ."""
+        action = str(req.get('action') or '').strip().lower()
+        author = str(req.get('id') or '').strip()
+        if action not in ('add', 'del'):
+            raise CommandError('whitelist: action — add или del')
+        if not author:
+            raise CommandError('whitelist: не указан id')
+        if self.mode in ('chat', 'open'):
+            raise CommandError(
+                'whitelist: список не используется (режим chat/open — '
+                'белый список не задан)')
+        with self.lock:
+            if action == 'add':
+                if author in self.filt_allow:
+                    return {'ok': True, 'action': 'add', 'id': author,
+                            'noop': True}
+                self.filt_allow.add(author)
+                added = True
+            else:
+                if author not in self.filt_allow:
+                    raise CommandError(f'whitelist: id {author} не в '
+                                       'списке')
+                self.filt_allow.discard(author)
+                added = False
+            snapshot = sorted(self.filt_allow)
+        self.log.info('белый список на лету: %s id=%s → %s',
+                      'добавлен' if added else 'удалён', author, snapshot)
+        return {'ok': True, 'action': action, 'id': author,
+                'allow': snapshot}
+
     def op_strangers(self, req):
         with self.lock:
             return {'strangers': [{'author_id': a, 'name': e['name'],
