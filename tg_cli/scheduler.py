@@ -183,12 +183,20 @@ class Scheduler:
         сработавших {id, chat, text, kind} (демон отправляет текст
         в чат). Разовые после сработки уходят в статус 'fired'
         (TTL-чистка); интервальные перепланируются на следующий
-        интервал. Догон: разовые просроченные — срабатывают (коpia
-        once); интервальные просроченные — одно срабатывание +
-        перепланирование отnow (пропуск шквала)."""
+        интервал. Догон: разовые просроченные — срабатывают;
+        интервальные просроченные — одно срабатывание +
+        перепланирование отnow (пропуск шквала).
+
+        Статусное изменение (fired / перепланирование) происходит
+        при вызове тика — до отправки: при сбое отправки интервал
+        не зациклится (when уже сдвинут, повтор — через интервал).
+        confirm_delivered(id, ok) — результат отправки: при ok=True
+        разовое уходит в fired, при ok=False (сеть легла между
+        тиком и отправкой) — задание возвращается в активные."""
         self._load()
         now = now or time.time()
         fired = []
+        changed = False
         for job in list(self._jobs.values()):
             if job.get('status') != 'active':
                 continue
@@ -196,20 +204,42 @@ class Scheduler:
                 continue
             fired.append({'id': job['id'], 'chat': job['chat'],
                           'text': job['text'], 'kind': job['kind']})
-            if job['kind'] == 'once':
-                job['status'] = 'fired'
-                job['last_fired'] = now
-            else:
-                # интервал: перепланирование отnow (пропуск шквала
-                # после простоя — одно срабатывание)
+            if job['kind'] == 'interval':
+                # интервал: перепланирование отnow при тике (пропуск
+                # шквала после простоя — одно срабатывание; при сбое
+                # отправки не зациклится: when уже сдвинут)
                 job['when'] = now + job['interval_sec']
-                job['last_fired'] = now
-        if fired:
+            job['pending_delivered'] = False   # ждём confirm от демона
+            changed = True
+        if changed:
             self._save()
         # TTL fired — независимо от того, были ли сработки этим тиком
         # (иначе старый fired копился бы до следующей сработки)
         self._purge_fired(now)
         return fired
+
+    def confirm_delivered(self, job_id, ok):
+        """Результат отправки сработавшего задания (демон зовёт после
+        send_message). ok=True — разовое уходит в fired (last_fired
+        ставится здесь — при сбое отправки TTL не засчитает
+        недоставленное); ok=False — задание возвращается в активные
+        (разовое —when не менялся, повтор на следующем тике;
+        интервал —when уже сдвинут при тике, повтор через интервал,
+        не шквал)."""
+        self._load()
+        job = self._jobs.get(str(job_id))
+        if job is None or 'pending_delivered' not in job:
+            return
+        job.pop('pending_delivered')
+        now = time.time()
+        if ok:
+            if job.get('kind') == 'once':
+                job['status'] = 'fired'
+            job['last_fired'] = now
+        else:
+            if job.get('kind') == 'once':
+                job['status'] = 'active'
+        self._save()
 
     def _purge_fired(self, now):
         """TTL сработавших разовых: старше retention_days — удалить

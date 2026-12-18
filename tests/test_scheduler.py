@@ -149,10 +149,14 @@ check('tick: разовое сработало', any(f['id'] == j_once['id']
                                      for f in fired))
 check('tick: интервал с when в будущем — не сработал',
       not any(f['id'] == j_int['id'] for f in fired))
+# до confirm задание ещё активно (pending — ждём результат отправки)
+check('tick: до confirm задание в активных (pending)',
+      any(x['id'] == j_once['id'] for x in s_tick.list_jobs()))
+s_tick.confirm_delivered(j_once['id'], True)
 # разовое ушло в fired
 jobs = s_tick.list_jobs()
 once_gone = all(j['id'] != j_once['id'] for j in jobs)
-check('tick: разовое — fired (не в активных)', once_gone)
+check('tick: после confirm разовое — fired (не в активных)', once_gone)
 # интервал активен, when не изменился
 j_int_now = [j for j in jobs if j['id'] == j_int['id']][0]
 check('tick: интервал активен, when в будущем',
@@ -169,13 +173,42 @@ fired = s_dog.tick()
 check('догон: интервал — одно срабатывание',
       len([f for f in fired if f['id'] == j['id']]) == 1)
 j_now = [x for x in s_dog.list_jobs() if x['id'] == j['id']][0]
-check('догон: перепланирование отnow (не от старого when)',
+check('догон: перепланирование отnow при тике (when в будущем)',
       j_now['when'] > time.time())
+
+# 7b. confirm_delivered: ok=True — разовое fired; ok=False — повтор
+s_cf = Scheduler(TMP / 'sched_cf.json')
+jc = s_cf.add('100', 'разовое', when=time.time() - 1)
+fired = s_cf.tick()
+check('confirm: до confirm задание активно (pending)',
+      any(x['id'] == jc['id'] for x in s_cf.list_jobs()))
+s_cf.confirm_delivered(jc['id'], True)
+check('confirm ok=True: разовое → fired (TTL его видит)',
+      s_cf.total_jobs() == 1
+      and [x for x in s_cf._jobs.values()][0]['status'] == 'fired')
+jr = s_cf.add('100', 'разовое2', when=time.time() - 1)
+s_cf.tick()
+s_cf.confirm_delivered(jr['id'], False)
+check('confirm ok=False: разовое осталось активным (повтор)',
+      any(x['id'] == jr['id'] for x in s_cf.list_jobs()))
+# повторный тик — задание снова срабатывает (when не менялся)
+fired2 = s_cf.tick()
+check('confirm ok=False: повторный тик — сработка снова',
+      any(f['id'] == jr['id'] for f in fired2))
+# интервал при сбое отправки: when сдвинут при тике → повтор
+# через интервал, не шквал
+ji = s_cf.add('100', 'интервал', interval_sec=3600)
+s_cf.tick()
+s_cf.confirm_delivered(ji['id'], False)
+jj = [x for x in s_cf.list_jobs() if x['id'] == ji['id']][0]
+check('confirm ok=False (интервал): when уже сдвинут — не шквал',
+      jj['when'] > time.time())
 
 # 8. TTL fired
 s_ttl = Scheduler(TMP / 'sched_ttl.json', retention_days=1)
 j = s_ttl.add('100', 'разовое', when=time.time() - 10)
-s_ttl.tick()   # fired
+s_ttl.tick()   # fired (pending)
+s_ttl.confirm_delivered(j['id'], True)
 # подделываем last_fired старше TTL
 s_ttl._load()
 s_ttl._jobs[j['id']]['last_fired'] = time.time() - 86400 * 2
@@ -233,14 +266,14 @@ d.cfg = cfg
 d.api = FakeAPI()
 d.log = __import__('logging').getLogger('test')
 d.scheduler = Scheduler(TMP / 'sched_demo.json')
-d.scheduler.add('100', 'привет из планировщика',
-                when=time.time() - 1)
+j_demo = d.scheduler.add('100', 'привет из планировщика',
+                         when=time.time() - 1)
 d._schedule_tick()
 check('демон: _schedule_tick отправил текст в чат',
       any('привет из планировщика' in t for _, t in d.api.sent))
-check('демон: задание после тика — fired (не в активных)',
+check('демон: после confirm — fired (не в активных)',
       len(d.scheduler.list_jobs()) == 0)
-# ошибка отправки не роняет виток
+# ошибка отправки не роняет виток; разовое возвращается в активные
 class FailAPI:
     def send_message(self, chat, text, **kw):
         from tg_cli.api import TelegramError
@@ -248,12 +281,20 @@ class FailAPI:
 
 
 d.api = FailAPI()
-d.scheduler.add('100', 'не уйдёт', when=time.time() - 1)
+j_fail = d.scheduler.add('100', 'не уйдёт', when=time.time() - 1)
 try:
     d._schedule_tick()
     check('демон: ошибка отправки не роняет виток', True)
 except Exception:
     check('демон: ошибка отправки не роняет виток', False)
+check('демон: при сбое отправки задание осталось активным',
+      any(x['id'] == j_fail['id'] for x in d.scheduler.list_jobs()))
+# следующий тик — повторная попытка (when не менялся)
+d.api = FakeAPI()
+d._schedule_tick()
+check('демон: после восстановления — доставка на следующем тике',
+      any('не уйдёт' in t for _, t in d.api.sent)
+      and len(d.scheduler.list_jobs()) == 0)
 
 # 13. Статус демона: поле schedule
 d2 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
@@ -284,6 +325,61 @@ d2.scheduler.add('100', 'текст', when=time.time() + 3600)
 st = d2.op_status({})
 check('статус: поле schedule с активными',
       st.get('schedule', {}).get('active') == 1)
+
+# 14. CLI-парсер флагов (rsplit по последнему '--'): текст со '--in'
+# внутри не съедается; '--in=N' работает
+import io
+import contextlib
+from types import SimpleNamespace
+from tg_cli.commands import _agent_schedule, CommandError
+
+
+def run_cli(args, cfg_path):
+    """_agent_schedule с перехватом stdout; возвращает (ок, данные/
+    исключение)."""
+    from tg_cli.config import Config
+    ctx = SimpleNamespace(config=Config(cfg_path))
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            _agent_schedule(ctx, args, None)
+        return True, json.loads(buf.getvalue())
+    except CommandError as e:
+        return False, str(e)
+
+
+cfg_cli = TMP / 'cfg_cli.json'
+cfg_cli.write_text(json.dumps({'token': 'x', 'admins': ['777'],
+                               'harness': {'enabled': True, 'model': 'm'}}),
+                   encoding='utf-8')
+# флаговая пара — в конце хвоста; '--in' как слово внутри текста
+# (не последний токен) остаётся текстом — старый цикл его ронял
+ok, data = run_cli(['add', '100', 'сказать', '--in', 'про это',
+                    '--at', '09:00'], cfg_cli)
+check('cli add: внутренний --in — текст, флаг в конце — срабатывает',
+      ok and data['job']['text'] == 'сказать --in про это'
+      and data['job']['kind'] == 'once')
+# форма --in=N
+ok, data = run_cli(['add', '100', 'текст', '--every=2h'], cfg_cli)
+check('cli add: --every=N форма',
+      ok and data['job']['kind'] == 'interval'
+      and data['job']['interval_sec'] == 7200)
+# нет флага в конце — ошибка использования (не NameError)
+ok, msg = run_cli(['add', '100', 'текст'], cfg_cli)
+check('cli add: без флага — CommandError', not ok
+      and 'ровно один' in msg)
+# флаг в середине без пары в конце — '--in текст' becomes флаг+значение,
+# но голова короче минимума (<chat>+<text>) → ошибка использования
+ok, msg = run_cli(['add', '100', '--in', 'текст'], cfg_cli)
+check('cli add: --in в середине без пары в конце — CommandError',
+      not ok and 'Использование' in msg)
+# --at HH:MM
+ok, data = run_cli(['add', '100', 'встреча', '--at', '23:59'], cfg_cli)
+check('cli add: --at HH:MM', ok and data['job']['kind'] == 'once')
+# мусор в значении — ScheduleError → CommandError
+ok, msg = run_cli(['add', '100', 'текст', '--in', 'abc'], cfg_cli)
+check('cli add: мусор в --in — CommandError', not ok
+      and 'формат времени' in msg)
 
 # Итог
 print()

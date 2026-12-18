@@ -1272,11 +1272,12 @@ class AgentDaemon:
     def _schedule_tick(self):
         """Планировщик заданий (п29 v1): наступившие → текст в чат.
 
-        Разовые после сработки уходят в fired (TTL-чистка в самом
-        планировщике); интервальные перепланируются. Ошибка отправки
-        не роняет виток: задание остаётся активным, попытка на
-        следующем витке (как у очереди — но без счётчика tries:
-        расписание персистентно, повтор естественен)."""
+        Статус задания меняется при тике (до отправки — иначе при
+        сбое сети интервал зациклится на каждом витке); результат
+        отправки — confirm_delivered: ok — разовое уходит в fired
+        (TTL-чистка в планировщике), сбой — задание остаётся активным
+        (разовое повторится на следующем тике; интервал — when уже
+        сдвинут, повтор через интервал, не шквал)."""
         if self.scheduler is None:
             return
         try:
@@ -1290,11 +1291,17 @@ class AgentDaemon:
                 self.api.send_message(
                     rec['chat'], self._md_text(rec['text'], need_md),
                     **kwargs)
+                self.scheduler.confirm_delivered(rec['id'], True)
                 self.log.info('планировщик: сработало задание %s '
                               'chat=%s', rec['id'], rec['chat'])
-            except TelegramError as e:
+            except Exception as e:   # сеть/формат — задание не роняет
+                # виток; confirm(False) вернёт разовое в активные
                 self.log.error('планировщик: не отправлено задание %s: %s',
                                rec['id'], e)
+                try:
+                    self.scheduler.confirm_delivered(rec['id'], False)
+                except Exception:
+                    pass
 
     def _mark_sent(self):
         """Метка ответа: всё до текущей строки inbox «отвечено» —

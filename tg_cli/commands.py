@@ -1048,31 +1048,44 @@ def _agent_schedule(ctx, args, ui):
         _agent_out({'ok': True, 'deleted': job['id']})
         return
     if sub == 'add':
-        # parse: <chat> <текст...> + флаги --in/--at/--every
+        # parse: <chat> <текст...> + ровно один флаг в конце хвоста:
+        # '--in N' | '--at HH:MM' | '--every N' (или '--in=N').
+        # Флаг отделяется по ПОСЛЕДНЕМУ '--' в хвосте (rsplit): текст
+        # с '--in' внутри не съедается — старый цикл «i от конца»
+        # ронял слова текста до флага.
         args2 = list(rest)
         in_spec = at_spec = every_spec = None
-        # вынуть флаги из хвоста (текст может содержать что угодно,
-        # но флаги — только в конце по соглашению как у send)
-        for i in range(len(args2) - 1, -1, -1):
-            a = args2[i]
-            if a == '--in' and i + 1 < len(args2):
-                in_spec = args2[i + 1]
-                del args2[i:i + 2]
-            elif a == '--at' and i + 1 < len(args2):
-                at_spec = args2[i + 1]
-                del args2[i:i + 2]
-            elif a == '--every' and i + 1 < len(args2):
-                every_spec = args2[i + 1]
-                del args2[i:i + 2]
-        flags = [in_spec, at_spec, every_spec]
-        if sum(1 for f in flags if f is not None) != 1:
+        # Флаг — пара в КОНЦЕ хвоста: '--in 30m' (последние два токена)
+        # или '--in=30m' (последний токен). Текст с '--in' внутри
+        # (закавыченный аргумент) не путается: старый цикл «i от конца»
+        # перехватывал INTERNAL вхождения и ронял хвост текста.
+        flag = None      # (имя, значение, длина головы)
+        if (args2 and '=' in args2[-1]
+                and args2[-1].startswith('--')):
+            fname, _, fval = args2[-1][2:].partition('=')
+            if fname in ('in', 'at', 'every'):
+                flag = (fname, fval, len(args2) - 1)
+        elif (len(args2) >= 2
+                and args2[-2] in ('--in', '--at', '--every')):
+            flag = (args2[-2][2:], args2[-1], len(args2) - 2)
+        if flag is None:
             raise CommandError(
-                'У schedule add нужен ровно один из --in/--at/--every')
-        if len(args2) < 2:
+                'У schedule add нужен ровно один из --in/--at/--every '
+                '(пара в конце: --in 30m | --at HH:MM | --every N, '
+                'или --in=N; текст с такими словами — в кавычках)')
+        fname, flag_val, head_len = flag
+        if fname == 'at':
+            at_spec = flag_val
+        elif fname == 'in':
+            in_spec = flag_val
+        else:
+            every_spec = flag_val
+        head = args2[:head_len]
+        if len(head) < 2:
             raise CommandError(
                 'Использование: agent schedule add <chat> <текст> '
                 '(--in N | --at HH:MM | --every N)')
-        chat, text = args2[0], ' '.join(args2[1:])
+        chat, text = head[0], ' '.join(head[1:])
         from . import scheduler as scheduler_mod
         sch = scheduler_mod.make_scheduler(ctx.config)
         try:
