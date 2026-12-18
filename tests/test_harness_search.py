@@ -139,6 +139,55 @@ check('grep: длинная строка — окно с многоточием'
       '...' in line and 'needle' in line
       and len(line) <= harness_tools.GREP_LINE_WIDTH + 20)
 
+# 3a. Таймаут обхода (PROPOSALS.md п31): SEARCH_TIMEOUT — дедлайн
+# time.monotonic в цикле os.walk; по исчерпании ToolError (ошибка
+# инструмента — строка для модели, воркер не падает). os.walk
+# подменяем бесконечным генератором каталогов, SEARCH_TIMEOUT
+# сжимаем до 0.2 с — проверка должна сработать быстро.
+real_walk = __import__('os').walk
+
+
+class _InfiniteWalk:
+    """os.walk-заглушка: каталогов бесконечно много."""
+
+    def __init__(self, *args, **kwargs):
+        self.n = 0
+
+    def __iter__(self):
+        while True:
+            self.n += 1
+            if self.n > 10 ** 7:
+                raise AssertionError('обход не прервался таймаутом')
+            yield ('x', ['dir'], ['f%d' % self.n])
+
+
+import os as _os
+_os.walk = _InfiniteWalk
+_saved_timeout = harness_tools.SEARCH_TIMEOUT
+harness_tools.SEARCH_TIMEOUT = 0.2
+try:
+    t0 = time.monotonic()
+    execute('glob', {'pattern': '*'}, WD)
+    check('таймаут: glob прерван по дедлайну', False)
+except ToolError as e:
+    check('таймаут: glob прерван по дедлайну',
+          'таймаут' in str(e) and time.monotonic() - t0 < 2.0)
+try:
+    execute('grep', {'pattern': 'x'}, WD)
+    check('таймаут: grep прерван по дедлайну', False)
+except ToolError as e:
+    check('таймаут: grep прерван по дедлайну', 'таймаут' in str(e))
+finally:
+    _os.walk = real_walk
+    harness_tools.SEARCH_TIMEOUT = _saved_timeout
+
+# Таймаут не мешает обычному поиску на реальном дереве (регрессия):
+r = execute('glob', {'pattern': '*.py'}, WD)
+check('таймаут: обычный поиск после проверки не сломан',
+      'a.py' in r and 'sub/c.py' in r)
+check('таймаут: SEARCH_TIMEOUT — 30 с (как SEARCH_TIMEOUT_MS у '
+      'opencode)', harness_tools.SEARCH_TIMEOUT == 30.0)
+
 # 4. Демон: схемы и диспетч
 ADMIN_ID = '777'
 
