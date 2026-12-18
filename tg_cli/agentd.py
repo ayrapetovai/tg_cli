@@ -35,7 +35,7 @@ from pathlib import Path
 from . import harness_tools
 from .api import TelegramError
 from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
-                       default_download_dir)
+                       default_download_dir, md_to_html)
 from .config import harness_config_error
 from .harness import (Harness, LLMClient, LLMError, SessionStore,
                       TokenBudget)
@@ -1285,11 +1285,17 @@ class AgentDaemon:
         transient): при TelegramError повтор через HARNESS_SEND_RETRY_DELAY,
         всего HARNESS_SEND_RETRIES попыток. Если не вышло — ответ не теряется
         молча: кладётся в очередь отложенной отправки (tries уже начислен),
-        очередь сама дошлёт через минуту или пометит error в статусе."""
+        очередь сама дошлёт через минуту или пометит error в статусе.
+
+        Markdown-политика как у инструмента send (_md_kwargs): конфиг
+        send_md по умолчанию true — ответ модели конвертируется в HTML
+        с parse_mode=HTML, иначе Telegram показывает разметку как есть."""
+        kwargs, need_md = self._md_kwargs({})
+        text = self._md_text(text, need_md)
         delay = HARNESS_SEND_RETRY_DELAY
         for attempt in range(1, HARNESS_SEND_RETRIES + 1):
             try:
-                self.api.send_message(cid, text)
+                self.api.send_message(cid, text, **kwargs)
                 return True
             except TelegramError as e:
                 self.log.error('harness: не отправлен ответ чат=%s (попытка %s/%s): %s',
@@ -1301,7 +1307,8 @@ class AgentDaemon:
         with self.lock:
             self.queue.append({
                 'send_at': time.time() + 60,
-                'chat': cid, 'text': text, 'kwargs': {}, 'tries': 2
+                'chat': cid, 'text': text, 'kwargs': dict(kwargs),
+                'tries': 2
             })
         self.log.warning('harness: ответ чат=%s не доставлен, передан в '
                          'очередь отложенной отправки', cid)
@@ -1654,10 +1661,31 @@ class AgentDaemon:
             out['typing'] = self._typing_raise(fresh)
         return out
 
+    def _md_kwargs(self, kwargs):
+        """Markdown по умолчанию для текстовых инструментов харнеса
+        (send/edit/_send_answer): та же политика, что у CLI agent send
+        (конфиг send_md, default true — решение владельца, 2026-12-17):
+        текст конвертируется md_to_html, API получает parse_mode=HTML.
+        Иначе модель шлёт markdown как plain — звёздочки и бэктики
+        видны в чате (инцидент: неотрендеренный markdown).
+
+        Возвращает (kwargs, need_md): need_md — надо ли конвертировать
+        текст (конвертация включена и вызывающий не задал свой
+        parse_mode)."""
+        if not self.cfg.send_md or kwargs.get('parse_mode'):
+            return kwargs, False
+        return {**kwargs, 'parse_mode': 'HTML'}, True
+
+    def _md_text(self, text, need_md):
+        """markdown → HTML, если конвертация нужна (первый элемент
+        кортежа _md_kwargs)."""
+        return md_to_html(text) if need_md else text
+
     def op_send(self, req):
         chat = req['chat']
-        msg = self.api.send_message(chat, req['text'],
-                                    **(req.get('kwargs') or {}))
+        kwargs, need_md = self._md_kwargs(req.get('kwargs') or {})
+        msg = self.api.send_message(
+            chat, self._md_text(req['text'], need_md), **kwargs)
         self._mark_sent()
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
@@ -1755,6 +1783,9 @@ class AgentDaemon:
         caption = req.get('caption')
         reply_id = req.get('reply_to')
         silent = bool(req.get('silent'))
+        # Подпись не трогаем: send_photo/document/voice не принимают
+        # parse_mode ни в Bot API, ни в UserApi — markdown в подписи
+        # остался бы plain (как и было); честнее не заявлять разметку
         if kind == 'photo':
             msg = self.api.send_photo(chat, src, caption, reply_id, silent)
         elif kind == 'document':
@@ -1776,16 +1807,16 @@ class AgentDaemon:
         текст («message can't be edited») — фолбэк на editMessageCaption
         (править подпись). Прочие ошибки проходят наверх как есть."""
         chat, mid = req['chat'], req['mid']
-        kwargs = req.get('kwargs') or {}
+        kwargs, need_md = self._md_kwargs(req.get('kwargs') or {})
+        text = self._md_text(req['text'], need_md)
         try:
-            msg = self.api.edit_message_text(chat, mid, req['text'],
-                                             **kwargs)
+            msg = self.api.edit_message_text(chat, mid, text, **kwargs)
         except TelegramError as e:
             if not _looks_like_caption_error(e):
                 raise
             cap_kwargs = {k: v for k, v in kwargs.items()
                           if k != 'reply_markup'}
-            msg = self.api.edit_message_caption(chat, mid, req['text'],
+            msg = self.api.edit_message_caption(chat, mid, text,
                                                 **cap_kwargs)
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id', mid),
