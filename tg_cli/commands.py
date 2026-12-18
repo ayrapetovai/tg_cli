@@ -1095,6 +1095,16 @@ def _agent_serve(ctx, args, ui):
     ошибка видны в agent status.
     """
     from . import agentd
+    # Дочка перезапуска (RESTART_WAIT_ENV, фаза 16): флаг потребляется
+    # и убирается из environ — иначе он течёт во все дочерние процессы
+    # (shell-инструменты харнеса наследуют всё окружение): чужой
+    # `agent serve` ждёт освобождения порта вместо быстрого отказа и
+    # может «воскреснуть» после смерти демона (инцидент 2026-12-18:
+    # осиротевшая serve-дочка стала живым демоном). Инвариант безопасен:
+    # RESTART_WAIT ставит только spawn_detached (op_restart) — вместе
+    # с DETACH_ENV, такой процесс всегда идёт в foreground-ветку и
+    # detached-дочку без флага не спавнит.
+    restart_wait = os.environ.pop(agentd.RESTART_WAIT_ENV, None)
     serve_args = list(args)   # для detached-дочки (REPL-запуск)
     args, detach = _pop_flag(args, ('--detach',))
     args, allow_spec = _pop_opt(args, '--allow')
@@ -1128,7 +1138,7 @@ def _agent_serve(ctx, args, ui):
     # Дочка перезапуска (RESTART_WAIT_ENV, фаза 16) — исключение: она
     # и есть замена уходящему демону; проверка отбросила бы её («сессия
     # уже работает»), а ожидание порта она делает в run().
-    if not os.environ.get(agentd.RESTART_WAIT_ENV):
+    if not restart_wait:
         try:
             agentd.client_call(ctx.config, 'status', timeout=5.0)
             raise CommandError('Агент-сессия уже работает — '
@@ -1171,7 +1181,7 @@ def _agent_serve(ctx, args, ui):
         _agent_out(receipt)
         return
     # Foreground (или detached-дочка): демон в вызывающем процессе
-    if os.environ.get(agentd.RESTART_WAIT_ENV):
+    if restart_wait:
         # Дочка перезапуска (фикс фазы 16): ждём освобождения порта ДО
         # конструирования демона — SessionStore грузит историю в
         # __init__, и загрузка должна случиться уже после полной смерти

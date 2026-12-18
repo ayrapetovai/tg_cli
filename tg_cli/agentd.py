@@ -304,7 +304,11 @@ DETACH_ENV = 'TG_CLI_AGENT_DETACHED'
 # форс-стоп: демон не висит вечно).
 RESTART_WAIT_ENV = 'TG_CLI_RESTART_WAIT'
 RESTART_PORT_WAIT = 120.0
-RESTART_DRAIN_TIMEOUT = 90.0
+# Потолок дренажа — больше дефолтного таймаута shell-инструмента (120 с,
+# harness_tools): рестарт не должен форс-стопить ход посреди дефолтной
+# команды (инцидент 2026-12-18: воркер висел на serve, дренаж 90 с
+# истёк — ответ потерян).
+RESTART_DRAIN_TIMEOUT = 150.0
 
 
 # ---- конвертация апдейтов → записи inbox (из commands.py, 2026-12-17) ------

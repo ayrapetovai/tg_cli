@@ -404,6 +404,11 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     if chat_id:
         env['TGCLI_CHAT_ID'] = str(chat_id)
     log = get_logger()
+    # Старт — до исполнения: висящая команда иначе невидима в диагностике
+    # (результат логируется только по завершении; инцидент 2026-12-18:
+    # воркер висел на serve 88 с — в логе ни следа)
+    log.info('harness shell: старт чат=%s команда=%.200s cwd=%s таймаут=%gs',
+             chat_id, command, cwd, timeout)
     try:
         if shell_exe:
             # Override шелла (harness.shell): POSIX-стиль «-c» — для
