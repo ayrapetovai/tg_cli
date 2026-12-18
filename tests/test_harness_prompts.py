@@ -49,6 +49,14 @@ check('админ-промпт: анонс — через send, текст tool-
       'не уходит (решение владельца 2026-12-18)',
       'via the send tool' in SYSTEM_PROMPT_ADMIN
       and 'not delivered to the chat' in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: итог — финальный текст без tool_calls '
+      '(доставляется автоматически); итог через send не дублируется '
+      '(решение владельца 2026-12-18)',
+      'delivered automatically' in SYSTEM_PROMPT_ADMIN
+      and 'final text (the response without tool calls)' in
+      SYSTEM_PROMPT_ADMIN
+      and 'it would arrive twice' in SYSTEM_PROMPT_ADMIN
+      and 'arrives as a separate message' not in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: запрет второго демона через shell '
       '(правило инцидента 2026-12-18)',
       'do not start a second bot daemon via shell' in SYSTEM_PROMPT_ADMIN
