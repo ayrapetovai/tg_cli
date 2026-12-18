@@ -23,7 +23,7 @@
   "opencode_session_id": null,
   "stop_harness": null,
   "opencode_resume_prompt": null,
-  "admins": null,
+  "admins": [],
   "hack_ban_threshold": 3,
   "ban_log_messages": 10,
   "log_max_mb": 5,
