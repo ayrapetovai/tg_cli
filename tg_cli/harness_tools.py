@@ -706,7 +706,9 @@ def snapshots_list(arguments, workdir, store=None):
 
 def revert_file(arguments, workdir, store=None):
     """revert: откат файла к снимку (по умолчанию — последний;
-    path + опционально snapshot id). Путь вне хранилища/без снимков —
+    path + опционально snapshot id). Перед перезаписью фиксируется
+    текущая версия — «откатить откат» возможно (ревью фичи 35,
+    решение владельца 2026-12-18). Путь вне хранилища/без снимков —
     ToolError."""
     if store is None:
         raise ToolError('снимки недоступны: хранилище не подключено')
@@ -714,8 +716,19 @@ def revert_file(arguments, workdir, store=None):
     if not path:
         raise ToolError('path: путь к файлу не задан')
     abs_path = _resolve(path, workdir)
-    ok, msg = store.revert(abs_path,
-                           arguments.get('snapshot') or None)
+    # Цель отката определяется ДО фиксирования текущей версии:
+    # иначе «последний» стал бы только что созданной записью
+    entries = store.list_snapshots(abs_path)
+    target = arguments.get('snapshot')
+    if target:
+        target = str(target)
+        valid = any(e['id'] == target for e in entries)
+    else:
+        target = entries[-1]['id'] if entries else None
+        valid = target is not None
+    if valid and os.path.isfile(abs_path):
+        store.snapshot(abs_path)
+    ok, msg = store.revert(abs_path, target)
     if not ok:
         raise ToolError(msg)
     return f'Reverted: {abs_path} — {msg}'

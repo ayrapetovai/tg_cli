@@ -3,7 +3,8 @@
 
 Проверяет: SnapshotStore (съём прежней версии, лимиты max_mb/keep/
 total, TTL cleanup, сироты, битый индекс, откат последний/конкретный/
-ошибки); write/edit прокидывают store (снимок в строке результата,
+ошибки; предснимок при откате инструмента («откатить откат», ревью
+фичи 35); write/edit прокидывают store (снимок в строке результата,
 без store — как раньше); инструменты snapshots/revert через
 диспетч; демон: схемы в наборе, вызов из цикла, прокидка store.
 
@@ -132,6 +133,31 @@ check('revert по id: восстановлена первая версия',
 ok, msg = st2.revert(str(r1), snap_id=' nonexistent')
 check('revert по несуществующему id — ошибка',
       not ok and 'не найден' in msg)
+
+# 5b. Предснимок при откате инструмента (ревью фичи 35, решение
+# владельца 2026-12-18): текущая версия фиксируется до восстановления
+# — «откатить откат» возможно; при неверном id — ошибка без лишнего
+# снимка
+st3 = SnapshotStore(TMP / 'snaps8')
+v = TMP / 'v.txt'
+v.write_text('v1\n', encoding='utf-8')
+execute('write', {'path': str(v), 'content': 'v2\n'}, WD, store=st3)
+execute('write', {'path': str(v), 'content': 'v3\n'}, WD, store=st3)
+r = execute('revert', {'path': str(v)}, WD, store=st3)
+check('revert: восстановлен последний снимок (v2)',
+      r.startswith('Reverted') and v.read_text(encoding='utf-8') == 'v2\n')
+r = execute('revert', {'path': str(v)}, WD, store=st3)
+check('revert: «откатить откат» — пре-ревертовое (v3) восстановимо',
+      r.startswith('Reverted') and v.read_text(encoding='utf-8') == 'v3\n')
+n_before = len(st3.list_snapshots(str(v)))
+try:
+    execute('revert', {'path': str(v), 'snapshot': 'несуществующий'},
+            WD, store=st3)
+    check('revert: неверный id — ошибка', False)
+except ToolError as e:
+    check('revert: неверный id — ошибка', 'не найден' in str(e))
+check('revert: неверный id — без лишнего снимка',
+      len(st3.list_snapshots(str(v))) == n_before)
 
 # 6. Персистентность: новый store на том же каталоге видит снимки
 st_re = SnapshotStore(TMP / 'snaps4')
