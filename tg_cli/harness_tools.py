@@ -543,6 +543,115 @@ def _shell_preview(output):
     return preview + note, path
 
 
+# Кодировки вывода shell (п44, 2026-12-18): Windows-команды отдают вывод
+# в разных кодировках — встроенные команды cmd и PowerShell пишут OEM
+# (cp866), standalone-exe и Python-дети — ANSI (cp1251; эмпирика
+# 2026-12-18: shell_run демона ловил обе). Обе single-byte: декод
+# «удачный», но кракозябры — простая цепочка фолбэков utf-8 → cpX не
+# различает (декодируется всегда). Поэтому: (1) PYTHONIOENCODING=utf-8
+# в окружении детей (shell_run) — Python начинает писать utf-8;
+# (2) посрочное декодирование: utf-8 strict, иначе OEM/ANSI по
+# правдоподобию — декод неверной CP даёт «подозрительные» символы
+# (рамки/экзотическая кириллица/Latin-1), скоринг выбирает верный.
+# Посрочно потому, что одна команда может смешивать производителей
+# (echo в OEM + python в utf-8). Ограничение: очень короткие двусмысленные
+# строки (2–3 символа, где обе CP дают обычные буквы — напр. «да»)
+# разрешаются порядком кандидатов — OEM первым.
+
+_WIN_CPS = None  # кэш (OEM, ANSI); заполняется при первом вызове
+
+
+def _win_cps():
+    """Системные кодовые страницы (OEM, ANSI) через GetOEMCP/GetACP
+    (работают без подключённой консоли — эмпирика 2026-12-18);
+    (None, None) — недоступны (тогда старое поведение декода)."""
+    global _WIN_CPS
+    if _WIN_CPS is None:
+        cps = (None, None)
+        try:
+            k32 = ctypes.windll.kernel32
+            cps = (k32.GetOEMCP(), k32.GetACP())
+        except (OSError, AttributeError):
+            pass
+        _WIN_CPS = cps
+    return _WIN_CPS
+
+
+# Символы, нормальные в русском тексте, но вне базовой А-Яа-яЁё — не
+# считаем подозрительными (кавычки/тире/№/nbsp/маркер)
+_CP_OK_HIGH = frozenset((0xA0, 0xAB, 0xBB, 0x2013, 0x2014, 0x2018,
+                         0x2019, 0x201C, 0x201D, 0x2022, 0x2026,
+                         0x2116))
+
+
+def _cp_garbage_score(s):
+    """Число «подозрительных» символов строки — мера правдоподобия
+    декода неверной CP (0 — чистый текст). Веса: рамки/блоки/геометрия
+    (U+2500-U+25FF) — сильный сигнал (калибровка 2026-12-18: cp866
+    декодирует ANSI байты как ╥╧╨…); экзотическая кириллица (вне
+    базовой А-Яа-яЁё) — средний; Latin-1 и прочая Unicode — слабый."""
+    bad = 0
+    for ch in s:
+        o = ord(ch)
+        if o <= 0x7F:
+            continue                       # ASCII — одинаков во всех CP
+        elif 0x2500 <= o <= 0x25FF:
+            bad += 3
+        elif 0x400 <= o <= 0x52F:          # кириллический блок
+            if (0x410 <= o <= 0x42F or 0x430 <= o <= 0x44F
+                    or o in (0x401, 0x451)):
+                continue                   # базовая русица
+            bad += 2
+        elif o in _CP_OK_HIGH:
+            continue
+        else:
+            bad += 1                       # Latin-1 и прочая экзотика
+    return bad
+
+
+def _decode_shell_output(raw):
+    """Декод вывода shell (п44): весь буфер как utf-8 strict (быстрый
+    путь — utf-8-вывод не меняется); иначе посрочно — utf-8 strict,
+    при промахе Windows CP (OEM/ANSI) по правдоподобию. На не-Windows —
+    utf-8 с replace (изначальное поведение инструмента). Пустой ввод —
+    пустая строка."""
+    if not raw:
+        return ''
+    if sys.platform != 'win32':
+        return raw.decode('utf-8', errors='replace')
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        pass
+    oem, ansi = _win_cps()
+    if oem is None:
+        return raw.decode('utf-8', errors='replace')
+    encs = []
+    for cp in (oem, ansi):
+        name = f'cp{cp}'
+        if name not in encs:
+            encs.append(name)
+    out_lines = []
+    for line in raw.split(b'\n'):
+        try:
+            out_lines.append(line.decode('utf-8'))
+            continue
+        except UnicodeDecodeError:
+            pass
+        best, best_score = None, None
+        for enc in encs:
+            try:
+                s = line.decode(enc, errors='replace')
+            except LookupError:            # неизвестная CP (напр. 65001)
+                continue
+            score = _cp_garbage_score(s)
+            if best_score is None or score < best_score:
+                best, best_score = s, score
+        out_lines.append(best if best is not None
+                         else line.decode('utf-8', errors='replace'))
+    return '\n'.join(out_lines)
+
+
 def _new_kill_job():
     """Создать Windows Job Object с флагом KILL_ON_JOB_CLOSE (хендл;
     None — недоступен; основной слой убийства — taskkill/killpg).
@@ -633,7 +742,9 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     """shell: выполнение команды в системном шелле (семантика opencode
     shell, v1 без фона): команда, рабочий каталог (любые пути),
     таймаут в секундах (дефолт 120, потолок 600); stdout+stderr
-    объединены; в окружение — TGCLI_CHAT_ID; аудит в client.log."""
+    объединены; в окружение — TGCLI_CHAT_ID и PYTHONIOENCODING=utf-8;
+    вывод декодируется посрочно: utf-8, иначе системная CP (п44);
+    аудит в client.log."""
     if not isinstance(arguments, dict):
         arguments = {}
     command = arguments.get('command')
@@ -654,6 +765,10 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     env = os.environ.copy()
     if chat_id:
         env['TGCLI_CHAT_ID'] = str(chat_id)
+    # п44: Python-дети в pipe по умолчанию пишут ANSI (cp1251) — модель
+    # видит кракозябры; принуждаем utf-8 stdio детей (на POSIX и так
+    # utf-8 — присваивание no-op)
+    env['PYTHONIOENCODING'] = 'utf-8'
     log = get_logger()
     # Старт — до исполнения: висящая команда иначе невидима в диагностике
     # (результат логируется только по завершении; инцидент 2026-12-18:
@@ -711,7 +826,7 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
             # через cmd.exe возможны (см. комментарий к константам)
             _close_job(job)
     rc = proc.returncode
-    output = (out or b'').decode('utf-8', errors='replace')
+    output = _decode_shell_output(out or b'')
     shown, full_path = _shell_preview(output)
     log.info('harness shell: чат=%s команда=%.200s cwd=%s код=%s%s',
              chat_id, command, cwd, rc,

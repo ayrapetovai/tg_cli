@@ -5,7 +5,9 @@
 (остановка + честная ошибка), усечение большого вывода (весь в
 временный файл + превью), рабочий каталог (аргумент; доступ по всей
 системе — confinement снят 2026-12-18),
-окружение TGCLI_CHAT_ID, пустая команда/битый таймаут, override
+окружение TGCLI_CHAT_ID и PYTHONIOENCODING=utf-8 у детей, посрочный
+декод вывода (п44: cp866/cp1251/utf-8/смешанный — читаемый), пустая
+команда/битый таймаут, override
 шелла (harness.shell), аудит в client.log (в т.ч. лог СТАРТА команды
 — фикс 2026-12-18), схемы доходят до модели, диспетч демона,
 свойство конфига harness_shell, убийство ДЕРЕВА процессов по
@@ -282,6 +284,55 @@ if sys.platform == 'win32':
         if _pid_alive(orphan_pid):
             subprocess.run(['taskkill', '/PID', str(orphan_pid), '/F'],
                            capture_output=True, timeout=10)
+
+# 12. Кодировки вывода (п44, фикс 2026-12-18): Windows-команды отдают
+#     вывод в OEM (cp866 — встроенные команды cmd, PowerShell) и ANSI
+#     (cp1251 — standalone-exe, Python-дети) — обе single-byte, декод
+#     «удачный», но кракозябры. Фикс: PYTHONIOENCODING=utf-8 в окружении
+#     детей + посрочный декод utf-8 strict → CP по правдоподобию.
+#     Юнит — на синтетических байтах; живые пробы — через execute.
+dec = harness_tools._decode_shell_output
+check('п44: utf-8 — без изменений',
+      dec('Привет\nмир'.encode('utf-8')) == 'Привет\nмир')
+check('п44: ascii — без изменений',
+      dec(b'exit code: 0\r\n') == 'exit code: 0\r\n')
+check('п44: пустой вывод — пустая строка', dec(b'') == '')
+if sys.platform == 'win32':
+    check('п44: строка cp866 (cmd builtin/PS) — читаемая',
+          dec('Привет мир'.encode('cp866')) == 'Привет мир')
+    check('п44: строка cp1251 (exe) — читаемая',
+          dec('Текущая кодовая страница: 866'.encode('cp1251'))
+          == 'Текущая кодовая страница: 866')
+    check('п44: смешанный буфер — каждая строка в своей CP',
+          dec(b'echo line\r\n' + 'Привет мир'.encode('cp866') + b'\r\n'
+              + 'мир'.encode('utf-8') + b'\r\n'
+              + 'Текущая кодовая страница'.encode('cp1251') + b'\r\n'
+              + b'ascii only\r\n')
+          == 'echo line\r\nПривет мир\r\nмир'
+             '\r\nТекущая кодовая страница\r\nascii only\r\n')
+    check('п44: бинарный мусор — без краша',
+          isinstance(dec(bytes(range(256))), str))
+    # живые пробы (машина: русская Windows, cp866/cp1251)
+    r = execute('shell', {'command': 'echo Привет мир'}, WD)
+    check('п44: echo кириллица — читаемо (builtin, OEM CP)',
+          'Привет мир' in r)
+    r = execute('shell', {'command': 'chcp'}, WD)
+    check('п44: chcp — название страницы читаемо (exe, ANSI CP)',
+          'страница' in r)
+    r = execute('shell', {'command':
+                          'python -c "import sys; '
+                          'print(sys.stdout.encoding)"'}, WD)
+    check('п44: stdout python-ребёнка — utf-8 (PYTHONIOENCODING)',
+          'utf-8' in r.lower())
+    r = execute('shell', {'command':
+                          'python -c "print(\'Привет\')"'}, WD)
+    check('п44: print кириллицы у python-ребёнка — читаемо',
+          'Привет' in r)
+    r = execute('shell', {'command':
+                          'echo Привет & python -c "print(\'мир\')"'},
+              WD)
+    check('п44: смешанная команда — обе строки читаемы',
+          'Привет' in r and 'мир' in r)
 
 # Итог
 print()
