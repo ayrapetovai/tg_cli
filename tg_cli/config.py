@@ -33,7 +33,8 @@ DEFAULT_RESUME_PROMPT = (
 HARNESS_DEFAULTS = {
     'enabled': False,             # харнес выключен: inbox + внешний агент
     'base_url': 'https://api.openai.com/v1',  # OpenAI-совместимый endpoint
-    'api_key': None,              # ключ endpoint (обязателен при enabled)
+    'api_key': None,              # ключ endpoint (опционален: локальный
+                                  # endpoint может не требовать ключ)
     'model': None,                # имя модели (обязательно при enabled)
     'context_tokens': 100000,     # бюджет компактификации (оценка по символам)
     'compact_keep': 8000,         # хвост после компактификации (токены)
@@ -57,19 +58,18 @@ def harness_config_error(harness_section):
     """Валидация секции harness (HARNESS.md «Конфиг»): None — ошибок нет;
     строка — причина отказа стартовать.
 
-    Правила: при enabled=true обязательны api_key и model — без них
-    демон отказывается стартовать (ошибка сразу на старте, а не на
-    первом сообщении). Отсутствие секции (не dict) — НЕ ошибка:
-    действуют дефолты (enabled=false). Вызывается демоном на старте
-    (AgentDaemon); CLI харнес-конфиг не валидирует — load() терпит
-    отсутствующий и битый файл.
+    Правила: при enabled=true обязательна model — без неё демон
+    отказывается стартовать (ошибка сразу на старте, а не на первом
+    сообщении). api_key ОПЦИОНАЛЕН: локальный endpoint может не
+    требовать ключ (решение владельца, 2026-12-18). Отсутствие
+    секции (не dict) — НЕ ошибка: действуют дефолты (enabled=false).
+    Вызывается демоном на старте (AgentDaemon); CLI харнес-конфиг не
+    валидирует — load() терпит отсутствующий и битый файл.
     """
     if not isinstance(harness_section, dict):
         return None
     if not _harness_enabled(harness_section):
         return None
-    if not (str(harness_section.get('api_key') or '').strip()):
-        return 'enabled=true, но не задан harness.api_key'
     if not (str(harness_section.get('model') or '').strip()):
         return 'enabled=true, но не задана harness.model'
     return None
