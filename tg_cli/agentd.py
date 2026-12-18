@@ -22,6 +22,7 @@ accept (приём соединений) и на каждое соединени
 
 import json
 import os
+import queue
 import socket
 import subprocess
 import sys
@@ -35,6 +36,7 @@ from .api import TelegramError
 from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir)
 from .config import harness_config_error
+from .harness import Harness, LLMClient, LLMError, SessionStore
 from .logging_setup import get_logger as _get_log
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
@@ -65,6 +67,11 @@ BATCH_CAP = 50
 # и пауза между попытками (сек)
 RESUME_RETRIES = 5
 RESUME_RETRY_DELAY = 0.5
+
+# Харнес: честный ответ в чат, когда модель недоступна (подробности —
+# в client.log; в чат не светим детали провайдера)
+HARNESS_ERROR_TEXT = ('Временно не могу ответить: модель недоступна. '
+                      'Попробуйте позже.')
 
 # Вызовы CLI opencode — без консольного окна (Windows): демон
 # detached (своей консоли нет), и без флага у каждого вызова на
@@ -504,6 +511,21 @@ class AgentDaemon:
         self.tk = {'last_fire': 0.0, 'since': None}
         self.started = time.time()
         self._server = None
+        # Харнес (фаза 5): LLM-ассистент внутри демона. Выключен
+        # (дефолт) — None: поведение как раньше (inbox + внешний
+        # агент). Включён: очередь + worker-поток (обработка
+        # последовательная — порядок сообщений чата важен).
+        self.harness = None
+        self._harness_q = None
+        if self.cfg.harness_enabled:
+            self.harness = Harness(
+                LLMClient(self.cfg.harness_base_url,
+                          self.cfg.harness_api_key,
+                          self.cfg.harness_model),
+                sessions=SessionStore(),
+                max_iters=self.cfg.harness_max_iters,
+                prompts=self.cfg.harness_prompts)
+            self._harness_q = queue.Queue()
 
     # ---- жизненный цикл ------------------------------------------------------
 
@@ -518,6 +540,10 @@ class AgentDaemon:
         """
         self._server = server_socket(self.cfg)
         threading.Thread(target=self._accept_loop, daemon=True).start()
+        if self.harness is not None:
+            threading.Thread(target=self._harness_loop, daemon=True).start()
+            self.log.info('harness: включён модель=%s лимит_итераций=%s',
+                          self.cfg.harness_model, self.cfg.harness_max_iters)
         receipt = {'ok': True, 'serving': True, 'pid': os.getpid(),
                    'chat': self.filt_chat, 'mode': self.mode,
                    'detached': detached(), 'port': self.cfg.agent_port}
@@ -695,6 +721,11 @@ class AgentDaemon:
                     self.inbox_bytes += line_b
                     self.received += 1
                     self.cond.notify_all()
+            # Харнес получает сообщение независимо от ёмкости inbox:
+            # inbox — аудит, харнес — ответ. Выключен — harness None,
+            # поведение демона как раньше
+            if self.harness is not None:
+                self._harness_q.put((cid_s, d))
         return new
 
     def _room(self, line_b):
@@ -932,6 +963,78 @@ class AgentDaemon:
         поддержание индикатора гаснет."""
         with self.lock:
             self.sent_lines = len(self.inbox)
+
+    # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
+
+    def _harness_loop(self):
+        """Worker: очередь → LLM → ответ в чат. Обработка
+        последовательная: порядок сообщений чата важен. Любой сбой
+        внутри _harness_answer логируется и не убивает worker."""
+        while not self.stop_event.is_set():
+            try:
+                item = self._harness_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if item is None:
+                break
+            cid, d = item
+            try:
+                self._harness_answer(cid, d)
+            except Exception as e:
+                self.log.error('harness: сбой обработки чата=%s: %s', cid, e)
+
+    def _harness_answer(self, cid, d):
+        """Сообщение → LLM → ответ в чат. «Печатает…» держится во
+        время генерации; ошибка модели — честный ответ в чат
+        (детали — в client.log, провайдер в чат не светится).
+
+        Текст сообщения: расшифровка голосового, иначе текст. Медиа
+        без текста — не на что отвечать (молча пропускаем).
+        """
+        text = (d.get('transcript') or d.get('text') or '').strip()
+        if not text:
+            return
+        self.log.info('harness: запрос чат=%s сообщение=%s админ=%s',
+                      cid, d.get('message_id'), bool(d.get('admin')))
+        done = threading.Event()
+        threading.Thread(target=self._harness_typing, args=(cid, done),
+                         daemon=True).start()
+        r = None
+        try:
+            r = self.harness.handle(cid, text, is_admin=bool(d.get('admin')))
+            answer = r.get('text') or ''
+        except LLMError as e:
+            self.log.error('harness: ошибка модели чат=%s: %s', cid, e)
+            answer = HARNESS_ERROR_TEXT
+        finally:
+            done.set()
+        if not answer:
+            return
+        try:
+            self.api.send_message(cid, answer)
+        except TelegramError as e:
+            self.log.error('harness: не отправлен ответ чат=%s: %s', cid, e)
+            return
+        self.log.info('harness: ответ чат=%s длина=%s итераций=%s токенов=%s',
+                      cid, len(answer), (r or {}).get('iterations'),
+                      ((r or {}).get('usage') or {}).get('total_tokens'))
+
+    def _harness_typing(self, cid, done):
+        """Поддержание «печатает…» во время генерации: первый вызов
+        сразу, продление раз в AGENT_TYPING_REFRESH, потолок
+        AGENT_TYPING_CAP — как у inbox-обслуживания."""
+        try:
+            self.api.send_chat_action(cid)
+        except TelegramError:
+            pass
+        deadline = time.time() + AGENT_TYPING_CAP
+        while not done.wait(AGENT_TYPING_REFRESH):
+            if time.time() >= deadline:
+                return
+            try:
+                self.api.send_chat_action(cid)
+            except TelegramError:
+                pass
 
     # ---- сокет: accept и обработчик соединения ---------------------------------
 
