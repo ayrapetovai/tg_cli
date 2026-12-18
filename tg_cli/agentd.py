@@ -526,7 +526,9 @@ class AgentDaemon:
                 sessions=SessionStore(),
                 max_iters=self.cfg.harness_max_iters,
                 prompts=self.cfg.harness_prompts,
-                budget=TokenBudget(self.cfg.harness_token_cap_per_day))
+                budget=TokenBudget(self.cfg.harness_token_cap_per_day),
+                context_tokens=self.cfg.harness_context_tokens,
+                compact_keep=self.cfg.harness_compact_keep)
             self._harness_q = queue.Queue()
 
     # ---- жизненный цикл ------------------------------------------------------
