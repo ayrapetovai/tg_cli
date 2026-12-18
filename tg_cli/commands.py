@@ -1171,6 +1171,17 @@ def _agent_serve(ctx, args, ui):
         _agent_out(receipt)
         return
     # Foreground (или detached-дочка): демон в вызывающем процессе
+    if os.environ.get(agentd.RESTART_WAIT_ENV):
+        # Дочка перезапуска (фикс фазы 16): ждём освобождения порта ДО
+        # конструирования демона — SessionStore грузит историю в
+        # __init__, и загрузка должна случиться уже после полной смерти
+        # старого демона (дренаж гарантирует: все его persist завершены),
+        # иначе дочка возьмёт устаревшую историю и потом перезапишет
+        # файл устаревшим состоянием (гонка: спавн — пока старый жив).
+        if not agentd.wait_port_free(ctx.config.agent_port):
+            _get_log().warning('перезапуск: порт %s не освободился за '
+                               '%g с — пробуем bind',
+                               ctx.config.agent_port, agentd.RESTART_PORT_WAIT)
     agentd.AgentDaemon(ctx, filt_chat, filt_allow, mode).run()
 
 

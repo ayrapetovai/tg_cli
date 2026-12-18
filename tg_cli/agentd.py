@@ -782,17 +782,11 @@ class AgentDaemon:
         это /dev/null, квитанцию печатает родитель), затем крутится до
         остановки (agent stop / Ctrl+C / в демо — апдейты закончились).
 
-        Дочка перезапуска (RESTART_WAIT_ENV, фаза 16): перед bind ждёт
-        освобождения порта — старый демон к этому моменту уже остановлен
-        (иначе «порт занят» и замена не поднимается).
+        Ожидание освобождения порта дочкой перезапуска — в _agent_serve
+        (commands.py) ДО конструирования демона: SessionStore грузит
+        историю в __init__, и загрузка должна случиться после полной
+        смерти старого демона (фикс фазы 16).
         """
-        if os.environ.get(RESTART_WAIT_ENV) == '1':
-            self.log.info('демон: перезапуск — жду освобождения порта '
-                          '%s (старый демон)', self.cfg.agent_port)
-            if not wait_port_free(self.cfg.agent_port):
-                self.log.warning('демон: перезапуск — порт %s не '
-                                 'освободился за %g с',
-                                 self.cfg.agent_port, RESTART_PORT_WAIT)
         self._server = server_socket(self.cfg)
         threading.Thread(target=self._accept_loop, daemon=True).start()
         if self.harness is not None:
