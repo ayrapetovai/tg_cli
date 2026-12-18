@@ -40,7 +40,7 @@ DEFAULT_HISTORY = Path.home() / '.tg_cli' / 'history.txt'
 def excess_bits(mode, is_dir):
     """Биты прав сверх привилегий владельца (для чистого теста)."""
     want = DIR_MODE if is_dir else FILE_MODE
-    return mode & ~want
+    return mode & 0o7777 & ~want
 
 
 def _check_posix(path):
