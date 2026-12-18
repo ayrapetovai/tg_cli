@@ -14,11 +14,12 @@ glob / grep / shell.
 стандартная библиотека Python (os.walk + fnmatch/re + subprocess
 вместо ripgrep и шелл-рантайма opencode).
 
-Пути ограничены рабочим каталогом (harness.workdir): относительные
-разрешаются от workdir, абсолютные вне workdir — ошибка. Строки
-успеха — английские (модельные, как у opencode); ошибки — русские
-(единый конвейер «Ошибка инструмента»). Shell-операции пишутся в
-журнал client.log (аудит).
+Пути — по всей системе (решение владельца 2026-12-18, confinement
+снят): относительные разрешаются от рабочего каталога (harness.workdir
+— база удобства и корень поиска по умолчанию), абсолютные — любые.
+Строки успеха — английские (модельные, как у opencode); ошибки —
+русские (единый конвейер «Ошибка инструмента»). Shell-операции
+пишутся в журнал client.log (аудит).
 """
 import fnmatch
 import os
@@ -69,17 +70,15 @@ def _pos_int(value, name):
 
 
 def _resolve(path_str, workdir):
-    """Путь -> абсолютный путь внутри workdir (realpath: защита от
-    «..»-трассировки). Вне workdir — ToolError."""
+    """Путь -> абсолютный путь. Относительные разрешаются от workdir
+    (база удобства; сам workdir — не ограничение), абсолютные — по
+    всей системе (решение владельца 2026-12-18: confinement снят)."""
     s = str(path_str or '').strip()
     if not s:
         raise ToolError('path: путь не задан')
     base = os.path.realpath(str(workdir or os.getcwd()))
     p = s if os.path.isabs(s) else os.path.join(base, s)
-    r = os.path.realpath(p)
-    if r != base and not r.startswith(base + os.sep):
-        raise ToolError(f'путь вне рабочего каталога: {s}')
-    return r
+    return os.path.realpath(p)
 
 
 def _read_text(abs_path):
@@ -249,8 +248,8 @@ def _walk_files(abs_root, hidden):
 
 
 def _search_root(arguments, workdir):
-    """Каталог поиска glob/grep: аргумент path (дефолт — workdir),
-    confinement как у остальных инструментов."""
+    """Каталог поиска glob/grep: аргумент path (дефолт — workdir);
+    любые пути по всей системе."""
     path_arg = arguments.get('path')
     root = _resolve(path_arg if path_arg not in (None, '') else '.',
                     workdir)
@@ -381,7 +380,7 @@ def _shell_preview(output):
 
 def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     """shell: выполнение команды в системном шелле (семантика opencode
-    shell, v1 без фона): команда, рабочий каталог (confinement),
+    shell, v1 без фона): команда, рабочий каталог (любые пути),
     таймаут в секундах (дефолт 120, потолок 600); stdout+stderr
     объединены; в окружение — TGCLI_CHAT_ID; аудит в client.log."""
     if not isinstance(arguments, dict):
