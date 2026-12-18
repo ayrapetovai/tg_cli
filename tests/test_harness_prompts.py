@@ -62,6 +62,13 @@ check('админ-промпт: запрет второго демона чер�
       'do not start a second bot daemon via shell' in SYSTEM_PROMPT_ADMIN
       and 'getUpdates' in SYSTEM_PROMPT_ADMIN
       and 'test config' in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: верификация — прямой запуск и чтение вывода; '
+      'без findstr/more-пайпов с угаданными словами '
+      '(правило инцидентов фичи 32/п33, решение владельца '
+      '2026-12-18)',
+      'running the command directly' in SYSTEM_PROMPT_ADMIN
+      and 'findstr/more pipelines' in SYSTEM_PROMPT_ADMIN
+      and 'means "no match"' in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: требования «по-русски» больше нет',
       'по-русски' not in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: снимки/откат в перечне инструментов (п35)',
