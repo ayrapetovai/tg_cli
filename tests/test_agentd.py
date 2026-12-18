@@ -1177,6 +1177,84 @@ assert calls19 == [('sent', {'limit': 5, 'chat': 42,
 
 print('19. журнал исходящих (sent_log/op_sent/CLI sent) OK')
 
+# 20. п45: op_search — сравнение chat/author через str (строковый ID из
+#     batch/сокет-клиента не даёт молчий ноль); op_wait — --chat есть
+#     условие пробуждения (возвращаются все непрочитанные, cursor
+#     движется через всё); квитанции CLI poll/wait — без мёртвого поля
+#     'chat'
+
+# 20a. op_search: строковый chat/author — те же результаты, что и целые
+d20 = _mk19()
+d20.inbox = [
+    {'message_id': 1, 'chat_id': 111, 'author_id': 7, 'date': 1,
+     'author': 'Алиса', 'text': 'обсуждали синхрофазотрон в личке'},
+    {'message_id': 2, 'chat_id': 222, 'author_id': 42, 'date': 2,
+     'author': 'Босс', 'text': 'синхрофазотрон в группе'},
+]
+r20 = d20.op_search({'query': 'СИНХРОФАЗОТРОН', 'chat': '111'})
+assert r20['total'] == 1 and r20['matches'][0]['chat_id'] == 111, r20
+r20 = d20.op_search({'query': 'синхрофазотрон', 'chat': 111})
+assert r20['total'] == 1, r20
+r20 = d20.op_search({'query': 'синхрофазотрон', 'author': '42'})
+assert r20['total'] == 1 and r20['matches'][0]['chat_id'] == 222, r20
+r20 = d20.op_batch({'ops': [{'op': 'search', 'query': 'синхрофазотрон',
+                             'chat': '222', 'author': 42}]})
+res20 = r20['results'][0]
+assert res20['ok'] and res20['total'] == 1, res20
+
+# 20b. op_wait: пробуждение строковым chat — возвращаются ВСЕ
+#      непрочитанные, cursor движется через всё (другой чат потреблён)
+d20.cond = threading.Condition()
+d20.cursor = 0
+d20.stop_event = threading.Event()
+d20.interrupt = False
+d20.interrupt_info = None
+d20.inbox = [
+    {'message_id': 3, 'chat_id': 222, 'text': 'в группе'},
+    {'message_id': 4, 'chat_id': 111, 'text': 'в личке'},
+]
+r20 = d20.op_wait({'timeout': 1, 'chat': '111'})
+assert r20['timed_out'] is False, r20
+assert r20['count'] == 2, r20
+assert [m['chat_id'] for m in r20['messages']] == [222, 111], r20
+assert d20.cursor == 2, d20
+r20 = d20.op_wait({'timeout': 0.2})
+assert r20['timed_out'] is True and r20['count'] == 0, r20
+
+# 20c. квитанции CLI: у poll/wait нет мёртвого поля 'chat' (п45)
+from tg_cli.commands import (_agent_poll as _cli_poll20,
+                             _agent_wait as _cli_wait20)
+
+
+def run_cli20(fn, args):
+    buf = _io18.StringIO()
+    try:
+        with _ctx18.redirect_stdout(buf):
+            fn(SN18(config=None), args, None)
+        return True, json.loads(buf.getvalue())
+    except CE18 as e:
+        return False, str(e)
+
+
+resp20 = {'wait': {'timed_out': False, 'count': 1,
+                   'messages': [{'chat_id': 111, 'text': 'х'}]},
+          'poll': {'count': 1,
+                   'messages': [{'chat_id': 111, 'text': 'х'}]}}
+orig_call20 = agentd.client_call
+agentd.client_call = lambda cfg, op, params=None, **kw: resp20[op]
+try:
+    ok20, out20 = run_cli20(_cli_wait20,
+                            ['--timeout', '1', '--chat', '111'])
+    ok20b, out20b = run_cli20(_cli_poll20, [])
+finally:
+    agentd.client_call = orig_call20
+assert ok20 and out20['count'] == 1 and 'chat' not in out20, (ok20, out20)
+assert ok20b and out20b['count'] == 1 and 'chat' not in out20b, (ok20b,
+                                                                 out20b)
+
+print('20. Семантика wait/search (п45) OK: строковый chat в search, '
+      'пробуждение + все непрочитанные, квитанции без мёртвого поля')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'

@@ -1729,10 +1729,12 @@ class AgentDaemon:
     def op_search(self, req):
         """Поиск по inbox: регистронезависимое вхождение подстроки.
 
-        query — искомая подстрока; фильтры chat/author (ID); limit —
-        сколько результатов (1..200, по умолчанию 20); total — всего
-        совпадений. Ищется по тексту записей (включая прочитанные);
-        в пределах жизни сессии демона (inbox — ОЗУ).
+        query — искомая подстрока; фильтры chat/author (ID — целое или
+        строка, сравнение через str — п45, устойчивость к batch/
+        сокет-клиентам); limit — сколько результатов (1..200, по
+        умолчанию 20); total — всего совпадений. Ищется по тексту
+        записей (включая прочитанные); в пределах жизни сессии демона
+        (inbox — ОЗУ).
         """
         q = str(req.get('query') or '').strip().lower()
         if not q:
@@ -1748,9 +1750,12 @@ class AgentDaemon:
         total = 0
         matches = []
         for r in inbox:
-            if chat is not None and r.get('chat_id') != chat:
+            # п45: сравнение через str (как op_wait/op_sent) — строковый
+            # chat/author из batch/сокет-клиента не даёт молчий ноль
+            if chat is not None and str(r.get('chat_id')) != str(chat):
                 continue
-            if author is not None and r.get('author_id') != author:
+            if author is not None and (str(r.get('author_id'))
+                                       != str(author)):
                 continue
             if q not in (r.get('text') or '').lower():
                 continue
@@ -1825,6 +1830,15 @@ class AgentDaemon:
         return out
 
     def op_wait(self, req):
+        """wait: блокировка до новых сообщений или таймаута.
+
+        chat — условие ПРОБУЖДЕНИЯ, а не фильтр выдачи (п45): если есть
+        непрочитанные, подходящие под chat, просыпаемся сразу; при
+        пробуждении/таймауте возвращаются ВСЕ непрочитанные от cursor
+        (включая другие чаты), и cursor движется через всё — сообщения
+        других чатов потребляются этим вызовом (не теряются). Сравнение
+        chat строк-безопасно (как op_search).
+        """
         try:
             timeout = float(req.get('timeout', 60))
         except (TypeError, ValueError):
