@@ -31,6 +31,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 from .logging_setup import get_logger
 
@@ -42,6 +43,14 @@ MAX_READ_BYTES = 50 * 1024
 # Дефолтный лимит поиска glob/grep — как DEFAULT_SEARCH_LIMIT у
 # opencode (packages/core/src/filesystem.ts)
 DEFAULT_SEARCH_LIMIT = 100
+
+# Таймаут обхода каталога в glob/grep — как SEARCH_TIMEOUT_MS у
+# opencode (packages/core/src/filesystem.ts): os.walk без дедлайна
+# может подвесить воркер харнеса на огромном дереве (C:\,
+# node_modules) — тот же класс бага, что shell-инцидент 2026-12-18
+# (PROPOSALS.md п31). По исчерпании — ToolError: ошибка инструмента
+# превращается в строку для модели, цикл воркера жив.
+SEARCH_TIMEOUT = 30.0
 
 # Длинная строка в результатах grep: окно вокруг первого совпадения
 # (у opencode — превью строки); остальное отбрасываем
@@ -298,10 +307,19 @@ def edit_file(arguments, workdir):
     return f'Edited: {abs_path}{tail}'
 
 
-def _walk_files(abs_root, hidden):
+def _walk_files(abs_root, hidden, deadline=None):
     """Обход каталога: абсолютные пути файлов отсортированно; каталог
-    .git отсекается; точечные файлы/каталоги — только при hidden."""
+    .git отсекается; точечные файлы/каталоги — только при hidden.
+
+    deadline (time.monotonic) — таймаут обхода (SEARCH_TIMEOUT): проверка
+    на каждый каталог; по исчерпании ToolError — зависший os.walk на
+    огромном дереве не должен вешать воркер харнеса (PROPOSALS.md п31,
+    как SEARCH_TIMEOUT_MS у opencode)."""
     for dirpath, dirnames, filenames in os.walk(abs_root):
+        if deadline is not None and time.monotonic() > deadline:
+            raise ToolError(
+                f'поиск превысил таймаут {SEARCH_TIMEOUT:g} с: дерево '
+                f'каталогов слишком большое — сузь path или шаблон')
         dirnames[:] = sorted(n for n in dirnames
                              if n != '.git'
                              and (hidden or not n.startswith('.')))
@@ -337,7 +355,8 @@ def glob_files(arguments, workdir):
     if os.path.isfile(root):
         candidates = [root]
     else:
-        candidates = list(_walk_files(root, hidden))
+        candidates = list(_walk_files(root, hidden,
+                                      time.monotonic() + SEARCH_TIMEOUT))
     base = os.path.realpath(str(workdir or os.getcwd()))
     rels = []
     for abs_path in candidates:
@@ -394,7 +413,8 @@ def grep_files(arguments, workdir):
     if os.path.isfile(root):
         candidates = [root]
     else:
-        candidates = list(_walk_files(root, False))
+        candidates = list(_walk_files(root, False,
+                                      time.monotonic() + SEARCH_TIMEOUT))
     matches = []
     total = 0
     for abs_path in candidates:
