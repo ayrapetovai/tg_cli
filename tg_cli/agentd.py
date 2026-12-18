@@ -1888,7 +1888,10 @@ class AgentDaemon:
         останавливается после дренажа очереди харнеса — модель успевает
         доехать ответом-подтверждением в чат.
         """
-        if req:
+        # Оп получает весь запрос (сокет: params + op/auth; харнес:
+        # аргументы инструмента) — «нет аргументов» = всё кроме op/auth
+        extra = sorted(k for k in (req or {}) if k not in ('op', 'auth'))
+        if extra:
             raise CommandError('у restart нет аргументов (см. help agent)')
         with self.lock:
             if self._restarting:
