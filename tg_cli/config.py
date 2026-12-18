@@ -50,6 +50,10 @@ HARNESS_DEFAULTS = {
     'shell': None,                # исполняемый файл шелла для инструмента
                                   # shell (дефолт — системный шелл Windows;
                                   # например powershell/bash — override)
+    'session_max_mb': 10,         # потолок размера файла сессий
+                                  # harness.session (МБ; 0 — не ограничен)
+    'session_retention_days': 30, # TTL сессий (дни; 0 — по возрасту
+                                  # не удалять)
 }
 
 
@@ -470,6 +474,27 @@ class Config:
         (powershell, bash/git bash)."""
         s = str(self.harness.get('shell') or '').strip()
         return s or None
+
+    def _harness_float(self, key, minimum=0):
+        """Числовой ключ harness (float): мусор/ниже minimum — дефолт
+        ключа (стиль _harness_num)."""
+        try:
+            v = float(self.harness.get(key, HARNESS_DEFAULTS[key]))
+        except (TypeError, ValueError):
+            return float(HARNESS_DEFAULTS[key])
+        return v if v >= minimum else float(HARNESS_DEFAULTS[key])
+
+    @property
+    def harness_session_max_mb(self):
+        """Потолок размера файла сессий harness.session (МБ);
+        0 — не ограничен; мусор/ниже 0 — дефолт."""
+        return self._harness_float('session_max_mb')
+
+    @property
+    def harness_session_retention_days(self):
+        """TTL сессий harness.session (дни); 0 — по возрасту не
+        удалять; мусор/ниже 0 — дефолт."""
+        return self._harness_float('session_retention_days')
 
     # ---- список администраторов ---------------------------------------------
     @property

@@ -693,7 +693,9 @@ class AgentDaemon:
         # Харнес (фаза 5): LLM-ассистент внутри демона. Выключен
         # (дефолт) — None: поведение как раньше (inbox + внешний
         # агент). Включён: очередь + worker-поток (обработка
-        # последовательная — порядок сообщений чата важен).
+        # последовательная — порядок сообщений чата важен). Сессии
+        # персистентны: файл harness.session рядом с конфигом — история
+        # переживает рестарт (фазы 14–15, дополнение 4 HARNESS.md).
         self.harness = None
         self._harness_q = None
         if self.cfg.harness_enabled:
@@ -701,7 +703,10 @@ class AgentDaemon:
                 LLMClient(self.cfg.harness_base_url,
                           self.cfg.harness_api_key,
                           self.cfg.harness_model),
-                sessions=SessionStore(),
+                sessions=SessionStore(
+                    Path(self.cfg.path).parent / 'harness.session',
+                    max_bytes=self.cfg.harness_session_max_mb * 1024 * 1024,
+                    retention_days=self.cfg.harness_session_retention_days),
                 max_iters=self.cfg.harness_max_iters,
                 prompts=self.cfg.harness_prompts,
                 budget=TokenBudget(self.cfg.harness_token_cap_per_day),

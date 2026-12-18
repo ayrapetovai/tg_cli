@@ -1,8 +1,9 @@
 """Проверка и ужесточение прав на чувствительные файлы и папки.
 
 Чувствительное: каталог конфигурации (~/.tg_cli или путь из --config),
-сам config.json (токен бота, api_hash), history.txt и сессия user-режима
-(user.session* — ключи MTProto).
+сам config.json (токен бота, api_hash), history.txt, сессия user-режима
+(user.session* — ключи MTProto) и файл сессий харнеса (harness.session*
+— история диалогов).
 
 POSIX (Linux/macOS):
     каталог должен быть 0700, файлы — 0600 (только владелец); проверяются
@@ -315,6 +316,7 @@ def sensitive_targets(config):
             targets.append(cfg)
         try:
             targets.extend(sorted(base.glob('user.session*')))
+            targets.extend(sorted(base.glob('harness.session*')))
         except OSError:
             pass
     hist = DEFAULT_HISTORY
