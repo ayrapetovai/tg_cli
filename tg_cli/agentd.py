@@ -74,6 +74,76 @@ RESUME_RETRY_DELAY = 0.5
 HARNESS_ERROR_TEXT = ('Временно не могу ответить: модель недоступна. '
                       'Попробуйте позже.')
 
+# Инструменты харнеса для модели (фаза 8): subset ops демона для
+# админа + просмотр сессий («админу все сообщения и все истории»).
+# Ops сокет-протокола вне subset (poll/wait/stop/skip/...) модели
+# недоступны — белый список на уровне вызова.
+HARNESS_TOOL_NAMES = frozenset({
+    'send', 'send_media', 'edit', 'delete', 'react', 'forward',
+    'export_records', 'chats', 'status', 'flag', 'strangers',
+    'allow_stranger', 'sessions', 'session_history'})
+
+
+def _tool(name, desc, props, required=()):
+    """Схема инструмента в формате OpenAI function calling."""
+    return {'type': 'function',
+            'function': {'name': name, 'description': desc,
+                         'parameters': {'type': 'object',
+                                        'properties': props,
+                                        'required': list(required)}}}
+
+
+HARNESS_TOOL_SCHEMAS = [
+    _tool('send', 'Отправить текстовое сообщение в чат',
+          {'chat': {'type': 'integer', 'description': 'id чата'},
+           'text': {'type': 'string'}},
+          ('chat', 'text')),
+    _tool('send_media', 'Отправить медиа: фото/документ/голосое/стикер',
+          {'kind': {'type': 'string',
+                    'enum': ['photo', 'document', 'voice', 'sticker']},
+           'chat': {'type': 'integer'},
+           'source': {'type': 'string',
+                      'description': 'путь к файлу на компьютере'},
+           'caption': {'type': 'string'},
+           'reply_to': {'type': 'integer'}},
+          ('kind', 'chat', 'source')),
+    _tool('edit', 'Править своё отправленное сообщение',
+          {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'},
+           'text': {'type': 'string'}},
+          ('chat', 'mid', 'text')),
+    _tool('delete', 'Удалить сообщение',
+          {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'}},
+          ('chat', 'mid')),
+    _tool('react', 'Поставить реакцию на сообщение',
+          {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'},
+           'emoji': {'type': 'string'}},
+          ('chat', 'mid', 'emoji')),
+    _tool('forward', 'Переслать или скопировать сообщение (mode)',
+          {'to': {'type': 'integer', 'description': 'куда'},
+           'from': {'type': 'integer', 'description': 'откуда'},
+           'mid': {'type': 'integer'},
+           'mode': {'type': 'string', 'enum': ['forward', 'copy']}},
+          ('to', 'from', 'mid')),
+    _tool('export_records', 'Выгрузить все записи чата из inbox',
+          {'chat': {'type': 'integer'}}, ('chat',)),
+    _tool('chats', 'Список чатов с числом непрочитанных', {}),
+    _tool('status', 'Статус демона: pid, счётчики, очередь, баны', {}),
+    _tool('flag', 'Пометить автора попыткой промпт-хака (бан при '
+                  'превышении порога)',
+          {'author': {'type': 'string', 'description': 'id автора'},
+           'reason': {'type': 'string'}}, ('author',)),
+    _tool('strangers', 'Список незнакомцев, которые пытались писать', {}),
+    _tool('allow_stranger', 'Разрешить незнакомцу писать (до конца '
+                            'сессии)',
+          {'author': {'type': 'string'}}, ('author',)),
+    _tool('sessions', 'Сессии харнеса: у каких чатов есть диалог', {}),
+    _tool('session_history', 'История сессии (диалог с чатом)',
+          {'chat': {'type': 'string', 'description': 'id чата'},
+           'limit': {'type': 'integer',
+                     'description': 'хвост истории (по умолчанию 50)'}},
+          ('chat',)),
+]
+
 # Вызовы CLI opencode — без консольного окна (Windows): демон
 # detached (своей консоли нет), и без флага у каждого вызова на
 # мгновение всплывало окно консоли (заметил владелец в живом тесте)
@@ -528,7 +598,9 @@ class AgentDaemon:
                 prompts=self.cfg.harness_prompts,
                 budget=TokenBudget(self.cfg.harness_token_cap_per_day),
                 context_tokens=self.cfg.harness_context_tokens,
-                compact_keep=self.cfg.harness_compact_keep)
+                compact_keep=self.cfg.harness_compact_keep,
+                executor=self._harness_tool,
+                tool_schemas=HARNESS_TOOL_SCHEMAS)
             self._harness_q = queue.Queue()
 
     # ---- жизненный цикл ------------------------------------------------------
@@ -969,6 +1041,23 @@ class AgentDaemon:
             self.sent_lines = len(self.inbox)
 
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
+
+    def _harness_tool(self, name, arguments):
+        """Вызов инструмента моделью: имя → op демона. Безопасность —
+        как у сокет-протокола: проверка набора символов + белый
+        список (вне subset админских инструментов модель не имеет
+        доступа: poll/wait/stop и прочее). Ошибка — CommandError:
+        харнес превратит её в строку для модели, цикл не падает."""
+        op = str(name or '').strip()
+        if not op or not all(c.isalnum() or c == '_' for c in op):
+            raise CommandError(f'неизвестный инструмент: {name!r}')
+        if op not in HARNESS_TOOL_NAMES:
+            raise CommandError(f'инструмент модели недоступен: {op}')
+        fn = getattr(self, 'op_' + op, None)
+        if fn is None or not callable(fn):
+            raise CommandError(f'неизвестный инструмент: {op}')
+        req = arguments if isinstance(arguments, dict) else {}
+        return fn(req)
 
     def _harness_loop(self):
         """Worker: очередь → LLM → ответ в чат. Обработка
@@ -1547,6 +1636,37 @@ class AgentDaemon:
             recs = [d for d in self.inbox
                     if str(d.get('chat_id')) == chat]
         return {'records': recs}
+
+    def op_sessions(self, req):
+        """Сессии харнеса: у каких чатов есть диалог (число сообщений
+        истории). Харнес выключен — честная ошибка."""
+        if self.harness is None:
+            raise CommandError('харнес не запущен (harness.enabled=false)')
+        sessions = self.harness.sessions.chats()
+        return {'sessions': [{'chat_id': cid, 'messages': len(s.history)}
+                             for cid, s in sorted(sessions.items(),
+                                                  key=lambda kv: str(kv[0]))]}
+
+    def op_session_history(self, req):
+        """История сессии харнеса: чтение чужого диалога («админу все
+        сообщения и все истории»). limit — хвост истории (1..500, по
+        умолчанию 50). Ключ сессии — chat_id строкой."""
+        if self.harness is None:
+            raise CommandError('харнес не запущен (harness.enabled=false)')
+        cid = req.get('chat')
+        if cid is None:
+            raise CommandError('session_history: нужен chat')
+        try:
+            limit = int(req.get('limit') or 50)
+        except (TypeError, ValueError):
+            limit = 50
+        limit = max(1, min(limit, 500))
+        sessions = self.harness.sessions.chats()
+        s = sessions.get(str(cid))
+        if s is None:
+            raise CommandError(f'сессии для чата {cid} нет')
+        hist = [dict(m) for m in s.history]
+        return {'chat': cid, 'count': len(hist), 'messages': hist[-limit:]}
 
     def op_stop(self, req):
         self.stop_event.set()
