@@ -4,6 +4,7 @@
 Приоритет токена: --token (CLI) > переменная окружения TELEGRAM_BOT_TOKEN > файл.
 """
 
+import copy
 import json
 import os
 import secrets
@@ -24,6 +25,54 @@ DEFAULT_RESUME_PROMPT = (
     'Вернись в цикл ожидания чата: проверь входящие (agent poll/wait), '
     'при необходимости ответь; если входящих нет — коротко подтверди '
     'админу, что прерывание выполнено, и снова жди сообщений.')
+
+# Дефолты секции harness (HARNESS.md, «Конфиг»): ключи файла конфига
+# (секция harness) перекрывают дефолты; отсутствие секции (и файла) —
+# НЕ ошибка: действуют дефолты (enabled=false). Числа — стартовые,
+# перекрываются конфигом под задачу.
+HARNESS_DEFAULTS = {
+    'enabled': False,             # харнес выключен: inbox + внешний агент
+    'base_url': 'https://api.openai.com/v1',  # OpenAI-совместимый endpoint
+    'api_key': None,              # ключ endpoint (обязателен при enabled)
+    'model': None,                # имя модели (обязательно при enabled)
+    'context_tokens': 100000,     # бюджет компактификации (оценка по символам)
+    'compact_keep': 8000,         # хвост после компактификации (токены)
+    'token_cap_per_day': 500000,  # дневной токен-потолок на пользователя
+                                  # (0 — не ограничен)
+    'max_iters': 25,              # максимум итераций инструментов на сообщение
+    'prompts': {'admin': None, 'user': None},  # override системных промптов
+                                  # (None — дефолт в коде)
+}
+
+
+def _harness_enabled(h):
+    """harness.enabled: bool или строка ('true'/'1'/'yes'/'on' — истина)."""
+    v = h.get('enabled', False)
+    if isinstance(v, str):
+        return v.strip().lower() in ('true', '1', 'yes', 'on')
+    return bool(v)
+
+
+def harness_config_error(harness_section):
+    """Валидация секции harness (HARNESS.md «Конфиг»): None — ошибок нет;
+    строка — причина отказа стартовать.
+
+    Правила: при enabled=true обязательны api_key и model — без них
+    демон отказывается стартовать (ошибка сразу на старте, а не на
+    первом сообщении). Отсутствие секции (не dict) — НЕ ошибка:
+    действуют дефолты (enabled=false). Вызывается демоном на старте
+    (AgentDaemon); CLI харнес-конфиг не валидирует — load() терпит
+    отсутствующий и битый файл.
+    """
+    if not isinstance(harness_section, dict):
+        return None
+    if not _harness_enabled(harness_section):
+        return None
+    if not (str(harness_section.get('api_key') or '').strip()):
+        return 'enabled=true, но не задан harness.api_key'
+    if not (str(harness_section.get('model') or '').strip()):
+        return 'enabled=true, но не задана harness.model'
+    return None
 
 
 def mask_token(token):
@@ -100,6 +149,10 @@ class Config:
             'send_md': True,           # отправка с markdown-разметкой по
                                        # умолчанию (конвертация в HTML);
                                        # false — текст «как есть»
+            # Харнес: LLM-ассистент внутри демона (HARNESS.md); нет
+            # секции — дефолты (enabled=false); CLI харнес-конфиг не
+            # валидирует (валидация — на старте демона)
+            'harness': copy.deepcopy(HARNESS_DEFAULTS),
         }
         self.load()
 
@@ -321,6 +374,78 @@ class Config:
         if not isinstance(v, str):
             return DEFAULT_RESUME_PROMPT
         return v.strip()
+
+    # ---- харнес (LLM-ассистент внутри демона, HARNESS.md) -------------------
+    @property
+    def harness(self):
+        """Секция harness (dict). Ключа нет / мусор (не dict) — дефолты
+        (HARNESS_DEFAULTS)."""
+        v = self.data.get('harness')
+        return v if isinstance(v, dict) else HARNESS_DEFAULTS
+
+    @property
+    def harness_enabled(self):
+        """Харнес включён (bool); дефолт — False."""
+        return _harness_enabled(self.harness)
+
+    @property
+    def harness_base_url(self):
+        """OpenAI-совместимый endpoint (строка; дефолт — api.openai.com)."""
+        s = str(self.harness.get('base_url') or '').strip()
+        return s or HARNESS_DEFAULTS['base_url']
+
+    @property
+    def harness_api_key(self):
+        """Ключ endpoint (строка; None — не задан)."""
+        s = str(self.harness.get('api_key') or '').strip()
+        return s or None
+
+    @property
+    def harness_model(self):
+        """Имя модели (строка; None — не задана)."""
+        s = str(self.harness.get('model') or '').strip()
+        return s or None
+
+    def _harness_num(self, key, minimum=0):
+        """Целочисленный ключ harness: мусор/ниже minimum — дефолт ключа."""
+        try:
+            v = int(self.harness.get(key, HARNESS_DEFAULTS[key]))
+        except (TypeError, ValueError):
+            return HARNESS_DEFAULTS[key]
+        return v if v >= minimum else HARNESS_DEFAULTS[key]
+
+    @property
+    def harness_context_tokens(self):
+        """Бюджет компактификации (токены, оценка по символам)."""
+        return self._harness_num('context_tokens')
+
+    @property
+    def harness_compact_keep(self):
+        """Хвост после компактификации (токены)."""
+        return self._harness_num('compact_keep')
+
+    @property
+    def harness_token_cap_per_day(self):
+        """Дневной токен-потолок на пользователя; 0 — не ограничен."""
+        return self._harness_num('token_cap_per_day')
+
+    @property
+    def harness_max_iters(self):
+        """Максимум итераций инструментов на сообщение (защита от
+        зациклившегося tool-call); мусор/меньше 1 — дефолт."""
+        return self._harness_num('max_iters', minimum=1)
+
+    @property
+    def harness_prompts(self):
+        """Override системных промптов: {'admin': ..., 'user': ...};
+        None для роли — дефолт в коде."""
+        v = self.harness.get('prompts')
+        p = v if isinstance(v, dict) else {}
+        out = {}
+        for role in ('admin', 'user'):
+            s = str(p.get(role) or '').strip()
+            out[role] = s or None
+        return out
 
     # ---- список администраторов ---------------------------------------------
     @property

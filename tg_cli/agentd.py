@@ -34,6 +34,7 @@ from pathlib import Path
 from .api import TelegramError
 from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir)
+from .config import harness_config_error
 from .logging_setup import get_logger as _get_log
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
@@ -462,6 +463,14 @@ class AgentDaemon:
     def __init__(self, ctx, filt_chat, filt_allow, mode, offset=0):
         self.ctx = ctx
         self.cfg = ctx.config
+        # Валидация харнес-конфига (HARNESS.md «Конфиг»): enabled=true
+        # без ключа/модели — отказ стартовать: ошибка сразу на старте,
+        # а не на первом сообщении. Detached-дочка: причина уходит в
+        # client.log, родитель репортит ненулевой код возврата.
+        h_err = harness_config_error(self.cfg.data.get('harness'))
+        if h_err:
+            _get_log().error('демон: харнес — %s', h_err)
+            raise CommandError(f'harness: {h_err}')
         self.api = ctx.api          # строим сразу: ошибка токена — на старте
         self.filt_chat = filt_chat
         self.filt_allow = filt_allow
