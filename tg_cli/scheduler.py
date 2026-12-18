@@ -1,0 +1,257 @@
+# -*- coding: utf-8 -*-
+"""Планировщик заданий (PROPOSALS.md п29, версия 1): персистентные
+напоминания и периодические проверки.
+
+Задания переживают рестарт демона (файл schedule.json рядом с
+конфигом — как harness.session / file_snapshots); в отличие от
+эфемерной очереди send-later (п10 — быстрая разовая задержка, не
+трогается). Действие v1 — отправка текста в чат; действие «задача
+для харнеса» (автономный ход) — версия 2 (план HARNESS.md).
+
+Формат задания:
+    {id, kind: 'once'|'interval', chat, text, when | interval_sec,
+     created, last_fired, status}
+
+Расписание (парсер):
+    разовое:  --in 30m|2h|1d  (через N отnow)  /  --at HH:MM (сегодня
+              или завтра, если время уже прошло);
+    интервал: --every 1h|30m|2d  (каждые N).
+    cron-подобное — не в v1 (решение владельца: только если
+    понадобится).
+
+Лимиты (конфиг harness.schedule_*):
+    schedule_max_jobs      — потолок активных заданий (дефолт 20);
+    schedule_min_interval  — минимум интервала, сек (дефолт 60);
+    schedule_retention_days — TTL сработавших разовых (дефолт 7;
+                             0 — не чистить по возрасту).
+
+Догон просроченного (решение плана): разовые — догоняем (как
+send-later); интервальные — пропускаем (иначе после простоя шквал).
+"""
+import json
+import os
+import re
+import time
+import uuid
+from pathlib import Path
+
+# Дефолты лимитов (конфиг harness.schedule_* перекрывает)
+DEFAULT_MAX_JOBS = 20
+DEFAULT_MIN_INTERVAL = 60
+DEFAULT_RETENTION_DAYS = 7
+
+# Единицы времени парсера расписания: s/m/h/d (секунды)
+_UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
+
+# --in 30m / --every 2h / --at 15:30
+_DURATION_RE = re.compile(r'^(\d+)\s*([smhd])$', re.IGNORECASE)
+_TIME_RE = re.compile(r'^(\d{1,2}):(\d{2})$')
+
+
+class ScheduleError(ValueError):
+    """Ошибка планировщика: сообщение уходит владельцу/модели."""
+
+
+def parse_duration(spec):
+    """'30m'/'2h'/'1d'/'45s' → секунды; мусор — ScheduleError."""
+    m = _DURATION_RE.match(str(spec).strip())
+    if not m:
+        raise ScheduleError(
+            f'неверный формат времени: {spec!r} (примеры: 30s, 15m, '
+            '2h, 1d)')
+    return int(m.group(1)) * _UNITS[m.group(2).lower()]
+
+
+def parse_at(spec, now=None):
+    """'HH:MM' → unix-время ближайшего срабатывания (сегодня, если
+    время ещё не прошло, иначе завтра). Мусор — ScheduleError."""
+    m = _TIME_RE.match(str(spec).strip())
+    if not m:
+        raise ScheduleError(
+            f'неверный формат времени: {spec!r} (пример: 15:30)')
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if hour > 23 or minute > 59:
+        raise ScheduleError(f'некорректное время: {spec!r}')
+    now = now or time.time()
+    lt = time.localtime(now)
+    target = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+                          hour, minute, 0, 0, 0, -1))
+    if target <= now:
+        target += 86400      # время уже прошло — завтра
+    return target
+
+
+class Scheduler:
+    """Хранилище расписаний: файл рядом с конфигом, переживает
+    рестарт. Операции: add / list / del / tick. Все изменения —
+    атомарная запись (tmp + replace, как Config.save)."""
+
+    def __init__(self, path, max_jobs=DEFAULT_MAX_JOBS,
+                 min_interval=DEFAULT_MIN_INTERVAL,
+                 retention_days=DEFAULT_RETENTION_DAYS):
+        self.path = Path(path)
+        self.max_jobs = int(max_jobs)
+        self.min_interval = int(min_interval)
+        self.retention_days = retention_days
+        self._jobs = {}       # id → задание
+        self._loaded = False
+
+    # ---- загрузка/сохранение ---------------------------------------------
+
+    def _load(self):
+        if self._loaded:
+            return
+        self._loaded = True
+        try:
+            raw = json.loads(self.path.read_text(encoding='utf-8'))
+            if isinstance(raw, dict) and isinstance(raw.get('jobs'),
+                                                     list):
+                for j in raw['jobs']:
+                    if isinstance(j, dict) and j.get('id'):
+                        self._jobs[str(j['id'])] = j
+        except (OSError, ValueError):
+            self._jobs = {}    # битый файл — пустое расписание
+
+    def _save(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            data = {'jobs': list(self._jobs.values())}
+            tmp = self.path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(data, ensure_ascii=False,
+                                      indent=1), encoding='utf-8')
+            os.replace(tmp, self.path)
+        except OSError:
+            pass    # расписание — не критично ронять демон записью
+
+    # ---- операции ----------------------------------------------------------
+
+    def add(self, chat, text, when=None, interval_sec=None, now=None):
+        """Создать задание. when — unix-время (разовое) ИЛИ
+        interval_sec (интервал). Возвращает задание."""
+        self._load()
+        now = now or time.time()
+        text = str(text or '').strip()
+        if not text:
+            raise ScheduleError('пустой текст задания')
+        chat = str(chat).strip()
+        if not chat:
+            raise ScheduleError('не указан чат')
+        if (when is None) == (interval_sec is None):
+            raise ScheduleError('нужно одно: when (разовое) или '
+                                'interval_sec (интервал)')
+        if interval_sec is not None:
+            interval_sec = int(interval_sec)
+            if interval_sec < self.min_interval:
+                raise ScheduleError(
+                    f'интервал меньше минимума ({self.min_interval} с)')
+        active = [j for j in self._jobs.values()
+                  if j.get('status') == 'active']
+        if len(active) >= self.max_jobs:
+            raise ScheduleError(
+                f'достигнут потолок активных заданий ({self.max_jobs})')
+        job = {'id': uuid.uuid4().hex[:12], 'chat': chat, 'text': text,
+               'created': now, 'status': 'active'}
+        if when is not None:
+            job['kind'] = 'once'
+            job['when'] = float(when)
+        else:
+            job['kind'] = 'interval'
+            job['interval_sec'] = interval_sec
+            job['when'] = now + interval_sec    # первое срабатывание
+        self._jobs[job['id']] = job
+        self._save()
+        return dict(job)
+
+    def list_jobs(self):
+        """Активные задания (отсортированы по когда сработает)."""
+        self._load()
+        active = [j for j in self._jobs.values()
+                  if j.get('status') == 'active']
+        active.sort(key=lambda j: j.get('when', 0))
+        return [dict(j) for j in active]
+
+    def delete(self, job_id):
+        """Удалить задание по id. Возвращает задание или None."""
+        self._load()
+        job = self._jobs.pop(str(job_id), None)
+        if job is not None:
+            self._save()
+        return dict(job) if job else None
+
+    def tick(self, now=None):
+        """Обработать наступившие задания. Возвращает список
+        сработавших {id, chat, text, kind} (демон отправляет текст
+        в чат). Разовые после сработки уходят в статус 'fired'
+        (TTL-чистка); интервальные перепланируются на следующий
+        интервал. Догон: разовые просроченные — срабатывают (коpia
+        once); интервальные просроченные — одно срабатывание +
+        перепланирование отnow (пропуск шквала)."""
+        self._load()
+        now = now or time.time()
+        fired = []
+        for job in list(self._jobs.values()):
+            if job.get('status') != 'active':
+                continue
+            if job.get('when', 0) > now:
+                continue
+            fired.append({'id': job['id'], 'chat': job['chat'],
+                          'text': job['text'], 'kind': job['kind']})
+            if job['kind'] == 'once':
+                job['status'] = 'fired'
+                job['last_fired'] = now
+            else:
+                # интервал: перепланирование отnow (пропуск шквала
+                # после простоя — одно срабатывание)
+                job['when'] = now + job['interval_sec']
+                job['last_fired'] = now
+        if fired:
+            self._save()
+        # TTL fired — независимо от того, были ли сработки этим тиком
+        # (иначе старый fired копился бы до следующей сработки)
+        self._purge_fired(now)
+        return fired
+
+    def _purge_fired(self, now):
+        """TTL сработавших разовых: старше retention_days — удалить
+        из расписания."""
+        if not self.retention_days or self.retention_days <= 0:
+            return
+        cutoff = now - self.retention_days * 86400
+        for jid in list(self._jobs.keys()):
+            j = self._jobs[jid]
+            if (j.get('status') == 'fired'
+                    and j.get('last_fired', 0) < cutoff):
+                self._jobs.pop(jid, None)
+
+    def status_summary(self):
+        """Кратко для agent status: активные + ближайшее срабатывание."""
+        self._load()
+        active = [j for j in self._jobs.values()
+                  if j.get('status') == 'active']
+        nxt = min((j.get('when', 0) for j in active), default=None)
+        return {'active': len(active), 'next': nxt}
+
+    def total_jobs(self):
+        """Всего заданий в расписании (включая fired — для отладки)."""
+        self._load()
+        return len(self._jobs)
+
+
+def make_scheduler(cfg):
+    """Scheduler из конфига (harness.schedule_*; отсутствие/мусор —
+    дефолты модуля). Путь: schedule.json рядом с конфигом."""
+    h = cfg.harness if hasattr(cfg, 'harness') else {}
+
+    def _i(key, default):
+        v = h.get(key, default) if isinstance(h, dict) else default
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return default
+
+    return Scheduler(
+        Path(str(cfg.path)).parent / 'schedule.json',
+        max_jobs=_i('schedule_max_jobs', DEFAULT_MAX_JOBS),
+        min_interval=_i('schedule_min_interval', DEFAULT_MIN_INTERVAL),
+        retention_days=_i('schedule_retention_days',
+                          DEFAULT_RETENTION_DAYS))

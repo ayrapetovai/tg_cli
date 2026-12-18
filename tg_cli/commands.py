@@ -1000,6 +1000,101 @@ def _agent_whitelist(ctx, args, ui, action):
                 'allow': allow_snapshot})
 
 
+def _agent_schedule(ctx, args, ui):
+    """agent schedule add|list|del: планировщик заданий (п29 v1).
+
+    add <chat> <текст> (--in 30m|2h|1d | --at HH:MM | --every 1h):
+    создать задание (разовое или интервальное); текст уходит в чат при
+    срабатывании. list — активные задания. del <id> — отменить.
+    Хранилище — schedule.json рядом с конфигом (переживает рестарт);
+    демон читает его в своём витке (_schedule_tick). Задания создаются
+    только из CLI (инструмент модели schedule — v2, план HARNESS.md)."""
+    if not args:
+        raise CommandError(
+            'Использование: agent schedule add <chat> <текст> '
+            '(--in N | --at HH:MM | --every N) | agent schedule list | '
+            'agent schedule del <id> (см. help agent)')
+    sub = args[0].lower()
+    rest = args[1:]
+    if sub == 'list':
+        if rest:
+            raise CommandError('У schedule list нет аргументов')
+        from . import scheduler as scheduler_mod
+        sch = scheduler_mod.make_scheduler(ctx.config)
+        jobs = sch.list_jobs()
+        now = time.time()
+        items = []
+        for j in jobs:
+            when = j.get('when')
+            items.append({
+                'id': j['id'], 'chat': j['chat'], 'text': j['text'],
+                'kind': j['kind'],
+                'when': when,
+                'in_sec': round(when - now) if when else None,
+                'interval_sec': j.get('interval_sec'),
+            })
+        _agent_out({'ok': True, 'jobs': items,
+                    'summary': sch.status_summary()})
+        return
+    if sub == 'del':
+        if len(rest) != 1:
+            raise CommandError(
+                'Использование: agent schedule del <id>')
+        from . import scheduler as scheduler_mod
+        sch = scheduler_mod.make_scheduler(ctx.config)
+        job = sch.delete(rest[0].strip())
+        if job is None:
+            raise CommandError(f'задание {rest[0]!r} не найдено')
+        _agent_out({'ok': True, 'deleted': job['id']})
+        return
+    if sub == 'add':
+        # parse: <chat> <текст...> + флаги --in/--at/--every
+        args2 = list(rest)
+        in_spec = at_spec = every_spec = None
+        # вынуть флаги из хвоста (текст может содержать что угодно,
+        # но флаги — только в конце по соглашению как у send)
+        for i in range(len(args2) - 1, -1, -1):
+            a = args2[i]
+            if a == '--in' and i + 1 < len(args2):
+                in_spec = args2[i + 1]
+                del args2[i:i + 2]
+            elif a == '--at' and i + 1 < len(args2):
+                at_spec = args2[i + 1]
+                del args2[i:i + 2]
+            elif a == '--every' and i + 1 < len(args2):
+                every_spec = args2[i + 1]
+                del args2[i:i + 2]
+        flags = [in_spec, at_spec, every_spec]
+        if sum(1 for f in flags if f is not None) != 1:
+            raise CommandError(
+                'У schedule add нужен ровно один из --in/--at/--every')
+        if len(args2) < 2:
+            raise CommandError(
+                'Использование: agent schedule add <chat> <текст> '
+                '(--in N | --at HH:MM | --every N)')
+        chat, text = args2[0], ' '.join(args2[1:])
+        from . import scheduler as scheduler_mod
+        sch = scheduler_mod.make_scheduler(ctx.config)
+        try:
+            if in_spec is not None:
+                when = time.time() + scheduler_mod.parse_duration(in_spec)
+                job = sch.add(chat, text, when=when)
+            elif at_spec is not None:
+                job = sch.add(chat, text,
+                              when=scheduler_mod.parse_at(at_spec))
+            else:
+                job = sch.add(chat, text,
+                              interval_sec=scheduler_mod.parse_duration(
+                                  every_spec))
+        except scheduler_mod.ScheduleError as e:
+            raise CommandError(str(e))
+        _agent_out({'ok': True, 'job': job})
+        return
+    raise CommandError(
+        f'Неизвестная субкоманда schedule: {sub}. '
+        'Доступны: add, list, del')
+
+
 def _agent_strangers(ctx, args, ui):
     """agent strangers: список незнакомцев сессии.
 
@@ -2162,6 +2257,10 @@ def _agent_msg_op(ctx, op, args, ui):
          'лету (п19): add — ID в agent_allow конфига И в память демона '
          '(работает сразу, без рестарта; демон не запущен — только '
          'конфиг); del — из обоих; id — пользователь (автор), не чат; '
+         'schedule add|list|del — планировщик заданий (п29): add '
+         '<chat> <текст> (--in N | --at HH:MM | --every N) — напоминание '
+         'или периодика в чат (персистентно, переживает рестарт); '
+         'list — активные; del <id> — отменить; '
          'chats — inbox по чатам (какие ждут и сколько); '
          'tail [N] — хвост сырых апдейтов демона (диагностика: что '
           'Telegram прислал до фильтров — почему сообщение не дошло); '
@@ -2245,6 +2344,8 @@ def cmd_agent(ctx, args, ui):
         elif sub in ('whitelist-add', 'whitelist-del'):
             _agent_whitelist(ctx, rest, ui,
                              'add' if sub == 'whitelist-add' else 'del')
+        elif sub == 'schedule':
+            _agent_schedule(ctx, rest, ui)
         elif sub == 'export':
             _agent_export(ctx, rest, ui)
         elif sub == 'status':

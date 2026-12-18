@@ -32,7 +32,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import file_snapshots, harness_tools
+from . import file_snapshots, harness_tools, scheduler as scheduler_mod
 from .api import TelegramError
 from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir, md_to_html)
@@ -786,6 +786,12 @@ class AgentDaemon:
         # инструменты модели. Чистка TTL — на старте (снимки на диске
         # переживают рестарт; harness выключен — хранилище не нужно).
         self.snapshots = None
+        # Планировщик заданий (п29 v1): персистентный schedule.json
+        # рядом с конфигом; _schedule_tick в главном цикле отправляет
+        # наступившие тексты в чат. Задания создаются CLI (agent
+        # schedule); действие «задача для харнеса» — v2 (план
+        # HARNESS.md).
+        self.scheduler = None
         if self.cfg.harness_enabled:
             self.snapshots = file_snapshots.make_store(self.cfg)
             try:
@@ -793,6 +799,7 @@ class AgentDaemon:
             except Exception as e:      # страховка: чистка не роняет старт
                 self.log.warning('снимки: чистка при старте не удалась: %s',
                                  e)
+            self.scheduler = scheduler_mod.make_scheduler(self.cfg)
         # Харнес (фаза 5): LLM-ассистент внутри демона. Выключен
         # (дефолт) — None: поведение как раньше (inbox + внешний
         # агент). Включён: очередь + worker-поток (обработка
@@ -866,6 +873,8 @@ class AgentDaemon:
                 self._typing_tick()
                 # Отложенная отправка: если пришло время — отправить
                 self._queue_tick()
+                # Планировщик заданий (п29): наступившие — текст в чат
+                self._schedule_tick()
                 err = None
                 try:
                     ups = self.api.get_updates(offset=self.offset, timeout=2,
@@ -1260,6 +1269,33 @@ class AgentDaemon:
             with self.lock:
                 self.queue = [r for r in self.queue if id(r) not in done]
 
+    def _schedule_tick(self):
+        """Планировщик заданий (п29 v1): наступившие → текст в чат.
+
+        Разовые после сработки уходят в fired (TTL-чистка в самом
+        планировщике); интервальные перепланируются. Ошибка отправки
+        не роняет виток: задание остаётся активным, попытка на
+        следующем витке (как у очереди — но без счётчика tries:
+        расписание персистентно, повтор естественен)."""
+        if self.scheduler is None:
+            return
+        try:
+            fired = self.scheduler.tick()
+        except Exception as e:
+            self.log.error('планировщик: сбой тика: %s', e)
+            return
+        for rec in fired:
+            try:
+                kwargs, need_md = self._md_kwargs({})
+                self.api.send_message(
+                    rec['chat'], self._md_text(rec['text'], need_md),
+                    **kwargs)
+                self.log.info('планировщик: сработало задание %s '
+                              'chat=%s', rec['id'], rec['chat'])
+            except TelegramError as e:
+                self.log.error('планировщик: не отправлено задание %s: %s',
+                               rec['id'], e)
+
     def _mark_sent(self):
         """Метка ответа: всё до текущей строки inbox «отвечено» —
         поддержание индикатора гаснет."""
@@ -1476,6 +1512,11 @@ class AgentDaemon:
                                         if r.get('error'))}
             if self.filt_allow:
                 out['allow'] = sorted(self.filt_allow)
+            if self.scheduler is not None:
+                try:
+                    out['schedule'] = self.scheduler.status_summary()
+                except Exception:
+                    pass
             if self.admins:
                 out['admins'] = self.admins
             if self.banned:
