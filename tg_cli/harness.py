@@ -13,14 +13,27 @@
 
 Фазы 4–7 — сессии и ядро цикла, дневной токен-потолок,
 компактификация контекста (чекпоинт по образцу opencode).
+
+Фаза 14 — персистентность сессий (дополнение 4 HARNESS.md):
+история хранится в SQLite (~/.tg_cli/harness.session) и переживает
+рестарт демона; TTL по давности и потолок размера файла с чисткой
+старых сессий + VACUUM; ошибки персистентности — warning в журнал,
+сессия живёт в ОЗУ.
 """
 
 import http.client
 import json
+import os
+import sqlite3
 import time
 import urllib.error
 import urllib.request
 from functools import partial
+
+from . import security
+from .logging_setup import get_logger
+
+_log = get_logger()
 
 # Таймаут одного вызова провайдера, сек (сеть молчит — честная ошибка)
 DEFAULT_TIMEOUT = 60.0
@@ -241,20 +254,55 @@ def build_messages(history, system_text):
 
 # ---- сессии и ядро цикла (фаза 4) --------------------------------------------
 
+# Белый список ролей при загрузке персистентной истории: битая запись
+# (не dict, чужая роль) — сессия пропускается, демон не падает
+_HISTORY_ROLES = frozenset({'admin', 'user', 'assistant', 'tool', 'system'})
+
+# Частота чистки в процессе работы: не чаще раза в 24 часа; на старте
+# и при превышении потолка файла — немедленно
+_CLEANUP_INTERVAL = 24 * 3600
+
+# Запас на накладные расходы файла (схема SQLite, заголовки строк,
+# ключи чатов): после VACUUM размер ~ суммарный payload истории +
+# ~200 байт на строку + схема
+_CLEANUP_OVERHEAD = 32 * 1024
+_CLEANUP_ROW_OVERHEAD = 200
+
+
 class Session:
-    """Диалог одного чата: история сообщений (в памяти, при рестарте
-    пропадает — решение 4). Системный промпт в истории не хранится —
-    собирается на каждый вызов (роль может измениться)."""
+    """Диалог одного чата: история сообщений. У хранилища с путём —
+    персистентна (переживает рестарт демона); без пути — только ОЗУ.
+    Системный промпт в истории не хранится — собирается на каждый
+    вызов (роль может измениться)."""
 
     def __init__(self):
         self.history = []   # [{'role', 'content'}, ...]
 
 
 class SessionStore:
-    """chat_id → сессия (в памяти). Ops админа (фаза 8) читают отсюда."""
+    """chat_id → сессия. С путём — персистентность в SQLite
+    (~/.tg_cli/harness.session): история переживает рестарт демона
+    (дополнение 4 HARNESS.md); ops админа (sessions, session_history)
+    читают отсюда — восстановленные сессии видны сразу.
 
-    def __init__(self):
+    max_bytes — потолок размера файла в БАЙТАХ (0 — не ограничен):
+    при превышении удаляются самые старые сессии по updated_at.
+    retention_days — TTL в днях (0 — по возрасту не удалять).
+    Чистка: при загрузке (стартап) и в процессе не чаще раза в
+    24 часа; при превышении потолка — немедленно; после удалений —
+    VACUUM (SQLite не сжимает файл после DELETE). Ошибки
+    персистентности/чистки — warning в client.log: сессия продолжает
+    жить в ОЗУ (демон не умирает ради сохранения)."""
+
+    def __init__(self, path=None, max_bytes=0, retention_days=0):
         self._sessions = {}
+        self._path = str(path) if path else None
+        self._max_bytes = float(max_bytes or 0)
+        self._retention_days = float(retention_days or 0)
+        self._last_cleanup = 0.0
+        if self._path:
+            self._load()
+            self._maybe_cleanup(force=True)   # стартап: чистим сразу
 
     def get(self, chat_id):
         s = self._sessions.get(chat_id)
@@ -266,6 +314,170 @@ class SessionStore:
     def chats(self):
         """{chat_id: сессия} — копия для обзоров админа."""
         return dict(self._sessions)
+
+    # ---- персистентность (SQLite) -------------------------------------------
+
+    def _connect(self):
+        """Соединение + схема; свежий файл — сразу с приватными
+        правами (как конфиг: best effort)."""
+        fresh = not os.path.exists(self._path)
+        conn = sqlite3.connect(self._path)
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS sessions ('
+            'chat_id TEXT PRIMARY KEY, '
+            'history TEXT NOT NULL, '
+            'updated_at REAL NOT NULL)')
+        if fresh:
+            try:
+                security.create_private_dir(os.path.dirname(self._path))
+                security.harden_file(self._path)
+            except OSError:
+                pass        # защита best effort: сохранение не роняем
+        return conn
+
+    def _load(self):
+        """Загрузка сессий при инициализации: битая строка — пропуск +
+        warning, остальные загружаются."""
+        if not os.path.exists(self._path):
+            return
+        try:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    'SELECT chat_id, history FROM sessions').fetchall()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('harness: сессии не загружены (%s): %s',
+                         self._path, e)
+            return
+        loaded = 0
+        for chat_id, raw in rows:
+            try:
+                data = json.loads(raw)
+                if not isinstance(data, list):
+                    raise ValueError('история не список')
+                for m in data:
+                    if (not isinstance(m, dict)
+                            or str(m.get('role')) not in _HISTORY_ROLES):
+                        raise ValueError('битое сообщение в истории')
+            except (ValueError, TypeError) as e:
+                _log.warning('harness: сессия %s повреждена — пропуск: %s',
+                             chat_id, e)
+                continue
+            s = Session()
+            s.history = data
+            self._sessions[chat_id] = s
+            loaded += 1
+        if loaded:
+            _log.info('harness: загружено сессий: %d (%s)', loaded,
+                      self._path)
+
+    def persist(self, chat_id, session):
+        """Сохранение истории одного чата (upsert). Без пути — ничего
+        (режим ОЗУ). Любая ошибка — warning: цикл живёт."""
+        if not self._path:
+            return
+        raw = json.dumps(session.history, ensure_ascii=False)
+        try:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    'INSERT INTO sessions (chat_id, history, updated_at) '
+                    'VALUES (?, ?, ?) '
+                    'ON CONFLICT(chat_id) DO UPDATE SET '
+                    'history = excluded.history, '
+                    'updated_at = excluded.updated_at',
+                    (str(chat_id), raw, time.time()))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('harness: сессия %s не сохранена: %s', chat_id, e)
+            return
+        self._maybe_cleanup()
+
+    # ---- чистка старых записей и потолок файла ------------------------------
+
+    def _maybe_cleanup(self, force=False):
+        """Триггер чистки: стартап (force) либо не чаще раза в
+        _CLEANUP_INTERVAL; при превышении потолка файла — немедленно."""
+        if not self._path or not os.path.exists(self._path):
+            self._last_cleanup = time.time()
+            return
+        now = time.time()
+        over = False
+        if self._max_bytes > 0:
+            try:
+                over = os.path.getsize(self._path) > self._max_bytes
+            except OSError:
+                over = False
+        if (not force and not over
+                and now - self._last_cleanup < _CLEANUP_INTERVAL):
+            return
+        self._cleanup()
+        self._last_cleanup = time.time()
+
+    def _cleanup(self):
+        """TTL + срезка под потолок (самые старые первыми) + VACUUM;
+        удалённые сессии убираются и из ОЗУ."""
+        deleted = []
+        try:
+            conn = self._connect()
+            try:
+                if self._retention_days > 0:
+                    cutoff = time.time() - self._retention_days * 86400
+                    rows = conn.execute(
+                        'SELECT chat_id FROM sessions '
+                        'WHERE updated_at < ?', (cutoff,)).fetchall()
+                    deleted.extend(r[0] for r in rows)
+                    if rows:
+                        conn.executemany(
+                            'DELETE FROM sessions WHERE chat_id = ?',
+                            [(r[0],) for r in rows])
+                if self._max_bytes > 0:
+                    deleted.extend(self._trim_to_limit(conn))
+                if deleted:
+                    conn.commit()       # VACUUM вне транзакции
+                    conn.execute('VACUUM')
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('harness: чистка сессий не удалась: %s', e)
+            return
+        for cid in deleted:
+            self._sessions.pop(cid, None)
+        if deleted:
+            _log.info('harness: удалено старых сессий: %d (%s)',
+                      len(deleted), self._path)
+
+    def _trim_to_limit(self, conn):
+        """Срезка под потолок файла: пока суммарный payload истории не
+        укладывается в лимит минус накладные расходы — удаляются
+        самые старые сессии по updated_at. Возврат: удалённые chat_id.
+        Файл сжимается VACUUM'ом в _cleanup (DELETE размер не уменьшает)."""
+        try:
+            if os.path.getsize(self._path) <= self._max_bytes:
+                return []
+        except OSError:
+            return []
+        rows = conn.execute(
+            'SELECT chat_id, length(CAST(history AS BLOB)) '
+            'FROM sessions ORDER BY updated_at ASC').fetchall()
+        if not rows:
+            return []
+        budget = (self._max_bytes - _CLEANUP_OVERHEAD
+                  - _CLEANUP_ROW_OVERHEAD * len(rows))
+        total = sum(r[1] for r in rows)
+        deleted = []
+        for cid, row_size in rows:      # от самой старой
+            if total <= budget:
+                break
+            total -= row_size
+            deleted.append(cid)
+            conn.execute('DELETE FROM sessions WHERE chat_id = ?', (cid,))
+        return deleted
 
 
 def _tool_content(result):
@@ -557,15 +769,22 @@ class Harness:
         usage = {'prompt_tokens': 0, 'completion_tokens': 0,
                  'total_tokens': 0}
         try:
-            answer, iterations = self._loop(history, sys_text, tools, usage)
-        except LLMError:
-            del history[mark:]        # неотвеченное — откат (согласованность)
-            raise
-        if self.budget is not None:
-            self.budget.add(bkey, usage['total_tokens'])
-        self.maybe_compact(session)
-        return {'text': answer, 'iterations': iterations, 'usage': usage,
-                'limited': False}
+            try:
+                answer, iterations = self._loop(history, sys_text, tools,
+                                                usage)
+            except LLMError:
+                del history[mark:]    # неотвеченное — откат (согласованность)
+                raise
+            if self.budget is not None:
+                self.budget.add(bkey, usage['total_tokens'])
+            self.maybe_compact(session)
+            return {'text': answer, 'iterations': iterations,
+                    'usage': usage, 'limited': False}
+        finally:
+            # Сохранение покрывает все исходы: успех (включая
+            # компактификацию — история к этому моменту переписана)
+            # и откат при LLMError
+            self.sessions.persist(chat_id, session)
 
     def _loop(self, history, sys_text, tools, usage):
         iterations = 0
