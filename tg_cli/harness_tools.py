@@ -1,28 +1,40 @@
 # -*- coding: utf-8 -*-
-"""Файловые инструменты харнеса (фаза 10): read / write / edit.
+"""Файловые инструменты харнеса (фазы 10–11): read / write / edit /
+glob / grep.
 
 По образцу opencode (HARNESS.md, «Файловые инструменты и оболочка»,
 дополнение 2): те же входы и лимиты — read: номера строк, offset/limit
 с потолком 2000 строк / 50 KB, листинг каталога; write: создание /
 перезапись с авто-созданием родительских каталогов; edit: точное
 совпадение, уникальность без replaceAll, replaceAll — замена всех
-вхождений, учёт CRLF. Реализация — только стандартная библиотека
-Python (без ripgrep и прочих зависимостей).
+вхождений, учёт CRLF; glob/grep: поиск путей и содержимого (дефолт
+лимита 100, пометка усечения как у opencode). Реализация — только
+стандартная библиотека Python (os.walk + fnmatch/re вместо ripgrep).
 
 Пути ограничены рабочим каталогом (harness.workdir): относительные
 разрешаются от workdir, абсолютные вне workdir — ошибка. Строки
 успеха — английские (модельные, как у opencode); ошибки — русские
 (единый конвейер «Ошибка инструмента»).
 """
+import fnmatch
 import os
+import re
 
 # Потолки страницы read — как MAX_READ_LINES / MAX_READ_BYTES у
 # opencode (packages/core/src/tool/read-filesystem.ts)
 MAX_READ_LINES = 2000
 MAX_READ_BYTES = 50 * 1024
 
+# Дефолтный лимит поиска glob/grep — как DEFAULT_SEARCH_LIMIT у
+# opencode (packages/core/src/filesystem.ts)
+DEFAULT_SEARCH_LIMIT = 100
+
+# Длинная строка в результатах grep: окно вокруг первого совпадения
+# (у opencode — превью строки); остальное отбрасываем
+GREP_LINE_WIDTH = 300
+
 # Имена файловых инструментов (как у opencode)
-TOOL_NAMES = frozenset({'read', 'write', 'edit'})
+TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep'})
 
 
 class ToolError(ValueError):
@@ -208,11 +220,134 @@ def edit_file(arguments, workdir):
     return f'Edited: {abs_path}{tail}'
 
 
+def _walk_files(abs_root, hidden):
+    """Обход каталога: абсолютные пути файлов отсортированно; каталог
+    .git отсекается; точечные файлы/каталоги — только при hidden."""
+    for dirpath, dirnames, filenames in os.walk(abs_root):
+        dirnames[:] = sorted(n for n in dirnames
+                             if n != '.git'
+                             and (hidden or not n.startswith('.')))
+        for name in sorted(filenames):
+            if not hidden and name.startswith('.'):
+                continue
+            yield os.path.join(dirpath, name)
+
+
+def _search_root(arguments, workdir):
+    """Каталог поиска glob/grep: аргумент path (дефолт — workdir),
+    confinement как у остальных инструментов."""
+    path_arg = arguments.get('path')
+    root = _resolve(path_arg if path_arg not in (None, '') else '.',
+                    workdir)
+    if not os.path.exists(root):
+        raise ToolError(f'File not found: {path_arg}')
+    return root
+
+
+def glob_files(arguments, workdir):
+    """glob: поиск путей файлов по шаблону (семантика opencode glob):
+    шаблон сопоставляется с относительным путём и с именем файла;
+    результат — относительные пути, пометка усечения."""
+    pattern = str(arguments.get('pattern') or '').strip()
+    if not pattern:
+        raise ToolError('pattern: шаблон не задан')
+    root = _search_root(arguments, workdir)
+    hidden = bool(arguments.get('hidden'))
+    limit = DEFAULT_SEARCH_LIMIT
+    if arguments.get('limit') is not None:
+        limit = _pos_int(arguments.get('limit'), 'limit')
+    if os.path.isfile(root):
+        candidates = [root]
+    else:
+        candidates = list(_walk_files(root, hidden))
+    base = os.path.realpath(str(workdir or os.getcwd()))
+    rels = []
+    for abs_path in candidates:
+        rel = os.path.relpath(abs_path, base).replace(os.sep, '/')
+        name = abs_path.rsplit(os.sep, 1)[-1]
+        if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(name, pattern):
+            rels.append(rel)
+    rels.sort()
+    if not rels:
+        return '(no files matched the pattern)'
+    result = '\n'.join(rels[:limit])
+    if len(rels) > limit:
+        result += (f'\n(truncated: showing {limit} of {len(rels)} files; '
+                   'narrow the pattern)')
+    return result
+
+
+def _line_window(line, pos):
+    """Окно длинной строки вокруг позиции совпадения (превью как у
+    opencode): GREP_LINE_WIDTH символов с многоточиями по краям."""
+    if len(line) <= GREP_LINE_WIDTH:
+        return line
+    start = max(0, pos - GREP_LINE_WIDTH // 2)
+    end = min(len(line), start + GREP_LINE_WIDTH)
+    start = max(0, end - GREP_LINE_WIDTH)
+    prefix = '...' if start > 0 else ''
+    suffix = '...' if end < len(line) else ''
+    return prefix + line[start:end] + suffix
+
+
+def grep_files(arguments, workdir):
+    """grep: поиск по содержимому файлов (семантика opencode grep):
+    регулярное выражение или литерал; результат — строки
+    «файл:строка:содержимое»."""
+    pattern = arguments.get('pattern')
+    if not isinstance(pattern, str) or not pattern:
+        raise ToolError('pattern: регулярное выражение или текст не задан')
+    literal = bool(arguments.get('literal'))
+    case_sensitive = True
+    if arguments.get('caseSensitive') is not None:
+        case_sensitive = bool(arguments.get('caseSensitive'))
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        rx = re.compile(re.escape(pattern) if literal else pattern, flags)
+    except re.error as e:
+        raise ToolError(f'некорректное регулярное выражение: {e}') from e
+    include = arguments.get('include')
+    include = str(include).strip() if include else None
+    root = _search_root(arguments, workdir)
+    limit = DEFAULT_SEARCH_LIMIT
+    if arguments.get('limit') is not None:
+        limit = _pos_int(arguments.get('limit'), 'limit')
+    base = os.path.realpath(str(workdir or os.getcwd()))
+    if os.path.isfile(root):
+        candidates = [root]
+    else:
+        candidates = list(_walk_files(root, False))
+    matches = []
+    total = 0
+    for abs_path in candidates:
+        name = abs_path.rsplit(os.sep, 1)[-1]
+        if include and not fnmatch.fnmatch(name, include):
+            continue
+        try:
+            text = _read_text(abs_path)
+        except ToolError:
+            continue          # бинарный/нечитаемый — пропускаем
+        rel = os.path.relpath(abs_path, base).replace(os.sep, '/')
+        for i, line in enumerate(text.splitlines(), 1):
+            m = rx.search(line)
+            if m:
+                total += 1
+                if len(matches) < limit:
+                    matches.append(f'{rel}:{i}:{_line_window(line, m.start())}')
+    if not total:
+        return '(no matches)'
+    result = '\n'.join(matches)
+    if total > limit:
+        result += (f'\n(truncated: showing {limit} of {total} lines; '
+                   'refine the pattern)')
+    return result
+
+
 def execute(name, arguments, workdir):
     """Диспетч файлового инструмента по имени; неизвестное имя —
     ToolError."""
-    fn = {'read': read_file, 'write': write_file,
-          'edit': edit_file}.get(str(name or ''))
+    fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
+          'glob': glob_files, 'grep': grep_files}.get(str(name or ''))
     if fn is None:
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
     return fn(arguments if isinstance(arguments, dict) else {}, workdir)

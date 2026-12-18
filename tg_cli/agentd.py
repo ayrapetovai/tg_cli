@@ -75,11 +75,11 @@ RESUME_RETRY_DELAY = 0.5
 HARNESS_ERROR_TEXT = ('Временно не могу ответить: модель недоступна. '
                       'Попробуйте позже.')
 
-# Инструменты харнеса для модели (фазы 8 и 10): subset ops демона для
+# Инструменты харнеса для модели (фазы 8, 10–11): subset ops демона для
 # админа + просмотр сессий («админу все сообщения и все истории») +
-# файловые инструменты read/write/edit (такие же, как в opencode;
-# модуль harness_tools, пути ограничены рабочим каталогом). Ops
-# сокет-протокола вне subset (poll/wait/stop/skip/...) модели
+# файловые инструменты read/write/edit/glob/grep (такие же, как в
+# opencode; модуль harness_tools, пути ограничены рабочим каталогом).
+# Ops сокет-протокола вне subset (poll/wait/stop/skip/...) модели
 # недоступны — белый список на уровне вызова. Правка сообщения: имя
 # инструмента edit_message (оп остаётся «edit» — сокет-протокол не
 # трогаем; имя «edit» занято файловым инструментом).
@@ -87,7 +87,7 @@ HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'edit_message', 'delete', 'react', 'forward',
     'export_records', 'chats', 'status', 'flag', 'strangers',
     'allow_stranger', 'sessions', 'session_history',
-    'read', 'write', 'edit'})
+    'read', 'write', 'edit', 'glob', 'grep'})
 
 # Имя инструмента → имя оп демона (edit_message — это оп edit)
 HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
@@ -193,6 +193,45 @@ HARNESS_TOOL_SCHEMAS = [
                                          '— тогда требуется ровно одно '
                                          'совпадение)'}},
           ('path', 'oldString', 'newString')),
+    # Поиск (фаза 11): как в opencode; только стандартная библиотека
+    _tool('glob', 'Найти пути файлов по шаблону glob. Шаблон '
+                  'сопоставляется с относительным путём от корня '
+                  'поиска и с именем файла (примеры: "*.py", '
+                  '"tg_cli/*.py"). Каталоги .git и точечные файлы/'
+                  'каталоги игнорируются (если hidden не задан).',
+          {'pattern': {'type': 'string',
+                       'description': 'шаблон поиска файлов'},
+           'path': {'type': 'string',
+                    'description': 'файл или каталог поиска (по '
+                                   'умолчанию — рабочий каталог)'},
+           'hidden': {'type': 'boolean',
+                      'description': 'включать точечные файлы и '
+                                     'каталоги (по умолчанию false)'}},
+          ('pattern',)),
+    _tool('grep', 'Поиск по содержимому файлов: регулярное выражение '
+                  'или литерал. Результат — строки в формате '
+                  '«файл:строка:содержимое». Каталоги .git игнорируются, '
+                  'бинарные файлы пропускаются.',
+          {'pattern': {'type': 'string',
+                       'description': 'регулярное выражение или текст '
+                                      'для поиска'},
+           'path': {'type': 'string',
+                    'description': 'файл или каталог поиска (по '
+                                   'умолчанию — рабочий каталог)'},
+           'include': {'type': 'string',
+                       'description': 'glob-фильтр имён файлов '
+                                      '(пример: "*.py" или "*.{ts,tsx}")'},
+           'literal': {'type': 'boolean',
+                       'description': 'считать pattern точным текстом, '
+                                      'а не регулярным выражением '
+                                      '(по умолчанию false)'},
+           'caseSensitive': {'type': 'boolean',
+                             'description': 'учитывать регистр при '
+                                            'поиске (по умолчанию true)'},
+           'limit': {'type': 'integer',
+                     'description': 'максимум строк результата '
+                                    '(по умолчанию 100)'}},
+          ('pattern',)),
 ]
 
 # Вызовы CLI opencode — без консольного окна (Windows): демон
