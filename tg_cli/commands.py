@@ -1124,12 +1124,17 @@ def _agent_serve(ctx, args, ui):
             else 'chat' if filt_chat else 'allow')
     admins = ctx.config.admins or []    # ID админов (маркер admin в inbox)
     # Живая сессия этого же конфига — не поднимаем вторую (порт занят).
-    # Таймаут с запасом: отказ loopback-сокета может доходить ~2 с
-    try:
-        agentd.client_call(ctx.config, 'status', timeout=5.0)
-        raise CommandError('Агент-сессия уже работает — сначала agent stop')
-    except agentd.SessionNotRunning:
-        pass
+    # Таймаут с запасом: отказ loopback-сокета может доходить ~2 с.
+    # Дочка перезапуска (RESTART_WAIT_ENV, фаза 16) — исключение: она
+    # и есть замена уходящему демону; проверка отбросила бы её («сессия
+    # уже работает»), а ожидание порта она делает в run().
+    if not os.environ.get(agentd.RESTART_WAIT_ENV):
+        try:
+            agentd.client_call(ctx.config, 'status', timeout=5.0)
+            raise CommandError('Агент-сессия уже работает — '
+                               'сначала agent stop')
+        except agentd.SessionNotRunning:
+            pass
     ctx.config.ensure_agent_auth()   # auth-токен сокета — в конфиге
     # Токен/бэкенд проверяем ЗДЕСЬ (в родителе): ошибка конфига — сразу,
     # а не «демон не стартовал» в detached-режиме
@@ -1416,6 +1421,27 @@ def _agent_stop(ctx, args, ui):
         return
     _agent_out({'ok': True, 'running': True, 'stopping': True,
                 'pid': resp.get('pid')})
+
+
+def _agent_restart(ctx, args, ui):
+    """agent restart: перезапуск сессии без гонки (сокет-команда,
+    фаза 16). Демон отвечает квитанцией сразу, спавнит дочку, которая
+    ждёт освобождения порта, и останавливается после завершения
+    текущего ответа (харнес успевает доехать подтверждением в чат).
+    Прямой stop+serve гонится: stop асинхронна (~2 с), serve сразу
+    после получает «сессия уже работает» — замена не поднимается."""
+    if args:
+        raise CommandError('у restart нет аргументов (см. help agent)')
+    from . import agentd
+    try:
+        resp = agentd.client_call(ctx.config, 'restart', timeout=10.0)
+    except agentd.SessionNotRunning:
+        raise CommandError(
+            'агент-сессия не запущена — запусти agent serve --detach'
+        ) from None
+    _agent_out({'ok': True, 'restarting': True,
+                'pid': resp.get('pid'), 'child_pid': resp.get('child_pid'),
+                'port': resp.get('port')})
 
 
 # --md (agent send): markdown → HTML-сущности Telegram.
@@ -2010,7 +2036,7 @@ def _agent_msg_op(ctx, op, args, ui):
           'send-photo|send-file|send-voice|send-sticker|edit|delete|'
           'react|chats|flag|strangers|allow-stranger|export|status|tail|'
           'forward|copy|download|search|batch|doctor|pin|unpin|'
-          'stop> [аргументы]',
+          'stop|restart> [аргументы]',
          'Агентный режим: постоянная сессия в чате для LLM и скриптов. '
          'Сессия — демон (модуль agentd): состояние В ПАМЯТИ, команды '
          'agent poll/wait/send/... — тонкие сокет-клиенты (TCP '
@@ -2080,7 +2106,10 @@ def _agent_msg_op(ctx, op, args, ui):
           'диск, лог, PyAV, voice, версия); '
           'pin <chat_id> <message_id> [--silent] — закрепить '
           'сообщение; unpin <chat_id> <message_id|--all> — открепить; '
-          'status/stop — состояние и остановка сессии. Ответы — JSON '
+          'status/stop — состояние и остановка сессии; '
+          'restart — перезапуск без гонки (квитанция сразу; демон '
+          'останавливается после текущего ответа, замена ждёт освобождения '
+          'порта и поднимается на том же порту). Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
     try:
@@ -2112,7 +2141,7 @@ def cmd_agent(ctx, args, ui):
                 'agent doctor | '
                 'agent pin <chat_id> <message_id> [--silent] | '
                 'agent unpin <chat_id> <message_id|--all> | '
-                'agent stop')
+                'agent stop | agent restart')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
             _agent_serve(ctx, rest, ui)
@@ -2160,6 +2189,8 @@ def cmd_agent(ctx, args, ui):
             _agent_pin(ctx, rest, ui, sub)
         elif sub == 'stop':
             _agent_stop(ctx, rest, ui)
+        elif sub == 'restart':
+            _agent_restart(ctx, rest, ui)
         else:
             raise CommandError(
                 f'Неизвестная субкоманда: {sub}. '
@@ -2167,7 +2198,8 @@ def cmd_agent(ctx, args, ui):
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
-                'download, search, batch, doctor, pin, unpin, stop')
+                'download, search, batch, doctor, pin, unpin, stop, '
+                'restart')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

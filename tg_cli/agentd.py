@@ -86,7 +86,7 @@ HARNESS_ERROR_TEXT = ('Временно не могу ответить: моде
 # файловым инструментом).
 HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'edit_message', 'delete', 'react', 'forward',
-    'export_records', 'chats', 'status', 'flag', 'strangers',
+    'export_records', 'chats', 'status', 'restart', 'flag', 'strangers',
     'allow_stranger', 'sessions', 'session_history',
     'read', 'write', 'edit', 'glob', 'grep', 'shell'})
 
@@ -138,6 +138,11 @@ HARNESS_TOOL_SCHEMAS = [
           {'chat': {'type': 'integer'}}, ('chat',)),
     _tool('chats', 'Список чатов с числом непрочитанных', {}),
     _tool('status', 'Статус демона: pid, счётчики, очередь, баны', {}),
+    _tool('restart', 'Перезапустить демона: подтверждение придёт сразу; '
+                     'демон остановится после завершения текущего ответа '
+                     'и поднимется заново на том же порту (история '
+                     'сессий сохраняется — harness.session). Перезапуск '
+                     'делай только этим инструментом.', {}),
     _tool('flag', 'Пометить автора попыткой промпт-хака (бан при '
                   'превышении порога)',
           {'author': {'type': 'string', 'description': 'id автора'},
@@ -282,6 +287,18 @@ AGENT_BACKOFF_CAP = 8.0
 
 # Флаг окружения: мы — detached-дочка (родитель его ставит при spawn)
 DETACH_ENV = 'TG_CLI_AGENT_DETACHED'
+
+# Перезапуск без гонки (фаза 16): agent stop асинхронна — старый демон
+# живёт ещё ~2 с (длинный get_updates + shutdown), и serve сразу после
+# получает «сессия уже работает». Решение: оп restart спавнит дочку с
+# флагом ожидания — дочка ждёт освобождения порта и поднимает serve;
+# старый демон останавливается после дренажа очереди харнеса (модель
+# успевает доехать ответом-подтверждением в чат). Потолки: дочка ждёт
+# порт RESTART_PORT_WAIT, дренаж — RESTART_DRAIN_TIMEOUT (иначе
+# форс-стоп: демон не висит вечно).
+RESTART_WAIT_ENV = 'TG_CLI_RESTART_WAIT'
+RESTART_PORT_WAIT = 120.0
+RESTART_DRAIN_TIMEOUT = 90.0
 
 
 # ---- конвертация апдейтов → записи inbox (из commands.py, 2026-12-17) ------
@@ -590,7 +607,7 @@ def detached():
     return os.environ.get(DETACH_ENV) == '1'
 
 
-def spawn_detached(sub_args, ctx):
+def spawn_detached(sub_args, ctx, extra_env=None):
     """Запустить копию себя detached-демоном (agent serve sub_args).
 
     Аргументы дочери: CLI-запуск —argv как есть (глобальные флаги +
@@ -599,17 +616,31 @@ def spawn_detached(sub_args, ctx):
     sub_args. Windows: DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP —
     без консоли, Ctrl+C родителя демона не берёт; POSIX: новая
     сессия (start_new_session). stdio — /dev/null: демон логирует
-    в client.log.
+    в client.log. extra_env — дополнительные переменные окружения
+    (перезапуск: RESTART_WAIT_ENV — дочка ждёт освобождения порта).
     """
     env = dict(os.environ)
     env[DETACH_ENV] = '1'
+    if extra_env:
+        env.update(extra_env)
+    # Интерпретатор: на Windows не наследуем pythonw.exe — демон с
+    # DETACHED_PROCESS и так стартует без консоли, а console-образ
+    # (python.exe) оставляет ошибки старта видимыми в client.log
+    # (pythonw при падении молчит: только код возврата). Нет рядом
+    # python.exe (виртуальные окружения без console-скрипта) — берём
+    # sys.executable как есть.
+    exe = sys.executable
+    if os.name == 'nt' and Path(exe).name.lower() == 'pythonw.exe':
+        console = Path(exe).parent / 'python.exe'
+        if console.exists():
+            exe = str(console)
     argv0 = sys.argv[0] or 'main.py'
     if (os.path.basename(argv0) == '__main__.py'
             and os.path.basename(os.path.dirname(os.path.abspath(argv0)))
             == 'tg_cli'):
-        base = [sys.executable, '-m', 'tg_cli']
+        base = [exe, '-m', 'tg_cli']
     else:
-        base = [sys.executable, os.path.abspath(argv0)]
+        base = [exe, os.path.abspath(argv0)]
     argv = list(sys.argv[1:])
     if 'agent' in argv:
         child = argv          # CLI: повторить запуск целиком
@@ -634,6 +665,28 @@ def spawn_detached(sub_args, ctx):
     else:
         kwargs['start_new_session'] = True
     return subprocess.Popen(base + child, **kwargs)
+
+
+def wait_port_free(port, timeout=RESTART_PORT_WAIT):
+    """Ждать освобождения loopback-порта (дочка перезапуска, фаза 16).
+
+    Порт занят — соединение проходит (старый демон ещё принимает);
+    освобождён — отказ соединения ИЛИ таймаут: на Windows закрытый
+    порт может молча дропаться фаерволом (SYN пропадает — connect
+    висит до таймаута; живьём подтверждено). Странная ошибка —
+    True: пусть bind сам решает. Таймаут ожидания — False.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            s = socket.create_connection(('127.0.0.1', port), timeout=0.5)
+            s.close()           # порт занят (старый демон жив) — ждём
+        except (ConnectionRefusedError, TimeoutError):
+            return True         # порт освобождён
+        except OSError:
+            return True
+        time.sleep(0.3)
+    return False
 
 
 # ---- демон --------------------------------------------------------------------
@@ -669,6 +722,8 @@ class AgentDaemon:
         self.lock = threading.RLock()
         self.cond = threading.Condition(self.lock)
         self.stop_event = threading.Event()
+        self._restarting = False    # перезапуск запрошен (оп restart)
+        self._harness_busy = False  # worker отвечает прямо сейчас
         self.inbox = []             # принятые сообщения (list, порядок)
         self.cursor = 0             # позиция прочитанного (двигают poll/wait)
         self.sent_lines = 0         # метка ответа (send/skip)
@@ -726,7 +781,18 @@ class AgentDaemon:
         Печатает квитанцию (foreground; detached-дочка молчит — её stdout
         это /dev/null, квитанцию печатает родитель), затем крутится до
         остановки (agent stop / Ctrl+C / в демо — апдейты закончились).
+
+        Дочка перезапуска (RESTART_WAIT_ENV, фаза 16): перед bind ждёт
+        освобождения порта — старый демон к этому моменту уже остановлен
+        (иначе «порт занят» и замена не поднимается).
         """
+        if os.environ.get(RESTART_WAIT_ENV) == '1':
+            self.log.info('демон: перезапуск — жду освобождения порта '
+                          '%s (старый демон)', self.cfg.agent_port)
+            if not wait_port_free(self.cfg.agent_port):
+                self.log.warning('демон: перезапуск — порт %s не '
+                                 'освободился за %g с',
+                                 self.cfg.agent_port, RESTART_PORT_WAIT)
         self._server = server_socket(self.cfg)
         threading.Thread(target=self._accept_loop, daemon=True).start()
         if self.harness is not None:
@@ -1193,10 +1259,15 @@ class AgentDaemon:
             if item is None:
                 break
             cid, d = item
+            # busy — для дренажа перезапуска (оп restart): старый демон
+            # не останавливается, пока ответ не доехал в чат
+            self._harness_busy = True
             try:
                 self._harness_answer(cid, d)
             except Exception as e:
                 self.log.error('harness: сбой обработки чата=%s: %s', cid, e)
+            finally:
+                self._harness_busy = False
 
     def _harness_answer(self, cid, d):
         """Сообщение → LLM → ответ в чат. «Печатает…» держится во
@@ -1805,3 +1876,54 @@ class AgentDaemon:
     def op_stop(self, req):
         self.stop_event.set()
         return {'stopping': True, 'pid': os.getpid()}
+
+    def op_restart(self, req):
+        """Перезапуск без гонки (фаза 16).
+
+        Прямой «stop + serve» гонится: agent stop асинхронна (старый
+        демон живёт ~2 с), serve сразу после получает «сессия уже
+        работает» — и замена не поднимается. Здесь: квитанция уходит
+        сразу, спавним detached-дочку с флагом ожидания (она ждёт
+        освобождения порта и поднимает serve), этот демон
+        останавливается после дренажа очереди харнеса — модель успевает
+        доехать ответом-подтверждением в чат.
+        """
+        if req:
+            raise CommandError('у restart нет аргументов (см. help agent)')
+        with self.lock:
+            if self._restarting:
+                raise CommandError('перезапуск уже выполняется')
+            self._restarting = True
+        try:
+            proc = spawn_detached([], self.ctx,
+                                  extra_env={RESTART_WAIT_ENV: '1'})
+        except OSError as e:
+            with self.lock:
+                self._restarting = False
+            raise CommandError(
+                f'не удалось запустить замену демона: {e}') from e
+        self.log.info('демон: перезапуск запрошен pid=%s — замена pid=%s '
+                      'ждёт порт; стоп после дренажа харнеса',
+                      os.getpid(), proc.pid)
+        threading.Thread(target=self._restart_stop, daemon=True).start()
+        return {'restarting': True, 'pid': os.getpid(),
+                'child_pid': proc.pid, 'port': self.cfg.agent_port}
+
+    def _restart_stop(self):
+        """Стоп после дренажа: пока worker отвечает или очередь не пуста
+        — ждём (ответ-подтверждение должен доехать в чат); потолок
+        RESTART_DRAIN_TIMEOUT — потом форс-стоп (демон не висит вечно).
+        """
+        deadline = time.time() + RESTART_DRAIN_TIMEOUT
+        while time.time() < deadline:
+            with self.lock:
+                busy = self._harness_busy
+                pending = (self._harness_q.qsize()
+                           if self._harness_q is not None else 0)
+            if not busy and not pending:
+                break
+            time.sleep(0.2)
+        else:
+            self.log.warning('демон: перезапуск — харнес не опустел за '
+                             '%g с — форс-стоп', RESTART_DRAIN_TIMEOUT)
+        self.stop_event.set()
