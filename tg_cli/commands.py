@@ -1526,16 +1526,19 @@ def _agent_search(ctx, args, ui):
 
 
 def _agent_sent(ctx, args, ui):
-    """agent sent [N] [--chat ID]: хвост журнала исходящих демона (п43).
+    """agent sent [N] [--chat ID] [--origin путь]: хвост журнала
+    исходящих демона (п43).
 
     N — сколько последних записей (по умолчанию 50, потолок 200);
-    --chat ID — фильтр по чату. Демон пишет журнал при каждой
-    УСПЕШНОЙ отправке (send/media/ответ харнеса/планировщик/очередь/
-    правка/пересылка) — «дошло ли до чата» проверяется без владельца.
-    Квитанция: {count, messages:[{chat_id, message_id, date, text,
-    origin}]} — новые сверху. Журнал в ОЗУ: стирается при рестарте.
+    --chat ID — фильтр по чату; --origin — фильтр по пути отправки
+    (send/media/answer/schedule/queue/edit/forward; проверяет демон).
+    Демон пишет журнал при каждой УСПЕШНОЙ отправке (send/media/
+    ответ харнеса/планировщик/очередь/правка/пересылка) — «дошло ли
+    до чата» проверяется без владельца. Квитанция: {count, messages:
+    [{chat_id, message_id, date, text, origin}]} — новые сверху.
+    Журнал в ОЗУ: стирается при рестарте.
     """
-    n, chat = 50, None
+    n, chat, origin = 50, None, None
     i = 0
     while i < len(args):
         a = args[i]
@@ -1548,6 +1551,13 @@ def _agent_sent(ctx, args, ui):
             except ValueError:
                 raise CommandError(
                     f'--chat: целый номер: {args[i]!r}') from None
+        elif a == '--origin':
+            if i + 1 >= len(args):
+                raise CommandError('--origin: нужен путь отправки '
+                                   '(send/media/answer/schedule/'
+                                   'queue/edit/forward)')
+            i += 1
+            origin = args[i]
         elif a.startswith('-'):
             raise CommandError(f'Неизвестный ключ: {a} (см. help agent)')
         else:
@@ -1560,7 +1570,8 @@ def _agent_sent(ctx, args, ui):
         i += 1
     from . import agentd
     resp = agentd.client_call(ctx.config, 'sent',
-                              {'limit': n, 'chat': chat})
+                              {'limit': n, 'chat': chat,
+                               'origin': origin})
     _agent_out({'ok': True, 'count': resp.get('count', 0),
                 'messages': resp.get('messages', [])})
 
@@ -2374,8 +2385,9 @@ def _agent_msg_op(ctx, op, args, ui):
           'системная Downloads); '
           'search <запрос> [--chat ID] [--author ID] [--limit N] — '
           'поиск по тексту inbox (включая прочитанное); '
-          'sent [N] [--chat ID] — хвост журнала исходящих демона '
-          '(что и куда отправлял; диагностика доставки, п43); '
+          'sent [N] [--chat ID] [--origin путь] — хвост журнала '
+          'исходящих демона (что и куда отправлял; диагностика '
+          'доставки, п43); '
           'batch <json> — пачка операций одним вызовом (JSON-массив, '
           'у каждой операции своя квитанция, ошибки не фатальны); '
           'doctor — снимок здоровья одним вызовом (демон, токен, '
@@ -2410,7 +2422,7 @@ def cmd_agent(ctx, args, ui):
                 'agent allow-stranger <author_id> | '
                 'agent export <chat_id> <путь> [--format md|json] | '
                 'agent chats | agent status | agent tail [N] | '
-                'agent sent [N] [--chat ID] | '
+                'agent sent [N] [--chat ID] [--origin путь] | '
                 'agent forward|copy <куда> <откуда> <message_id> | '
                 'agent download <chat_id> <message_id> [папка] | '
                 'agent search <запрос> [--chat ID] [--author ID] '

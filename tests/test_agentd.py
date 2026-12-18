@@ -1000,8 +1000,14 @@ assert rec19 == {'chat_id': 42, 'message_id': 7, 'date': 1000,
                  'text': 'привет', 'origin': 'send'}, rec19
 d19._log_sent(42, None, 'x' * 500, 'send')
 rec19 = d19.sent_log[-1]
-assert len(rec19['text']) == agentd.SENT_TEXT_CAP, rec19
+# усечение с пометкой многоточия (как у REPLY_TEXT_LIMIT)
+assert rec19['text'] == 'x' * agentd.SENT_TEXT_CAP + '…', rec19
 assert rec19['message_id'] is None and isinstance(rec19['date'], int)
+# граница: ровно SENT_TEXT_CAP — многоточия нет (отдельный демон,
+# чтобы не размывать счётчик записей в 19g)
+d19t = _mk19()
+d19t._log_sent(1, None, 'x' * agentd.SENT_TEXT_CAP, 'send')
+assert d19t.sent_log[-1]['text'] == 'x' * agentd.SENT_TEXT_CAP
 
 # 19b. медиа: подпись или метка вида — без подписи текст пустым не
 # остаётся (по журналу видно, что и куда ушло)
@@ -1077,6 +1083,22 @@ assert resp19['count'] == 1, resp19
 assert resp19['messages'][0]['chat_id'] == 44, resp19
 resp19 = d19.op_sent({'chat': 44})       # числовой — то же самое
 assert resp19['count'] == 1, resp19
+# фильтр по origin: пути считаются по отдельности (63+2+1+1+1+1+1=70;
+# limit 200 — чтобы дефолтная выдача в 50 записей не резала счёт)
+for org19, cnt19 in (('send', 63), ('media', 2), ('answer', 1),
+                     ('schedule', 1), ('queue', 1), ('edit', 1),
+                     ('forward', 1)):
+    resp19 = d19.op_sent({'origin': org19, 'limit': 200})
+    assert resp19['count'] == cnt19, (org19, resp19['count'])
+# chat и origin одновременно
+resp19 = d19.op_sent({'chat': 42, 'origin': 'send', 'limit': 200})
+assert resp19['count'] == 62, resp19['count']
+try:
+    d19.op_sent({'origin': 'bogus'})
+    raise AssertionError('ожидалась ошибка: origin')
+except CE18 as e:
+    assert 'неизвестный origin' in str(e), e
+    assert 'send' in str(e) and 'forward' in str(e), e
 assert d19.op_sent({'limit': 0})['count'] == 50     # 0 → дефолт
 assert d19.op_sent({'limit': -5})['count'] == 1     # потолок снизу
 assert d19.op_sent({'limit': 999})['count'] == 70   # 70 записей всего
@@ -1099,6 +1121,12 @@ assert 'sent' in agentd.HARNESS_TOOL_NAMES
 names19 = [t['function']['name'] for t in agentd.HARNESS_TOOL_SCHEMAS]
 assert 'sent' in names19, names19
 assert 'sent' in agentd.BATCH_OPS
+assert agentd.SENT_ORIGINS == {'send', 'media', 'answer', 'schedule',
+                               'queue', 'edit', 'forward'}
+sch19 = [t for t in agentd.HARNESS_TOOL_SCHEMAS
+         if t['function']['name'] == 'sent'][0]
+assert set(sch19['function']['parameters']['properties']['origin']
+           ['enum']) == agentd.SENT_ORIGINS
 
 # 19j. CLI-парсинг _agent_sent (ошибки — до client_call) и квитанция
 def run_cli19(args):
@@ -1117,6 +1145,7 @@ for args19, frag19 in (
         (['-3'], 'Неизвестный ключ'),
         (['--chat'], 'нужен ID'),
         (['--chat', 'abc'], 'целый номер'),
+        (['--origin'], 'нужен путь'),
         (['--foo'], 'Неизвестный ключ'),
 ):
     ok19, msg19 = run_cli19(args19)
@@ -1133,7 +1162,7 @@ def _fake_call19(cfg, op, params=None, timeout=15.0):
 
 agentd.client_call = _fake_call19
 try:
-    ok19, out19 = run_cli19(['5', '--chat', '42'])
+    ok19, out19 = run_cli19(['5', '--chat', '42', '--origin', 'send'])
     ok19b, _ = run_cli19([])
 finally:
     agentd.client_call = _orig_call19
@@ -1141,8 +1170,10 @@ assert ok19 and out19 == {'ok': True, 'count': 1,
                           'messages': [{'chat_id': 42,
                                         'origin': 'send'}]}, out19
 assert ok19b, out19b
-assert calls19 == [('sent', {'limit': 5, 'chat': 42}),
-                   ('sent', {'limit': 50, 'chat': None})], calls19
+assert calls19 == [('sent', {'limit': 5, 'chat': 42,
+                             'origin': 'send'}),
+                   ('sent', {'limit': 50, 'chat': None,
+                             'origin': None})], calls19
 
 print('19. журнал исходящих (sent_log/op_sent/CLI sent) OK')
 

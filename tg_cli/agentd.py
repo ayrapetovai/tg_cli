@@ -65,6 +65,10 @@ MEDIA_INDEX_CAP = 500
 # опознания сообщений, а не хранилище.
 SENT_LOG_CAP = 500
 SENT_TEXT_CAP = 200
+# origin — путь отправки: значение записи журнала и фильтр op_sent
+# (неизвестный origin — ошибка с перечнем допустимых)
+SENT_ORIGINS = frozenset({'send', 'media', 'answer', 'schedule',
+                          'queue', 'edit', 'forward'})
 
 # Пакетный режим (agent batch): потолок операций в пачке и белый
 # список быстрых операций. Блокирующие (poll/wait/stop) и вложенный
@@ -161,7 +165,10 @@ HARNESS_TOOL_SCHEMAS = [
           {'limit': {'type': 'integer',
                     'description': 'сколько последних записей '
                                    '(1..200, по умолчанию 50)'},
-           'chat': {'type': 'integer', 'description': 'фильтр по чату'}},
+           'chat': {'type': 'integer', 'description': 'фильтр по чату'},
+           'origin': {'type': 'string',
+                      'enum': sorted(SENT_ORIGINS),
+                      'description': 'фильтр по пути отправки'}},
           ()),
     _tool('chats', 'Список чатов с числом непрочитанных', {}),
     _tool('status', 'Статус демона: pid, счётчики, очередь, баны', {}),
@@ -1343,13 +1350,16 @@ class AgentDaemon:
     def _log_sent(self, chat, msg, text, origin):
         """Журнал исходящих (п43): запись при каждой УСПЕШНОЙ
         отправке; deque — старые записи вытесняются. origin — путь
-        отправки (send/media/answer/schedule/queue/edit/forward):
-        по нему видно, КАК ушло сообщение. Текст усечён SENT_TEXT_CAP
-        — журнал для опознания, а не хранилище."""
+        отправки (SENT_ORIGINS): по нему видно, КАК ушло сообщение.
+        Текст усечён SENT_TEXT_CAP с пометкой многоточия (как у
+        REPLY_TEXT_LIMIT — видно, что хвост обрезан)."""
+        text = str(text or '')
+        if len(text) > SENT_TEXT_CAP:
+            text = text[:SENT_TEXT_CAP] + '…'
         rec = {'chat_id': chat,
                'message_id': (msg or {}).get('message_id'),
                'date': (msg or {}).get('date') or int(time.time()),
-               'text': str(text or '')[:SENT_TEXT_CAP],
+               'text': text,
                'origin': origin}
         with self.lock:
             self.sent_log.append(rec)
@@ -2188,9 +2198,10 @@ class AgentDaemon:
 
         limit — сколько последних записей (1..200, по умолчанию 50);
         chat — фильтр по ID чата (сравнение через str — устойчиво к
-        batch/сокет-клиентам, как у op_wait). Квитанция: {count,
-        messages} — новые сверху. Журнал в ОЗУ: стирается при
-        рестарте демона.
+        batch/сокет-клиентам, как у op_wait); origin — фильтр по пути
+        отправки (SENT_ORIGINS; неизвестный — ошибка с перечнем).
+        Квитанция: {count, messages} — новые сверху. Журнал в ОЗУ:
+        стирается при рестарте демона.
         """
         try:
             limit = int(req.get('limit') or 50)
@@ -2198,11 +2209,20 @@ class AgentDaemon:
             raise CommandError('sent: limit — целое число') from None
         limit = max(1, min(limit, 200))
         chat = req.get('chat')
+        origin = req.get('origin')
+        if origin is not None:
+            origin = str(origin)
+            if origin not in SENT_ORIGINS:
+                raise CommandError(
+                    f'sent: неизвестный origin: {origin!r} (допустимы: '
+                    + ', '.join(sorted(SENT_ORIGINS)) + ')')
         with self.lock:
             log = list(self.sent_log)
         if chat is not None:
             cs = str(chat)
             log = [r for r in log if str(r.get('chat_id')) == cs]
+        if origin is not None:
+            log = [r for r in log if r.get('origin') == origin]
         tail = log[-limit:]
         return {'count': len(tail), 'messages': list(reversed(tail))}
 
