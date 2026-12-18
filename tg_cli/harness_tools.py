@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 
+from . import file_snapshots
 from .logging_setup import get_logger
 
 # Потолки страницы read — как MAX_READ_LINES / MAX_READ_BYTES у
@@ -128,8 +129,10 @@ SHELL_PREVIEW_LINES = 500
 # (дефолт — это значение; 0 — строки целиком); PROPOSALS.md п32.
 MAX_LINE_LENGTH = 2000
 
-# Имена файловых инструментов (как у opencode)
-TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep', 'shell'})
+# Имена файловых инструментов (как у opencode) + снимки/откат (п35:
+# страховка write/edit для файлов вне git-репозитория)
+TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep', 'shell',
+                        'snapshots', 'revert'})
 
 
 class ToolError(ValueError):
@@ -255,15 +258,19 @@ def read_file(arguments, workdir, line_limit=0):
     return _read_file(abs_path, offset, limit, line_limit)
 
 
-def write_file(arguments, workdir):
+def write_file(arguments, workdir, store=None):
     """write: создание/перезапись (родительские каталоги создаются
-    автоматически; семантика opencode write)."""
+    автоматически; семантика opencode write). store — хранилище
+    снимков (п35): прежняя версия фиксируется до перезаписи."""
     path = arguments.get('path')
     abs_path = _resolve(path, workdir)
     content = arguments.get('content')
     if not isinstance(content, str):
         raise ToolError('content: ожидается строка')
     existed = os.path.exists(abs_path)
+    snap_id = None
+    if store is not None and existed:
+        snap_id = store.snapshot(abs_path)
     try:
         parent = os.path.dirname(abs_path)
         if parent:
@@ -273,14 +280,16 @@ def write_file(arguments, workdir):
     except OSError as e:
         raise ToolError(f'не удалось записать файл: {e}') from e
     word = 'Wrote' if existed else 'Created'
-    return f'{word} file successfully: {abs_path}'
+    tail = f' (snapshot {snap_id})' if snap_id else ''
+    return f'{word} file successfully: {abs_path}{tail}'
 
 
-def edit_file(arguments, workdir):
+def edit_file(arguments, workdir, store=None):
     """edit: точная замена строки (семантика opencode edit): без
     replaceAll требуется уникальность совпадения; для CRLF-файла
     oldString/newString пробуются как есть и с адаптированными
-    переводами строк."""
+    переводами строк. store — хранилище снимков (п35): прежняя
+    версия фиксируется до правки."""
     path = arguments.get('path')
     abs_path = _resolve(path, workdir)
     old = arguments.get('oldString')
@@ -320,12 +329,17 @@ def edit_file(arguments, workdir):
     else:
         updated = content.replace(old_v, new_v, 1)
         n = 1
+    snap_id = None
+    if store is not None:
+        snap_id = store.snapshot(abs_path)
     try:
         with open(abs_path, 'w', encoding='utf-8', newline='') as f:
             f.write(updated)
     except OSError as e:
         raise ToolError(f'не удалось записать файл: {e}') from e
     tail = f' ({n} replacements)' if n > 1 else ''
+    if snap_id:
+        tail += f' (snapshot {snap_id})'
     return f'Edited: {abs_path}{tail}'
 
 
@@ -662,20 +676,69 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     return f'{head}\n{body}'
 
 
+def snapshots_list(arguments, workdir, store=None):
+    """snapshots: список зафиксированных снимков файла (п35): путь,
+    id, имя исходника, время, размер. Без path — сводка хранилища
+    (сколько файлов/снимков/байт)."""
+    if store is None:
+        raise ToolError('снимки недоступны: хранилище не подключено')
+    path = arguments.get('path')
+    if not path:
+        store.cleanup()
+        files = store._index
+        total = sum(len(v) for v in files.values())
+        return (f'file snapshots: {len(files)} file(s), {total} '
+                f'snapshot(s), {store.total_size()} bytes '
+                f'({store.root})')
+    abs_path = _resolve(path, workdir)
+    entries = store.list_snapshots(abs_path)
+    if not entries:
+        return (f'(no snapshots for {path}: файл не менялся через '
+                'write/edit или снимки вытеснены)')
+    lines = []
+    for e in entries:
+        when = time.strftime('%Y-%m-%d %H:%M:%S',
+                             time.localtime(e.get('time', 0)))
+        lines.append(f'{e["id"]}  {when}  {e.get("size", 0)} bytes  '
+                     f'({e.get("name", "")})')
+    return f'snapshots for {path}:\n' + '\n'.join(lines)
+
+
+def revert_file(arguments, workdir, store=None):
+    """revert: откат файла к снимку (по умолчанию — последний;
+    path + опционально snapshot id). Путь вне хранилища/без снимков —
+    ToolError."""
+    if store is None:
+        raise ToolError('снимки недоступны: хранилище не подключено')
+    path = arguments.get('path')
+    if not path:
+        raise ToolError('path: путь к файлу не задан')
+    abs_path = _resolve(path, workdir)
+    ok, msg = store.revert(abs_path,
+                           arguments.get('snapshot') or None)
+    if not ok:
+        raise ToolError(msg)
+    return f'Reverted: {abs_path} — {msg}'
+
+
 def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
-            read_line_limit=0):
+            read_line_limit=0, store=None):
     """Диспетч файлового инструмента по имени; неизвестное имя —
-    ToolError. chat_id/shell_exe — только для shell; read_line_limit
-    — только для read (конфиг harness.read_line_limit)."""
+    ToolError. chat_id/shell_exe — только для shell;
+    read_line_limit — только для read (конфиг harness.read_line_limit);
+    store — хранилище снимков (write/edit/snapshots/revert, п35)."""
     key = str(name or '')
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
           'glob': glob_files, 'grep': grep_files,
-          'shell': shell_run}.get(key)
+          'shell': shell_run, 'snapshots': snapshots_list,
+          'revert': revert_file}.get(key)
     if fn is None:
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
     if key == 'shell':
         return fn(arguments, workdir, chat_id=chat_id, shell_exe=shell_exe)
+    args = arguments if isinstance(arguments, dict) else {}
     if key == 'read':
-        return fn(arguments if isinstance(arguments, dict) else {},
-                  workdir, line_limit=read_line_limit)
-    return fn(arguments if isinstance(arguments, dict) else {}, workdir)
+        return fn(args, workdir, line_limit=read_line_limit)
+    if key in ('write', 'edit', 'snapshots', 'revert'):
+        return fn(args, workdir, store=store)
+    return fn(args, workdir)

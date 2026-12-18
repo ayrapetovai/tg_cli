@@ -56,6 +56,9 @@ check('админ-промпт: запрет второго демона чер�
       and 'test config' in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: требования «по-русски» больше нет',
       'по-русски' not in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: снимки/откат в перечне инструментов (п35)',
+      'snapshots/revert' in SYSTEM_PROMPT_ADMIN
+      and 'outside git repositories' in SYSTEM_PROMPT_ADMIN)
 check('пользовательский короче админского',
       len(SYSTEM_PROMPT_USER) < len(SYSTEM_PROMPT_ADMIN))
 check('пользовательский: инструментов не обещает (English)',

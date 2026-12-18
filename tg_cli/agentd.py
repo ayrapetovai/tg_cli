@@ -32,7 +32,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import harness_tools
+from . import file_snapshots, harness_tools
 from .api import TelegramError
 from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir, md_to_html)
@@ -94,7 +94,8 @@ HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'edit_message', 'delete', 'react', 'forward',
     'export_records', 'chats', 'status', 'restart', 'flag', 'strangers',
     'allow_stranger', 'sessions', 'session_history',
-    'read', 'write', 'edit', 'glob', 'grep', 'shell'})
+    'read', 'write', 'edit', 'glob', 'grep', 'shell',
+    'snapshots', 'revert'})
 
 # Имя инструмента → имя оп демона (edit_message — это оп edit)
 HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
@@ -263,6 +264,23 @@ HARNESS_TOOL_SCHEMAS = [
                        'description': 'таймаут в секундах (по '
                                       'умолчанию 120, максимум 600)'}},
           ('command',)),
+    # Снимки файловых изменений (п35): страховка отката write/edit
+    _tool('snapshots', 'Список снимков файлов: с path — снимки этого '
+                       'файла (write/edit фиксируют прежнюю версию '
+                       'перед записью): id, время, размер; без path — '
+                       'сводка хранилища.',
+          {'path': {'type': 'string',
+                    'description': 'путь к файлу (без path — сводка)'}},
+          ()),
+    _tool('revert', 'Откатить файл к снимку (по умолчанию — '
+                    'последнему; конкретный — snapshot id из '
+                    'snapshots). Восстанавливает байты прежней версии '
+                    'дословно (переводы строк, кодировка).',
+          {'path': {'type': 'string',
+                    'description': 'путь к файлу для отката'},
+           'snapshot': {'type': 'string',
+                        'description': 'id снимка (без — последний)'}},
+          ('path',)),
 ]
 
 # Вызовы CLI opencode — без консольного окна (Windows): демон
@@ -757,6 +775,18 @@ class AgentDaemon:
         self.tk = {'last_fire': 0.0, 'since': None}
         self.started = time.time()
         self._server = None
+        # Снимки файловых изменений (п35): хранилище рядом с конфигом;
+        # write/edit фиксируют прежнюю версию, snapshots/revert —
+        # инструменты модели. Чистка TTL — на старте (снимки на диске
+        # переживают рестарт; harness выключен — хранилище не нужно).
+        self.snapshots = None
+        if self.cfg.harness_enabled:
+            self.snapshots = file_snapshots.make_store(self.cfg)
+            try:
+                self.snapshots.cleanup()
+            except Exception as e:      # страховка: чистка не роняет старт
+                self.log.warning('снимки: чистка при старте не удалась: %s',
+                                 e)
         # Харнес (фаза 5): LLM-ассистент внутри демона. Выключен
         # (дефолт) — None: поведение как раньше (inbox + внешний
         # агент). Включён: очередь + worker-поток (обработка
@@ -1252,7 +1282,8 @@ class AgentDaemon:
                 op, arguments, self.cfg.harness_workdir,
                 chat_id=getattr(self, '_harness_chat', None),
                 shell_exe=self.cfg.harness_shell,
-                read_line_limit=self.cfg.harness_read_line_limit)
+                read_line_limit=self.cfg.harness_read_line_limit,
+                store=self.snapshots)
         fn = getattr(self, 'op_' + HARNESS_TOOL_OP_ALIAS.get(op, op),
                      None)
         if fn is None or not callable(fn):
