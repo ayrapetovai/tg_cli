@@ -122,6 +122,12 @@ if sys.platform == 'win32':
         ]
 SHELL_PREVIEW_LINES = 500
 
+# Потолок длины строки в read — как MAX_LINE_LENGTH у opencode (усечение
+# хвоста с пометкой: одна минифицированная строка не съедает страницу
+# и токены). Реальный потолок задаётся конфигом harness.read_line_limit
+# (дефолт — это значение; 0 — строки целиком); PROPOSALS.md п32.
+MAX_LINE_LENGTH = 2000
+
 # Имена файловых инструментов (как у opencode)
 TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep', 'shell'})
 
@@ -166,9 +172,21 @@ def _read_text(abs_path):
         raise ToolError(f'не удалось прочитать файл: {e}') from e
 
 
-def _read_file(abs_path, offset, limit):
+def _clip_line(line, line_limit):
+    """Усечение длинной строки для read (PROPOSALS.md п32, как
+    MAX_LINE_LENGTH у opencode): хвост отбрасывается с пометкой —
+    одна минифицированная строка не должна съедать страницу и
+    токены. line_limit <= 0 — строка целиком."""
+    if line_limit and len(line) > line_limit:
+        return line[:line_limit] + '...(truncated)'
+    return line
+
+
+def _read_file(abs_path, offset, limit, line_limit=0):
     """Текстовый файл с номерами строк «<line>: <content>»; страница
-    ограничена offset/limit и бюджетом байтов (MAX_READ_BYTES)."""
+    ограничена offset/limit и бюджетом байтов (MAX_READ_BYTES).
+    line_limit — потолок длины строки (0 — без усечения); бюджет
+    байтов считается по уже усечённым строкам."""
     lines = _read_text(abs_path).splitlines()
     total = len(lines)
     if offset - 1 >= total:
@@ -178,7 +196,7 @@ def _read_file(abs_path, offset, limit):
     out = []
     size = 0
     for i in range(offset - 1, end):
-        line = f'{i + 1}: {lines[i]}'
+        line = f'{i + 1}: {_clip_line(lines[i], line_limit)}'
         b = len(line.encode('utf-8')) + 1     # +1 — перевод строки
         if out and size + b > MAX_READ_BYTES:
             break
@@ -193,9 +211,10 @@ def _read_file(abs_path, offset, limit):
     return result
 
 
-def _read_dir(abs_dir, offset, limit):
+def _read_dir(abs_dir, offset, limit, line_limit=0):
     """Листинг каталога: по записи в строке (подкаталоги с «/» на
-    хвосте); страница ограничена offset/limit."""
+    хвосте); страница ограничена offset/limit; имена — через
+    _clip_line (те же потолки, что у строк файла)."""
     try:
         entries = sorted(os.listdir(abs_dir))
     except OSError as e:
@@ -205,8 +224,9 @@ def _read_dir(abs_dir, offset, limit):
     if not page:
         return (f'(empty range: directory has {total} entries, '
                 f'offset {offset} is out of range)')
-    lines = [n + ('/' if os.path.isdir(os.path.join(abs_dir, n)) else '')
-             for n in page]
+    lines = [_clip_line(
+        n + ('/' if os.path.isdir(os.path.join(abs_dir, n)) else ''),
+        line_limit) for n in page]
     result = '\n'.join(lines)
     if offset - 1 + len(page) < total:
         result += (f'\n(truncated: showing entries {offset}..'
@@ -215,8 +235,10 @@ def _read_dir(abs_dir, offset, limit):
     return result
 
 
-def read_file(arguments, workdir):
-    """read: файл или каталог (семантика opencode read)."""
+def read_file(arguments, workdir, line_limit=0):
+    """read: файл или каталог (семантика opencode read). line_limit —
+    потолок длины строки (конфиг harness.read_line_limit; 0 — без
+    усечения)."""
     path = arguments.get('path')
     abs_path = _resolve(path, workdir)
     if not os.path.exists(abs_path):
@@ -229,8 +251,8 @@ def read_file(arguments, workdir):
         limit = min(_pos_int(arguments.get('limit'), 'limit'),
                     MAX_READ_LINES)
     if os.path.isdir(abs_path):
-        return _read_dir(abs_path, offset, limit)
-    return _read_file(abs_path, offset, limit)
+        return _read_dir(abs_path, offset, limit, line_limit)
+    return _read_file(abs_path, offset, limit, line_limit)
 
 
 def write_file(arguments, workdir):
@@ -640,9 +662,11 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     return f'{head}\n{body}'
 
 
-def execute(name, arguments, workdir, chat_id=None, shell_exe=None):
+def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
+            read_line_limit=0):
     """Диспетч файлового инструмента по имени; неизвестное имя —
-    ToolError. chat_id/shell_exe — только для shell."""
+    ToolError. chat_id/shell_exe — только для shell; read_line_limit
+    — только для read (конфиг harness.read_line_limit)."""
     key = str(name or '')
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
           'glob': glob_files, 'grep': grep_files,
@@ -651,4 +675,7 @@ def execute(name, arguments, workdir, chat_id=None, shell_exe=None):
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
     if key == 'shell':
         return fn(arguments, workdir, chat_id=chat_id, shell_exe=shell_exe)
+    if key == 'read':
+        return fn(arguments if isinstance(arguments, dict) else {},
+                  workdir, line_limit=read_line_limit)
     return fn(arguments if isinstance(arguments, dict) else {}, workdir)

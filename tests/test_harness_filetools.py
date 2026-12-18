@@ -186,6 +186,58 @@ check('wide: относительная трассировка через «..»
 r = execute('read', {'path': 'C:\\Windows\\win.ini'}, WD_W)
 check('wide: системный файл — читается', r.startswith('1: '))
 
+# 7a. Усечение длинных строк в read (PROPOSALS.md п32, конфиг
+# harness.read_line_limit — потолок длины строки; 0 — без усечения).
+# Хвост отбрасывается с пометкой «...(truncated)»; бюджет байтов
+# считается по усечённым строкам; листинг каталога — те же потолки.
+LONG_FILE = TMP / 'long_line.txt'
+LONG_FILE.write_text('short\n' + 'x' * 5000 + '\nend\n', encoding='utf-8')
+r = execute('read', {'path': 'long_line.txt'}, WD,
+            read_line_limit=harness_tools.MAX_LINE_LENGTH)
+check('read: короткая строка не тронута', r.startswith('1: short'))
+long_shown = [ln for ln in r.splitlines() if ln.startswith('2: ')][0]
+check('read: длинная строка усечена до MAX_LINE_LENGTH с пометкой',
+      long_shown == '2: ' + 'x' * harness_tools.MAX_LINE_LENGTH
+      + '...(truncated)')
+check('read: строка после длинной читается',
+      any(ln.startswith('3: end') for ln in r.splitlines()))
+# лимит — настройка: execute(read_line_limit=N)
+r = execute('read', {'path': 'long_line.txt'}, WD, read_line_limit=100)
+check('read: read_line_limit=100 — усечение до 100 символов',
+      '2: ' + 'x' * 100 + '...(truncated)' in r)
+# 0 — строки целиком (обратная совместимость)
+r = execute('read', {'path': 'long_line.txt'}, WD, read_line_limit=0)
+check('read: read_line_limit=0 — строка целиком',
+      ('2: ' + 'x' * 5000) in r and 'truncated)' not in r.split('3: ')[0])
+# по умолчанию (без аргумента) — 0: строка целиком
+r = execute('read', {'path': 'long_line.txt'}, WD)
+check('read: по умолчанию без усечения (0)',
+      ('2: ' + 'x' * 5000) in r)
+# конфиг: дефолт 2000; 0 выключает; мусор — дефолт
+p_cfg = TMP / 'cfg_readlimit.json'
+p_cfg.write_text(json.dumps({'token': 'x', 'admins': [ADMIN_ID],
+                             'harness': {'enabled': True, 'model': 'm'}}),
+                 encoding='utf-8')
+check('конфиг: read_line_limit дефолт 2000',
+      Config(p_cfg).harness_read_line_limit == 2000)
+p_cfg.write_text(json.dumps({'token': 'x', 'admins': [ADMIN_ID],
+                             'harness': {'enabled': True, 'model': 'm',
+                                         'read_line_limit': 0}}),
+                 encoding='utf-8')
+check('конфиг: read_line_limit=0 — выключено',
+      Config(p_cfg).harness_read_line_limit == 0)
+p_cfg.write_text(json.dumps({'token': 'x', 'admins': [ADMIN_ID],
+                             'harness': {'enabled': True, 'model': 'm',
+                                         'read_line_limit': 'мусор'}}),
+                 encoding='utf-8')
+check('конфиг: read_line_limit мусор — дефолт',
+      Config(p_cfg).harness_read_line_limit == 2000)
+# каталог: имена файлов — через тот же потолок (_clip_line; на Windows
+# имя файла >255 символов не создать — проверка юнит-вызовом)
+check('read: листинг каталога — усечение имён (_clip_line)',
+      harness_tools._clip_line('n' * 3000 + '.txt', 50)
+      == 'n' * 50 + '...(truncated)')
+
 # 8. Демон: схемы доходят до модели; вызов из цикла; ошибки живучи
 class FakeAPI:
     def __init__(self):

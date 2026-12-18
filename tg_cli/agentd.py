@@ -1251,7 +1251,8 @@ class AgentDaemon:
             return harness_tools.execute(
                 op, arguments, self.cfg.harness_workdir,
                 chat_id=getattr(self, '_harness_chat', None),
-                shell_exe=self.cfg.harness_shell)
+                shell_exe=self.cfg.harness_shell,
+                read_line_limit=self.cfg.harness_read_line_limit)
         fn = getattr(self, 'op_' + HARNESS_TOOL_OP_ALIAS.get(op, op),
                      None)
         if fn is None or not callable(fn):

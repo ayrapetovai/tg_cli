@@ -61,6 +61,11 @@ HARNESS_DEFAULTS = {
                                   # рядом с конфигом. Относительные
                                   # пути разрешаются от каталога
                                   # конфига
+    'read_line_limit': 2000,      # потолок длины строки в read (символы;
+                                  # как MAX_LINE_LENGTH у opencode —
+                                  # одна минифицированная строка не
+                                  # должна съедать страницу и токены);
+                                  # 0 — строки целиком, без усечения
 }
 
 
@@ -501,6 +506,12 @@ class Config:
         except (TypeError, ValueError):
             return float(HARNESS_DEFAULTS[key])
         return v if v >= minimum else float(HARNESS_DEFAULTS[key])
+
+    @property
+    def harness_read_line_limit(self):
+        """Потолок длины строки в инструменте read (символы; 0 — без
+        усечения); мусор/ниже 0 — дефолт."""
+        return self._harness_num('read_line_limit')
 
     @property
     def harness_session_max_mb(self):
