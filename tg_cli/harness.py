@@ -506,6 +506,9 @@ class TokenBudget:
 
     Потолок на человека в день (0 — не ограничен). Счётчик сбрасывается
     при смене даты (day_fn — текущая дата; в тестах подменяется).
+    На админа потолок не действует (решение владельца 2026-12-18):
+    проверка — в Harness.handle; расход админа всё равно учитывается
+    (наблюдаемость).
     """
 
     def __init__(self, cap_per_day, day_fn=None):
@@ -755,9 +758,14 @@ class Harness:
 
         author_id — ключ дневного счётчика токенов (нет — chat_id);
         при исчерпании потолка модель не вызывается, возвращается
-        честный ответ."""
+        честный ответ. Потолок НЕ действует на админа (решение
+        владельца 2026-12-18): ключ конфига token_cap_per_day —
+        только для остальных пользователей; расход админа
+        всё равно учитывается (наблюдаемость: tokens_today в
+        статусе)."""
         bkey = str(author_id if author_id is not None else chat_id)
-        if self.budget is not None and not self.budget.allowed(bkey):
+        if (self.budget is not None and not is_admin
+                and not self.budget.allowed(bkey)):
             return {'text': BUDGET_TEXT, 'iterations': 0,
                     'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
                               'total_tokens': 0},
