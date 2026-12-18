@@ -1338,7 +1338,8 @@ def _agent_serve(ctx, args, ui):
     # Таймаут с запасом: отказ loopback-сокета может доходить ~2 с.
     # Дочка перезапуска (RESTART_WAIT_ENV, фаза 16) — исключение: она
     # и есть замена уходящему демону; проверка отбросила бы её («сессия
-    # уже работает»), а ожидание порта она делает в run().
+    # уже работает»), а ожидание порта она делает ниже — до
+    # конструирования демона (фикс v1.48.19).
     if not restart_wait:
         try:
             agentd.client_call(ctx.config, 'status', timeout=5.0)
@@ -1389,10 +1390,20 @@ def _agent_serve(ctx, args, ui):
         # старого демона (дренаж гарантирует: все его persist завершены),
         # иначе дочка возьмёт устаревшую историю и потом перезапишет
         # файл устаревшим состоянием (гонка: спавн — пока старый жив).
-        if not agentd.wait_port_free(ctx.config.agent_port):
+        # п46: значение флага — секунды ожидания порта от старого
+        # демона (дренаж + запас): дочка не сдаётся раньше, чем старый
+        # демон гарантированно мёртв (рассогласование потолков 120/150
+        # давало окно, где bind пробовался у живого демона); мусор —
+        # фолбэк RESTART_PORT_WAIT
+        try:
+            port_wait = float(restart_wait)
+        except (TypeError, ValueError):
+            port_wait = agentd.RESTART_PORT_WAIT
+        if not agentd.wait_port_free(ctx.config.agent_port,
+                                     timeout=port_wait):
             _get_log().warning('перезапуск: порт %s не освободился за '
                                '%g с — пробуем bind',
-                               ctx.config.agent_port, agentd.RESTART_PORT_WAIT)
+                               ctx.config.agent_port, port_wait)
     agentd.AgentDaemon(ctx, filt_allow, mode).run()
 
 
@@ -1714,7 +1725,8 @@ def _agent_restart(ctx, args, ui):
         ) from None
     _agent_out({'ok': True, 'restarting': True,
                 'pid': resp.get('pid'), 'child_pid': resp.get('child_pid'),
-                'port': resp.get('port')})
+                'port': resp.get('port'),
+                'drain_sec': resp.get('drain_sec')})
 
 
 # --md (agent send): markdown → HTML-сущности Telegram.

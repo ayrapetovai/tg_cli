@@ -90,6 +90,14 @@ HARNESS_DEFAULTS = {
                                   # сек (п29)
     'schedule_retention_days': 7, # TTL сработавших разовых заданий,
                                   # дни (0 — не чистить по возрасту)
+    'restart_drain_timeout': 150.0,  # потолок дренажа харнеса при
+                                    # agent restart, сек
+                                    # (agentd.RESTART_DRAIN_TIMEOUT —
+                                    # зеркало); дочка перезапуска ждёт
+                                    # порт на этот потолок + запас;
+                                    # меньше дефолтного таймаута shell
+                                    # (120) — риск форс-стопа хода
+                                    # посреди дефолтной команды
 }
 
 
@@ -603,6 +611,15 @@ class Config:
         if not p.is_absolute():
             p = Path(self.path).parent / p
         return str(p)
+
+    @property
+    def harness_restart_drain_timeout(self):
+        """Потолок дренажа харнеса при agent restart (сек): сколько
+        демон ждёт опустещения worker/очереди перед форс-стопом; дочка
+        перезапуска ждёт порт на этот потолок плюс запас (п46 —
+        координация потолков). Мусор/ниже 0 — дефолт; 0 — форс-стоп
+        сразу (дренаж отключён)."""
+        return self._harness_float('restart_drain_timeout')
 
     # ---- список администраторов ---------------------------------------------
     @property

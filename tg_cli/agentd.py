@@ -358,16 +358,28 @@ DETACH_ENV = 'TG_CLI_AGENT_DETACHED'
 # получает «сессия уже работает». Решение: оп restart спавнит дочку с
 # флагом ожидания — дочка ждёт освобождения порта и поднимает serve;
 # старый демон останавливается после дренажа очереди харнеса (модель
-# успевает доехать ответом-подтверждением в чат). Потолки: дочка ждёт
-# порт RESTART_PORT_WAIT, дренаж — RESTART_DRAIN_TIMEOUT (иначе
-# форс-стоп: демон не висит вечно).
+# успевает доехать ответом-подтверждением в чат).
+# Потолки КООРДИНИРУЮТСЯ (п46): старый демон дренирует до
+# self._drain_timeout (конфиг harness.restart_drain_timeout, дефолт
+# RESTART_DRAIN_TIMEOUT), потом форс-стоп; дочка ждёт порт до
+# дренаж + RESTART_PORT_MARGIN — она не должна сдаваться раньше, чем
+# старый демон гарантированно мёртв. Рассогласование старых чисел
+# (дочка 120 с, дренаж 150 с) давало окно 30 с, где дочка уже
+# сдавалась и пробовала bind у живого демона — и никто не обслуживал.
+# Значение флага RESTART_WAIT_ENV — секунды ожидания порта для дочки
+# (старый вид флага '1' — тоже валидно: 1 с).
 RESTART_WAIT_ENV = 'TG_CLI_RESTART_WAIT'
+# Фолбэк ожидания порта, если во флаге нет числа (старый родитель)
 RESTART_PORT_WAIT = 120.0
 # Потолок дренажа — больше дефолтного таймаута shell-инструмента (120 с,
 # harness_tools): рестарт не должен форс-стопить ход посреди дефолтной
 # команды (инцидент 2026-12-18: воркер висел на serve, дренаж 90 с
-# истёк — ответ потерян).
+# истёк — ответ потерян). Конфиг harness.restart_drain_timeout
+# перекрывает (дефолт HARNESS_DEFAULTS зеркалит это число).
 RESTART_DRAIN_TIMEOUT = 150.0
+# Запас ожидания порта дочки поверх дренажа: shutdown старого демона
+# после дренажа (закрытие сокета) — секунды; 30 с с headroom.
+RESTART_PORT_MARGIN = 30.0
 
 
 # ---- конвертация апдейтов → записи inbox (из commands.py, 2026-12-17) ------
@@ -791,6 +803,12 @@ class AgentDaemon:
         self.cond = threading.Condition(self.lock)
         self.stop_event = threading.Event()
         self._restarting = False    # перезапуск запрошен (оп restart)
+        self._restart_deadline = None  # момент форс-стопа дренажа (п46:
+                                       # подсказка при повторном restart)
+        # Потолок дренажа (п46): конфиг harness.restart_drain_timeout
+        # (мусор/отсутствие — дефолт RESTART_DRAIN_TIMEOUT внутри
+        # свойства); дочка перезапуска ждёт порт на этот потолок + запас
+        self._drain_timeout = float(self.cfg.harness_restart_drain_timeout)
         self._harness_busy = False  # worker отвечает прямо сейчас
         self.inbox = []             # принятые сообщения (list, порядок)
         self.cursor = 0             # позиция прочитанного (двигают poll/wait)
@@ -2279,11 +2297,20 @@ class AgentDaemon:
             raise CommandError('у restart нет аргументов (см. help agent)')
         with self.lock:
             if self._restarting:
-                raise CommandError('перезапуск уже выполняется')
+                # п46: информативный отказ — что держит дренаж и сколько
+                # осталось до форс-стопа (сухое «уже выполняется»
+                # модель принимала за вечное зависание)
+                raise CommandError(self._restart_busy_hint())
             self._restarting = True
+            self._restart_deadline = time.time() + self._drain_timeout
         try:
-            proc = spawn_detached([], self.ctx,
-                                  extra_env={RESTART_WAIT_ENV: '1'})
+            # п46: значение флага — секунды ожидания порта для дочки
+            # (дренаж + запас): дочка не сдаётся раньше, чем старый
+            # демон гарантированно мёртв (координация потолков)
+            proc = spawn_detached(
+                [], self.ctx,
+                extra_env={RESTART_WAIT_ENV:
+                           str(self._drain_timeout + RESTART_PORT_MARGIN)})
         except OSError as e:
             with self.lock:
                 self._restarting = False
@@ -2294,14 +2321,38 @@ class AgentDaemon:
                       os.getpid(), proc.pid)
         threading.Thread(target=self._restart_stop, daemon=True).start()
         return {'restarting': True, 'pid': os.getpid(),
-                'child_pid': proc.pid, 'port': self.cfg.agent_port}
+                'child_pid': proc.pid, 'port': self.cfg.agent_port,
+                'drain_sec': self._drain_timeout}
+
+    def _restart_busy_hint(self):
+        """Подсказка при повторном restart (п46): что держит дренаж
+        (занятый ход / размер очереди) и сколько до форс-стопа.
+        Вызывается под lock не обязана — состояния берёт под lock."""
+        with self.lock:
+            busy = self._harness_busy
+            pending = (self._harness_q.qsize()
+                       if self._harness_q is not None else 0)
+            deadline = self._restart_deadline
+        hold = []
+        if busy:
+            hold.append('занят ход харнеса')
+        if pending:
+            hold.append(f'очередь: {pending}')
+        left = (deadline - time.time()) if deadline else 0.0
+        if left > 0:
+            return ('перезапуск уже выполняется: демон дренирует харнес'
+                    + (f' ({", ".join(hold)})' if hold else '')
+                    + f' — форс-стоп через ~{left:.0f} с')
+        return ('перезапуск уже выполняется: потолок дренажа превышен — '
+                'демон завершается (форс-стоп)')
 
     def _restart_stop(self):
         """Стоп после дренажа: пока worker отвечает или очередь не пуста
         — ждём (ответ-подтверждение должен доехать в чат); потолок
-        RESTART_DRAIN_TIMEOUT — потом форс-стоп (демон не висит вечно).
+        self._drain_timeout (конфиг harness.restart_drain_timeout, п46)
+        — потом форс-стоп (демон не висит вечно).
         """
-        deadline = time.time() + RESTART_DRAIN_TIMEOUT
+        deadline = time.time() + self._drain_timeout
         while time.time() < deadline:
             with self.lock:
                 busy = self._harness_busy
@@ -2312,5 +2363,5 @@ class AgentDaemon:
             time.sleep(0.2)
         else:
             self.log.warning('демон: перезапуск — харнес не опустел за '
-                             '%g с — форс-стоп', RESTART_DRAIN_TIMEOUT)
+                             '%g с — форс-стоп', self._drain_timeout)
         self.stop_event.set()

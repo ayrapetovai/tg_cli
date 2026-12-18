@@ -11,7 +11,9 @@
 фазы 16 — дочка ждёт порт ДО конструирования демона (порядок
 wait -> daemon); фикс 2026-12-18 — флаг RESTART_WAIT потребляется
 из environ (не течёт в shell-дети) и потолок дренажа больше
-дефолтного таймаута shell.
+дефолтного таймаута shell; п46 — координация потолков (значение
+флага = дренаж + запас, конфиг harness.restart_drain_timeout),
+информативный отказ при повторном restart.
 
 Запуск: python test_harness_restart.py (cwd не важен).
 """
@@ -147,8 +149,20 @@ check('op_restart: квитанция restarting',
       and resp.get('child_pid') == 999
       and resp.get('port') == cfg.agent_port)
 check('op_restart: spawn с флагом RESTART_WAIT_ENV',
-      spawned.get('args', (None, None, {}))[2]
-      == {agentd.RESTART_WAIT_ENV: '1'})
+      set(spawned.get('args', (None, None, {}))[2] or {})
+      == {agentd.RESTART_WAIT_ENV})
+# п46: значение флага — секунды ожидания порта для дочки
+# (дренаж + запас): дочка не сдаётся раньше, чем старый демон
+# гарантированно мёртв (координация потолков)
+spawn_env = spawned.get('args', (None, None, {}))[2] or {}
+try:
+    wait_val = float(spawn_env.get(agentd.RESTART_WAIT_ENV, ''))
+except (TypeError, ValueError):
+    wait_val = -1.0
+check('п46: флаг = дренаж + запас (координация потолков)',
+      abs(wait_val - (d._drain_timeout + agentd.RESTART_PORT_MARGIN)) < 1e-9)
+check('п46: квитанция содержит drain_sec',
+      abs(resp.get('drain_sec', -1.0) - d._drain_timeout) < 1e-9)
 
 # 5. Защита от повторного запуска (флаг _restarting)
 try:
@@ -178,9 +192,9 @@ finally:
     agentd.spawn_detached = real_spawn
 
 # 7. Дренаж: worker занят — стоп не срабатывает сразу; свободен — стоп
+#    (потолок — self._drain_timeout из конфига, п46)
 d7 = make_daemon()
-old_timeout = agentd.RESTART_DRAIN_TIMEOUT
-agentd.RESTART_DRAIN_TIMEOUT = 0.5
+d7._drain_timeout = 0.5
 d7._harness_busy = True
 t = threading.Thread(target=d7._restart_stop, daemon=True)
 t.start()
@@ -192,12 +206,12 @@ check('дренаж: после простоя — стоп', d7.stop_event.is_s
 
 # 8. Форс-стоп по потолку (worker занят вечно)
 d8 = make_daemon()
+d8._drain_timeout = 0.5
 d8._harness_busy = True
 t2 = threading.Thread(target=d8._restart_stop, daemon=True)
 t2.start()
 t2.join(timeout=3.0)
 check('дренаж: потолок — форс-стоп', d8.stop_event.is_set())
-agentd.RESTART_DRAIN_TIMEOUT = old_timeout
 
 # 9. Очередь: запись в очередь тоже держит стоп
 d9 = make_daemon()
@@ -295,6 +309,78 @@ from tg_cli.harness_tools import SHELL_DEFAULT_TIMEOUT
 
 check('дренаж: потолок > дефолтного таймаута shell',
       agentd.RESTART_DRAIN_TIMEOUT > SHELL_DEFAULT_TIMEOUT)
+
+# 15. п46: повторный restart — информативный отказ: что держит дренаж
+#     (занятый ход / очередь) и сколько до форс-стопа. Сухое «уже
+#     выполняется» модель принимала за вечное зависание (жалоба
+#     «капризный restart-tool»: 3 вызова за сессию)
+d15 = make_daemon()
+d15._restarting = True
+d15._restart_deadline = time.time() + 60
+d15._harness_busy = True
+try:
+    d15.op_restart({})
+    check('п46: повтор при занятом ходе — ошибка', False)
+except CommandError as e:
+    msg = str(e)
+    check('п46: подсказка: «уже выполняется»', 'уже выполняется' in msg)
+    check('п46: подсказка: чем держит (занят ход)', 'занят ход' in msg)
+    check('п46: подсказка: сколько до форс-стопа',
+          'форс-стоп через' in msg
+          and any(ch.isdigit() for ch in msg))
+d15b = make_daemon()
+d15b._restarting = True
+d15b._restart_deadline = time.time() + 5
+d15b._harness_q = queue.Queue()
+d15b._harness_q.put(('1', {'text': 'x'}))
+try:
+    d15b.op_restart({})
+    check('п46: повтор при очереди — ошибка', False)
+except CommandError as e:
+    check('п46: подсказка: очередь держит', 'очередь: 1' in str(e))
+d15c = make_daemon()
+d15c._restarting = True
+d15c._restart_deadline = time.time() - 1    # потолок уже превышен
+try:
+    d15c.op_restart({})
+    check('п46: повтор после потолка — ошибка', False)
+except CommandError as e:
+    check('п46: подсказка: демон завершается', 'завершается' in str(e))
+
+# 16. п46: конфиг harness.restart_drain_timeout — дефолт зеркалит
+#     константу, мусор — дефолт, значение доходит до демона
+from tg_cli.config import HARNESS_DEFAULTS
+
+check('п46: дефолт конфига == RESTART_DRAIN_TIMEOUT',
+      HARNESS_DEFAULTS['restart_drain_timeout'] == agentd.RESTART_DRAIN_TIMEOUT)
+check('п46: свойство без секции harness — дефолт',
+      cfg.harness_restart_drain_timeout == agentd.RESTART_DRAIN_TIMEOUT)
+p16 = TMP / 'cfg16.json'
+p16.write_text(json.dumps({'token': 'x', 'admins': ['777'],
+                           'harness': {'restart_drain_timeout': 42}}),
+              encoding='utf-8')
+check('п46: значение из конфига',
+      Config(str(p16)).harness_restart_drain_timeout == 42.0)
+p16b = TMP / 'cfg16b.json'
+p16b.write_text(json.dumps({'token': 'x', 'admins': ['777'],
+                            'harness': {'restart_drain_timeout': 'мусор'}}),
+               encoding='utf-8')
+check('п46: мусор в конфиге — дефолт',
+      Config(str(p16b)).harness_restart_drain_timeout
+      == agentd.RESTART_DRAIN_TIMEOUT)
+# демон берёт потолок из конфига (harness выключен — конфиг-секция
+# без enabled: валидна, Harness не строится)
+p16c = TMP / 'cfg16c.json'
+p16c.write_text(json.dumps({'token': 'X', 'admins': ['42'],
+                            'agent_port': free_port(),
+                            'harness': {'enabled': False,
+                                        'restart_drain_timeout': 42}}),
+               encoding='utf-8')
+ctx16 = SimpleNamespace(config=Config(str(p16c)), api=FakeApi(),
+                        demo=False, backend='bot', token_override=None)
+d16 = agentd.AgentDaemon(ctx16, None, 'allow')
+check('п46: демон берёт потолок дренажа из конфига',
+      d16._drain_timeout == 42.0)
 
 # Итог
 print()
