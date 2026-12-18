@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Файловые инструменты харнеса (фазы 10–11): read / write / edit /
-glob / grep.
+"""Файловые инструменты харнеса (фазы 10–12): read / write / edit /
+glob / grep / shell.
 
 По образцу opencode (HARNESS.md, «Файловые инструменты и оболочка»,
 дополнение 2): те же входы и лимиты — read: номера строк, offset/limit
@@ -8,17 +8,25 @@ glob / grep.
 перезапись с авто-созданием родительских каталогов; edit: точное
 совпадение, уникальность без replaceAll, replaceAll — замена всех
 вхождений, учёт CRLF; glob/grep: поиск путей и содержимого (дефолт
-лимита 100, пометка усечения как у opencode). Реализация — только
-стандартная библиотека Python (os.walk + fnmatch/re вместо ripgrep).
+лимита 100, пометка усечения как у opencode); shell: команда в
+системном шелле с таймаутом (дефолт 120 с, потолок 600 с), вывод
+сверх лимита — весь в временный файл + превью. Реализация — только
+стандартная библиотека Python (os.walk + fnmatch/re + subprocess
+вместо ripgrep и шелл-рантайма opencode).
 
 Пути ограничены рабочим каталогом (harness.workdir): относительные
 разрешаются от workdir, абсолютные вне workdir — ошибка. Строки
 успеха — английские (модельные, как у opencode); ошибки — русские
-(единый конвейер «Ошибка инструмента»).
+(единый конвейер «Ошибка инструмента»). Shell-операции пишутся в
+журнал client.log (аудит).
 """
 import fnmatch
 import os
 import re
+import subprocess
+import tempfile
+
+from .logging_setup import get_logger
 
 # Потолки страницы read — как MAX_READ_LINES / MAX_READ_BYTES у
 # opencode (packages/core/src/tool/read-filesystem.ts)
@@ -33,8 +41,15 @@ DEFAULT_SEARCH_LIMIT = 100
 # (у opencode — превью строки); остальное отбрасываем
 GREP_LINE_WIDTH = 300
 
+# shell (фаза 12): таймауты и лимиты вывода — семантика opencode
+# (DEFAULT_TIMEOUT_MS — 2 минуты, MAX_TIMEOUT_MS — 10 минут;
+# tool-output: 2000 строк / 50 KB — те же потолки, что у read)
+SHELL_DEFAULT_TIMEOUT = 120
+SHELL_MAX_TIMEOUT = 600
+SHELL_PREVIEW_LINES = 500
+
 # Имена файловых инструментов (как у opencode)
-TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep'})
+TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep', 'shell'})
 
 
 class ToolError(ValueError):
@@ -343,11 +358,93 @@ def grep_files(arguments, workdir):
     return result
 
 
-def execute(name, arguments, workdir):
+def _shell_preview(output):
+    """Вывод в лимитах — как есть; иначе весь вывод в временный файл
+    + превью (потолки как у opencode tool-output: 2000 строк / 50 KB).
+    Возврат: (текст для модели, путь к полному выводу или None)."""
+    lines = output.splitlines()
+    over = (len(lines) > MAX_READ_LINES
+            or len(output.encode('utf-8')) > MAX_READ_BYTES)
+    if not over:
+        return output, None
+    fd, path = tempfile.mkstemp(prefix='tgcli_shell_', suffix='.txt')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
+            f.write(output)
+    except OSError as e:
+        raise ToolError(f'не удалось сохранить полный вывод: {e}') from e
+    preview = '\n'.join(lines[:SHELL_PREVIEW_LINES])
+    note = (f'\n[truncated: showing {SHELL_PREVIEW_LINES} of '
+            f'{len(lines)} lines; full output saved to {path}]')
+    return preview + note, path
+
+
+def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
+    """shell: выполнение команды в системном шелле (семантика opencode
+    shell, v1 без фона): команда, рабочий каталог (confinement),
+    таймаут в секундах (дефолт 120, потолок 600); stdout+stderr
+    объединены; в окружение — TGCLI_CHAT_ID; аудит в client.log."""
+    if not isinstance(arguments, dict):
+        arguments = {}
+    command = arguments.get('command')
+    if not isinstance(command, str) or not command.strip():
+        raise ToolError('command: команда не задана')
+    cwd = os.path.realpath(str(workdir or os.getcwd()))
+    if arguments.get('workdir') not in (None, ''):
+        cwd = _resolve(arguments.get('workdir'), workdir)
+    timeout = float(SHELL_DEFAULT_TIMEOUT)
+    if arguments.get('timeout') is not None:
+        try:
+            timeout = float(arguments.get('timeout'))
+        except (TypeError, ValueError):
+            raise ToolError('timeout: ожидается число (секунды)')
+        if timeout <= 0:
+            raise ToolError('timeout: должно быть положительным числом')
+        timeout = min(timeout, float(SHELL_MAX_TIMEOUT))
+    env = os.environ.copy()
+    if chat_id:
+        env['TGCLI_CHAT_ID'] = str(chat_id)
+    log = get_logger()
+    try:
+        if shell_exe:
+            # Override шелла (harness.shell): POSIX-стиль «-c» — для
+            # bash/git bash; по умолчанию — системный шелл Windows
+            proc = subprocess.run([str(shell_exe), '-c', command],
+                                  cwd=cwd, env=env, timeout=timeout,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
+        else:
+            proc = subprocess.run(command, shell=True, cwd=cwd, env=env,
+                                  timeout=timeout,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
+    except subprocess.TimeoutExpired:
+        log.warning('harness shell: чат=%s таймаут %gs команда=%.200s',
+                    chat_id, timeout, command)
+        raise ToolError(f'команда не завершилась за {timeout:g} с; '
+                        'процесс остановлен')
+    except OSError as e:
+        raise ToolError(f'не удалось запустить команду: {e}') from e
+    rc = proc.returncode
+    output = (proc.stdout or b'').decode('utf-8', errors='replace')
+    shown, full_path = _shell_preview(output)
+    log.info('harness shell: чат=%s команда=%.200s cwd=%s код=%s%s',
+             chat_id, command, cwd, rc,
+             f' вывод→{full_path}' if full_path else '')
+    head = f'exit code: {rc}'
+    body = shown if shown else '(no output)'
+    return f'{head}\n{body}'
+
+
+def execute(name, arguments, workdir, chat_id=None, shell_exe=None):
     """Диспетч файлового инструмента по имени; неизвестное имя —
-    ToolError."""
+    ToolError. chat_id/shell_exe — только для shell."""
+    key = str(name or '')
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
-          'glob': glob_files, 'grep': grep_files}.get(str(name or ''))
+          'glob': glob_files, 'grep': grep_files,
+          'shell': shell_run}.get(key)
     if fn is None:
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
+    if key == 'shell':
+        return fn(arguments, workdir, chat_id=chat_id, shell_exe=shell_exe)
     return fn(arguments if isinstance(arguments, dict) else {}, workdir)

@@ -45,6 +45,9 @@ HARNESS_DEFAULTS = {
                                   # (None — дефолт в коде)
     'workdir': None,              # рабочий каталог файловых инструментов
                                   # (дефолт — cwd процесса демона)
+    'shell': None,                # исполняемый файл шелла для инструмента
+                                  # shell (дефолт — системный шелл Windows;
+                                  # например powershell/bash — override)
 }
 
 
@@ -455,6 +458,14 @@ class Config:
         процесса демона)."""
         s = str(self.harness.get('workdir') or '').strip()
         return s or os.getcwd()
+
+    @property
+    def harness_shell(self):
+        """Исполняемый файл шелла для инструмента shell (строка; None —
+        системный шелл Windows). Override для нестандартных шеллов
+        (powershell, bash/git bash)."""
+        s = str(self.harness.get('shell') or '').strip()
+        return s or None
 
     # ---- список администраторов ---------------------------------------------
     @property

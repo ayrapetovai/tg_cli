@@ -75,19 +75,19 @@ RESUME_RETRY_DELAY = 0.5
 HARNESS_ERROR_TEXT = ('Временно не могу ответить: модель недоступна. '
                       'Попробуйте позже.')
 
-# Инструменты харнеса для модели (фазы 8, 10–11): subset ops демона для
+# Инструменты харнеса для модели (фазы 8, 10–12): subset ops демона для
 # админа + просмотр сессий («админу все сообщения и все истории») +
-# файловые инструменты read/write/edit/glob/grep (такие же, как в
-# opencode; модуль harness_tools, пути ограничены рабочим каталогом).
-# Ops сокет-протокола вне subset (poll/wait/stop/skip/...) модели
-# недоступны — белый список на уровне вызова. Правка сообщения: имя
-# инструмента edit_message (оп остаётся «edit» — сокет-протокол не
+# файловые инструменты read/write/edit/glob/grep и shell (такие же,
+# как в opencode; модуль harness_tools, пути ограничены рабочим
+# каталогом). Ops сокет-протокола вне subset (poll/wait/stop/skip/...)
+# модели недоступны — белый список на уровне вызова. Правка сообщения:
+# имя инструмента edit_message (оп остаётся «edit» — сокет-протокол не
 # трогаем; имя «edit» занято файловым инструментом).
 HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'edit_message', 'delete', 'react', 'forward',
     'export_records', 'chats', 'status', 'flag', 'strangers',
     'allow_stranger', 'sessions', 'session_history',
-    'read', 'write', 'edit', 'glob', 'grep'})
+    'read', 'write', 'edit', 'glob', 'grep', 'shell'})
 
 # Имя инструмента → имя оп демона (edit_message — это оп edit)
 HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
@@ -232,6 +232,23 @@ HARNESS_TOOL_SCHEMAS = [
                      'description': 'максимум строк результата '
                                     '(по умолчанию 100)'}},
           ('pattern',)),
+    # Оболочка (фаза 12): как в opencode (v1 без фона)
+    _tool('shell', 'Выполнить команду в системном шелле (Windows: '
+                   'cmd.exe). stdout и stderr объединены; код возврата '
+                   'в первой строке. Таймаут по умолчанию 120 секунд, '
+                   'потолок 600. Большой вывод (свыше 2000 строк / '
+                   '50 KB) целиком сохраняется в файл, возвращается '
+                   'превью. В окружении доступен TGCLI_CHAT_ID.',
+          {'command': {'type': 'string',
+                       'description': 'команда для выполнения'},
+           'workdir': {'type': 'string',
+                       'description': 'рабочий каталог команды (по '
+                                      'умолчанию — рабочий каталог '
+                                      'харнеса)'},
+           'timeout': {'type': 'number',
+                       'description': 'таймаут в секундах (по '
+                                      'умолчанию 120, максимум 600)'}},
+          ('command',)),
 ]
 
 # Вызовы CLI opencode — без консольного окна (Windows): демон
@@ -1133,13 +1150,13 @@ class AgentDaemon:
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
 
     def _harness_tool(self, name, arguments):
-        """Вызов инструмента моделью: имя → op демона или файловый
-        инструмент (модуль harness_tools). Безопасность — как у
-        сокет-протокола: проверка набора символов + белый список
-        (вне subset админских инструментов модель не имеет доступа:
-        poll/wait/stop и прочее); файловые ограничены рабочим
-        каталогом. Ошибка — исключение: харнес превратит его в
-        строку для модели, цикл не падает."""
+        """Вызов инструмента моделью: имя → op демона или файлово-
+        оболочечный инструмент (модуль harness_tools). Безопасность —
+        как у сокет-протокола: проверка набора символов + белый
+        список (вне subset админских инструментов модель не имеет
+        доступа: poll/wait/stop и прочее); файловые/оболочные
+        ограничены рабочим каталогом. Ошибка — исключение: харнес
+        превратит его в строку для модели, цикл не падает."""
         op = str(name or '').strip()
         if not op or not all(c.isalnum() or c == '_' for c in op):
             raise CommandError(f'неизвестный инструмент: {name!r}')
@@ -1147,8 +1164,10 @@ class AgentDaemon:
             raise CommandError(f'инструмент модели недоступен: {op}')
         req = arguments if isinstance(arguments, dict) else {}
         if op in harness_tools.TOOL_NAMES:
-            return harness_tools.execute(op, arguments,
-                                         self.cfg.harness_workdir)
+            return harness_tools.execute(
+                op, arguments, self.cfg.harness_workdir,
+                chat_id=getattr(self, '_harness_chat', None),
+                shell_exe=self.cfg.harness_shell)
         fn = getattr(self, 'op_' + HARNESS_TOOL_OP_ALIAS.get(op, op),
                      None)
         if fn is None or not callable(fn):
@@ -1183,6 +1202,7 @@ class AgentDaemon:
         text = (d.get('transcript') or d.get('text') or '').strip()
         if not text:
             return
+        self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
         self.log.info('harness: запрос чат=%s сообщение=%s админ=%s',
                       cid, d.get('message_id'), bool(d.get('admin')))
         done = threading.Event()
