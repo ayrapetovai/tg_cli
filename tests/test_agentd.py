@@ -733,6 +733,57 @@ finally:
     ui_mod.os.system = orig_system
 print('16. ui OK: cmd.exe не плодим (SetConsoleMode вместо os.system)')
 
+# 17. вход харнеса и маркировка планировщика (п29, решение владельца
+# 2026-12-18): контекст ответа (reply) доезжает до модели; сообщение
+# планировщика помечено «[по расписанию]»
+import logging
+from types import SimpleNamespace
+
+d17 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+# 17a. _harness_input_text: нет ответа — текст без изменений
+assert d17._harness_input_text({'text': 'вот это то сообщение?'}) == \
+    'вот это то сообщение?'
+# ответ на сообщение — префикс с номером и цитатой
+assert d17._harness_input_text(
+    {'text': 'вот это то сообщение?', 'reply_to': 377,
+     'reply_text': 'Проверка планировщика'}) == \
+    '[ответ на #377: «Проверка планировщика»] вот это то сообщение?'
+# ответ без текста цитаты (user-режим) — только номер
+assert d17._harness_input_text(
+    {'text': 'вопрос', 'reply_to': 5}) == '[ответ на #5] вопрос'
+# расшифровка голосового важнее текста
+assert d17._harness_input_text(
+    {'text': 'сырой', 'transcript': 'расшифровка'}) == 'расшифровка'
+# медиа без текста — пусто (молча пропускаем)
+assert d17._harness_input_text({'text': '', 'media': 'photo'}) == ''
+
+# 17b. _schedule_tick: текст в чат с пометкой «[по расписанию]»
+sched_dir = Path(tempfile.mkdtemp(prefix='tgcli_sched17_'))
+try:
+    d17.cfg = SimpleNamespace(send_md=False)   # без md-конвертации
+    d17.log = logging.getLogger('test17')
+    sent17 = []
+
+    class _Api17:
+        def send_message(self, chat, text, **kw):
+            sent17.append((chat, text))
+            return {'chat_id': chat, 'message_id': 1, 'date': time.time()}
+
+    d17.api = _Api17()
+    d17.scheduler = agentd.scheduler_mod.Scheduler(
+        sched_dir / 'sched.json')
+    d17.scheduler.add('100', 'проверка связи', when=time.time() - 1)
+    d17._schedule_tick()
+    assert len(sent17) == 1, sent17
+    assert sent17[0][0] == '100', sent17
+    assert sent17[0][1].startswith(agentd.SCHED_TEXT_MARK), sent17
+    assert 'проверка связи' in sent17[0][1], sent17
+finally:
+    import shutil
+    shutil.rmtree(sched_dir, ignore_errors=True)
+
+print('17. вход харнеса (reply-контекст) и маркировка планировщика OK')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'

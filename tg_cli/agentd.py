@@ -81,6 +81,11 @@ HARNESS_SEND_RETRY_DELAY = 5
 HARNESS_ERROR_TEXT = ('Временно не могу ответить: модель недоступна. '
                       'Попробуйте позже.')
 
+# Планировщик (п29): пометка сообщений планировщика в чате — админ и
+# модель (через контекст ответа) видят, что сообщение инициировано
+# планировщиком, а не человеком (решение владельца 2026-12-18)
+SCHED_TEXT_MARK = '[по расписанию] '
+
 # Инструменты харнеса для модели (фазы 8, 10–12): subset ops демона для
 # админа + просмотр сессий («админу все сообщения и все истории») +
 # файловые инструменты read/write/edit/glob/grep и shell (такие же,
@@ -1272,6 +1277,10 @@ class AgentDaemon:
     def _schedule_tick(self):
         """Планировщик заданий (п29 v1): наступившие → текст в чат.
 
+        Текст шлётся с пометкой SCHED_TEXT_MARK («[по расписанию]») —
+        админ и модель (через контекст ответа) видят, что сообщение
+        инициировано планировщиком.
+
         Статус задания меняется при тике (до отправки — иначе при
         сбое сети интервал зациклится на каждом витке); результат
         отправки — confirm_delivered: ok — разовое уходит в fired
@@ -1289,7 +1298,8 @@ class AgentDaemon:
             try:
                 kwargs, need_md = self._md_kwargs({})
                 self.api.send_message(
-                    rec['chat'], self._md_text(rec['text'], need_md),
+                    rec['chat'],
+                    self._md_text(SCHED_TEXT_MARK + rec['text'], need_md),
                     **kwargs)
                 self.scheduler.confirm_delivered(rec['id'], True)
                 self.log.info('планировщик: сработало задание %s '
@@ -1397,16 +1407,33 @@ class AgentDaemon:
                          'очередь отложенной отправки', cid)
         return False
 
+    def _harness_input_text(self, d):
+        """Текст сообщения для харнеса: расшифровка голосового, иначе
+        текст; если админ ответил на сообщение — префикс с номером и
+        цитатой (reply_to/reply_text есть в записи inbox), чтобы модель
+        видела, на что указал админ. Медиа без текста — '' (молча
+        пропускаем)."""
+        text = (d.get('transcript') or d.get('text') or '').strip()
+        if not text:
+            return ''
+        if d.get('reply_to'):
+            frag = d.get('reply_text') or ''
+            head = (f'[ответ на #{d["reply_to"]}: «{frag}»] ' if frag
+                    else f'[ответ на #{d["reply_to"]}] ')
+            text = head + text
+        return text
+
     def _harness_answer(self, cid, d):
         """Сообщение → LLM → ответ в чат. «Печатает…» держится всё
         время хода (решение владельца 2026-12-18); ошибка модели —
         честный ответ в чат (детали — в client.log, провайдер в чат не
         светится).
 
-        Текст сообщения: расшифровка голосового, иначе текст. Медиа
-        без текста — не на что отвечать (молча пропускаем).
+        Текст сообщения: _harness_input_text (расшифровка голосового /
+        текст + контекст ответа). Медиа без текста — не на что
+        отвечать (молча пропускаем).
         """
-        text = (d.get('transcript') or d.get('text') or '').strip()
+        text = self._harness_input_text(d)
         if not text:
             return
         self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
