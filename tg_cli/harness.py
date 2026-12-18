@@ -160,11 +160,16 @@ class LLMClient:
                                    'arguments': args
                                    if args is not None else {}})
         usage = resp.get('usage') or {}
+        prompt = _usage_int(usage.get('prompt_tokens'))
+        completion = _usage_int(usage.get('completion_tokens'))
+        total = _usage_int(usage.get('total_tokens'))
+        if not total:
+            total = prompt + completion    # провайдер не прислал — считаем
         return {'text': text,
                 'tool_calls': tool_calls,
-                'usage': {'prompt_tokens': _usage_int(usage.get('prompt_tokens')),
-                          'completion_tokens': _usage_int(usage.get('completion_tokens')),
-                          'total_tokens': _usage_int(usage.get('total_tokens'))}}
+                'usage': {'prompt_tokens': prompt,
+                          'completion_tokens': completion,
+                          'total_tokens': total}}
 
 
 # ---- системные промпты (фаза 3) ----------------------------------------------
@@ -213,3 +218,126 @@ def build_messages(history, system_text):
     history — список {'role', 'content'} (сессия, в памяти демона).
     """
     return [{'role': 'system', 'content': system_text}] + list(history)
+
+
+# ---- сессии и ядро цикла (фаза 4) --------------------------------------------
+
+class Session:
+    """Диалог одного чата: история сообщений (в памяти, при рестарте
+    пропадает — решение 4). Системный промпт в истории не хранится —
+    собирается на каждый вызов (роль может измениться)."""
+
+    def __init__(self):
+        self.history = []   # [{'role', 'content'}, ...]
+
+
+class SessionStore:
+    """chat_id → сессия (в памяти). Ops админа (фаза 8) читают отсюда."""
+
+    def __init__(self):
+        self._sessions = {}
+
+    def get(self, chat_id):
+        s = self._sessions.get(chat_id)
+        if s is None:
+            s = Session()
+            self._sessions[chat_id] = s
+        return s
+
+    def chats(self):
+        """{chat_id: сессия} — копия для обзоров админа."""
+        return dict(self._sessions)
+
+
+def _tool_content(result):
+    """Результат инструмента → содержимое сообщения (всегда строка)."""
+    if isinstance(result, str):
+        return result
+    return json.dumps(result, ensure_ascii=False)
+
+
+def _sum_usage(total, part):
+    """Сложить usage ответа в накопитель (мусор — нули)."""
+    if not isinstance(part, dict):
+        return
+    for k in total:
+        total[k] += _usage_int(part.get(k))
+
+
+class Harness:
+    """Ядро цикла: сообщение → модель → tool_calls → op → повтор.
+
+    Лимит итераций инструментов (max_iters) — защита от зациклившегося
+    tool-call; при исчерпании — честный ответ в чат, не тишина.
+    Ошибка модели (LLMError) пробрасывается наверх (маршрутизация
+    честно ответит в чат), сессия остаётся согласованной:
+    неотвеченные сообщения откатываются.
+    """
+
+    def __init__(self, client, sessions=None, executor=None,
+                 max_iters=25, prompts=None, tool_schemas=None):
+        self.client = client          # LLMClient или FakeLLM (тесты)
+        self.sessions = sessions if sessions is not None else SessionStore()
+        self.executor = executor      # fn(name, arguments) -> результат
+        self.max_iters = max_iters    # максимум раундов вызовов инструментов
+        self.prompts = prompts        # override системных промптов (конфиг)
+        self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
+
+    def handle(self, chat_id, text, is_admin=False):
+        """Обработать одно сообщение до конца. Возврат:
+        {'text': ответ, 'iterations': раундов, 'usage': {токены}}.
+        LLMError пробрасывается — сессия откатана к состоянию до вызова."""
+        session = self.sessions.get(chat_id)
+        history = session.history
+        mark = len(history)
+        role = 'admin' if is_admin else 'user'
+        sys_text = system_prompt(role, self.prompts)
+        tools = None
+        if is_admin and self.executor and self.tool_schemas:
+            tools = self.tool_schemas
+        history.append({'role': 'user', 'content': text})
+        usage = {'prompt_tokens': 0, 'completion_tokens': 0,
+                 'total_tokens': 0}
+        try:
+            answer, iterations = self._loop(history, sys_text, tools, usage)
+        except LLMError:
+            del history[mark:]        # неотвеченное — откат (согласованность)
+            raise
+        return {'text': answer, 'iterations': iterations, 'usage': usage}
+
+    def _loop(self, history, sys_text, tools, usage):
+        iterations = 0
+        while True:
+            resp = self.client.complete(build_messages(history, sys_text),
+                                        tools=tools)
+            _sum_usage(usage, resp.get('usage'))
+            calls = resp.get('tool_calls') or []
+            if not calls:
+                answer = resp.get('text') or ''
+                history.append({'role': 'assistant', 'content': answer})
+                return answer, iterations
+            if iterations >= self.max_iters:
+                # лимит: сообщение ассистента с tool_calls не клаём
+                # (иначе в истории висит вызов без результата)
+                return (f'Лимит итераций инструментов исчерпан '
+                        f'({self.max_iters}): вопрос остался без ответа.'
+                        ), iterations
+            iterations += 1
+            history.append({'role': 'assistant',
+                            'content': resp.get('text'),
+                            'tool_calls': calls})
+            for call in calls:
+                history.append({'role': 'tool',
+                                'tool_call_id': call.get('id'),
+                                'content': self._run_tool(call)})
+
+    def _run_tool(self, call):
+        """Один вызов инструмента; любая ошибка — строкой модели
+        (цикл не роняем: демон жив)."""
+        if self.executor is None:
+            return 'Инструмент недоступен'
+        try:
+            return _tool_content(self.executor(call.get('name'),
+                                               call.get('arguments')))
+        except Exception as e:
+            return f'Ошибка инструмента: {e}'
