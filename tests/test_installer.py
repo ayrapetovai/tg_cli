@@ -1,0 +1,219 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты установщика (installer.py, п47 PROPOSALS.md).
+
+Проверяет: целостность шаблона (набор полей == дефолтам Config,
+плейсхолдеры), копирование в каталог конфига, неповторную запись
+существующего конфига, dry-run; отказ uninstall при живом демоне
+(стабы: ответ демона и auth-отказ — консервативный отказ), удаление
+runtime-файлов (sidecar'ы SQLite, models/), чистку __pycache__ без
+касания .git и venv, подтверждение [y/N], пометку history.txt вне
+каталога, идемпотентность, битый конфиг. Сети нет, живой демон и
+реальный ~/.tg_cli не трогаются — всё во временном каталоге.
+"""
+import builtins
+import contextlib
+import io
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import installer
+from tg_cli import security
+from tg_cli.config import Config
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_installer_test'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+security.create_private_dir(TMP)
+
+ORIG_CALL = installer.agentd.client_call
+
+
+def quiet(fn, *args, **kw):
+    """Выполнить функцию с перехватом stdout: (rc, вывод)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = fn(*args, **kw)
+    return rc, buf.getvalue()
+
+
+def dead_call(cfg, op, params=None, **kw):
+    """Стаб «демон мёртв»: явный отказ порта."""
+    raise installer.agentd.SessionNotRunning('порт отказал')
+
+
+# 1. Шаблон: все поля конфига с дефолтами + плейсхолдеры
+tpl_path = installer.REPO_DIR / installer.TEMPLATE_NAME
+assert tpl_path.is_file(), f'{tpl_path} — шаблона нет в репозитории'
+tpl = json.loads(tpl_path.read_text(encoding='utf-8'))
+assert isinstance(tpl, dict)
+ref = Config(str(TMP / 'ref_нет_такого.json')).data  # дефолты конфига
+assert set(tpl) == set(ref), f'расхождение полей: {set(tpl) ^ set(ref)}'
+assert set(tpl['harness']) == set(ref['harness']), \
+    f'расхождение harness: {set(tpl["harness"]) ^ set(ref["harness"])}'
+assert tpl['token'].startswith('<') and tpl['token'].endswith('>'), tpl['token']
+for key in ('base_url', 'api_key', 'model'):
+    v = tpl['harness'][key]
+    assert isinstance(v, str) and v.startswith('<') and v.endswith('>'), v
+# дефолты кода сохранены (не плейсхолдеры)
+assert tpl['agent_port'] == 8765
+assert tpl['log_max_mb'] == 5 and tpl['log_backups'] == 3
+assert tpl['harness']['enabled'] is False
+assert tpl['agent_interrupt_words'] == ['/стоп', '/stop']
+print('1. шаблон OK: все поля конфига, плейсхолдеры (token, base_url,'
+      ' api_key, model), дефолты сохранены')
+
+# 2. install: копирование шаблона, неповторная запись, dry-run
+cfg1 = TMP / 'cfg1'
+rc, out = quiet(installer.do_install, cfg1, installer.REPO_DIR,
+                dry_run=False)
+assert rc == 0, out
+written = json.loads((cfg1 / 'config.json').read_text(encoding='utf-8'))
+assert written == tpl, 'config.json — не шаблон'
+# повторный запуск — существующий конфиг НЕ перезаписан
+(cfg1 / 'config.json').write_text(json.dumps({'token': 'KEEP'}),
+                                  encoding='utf-8')
+rc, out = quiet(installer.do_install, cfg1, installer.REPO_DIR,
+                dry_run=False)
+assert rc == 0 and 'НЕ перезаписан' in out, out
+kept = json.loads((cfg1 / 'config.json').read_text(encoding='utf-8'))
+assert kept['token'] == 'KEEP', kept
+# dry-run — ничего не создано
+dry1 = TMP / 'cfg_dry'
+rc, out = quiet(installer.do_install, dry1, installer.REPO_DIR,
+                dry_run=True)
+assert rc == 0 and not dry1.exists() and 'dry-run' in out, out
+print('2. install OK: копирование шаблона, чужой конфиг не перезаписан,'
+      ' dry-run чист')
+
+# 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
+u_dir = TMP / 'cfg_alive'
+u_dir.mkdir()
+(u_dir / 'config.json').write_text('{}', encoding='utf-8')
+(u_dir / 'client.log').write_text('x', encoding='utf-8')
+fake_repo = TMP / 'repo_fake'
+fake_repo.mkdir()
+(fake_repo / 'main.py').write_text('# репо', encoding='utf-8')
+(fake_repo / 'tg_cli' / '__pycache__').mkdir(parents=True)
+(fake_repo / 'tg_cli' / '__pycache__' / 'x.pyc').write_bytes(b'\x00')
+
+installer.agentd.client_call = \
+    lambda cfg, op, params=None, **kw: {'ok': True, 'pid': 999}
+try:
+    rc, out = quiet(installer.do_uninstall, u_dir, fake_repo,
+                    yes=True, dry_run=False)
+    assert rc == 1 and 'жив' in out, out
+    assert (u_dir / 'client.log').is_file(), 'файлы удалены вопреки отказу!'
+
+    def bad_auth(cfg, op, params=None, **kw):
+        raise installer.CommandError('неверный auth-токен')
+
+    installer.agentd.client_call = bad_auth
+    rc, out = quiet(installer.do_uninstall, u_dir, fake_repo,
+                    yes=True, dry_run=False)
+    assert rc == 1, out
+    assert (u_dir / 'client.log').is_file()
+finally:
+    installer.agentd.client_call = ORIG_CALL
+print('3. uninstall OK: отказ при живом демоне (ответ и auth-отказ —'
+      ' консервативно)')
+
+# 4. uninstall: демон не мешает — удаление runtime и __pycache__
+u_dir2 = TMP / 'cfg_rm'
+u_dir2.mkdir()
+for name in ('config.json', 'client.log', 'client.log.1', 'harness.session',
+             'harness.session-wal', 'history.txt', 'schedule.json',
+             'user.session', 'config.json.tmp'):
+    (u_dir2 / name).write_text('x', encoding='utf-8')
+(u_dir2 / 'file_snapshots').mkdir()
+(u_dir2 / 'file_snapshots' / 'a.bin').write_bytes(b'123')
+(u_dir2 / 'models').mkdir()
+(u_dir2 / 'models' / 'voice.onnx').write_bytes(b'456')
+repo2 = TMP / 'repo_fake2'
+repo2.mkdir()
+(repo2 / 'main.py').write_text('# репо', encoding='utf-8')
+(repo2 / 'tg_cli' / '__pycache__').mkdir(parents=True)
+(repo2 / 'tg_cli' / '__pycache__' / 'y.pyc').write_bytes(b'\x00')
+(repo2 / '.git').mkdir()
+(repo2 / '.git' / 'HEAD').write_text('ref', encoding='utf-8')
+(repo2 / '.venv').mkdir()
+(repo2 / '.venv' / '__pycache__').mkdir()
+
+installer.agentd.client_call = dead_call
+try:
+    rc, out = quiet(installer.do_uninstall, u_dir2, repo2,
+                    yes=True, dry_run=False)
+finally:
+    installer.agentd.client_call = ORIG_CALL
+assert rc == 0, out
+assert not u_dir2.exists(), 'каталог конфига должен быть пуст и удалён'
+assert (repo2 / 'main.py').is_file(), 'репозиторий тронут!'
+assert not (repo2 / 'tg_cli' / '__pycache__').exists()
+assert (repo2 / '.git' / 'HEAD').is_file(), '.git тронут!'
+assert (repo2 / '.venv' / '__pycache__').is_dir(), 'venv тронут!'
+print("4. uninstall OK: runtime удалён (sidecar'ы, models), __pycache__"
+      " подчищен, .git и venv не тронуты")
+
+# 5. Подтверждение, dry-run, пометка history вне каталога, идемпотентность
+orig_hist = security.DEFAULT_HISTORY
+fake_hist = TMP / 'fake_home' / 'history.txt'
+fake_hist.parent.mkdir(parents=True)
+fake_hist.write_text('hist', encoding='utf-8')
+installer.security.DEFAULT_HISTORY = fake_hist
+
+c_dir = TMP / 'cfg_confirm'
+c_dir.mkdir()
+(c_dir / 'config.json').write_text('{}', encoding='utf-8')
+repo3 = TMP / 'repo_fake3'
+repo3.mkdir()
+orig_input = builtins.input
+
+installer.agentd.client_call = dead_call
+try:
+    # dry-run — план только, ничего не удалено
+    rc, out = quiet(installer.do_uninstall, c_dir, repo3,
+                    yes=False, dry_run=True)
+    assert rc == 0 and (c_dir / 'config.json').is_file() and 'dry-run' in out
+    # отказ при подтверждении (n) — ничего не удалено
+    builtins.input = lambda prompt='': 'n'
+    rc, out = quiet(installer.do_uninstall, c_dir, repo3,
+                    yes=False, dry_run=False)
+    assert rc == 0 and (c_dir / 'config.json').is_file() and 'отменено' in out
+    # подтверждение (y) — удалено; история вне каталога — пометка
+    builtins.input = lambda prompt='': 'y'
+    rc, out = quiet(installer.do_uninstall, c_dir, repo3,
+                    yes=False, dry_run=False)
+    assert rc == 0 and not c_dir.exists()
+    assert 'не удалена' in out and fake_hist.is_file()
+    # идемпотентность: каталога нет — второй прогон чист
+    rc, out = quiet(installer.do_uninstall, c_dir, repo3,
+                    yes=True, dry_run=False)
+    assert rc == 0 and 'удалять нечего' in out
+finally:
+    installer.agentd.client_call = ORIG_CALL
+    builtins.input = orig_input
+    installer.security.DEFAULT_HISTORY = orig_hist
+print('5. uninstall OK: подтверждение (n/y), dry-run, пометка history'
+      ' вне каталога, идемпотентность')
+
+# 6. Битый конфиг: Config терпим, удаление работает
+c_dir2 = TMP / 'cfg_broken'
+c_dir2.mkdir()
+(c_dir2 / 'config.json').write_text('{мусор', encoding='utf-8')
+repo4 = TMP / 'repo_fake4'
+repo4.mkdir()
+installer.agentd.client_call = dead_call
+try:
+    rc, out = quiet(installer.do_uninstall, c_dir2, repo4,
+                    yes=True, dry_run=False)
+finally:
+    installer.agentd.client_call = ORIG_CALL
+assert rc == 0 and not c_dir2.exists(), out
+print('6. uninstall OK: битый конфиг не мешает удалению')
+
+shutil.rmtree(TMP, ignore_errors=True)
+print('ВСЕ ЮНИТ-ТЕСТЫ ПРОШЛИ')

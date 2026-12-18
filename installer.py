@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Установщик tg-cli: install и uninstall (кроссплатформенно, stdlib).
+
+install (решение владельца, п47 PROPOSALS.md):
+  1. проверки: Python >= 3.9 (фатально), целостность репозитория
+     (main.py, tg_cli/, шаблон), опциональные компоненты — справочно
+     (telethon, pyreadline3, PyAV, Piper, faster-whisper — не обязательны);
+  2. создание каталога конфига (~/.tg_cli или --config-dir) приватным
+     (security.create_private_dir: POSIX 0700, Windows — icacls);
+  3. копирование шаблона конфига (config.template.json — под контролем
+     версий в репозитории) в config.json. СУЩЕСТВУЮЩИЙ конфиг никогда
+     не перезаписывается;
+  4. отчёт о правах каталога конфига и файла.
+  Демон НЕ запускается автоматически (решение владельца): заполнив
+  плейсхолдеры в конфиге (<Telegram bot API KEY>, <LLM API URL>,
+  <LLM API KEY>, <имя модели>), запусти вручную —
+  python main.py agent serve --detach --allow ID.
+
+uninstall:
+  1. проверка «демон жив» (client_call status): жив — ОТКАЗ в удалении
+     (сначала останови: python main.py agent stop). Консервативно:
+     «не жив» только при явном отказе порта (SessionNotRunning);
+     любой ответ, auth-отказ или таймаут — на порту что-то есть;
+  2. удаление runtime-файлов каталога конфига (config.json*, client.log*,
+     harness.session* c sidecar'ами SQLite, user.session*, history.txt,
+     schedule.json) и каталогов file_snapshots/, models/ (голос/TTS);
+  3. чистка __pycache__ в репозитории (скрытые каталоги и venv не
+     трогаем); каталог репозитория сам не затрагивается — файлы под
+     контролем версий и открытые работы остаются (решение владельца);
+  4. пустой каталог конфига удаляется.
+  Подтверждение — список с размерами и запрос [y/N]; --yes — без запроса;
+  --dry-run — только показать план.
+
+Запуск: python installer.py install|uninstall [--config-dir PATH] [--dry-run] [--yes]
+"""
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+REPO_DIR = Path(__file__).resolve().parent
+if str(REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_DIR))
+
+from tg_cli import __version__, agentd, security  # noqa: E402
+from tg_cli.commands import CommandError  # noqa: E402
+from tg_cli.config import DEFAULT_PATH, Config  # noqa: E402
+
+TEMPLATE_NAME = 'config.template.json'
+DEFAULT_CONFIG_DIR = DEFAULT_PATH.parent
+MIN_PYTHON = (3, 9)
+
+# Опциональные компоненты: (модуль, назначение) — справочно, не фатально
+OPTIONAL_COMPONENTS = (
+    ('telethon', 'user-режим (MTProto)'),
+    ('pyreadline3', 'история и стрелки в REPL на Windows'),
+    ('av', 'кодирование Opus для TTS (PyAV)'),
+    ('piper_tts', 'синтез речи (Piper)'),
+    ('faster_whisper', 'распознавание голосовых сообщений'),
+)
+
+# Runtime-файлы/каталоги в каталоге конфига — удаляются при uninstall
+# (ничто из этого не под контролем версий; каталог репозитория не трогаем)
+RUNTIME_FILE_GLOBS = ('config.json*', 'client.log*', 'harness.session*',
+                      'user.session*', 'history.txt', 'schedule.json')
+RUNTIME_DIRS = ('file_snapshots', 'models')
+
+# Чистка __pycache__ в репозитории: в эти каталоги не спускаемся
+# (точка версии, виртуальные окружения — чужая зона, не наше)
+_PRUNE_WALK = ('venv', 'node_modules')
+
+
+def _fmt_size(n):
+    """Человекочитаемый размер байтов."""
+    if n < 1024:
+        return f'{n} Б'
+    for unit in ('КБ', 'МБ', 'ГБ'):
+        n /= 1024
+        if n < 1024 or unit == 'ГБ':
+            return f'{n:.1f} {unit}'
+
+
+def check_python():
+    """(ok, detail): Python >= 3.9 (README «Требования»)."""
+    ver = '.'.join(map(str, sys.version_info[:3]))
+    need = '.'.join(map(str, MIN_PYTHON))
+    ok = sys.version_info >= MIN_PYTHON
+    return ok, (f'{ver} (нужен {need}+)' if ok
+                else f'{ver} — старая версия (нужен {need}+)')
+
+
+def check_optional_components():
+    """Опциональные компоненты: [(модуль, назначение, установлен?)].
+
+    find_spec — без импорта (тяжёлые пакеты не трогаем).
+    """
+    res = []
+    for mod, purpose in OPTIONAL_COMPONENTS:
+        try:
+            has = importlib.util.find_spec(mod) is not None
+        except (ImportError, ValueError):
+            has = False
+        res.append((mod, purpose, has))
+    return res
+
+
+def check_repo(repo_dir):
+    """Целостность репозитория: список отсутствующих элементов."""
+    missing = []
+    for name, want_dir in (('main.py', False), ('tg_cli', True),
+                           (TEMPLATE_NAME, False)):
+        p = repo_dir / name
+        if (p.is_dir() if want_dir else p.is_file()):
+            continue
+        missing.append(name)
+    return missing
+
+
+def load_template(repo_dir):
+    """Шаблон конфига из репозитория. ValueError/OSError — на мусоре."""
+    p = repo_dir / TEMPLATE_NAME
+    raw = json.loads(p.read_text(encoding='utf-8-sig'))
+    if not isinstance(raw, dict):
+        raise ValueError(f'{TEMPLATE_NAME} — не JSON-объект')
+    return raw
+
+
+def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
+    """Установка. Возвращает код возврата (0 — успех)."""
+    print(f'Установщик tg-cli v{__version__}: install')
+    ok, detail = check_python()
+    print(f'  [{"ok" if ok else "FAIL"}] Python: {detail}')
+    if not ok:
+        return 1
+    missing = check_repo(repo_dir)
+    if missing:
+        print(f'  [FAIL] репозиторий неполон: {", ".join(missing)}')
+        return 1
+    print(f'  [ok] репозиторий: main.py, tg_cli/, {TEMPLATE_NAME}')
+    for mod, purpose, has in check_optional_components():
+        mark = 'ok' if has else '!!'
+        tail = '' if has else ' (не установлен — опционально)'
+        print(f'  [{mark}] {mod} — {purpose}{tail}')
+    try:
+        template = load_template(repo_dir)
+    except (OSError, ValueError) as e:
+        print(f'  [FAIL] шаблон конфига: {e}')
+        return 1
+    cfg_path = config_dir / 'config.json'
+    if cfg_path.exists():
+        print(f'  [ok] конфиг уже есть: {cfg_path} — НЕ перезаписан')
+    elif dry_run:
+        print(f'  [dry-run] создан каталог и скопирован шаблон: {cfg_path}')
+    else:
+        try:
+            security.create_private_dir(config_dir)
+            tmp = config_dir / (cfg_path.name + '.tmp')
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(template, f, ensure_ascii=False, indent=2)
+            security.harden_file(tmp)
+            tmp.replace(cfg_path)
+            security.harden_file(cfg_path)
+        except OSError as e:
+            print(f'  [FAIL] не удалось создать конфиг: {e}')
+            return 1
+        print(f'  [ok] конфиг создан из шаблона: {cfg_path}')
+    # Права: best-effort отчёт (полноценный аудит — на старте клиента)
+    if config_dir.is_dir():
+        for prob in security.check_permissions(config_dir):
+            print(f'  [!!] права: {prob}')
+    print('  далее:')
+    print('    1. заполни плейсхолдеры в config.json: <Telegram bot API KEY>,'
+          ' <LLM API URL>, <LLM API KEY>, <имя модели>')
+    print('    2. запусти демона: python main.py agent serve --detach'
+          ' --allow ID')
+    return 0
+
+
+def daemon_status(config_dir):
+    """Жив ли демон: (alive, detail).
+
+    Консервативно (решение владельца: жив — отказ в удалении): «не
+    жив» только при явном отказе порта (SessionNotRunning). Любой
+    другой исход — ответ демона, auth-отказ, таймаут, мусор — на
+    порту что-то есть: считаем живым.
+    """
+    cfg_path = config_dir / 'config.json'
+    try:
+        cfg = Config(str(cfg_path))
+    except Exception as e:  # Config терпим к битому файлу, но на всякий
+        return True, f'конфиг не читается ({e}) — консервативно жив'
+    try:
+        resp = agentd.client_call(cfg, 'status', timeout=5.0)
+        return True, f'демон отвечает (pid {resp.get("pid")})'
+    except agentd.SessionNotRunning:
+        return False, 'порт отказал — демон не запущен'
+    except CommandError as e:
+        return True, f'на порту {cfg.agent_port} что-то есть: {e}'
+    except Exception as e:
+        return True, f'проверка дала неожиданный ответ ({e}) — консервативно жив'
+
+
+def _dir_size(path):
+    """Суммарный размер файлов каталога (рекурсивно)."""
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += (Path(root) / f).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def collect_uninstall_targets(config_dir, repo_dir):
+    """Что удалить: [(путь, размер_байт, 'file'|'dir')].
+
+    Каталог конфига: runtime-файлы (glob'ы) + каталоги file_snapshots/
+    и models/. Репозиторий: __pycache__ (скрытые каталоги и venv не
+    трогаем). Файлы под контролем версий не затрагиваются.
+    """
+    targets = []
+    if config_dir.is_dir():
+        for pat in RUNTIME_FILE_GLOBS:
+            for p in sorted(config_dir.glob(pat)):
+                if p.is_file():
+                    try:
+                        size = p.stat().st_size
+                    except OSError:
+                        size = 0
+                    targets.append((p, size, 'file'))
+        for name in RUNTIME_DIRS:
+            d = config_dir / name
+            if d.is_dir():
+                targets.append((d, _dir_size(d), 'dir'))
+    if repo_dir.is_dir():
+        for root, dirs, _files in os.walk(repo_dir):
+            keep = []
+            for d in dirs:
+                if d.startswith('.') or d in _PRUNE_WALK:
+                    continue  # .git, .venv и прочее — не наше
+                if d == '__pycache__':
+                    p = Path(root) / d
+                    targets.append((p, _dir_size(p), 'dir'))
+                else:
+                    keep.append(d)
+            dirs[:] = keep
+    return targets
+
+
+def do_uninstall(config_dir, repo_dir=REPO_DIR, yes=False, dry_run=False):
+    """Удаление. Возвращает код возврата (0 — успех/отмена, 1 — отказ)."""
+    print(f'Установщик tg-cli v{__version__}: uninstall')
+    if config_dir.is_dir():
+        alive, detail = daemon_status(config_dir)
+        if alive:
+            print(f'  [FAIL] демон, похоже, жив — удаление отказано'
+                  f' ({detail})')
+            print('         сначала останови: python main.py agent stop')
+            return 1
+        print(f'  [ok] демон не мешает удалению: {detail}')
+    else:
+        print(f'  [ok] каталога конфига нет: {config_dir}')
+    targets = collect_uninstall_targets(config_dir, repo_dir)
+    if not targets:
+        print('  удалять нечего — чисто')
+        return 0
+    total = 0
+    print('  к удалению:')
+    for p, size, _kind in targets:
+        print(f'    - {p}  ({_fmt_size(size)})')
+        total += size
+    print(f'  всего: {len(targets)} шт., {_fmt_size(total)}')
+    # История REPL привязана к ~/.tg_cli жёстко (repl.py): при кастомном
+    # каталоге конфига она лежит вне его — только пометка, не удаляем
+    hist = security.DEFAULT_HISTORY
+    if hist.is_file() and hist.parent != Path(config_dir).resolve():
+        print(f'  пометка: история REPL {hist} — вне каталога конфига,'
+              ' не удалена')
+    if dry_run:
+        print('  [dry-run] ничего не удалено')
+        return 0
+    if not yes:
+        try:
+            ans = input('  удалить? [y/N] ').strip().lower()
+        except EOFError:
+            ans = ''
+        if ans not in ('y', 'yes', 'д', 'да'):
+            print('  отменено — ничего не удалено')
+            return 0
+    errors = []
+    for p, _size, kind in targets:
+        try:
+            if kind == 'dir':
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+        except OSError as e:
+            errors.append(f'{p}: {e}')
+    for msg in errors:
+        print(f'  [FAIL] не удалось удалить: {msg}')
+    try:
+        if config_dir.is_dir() and not any(config_dir.iterdir()):
+            config_dir.rmdir()
+            print(f'  [ok] каталог {config_dir} — пуст, удалён')
+    except OSError:
+        pass
+    if errors:
+        print('  удаление завершено с ошибками')
+        return 1
+    print('  удаление завершено')
+    return 0
+
+
+def main(argv=None):
+    # Стабильный UTF-8 вывод в консолях Windows (как в cli.main)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
+    p = argparse.ArgumentParser(
+        prog='installer.py',
+        description='Установщик tg-cli: install и uninstall '
+                    '(см. README «Установка и удаление»)')
+    p.add_argument('--version', action='version',
+                   version=f'tg-cli {__version__}')
+    sub = p.add_subparsers(dest='cmd')
+    sub.required = True
+    pi = sub.add_parser('install',
+                        help='проверить компоненты и скопировать шаблон')
+    pi.add_argument('--config-dir', metavar='PATH', default=None,
+                    help=f'каталог конфига (дефолт: {DEFAULT_CONFIG_DIR})')
+    pi.add_argument('--dry-run', action='store_true',
+                    help='только показать план, без изменений')
+    pu = sub.add_parser('uninstall',
+                        help='удалить runtime-файлы и __pycache__')
+    pu.add_argument('--config-dir', metavar='PATH', default=None,
+                    help=f'каталог конфига (дефолт: {DEFAULT_CONFIG_DIR})')
+    pu.add_argument('--repo-dir', metavar='PATH', default=str(REPO_DIR),
+                    help='каталог репозитория (чистка __pycache__; '
+                         'дефолт: место расположения установщика)')
+    pu.add_argument('--yes', '-y', action='store_true',
+                    help='без подтверждения')
+    pu.add_argument('--dry-run', action='store_true',
+                    help='только показать план, без изменений')
+    ns = p.parse_args(argv)
+    config_dir = Path(ns.config_dir) if ns.config_dir else DEFAULT_CONFIG_DIR
+    if ns.cmd == 'install':
+        return do_install(config_dir, dry_run=ns.dry_run)
+    return do_uninstall(config_dir, repo_dir=Path(ns.repo_dir),
+                        yes=ns.yes, dry_run=ns.dry_run)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -41,6 +41,30 @@ python -m tg_cli --help         # глобальные флаги (то же с�
 | `--no-color` | отключить цвета |
 | `--version` | версия |
 
+## Установка и удаление
+
+`python installer.py install` — проверка Python (3.9+), целостности
+репозитория и опциональных компонентов (telethon, pyreadline3, PyAV,
+Piper, faster-whisper — справочно, не обязательны), создание `~/.tg_cli`
+(приватный каталог) и копирование шаблона конфига
+(`config.template.json` — под контролем версий в репозитории).
+Существующий конфиг **не перезаписывается**. Плейсхолдеры заполняются
+вручную: `<Telegram bot API KEY>` (токен), `<LLM API URL>`,
+`<LLM API KEY>`, `<имя модели>` (секция harness — при `enabled: true`).
+Демон не запускается автоматически: `python main.py agent serve --detach
+--allow ID`.
+
+`python installer.py uninstall` — полное удаление. Если демон жив —
+**отказывает** (сначала останови: `python main.py agent stop`). Удаляет
+runtime-файлы каталога конфига: `config.json*`, `client.log*`,
+`harness.session*` (включая sidecar'ы SQLite), `user.session*`,
+`history.txt`, `schedule.json`, `file_snapshots/`, `models/` (голосовые
+и TTS-модели) и `__pycache__` в репозитории. Каталог репозитория сам
+не затрагивается. Подтверждение — запрос `[y/N]` (`--yes` — без запроса).
+
+Общие флаги: `--config-dir PATH` — каталог конфига вместо `~/.tg_cli`;
+`--dry-run` — показать план без изменений.
+
 ## Быстрый старт (боевой режим)
 
 1. Получи токен у [@BotFather](https://t.me/BotFather): `/newbot` → скопируй токен.
