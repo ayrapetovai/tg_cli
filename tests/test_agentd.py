@@ -762,6 +762,8 @@ sched_dir = Path(tempfile.mkdtemp(prefix='tgcli_sched17_'))
 try:
     d17.cfg = SimpleNamespace(send_md=False)   # без md-конвертации
     d17.log = logging.getLogger('test17')
+    d17.lock = threading.Lock()                # журнал исходящих (п43)
+    d17.sent_log = []
     sent17 = []
 
     class _Api17:
@@ -830,6 +832,8 @@ def _mk18(harness_obj):
     d._harness_q = queue18.Queue()
     d._harness_busy = False
     d._harness_chat = None
+    d.lock = threading.Lock()      # журнал исходящих (п43)
+    d.sent_log = []
     d.cfg = SN18(send_md=False)
     d.api = _Api18()
     d.harness = harness_obj
@@ -937,6 +941,210 @@ for args, frag in (
     assert not ok and frag in msg, (args, ok, msg)
 
 print('18. agent ask (прямой запрос к LLM харнеса) OK')
+
+# 19. журнал исходящих sent_log + op_sent + CLI agent sent (п43):
+# запись при каждой УСПЕШНОЙ отправке из всех точек (send/media/
+# answer/schedule/queue/edit/forward), хвост/фильтр/потолки, журнал
+# в админском subset инструментов и в batch-списке
+
+
+class _Api19:
+    def __init__(self):
+        self.sent19 = []
+
+    def send_message(self, chat, text, **kw):
+        self.sent19.append((chat, text))
+        return {'message_id': 7, 'date': 1000, 'text': text}
+
+    def send_photo(self, chat, src, caption=None, reply_id=None,
+                   silent=None):
+        self.sent19.append((chat, caption))
+        return {'message_id': 8, 'date': 1001}
+
+    def send_sticker(self, chat, src, reply_id=None, silent=None):
+        self.sent19.append((chat, None))
+        return {'message_id': 9, 'date': 1002}
+
+    def edit_message_text(self, chat, mid, text, **kw):
+        self.sent19.append((chat, text))
+        return {'message_id': mid, 'date': 1003}
+
+    def forward_message(self, frm, to, mid):
+        self.sent19.append((frm, mid))
+        return {'message_id': 10, 'date': 1004}
+
+
+def _mk19():
+    """Голый демон для секции 19: журнал + lock + api."""
+    d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    d.log = logging.getLogger('test19')
+    d.lock = threading.Lock()
+    d.inbox = []
+    d.sent_lines = 0
+    d.sent_log = coll19.deque(maxlen=agentd.SENT_LOG_CAP)
+    d.queue = []
+    d.cfg = SN18(send_md=False)
+    d.api = _Api19()
+    return d
+
+
+import collections as coll19
+from tg_cli.commands import (_agent_sent as _cli_sent19,
+                             md_to_html as md19)
+
+# 19a. op_send пишет запись; усечение текста и фолбэк даты (msg=None)
+d19 = _mk19()
+d19.op_send({'chat': 42, 'text': 'привет'})
+rec19 = d19.sent_log[-1]
+assert rec19 == {'chat_id': 42, 'message_id': 7, 'date': 1000,
+                 'text': 'привет', 'origin': 'send'}, rec19
+d19._log_sent(42, None, 'x' * 500, 'send')
+rec19 = d19.sent_log[-1]
+assert len(rec19['text']) == agentd.SENT_TEXT_CAP, rec19
+assert rec19['message_id'] is None and isinstance(rec19['date'], int)
+
+# 19b. медиа: подпись или метка вида — без подписи текст пустым не
+# остаётся (по журналу видно, что и куда ушло)
+d19.op_send_media({'kind': 'photo', 'chat': 42, 'source': 'x.jpg',
+                   'caption': 'подпись'})
+rec19 = d19.sent_log[-1]
+assert rec19['origin'] == 'media' and rec19['text'] == 'подпись', rec19
+d19.op_send_media({'kind': 'sticker', 'chat': 43, 'source': 's.webm'})
+rec19 = d19.sent_log[-1]
+assert rec19['text'] == '[sticker]' and rec19['chat_id'] == 43, rec19
+
+# 19c. ответ харнеса: в журнале ОРИГИНАЛ до md-конвертации, API
+# получает конвертированный (журнал — для опознания, не HTML-шум)
+d19.cfg = SN18(send_md=True)
+d19.api.sent19.clear()
+assert d19._send_answer(42, '**жирный**') is True
+rec19 = d19.sent_log[-1]
+assert rec19['origin'] == 'answer', rec19
+assert rec19['text'] == '**жирный**', rec19
+assert d19.api.sent19[-1] == (42, md19('**жирный**')), d19.api.sent19
+d19.cfg = SN18(send_md=False)
+
+# 19d. планировщик: текст с пометкой, chat из задания
+sched_dir19 = Path(tempfile.mkdtemp(prefix='tgcli_sent19_'))
+try:
+    d19.scheduler = agentd.scheduler_mod.Scheduler(
+        sched_dir19 / 'sched.json')
+    d19.scheduler.add('100', 'напоминание', when=time.time() - 1)
+    d19._schedule_tick()
+    rec19 = d19.sent_log[-1]
+    assert rec19['origin'] == 'schedule', rec19
+    assert rec19['chat_id'] == '100', rec19
+    assert rec19['text'].startswith(agentd.SCHED_TEXT_MARK), rec19
+    assert 'напоминание' in rec19['text'], rec19
+finally:
+    import shutil as shutil19
+    shutil19.rmtree(sched_dir19, ignore_errors=True)
+
+# 19e. очередь отложенной отправки: успешная отправка → запись
+d19.queue = [{'send_at': time.time() - 1, 'chat': 55,
+              'text': 'отложенное', 'tries': 0}]
+d19._queue_tick()
+assert d19.queue == [], d19.queue
+rec19 = d19.sent_log[-1]
+assert rec19['origin'] == 'queue' and rec19['chat_id'] == 55, rec19
+assert rec19['text'] == 'отложенное', rec19
+
+# 19f. правка и пересылка
+d19.op_edit({'chat': 42, 'mid': 7, 'text': 'правка'})
+rec19 = d19.sent_log[-1]
+assert rec19['origin'] == 'edit' and rec19['text'] == 'правка', rec19
+d19.op_forward({'mode': 'forward', 'to': 60, 'from': 42, 'mid': 7})
+rec19 = d19.sent_log[-1]
+assert rec19['origin'] == 'forward' and rec19['chat_id'] == 60, rec19
+assert rec19['text'] == '(forward 42:7)', rec19
+
+# 19g. op_sent: хвост (новые сверху), дефолт 50, фильтр по чату
+# (str-сравнение), границы limit, валидация
+for i in range(60):
+    d19._log_sent(42, {'message_id': i, 'date': 2000 + i},
+                  f'сообщение {i}', 'send')
+total19 = len(d19.sent_log)
+assert total19 == 69, total19   # 9 записей точек выше + 60 ниже
+resp19 = d19.op_sent({'limit': 10})
+assert resp19['count'] == 10, resp19
+assert resp19['messages'][0]['text'] == 'сообщение 59', resp19
+assert resp19['messages'][-1]['text'] == 'сообщение 50', resp19
+resp19 = d19.op_sent({})
+assert resp19['count'] == 50, resp19
+d19._log_sent(44, None, 'в другой чат', 'send')
+resp19 = d19.op_sent({'chat': '44'})     # строковый ID — как у op_wait
+assert resp19['count'] == 1, resp19
+assert resp19['messages'][0]['chat_id'] == 44, resp19
+resp19 = d19.op_sent({'chat': 44})       # числовой — то же самое
+assert resp19['count'] == 1, resp19
+assert d19.op_sent({'limit': 0})['count'] == 50     # 0 → дефолт
+assert d19.op_sent({'limit': -5})['count'] == 1     # потолок снизу
+assert d19.op_sent({'limit': 999})['count'] == 70   # 70 записей всего
+try:
+    d19.op_sent({'limit': 'abc'})
+    raise AssertionError('ожидалась ошибка: limit')
+except CE18 as e:
+    assert 'целое число' in str(e), e
+
+# 19h. кольцо: старые записи вытесняются, потолок SENT_LOG_CAP
+d19r = _mk19()
+for i in range(agentd.SENT_LOG_CAP + 1):
+    d19r._log_sent(1, None, f'м {i}', 'send')
+assert len(d19r.sent_log) == agentd.SENT_LOG_CAP
+assert d19r.sent_log[0]['text'] == 'м 1', d19r.sent_log[0]
+assert d19r.sent_log[-1]['text'] == f'м {agentd.SENT_LOG_CAP}'
+
+# 19i. журнал доступен модели: имя + схема инструментов, batch-список
+assert 'sent' in agentd.HARNESS_TOOL_NAMES
+names19 = [t['function']['name'] for t in agentd.HARNESS_TOOL_SCHEMAS]
+assert 'sent' in names19, names19
+assert 'sent' in agentd.BATCH_OPS
+
+# 19j. CLI-парсинг _agent_sent (ошибки — до client_call) и квитанция
+def run_cli19(args):
+    buf = _io18.StringIO()
+    try:
+        with _ctx18.redirect_stdout(buf):
+            _cli_sent19(SN18(config=None), args, None)
+        return True, json.loads(buf.getvalue())
+    except CE18 as e:
+        return False, str(e)
+
+
+for args19, frag19 in (
+        (['abc'], 'целое число'),
+        (['0'], 'положительное'),
+        (['-3'], 'Неизвестный ключ'),
+        (['--chat'], 'нужен ID'),
+        (['--chat', 'abc'], 'целый номер'),
+        (['--foo'], 'Неизвестный ключ'),
+):
+    ok19, msg19 = run_cli19(args19)
+    assert not ok19 and frag19 in msg19, (args19, ok19, msg19)
+
+calls19 = []
+_orig_call19 = agentd.client_call
+
+
+def _fake_call19(cfg, op, params=None, timeout=15.0):
+    calls19.append((op, params))
+    return {'count': 1, 'messages': [{'chat_id': 42, 'origin': 'send'}]}
+
+
+agentd.client_call = _fake_call19
+try:
+    ok19, out19 = run_cli19(['5', '--chat', '42'])
+    ok19b, _ = run_cli19([])
+finally:
+    agentd.client_call = _orig_call19
+assert ok19 and out19 == {'ok': True, 'count': 1,
+                          'messages': [{'chat_id': 42,
+                                        'origin': 'send'}]}, out19
+assert ok19b, out19b
+assert calls19 == [('sent', {'limit': 5, 'chat': 42}),
+                   ('sent', {'limit': 50, 'chat': None})], calls19
+
+print('19. журнал исходящих (sent_log/op_sent/CLI sent) OK')
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)

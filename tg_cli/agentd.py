@@ -59,6 +59,13 @@ RAW_RING = 100
 # хранилище; сам файл качается по требованию.
 MEDIA_INDEX_CAP = 500
 
+# Журнал исходящих (п43): кольцо в ОЗУ — диагностика доставки (инцидент
+# с планировщиком: модель не могла подтвердить, что сообщение доехало
+# в чат). Старые записи вытесняются; текст усечён — журнал для
+# опознания сообщений, а не хранилище.
+SENT_LOG_CAP = 500
+SENT_TEXT_CAP = 200
+
 # Пакетный режим (agent batch): потолок операций в пачке и белый
 # список быстрых операций. Блокирующие (poll/wait/stop) и вложенный
 # batch запрещены — пачка не должна вешать соединение.
@@ -97,8 +104,8 @@ SCHED_TEXT_MARK = '[по расписанию] '
 # файловым инструментом).
 HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'edit_message', 'delete', 'react', 'forward',
-    'export_records', 'chats', 'status', 'restart', 'flag', 'strangers',
-    'allow_stranger', 'sessions', 'session_history',
+    'export_records', 'sent', 'chats', 'status', 'restart', 'flag',
+    'strangers', 'allow_stranger', 'sessions', 'session_history',
     'read', 'write', 'edit', 'glob', 'grep', 'shell',
     'snapshots', 'revert'})
 
@@ -148,6 +155,14 @@ HARNESS_TOOL_SCHEMAS = [
           ('to', 'from', 'mid')),
     _tool('export_records', 'Выгрузить все записи чата из inbox',
           {'chat': {'type': 'integer'}}, ('chat',)),
+    _tool('sent', 'Журнал исходящих: хвост отправленных сообщений — '
+                  'диагностика доставки (дошло ли и каким путём: '
+                  'send/media/answer/schedule/queue/edit/forward)',
+          {'limit': {'type': 'integer',
+                    'description': 'сколько последних записей '
+                                   '(1..200, по умолчанию 50)'},
+           'chat': {'type': 'integer', 'description': 'фильтр по чату'}},
+          ()),
     _tool('chats', 'Список чатов с числом непрочитанных', {}),
     _tool('status', 'Статус демона: pid, счётчики, очередь, баны', {}),
     _tool('restart', 'Перезапустить демона: подтверждение придёт сразу; '
@@ -296,7 +311,7 @@ BATCH_OPS = frozenset({
     'status', 'tail', 'download', 'search', 'send', 'send_later',
     'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
     'react', 'flag', 'allow_stranger', 'strangers', 'chats',
-    'export_records', 'pin', 'unpin'})
+    'export_records', 'sent', 'pin', 'unpin'})
 
 # Типы апдейтов, которые демон просит у Telegram явно: сообщения
 # (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
@@ -785,6 +800,7 @@ class AgentDaemon:
         self.strangers = {}         # author_id → {'name', 'first_seen'}
         self.stranger_ok = set()    # временно разрешённые писать
         self.media_index = {}       # «chat:message_id» → file_id (download)
+        self.sent_log = deque(maxlen=SENT_LOG_CAP)  # исходящие (п43)
         self.interrupt = False      # флаг прерывания (стоп-слово админа)
         self.interrupt_info = None  # подробности последнего прерывания
         self.queue = []             # очередь отложенной отправки
@@ -1263,9 +1279,10 @@ class AgentDaemon:
                 done.add(id(rec))
                 continue
             try:
-                self.api.send_message(rec['chat'], rec['text'],
-                                      **rec.get('kwargs', {}))
+                msg = self.api.send_message(rec['chat'], rec['text'],
+                                            **rec.get('kwargs', {}))
                 done.add(id(rec))
+                self._log_sent(rec['chat'], msg, rec['text'], 'queue')
             except TelegramError:
                 rec['tries'] = rec.get('tries', 0) + 1
                 if rec['tries'] >= 3:
@@ -1299,11 +1316,13 @@ class AgentDaemon:
         for rec in fired:
             try:
                 kwargs, need_md = self._md_kwargs({})
-                self.api.send_message(
+                msg = self.api.send_message(
                     rec['chat'],
                     self._md_text(SCHED_TEXT_MARK + rec['text'], need_md),
                     **kwargs)
                 self.scheduler.confirm_delivered(rec['id'], True)
+                self._log_sent(rec['chat'], msg,
+                               SCHED_TEXT_MARK + rec['text'], 'schedule')
                 self.log.info('планировщик: сработало задание %s '
                               'chat=%s', rec['id'], rec['chat'])
             except Exception as e:   # сеть/формат — задание не роняет
@@ -1320,6 +1339,20 @@ class AgentDaemon:
         поддержание индикатора гаснет."""
         with self.lock:
             self.sent_lines = len(self.inbox)
+
+    def _log_sent(self, chat, msg, text, origin):
+        """Журнал исходящих (п43): запись при каждой УСПЕШНОЙ
+        отправке; deque — старые записи вытесняются. origin — путь
+        отправки (send/media/answer/schedule/queue/edit/forward):
+        по нему видно, КАК ушло сообщение. Текст усечён SENT_TEXT_CAP
+        — журнал для опознания, а не хранилище."""
+        rec = {'chat_id': chat,
+               'message_id': (msg or {}).get('message_id'),
+               'date': (msg or {}).get('date') or int(time.time()),
+               'text': str(text or '')[:SENT_TEXT_CAP],
+               'origin': origin}
+        with self.lock:
+            self.sent_log.append(rec)
 
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
 
@@ -1386,11 +1419,13 @@ class AgentDaemon:
         send_md по умолчанию true — ответ модели конвертируется в HTML
         с parse_mode=HTML, иначе Telegram показывает разметку как есть."""
         kwargs, need_md = self._md_kwargs({})
+        orig_text = text      # для журнала — оригинал до md-конвертации
         text = self._md_text(text, need_md)
         delay = HARNESS_SEND_RETRY_DELAY
         for attempt in range(1, HARNESS_SEND_RETRIES + 1):
             try:
-                self.api.send_message(cid, text, **kwargs)
+                msg = self.api.send_message(cid, text, **kwargs)
+                self._log_sent(cid, msg, orig_text, 'answer')
                 return True
             except TelegramError as e:
                 self.log.error('harness: не отправлен ответ чат=%s (попытка %s/%s): %s',
@@ -1888,6 +1923,7 @@ class AgentDaemon:
         msg = self.api.send_message(
             chat, self._md_text(req['text'], need_md), **kwargs)
         self._mark_sent()
+        self._log_sent(chat, msg, req['text'], 'send')
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date'),
@@ -1912,6 +1948,7 @@ class AgentDaemon:
         else:
             resp = self.api.forward_message(frm, to, mid)
         resp = resp if isinstance(resp, dict) else {}
+        self._log_sent(to, resp, f'({mode} {frm}:{mid})', 'forward')
         return {'mode': mode, 'chat_id': to,
                 'message_id': resp.get('message_id'),
                 'date': resp.get('date')}
@@ -1998,6 +2035,7 @@ class AgentDaemon:
         else:
             raise CommandError(f'неизвестный тип медиа: {kind!r}')
         self._mark_sent()
+        self._log_sent(chat, msg, caption or f'[{kind}]', 'media')
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date')}
@@ -2019,6 +2057,7 @@ class AgentDaemon:
                           if k != 'reply_markup'}
             msg = self.api.edit_message_caption(chat, mid, text,
                                                 **cap_kwargs)
+        self._log_sent(chat, msg, req['text'], 'edit')
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id', mid),
                 'date': (msg or {}).get('date')}
@@ -2142,6 +2181,30 @@ class AgentDaemon:
             recs = [d for d in self.inbox
                     if str(d.get('chat_id')) == chat]
         return {'records': recs}
+
+    def op_sent(self, req):
+        """Журнал исходящих (п43): хвост sent_log — что демон
+        отправлял в чаты (диагностика доставки).
+
+        limit — сколько последних записей (1..200, по умолчанию 50);
+        chat — фильтр по ID чата (сравнение через str — устойчиво к
+        batch/сокет-клиентам, как у op_wait). Квитанция: {count,
+        messages} — новые сверху. Журнал в ОЗУ: стирается при
+        рестарте демона.
+        """
+        try:
+            limit = int(req.get('limit') or 50)
+        except (TypeError, ValueError):
+            raise CommandError('sent: limit — целое число') from None
+        limit = max(1, min(limit, 200))
+        chat = req.get('chat')
+        with self.lock:
+            log = list(self.sent_log)
+        if chat is not None:
+            cs = str(chat)
+            log = [r for r in log if str(r.get('chat_id')) == cs]
+        tail = log[-limit:]
+        return {'count': len(tail), 'messages': list(reversed(tail))}
 
     def op_sessions(self, req):
         """Сессии харнеса: у каких чатов есть диалог (число сообщений

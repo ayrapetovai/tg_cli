@@ -1525,6 +1525,46 @@ def _agent_search(ctx, args, ui):
     _agent_out(resp)
 
 
+def _agent_sent(ctx, args, ui):
+    """agent sent [N] [--chat ID]: хвост журнала исходящих демона (п43).
+
+    N — сколько последних записей (по умолчанию 50, потолок 200);
+    --chat ID — фильтр по чату. Демон пишет журнал при каждой
+    УСПЕШНОЙ отправке (send/media/ответ харнеса/планировщик/очередь/
+    правка/пересылка) — «дошло ли до чата» проверяется без владельца.
+    Квитанция: {count, messages:[{chat_id, message_id, date, text,
+    origin}]} — новые сверху. Журнал в ОЗУ: стирается при рестарте.
+    """
+    n, chat = 50, None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '--chat':
+            if i + 1 >= len(args):
+                raise CommandError('--chat: нужен ID чата')
+            i += 1
+            try:
+                chat = int(args[i])
+            except ValueError:
+                raise CommandError(
+                    f'--chat: целый номер: {args[i]!r}') from None
+        elif a.startswith('-'):
+            raise CommandError(f'Неизвестный ключ: {a} (см. help agent)')
+        else:
+            try:
+                n = int(a)
+            except ValueError:
+                raise CommandError(f'N — целое число: {a!r}') from None
+            if n < 1:
+                raise CommandError('N: положительное целое число')
+        i += 1
+    from . import agentd
+    resp = agentd.client_call(ctx.config, 'sent',
+                              {'limit': n, 'chat': chat})
+    _agent_out({'ok': True, 'count': resp.get('count', 0),
+                'messages': resp.get('messages', [])})
+
+
 def _agent_batch(ctx, args, ui):
     """agent batch <json> — пачка операций демона одним вызовом.
 
@@ -2334,6 +2374,8 @@ def _agent_msg_op(ctx, op, args, ui):
           'системная Downloads); '
           'search <запрос> [--chat ID] [--author ID] [--limit N] — '
           'поиск по тексту inbox (включая прочитанное); '
+          'sent [N] [--chat ID] — хвост журнала исходящих демона '
+          '(что и куда отправлял; диагностика доставки, п43); '
           'batch <json> — пачка операций одним вызовом (JSON-массив, '
           'у каждой операции своя квитанция, ошибки не фатальны); '
           'doctor — снимок здоровья одним вызовом (демон, токен, '
@@ -2368,6 +2410,7 @@ def cmd_agent(ctx, args, ui):
                 'agent allow-stranger <author_id> | '
                 'agent export <chat_id> <путь> [--format md|json] | '
                 'agent chats | agent status | agent tail [N] | '
+                'agent sent [N] [--chat ID] | '
                 'agent forward|copy <куда> <откуда> <message_id> | '
                 'agent download <chat_id> <message_id> [папка] | '
                 'agent search <запрос> [--chat ID] [--author ID] '
@@ -2421,6 +2464,8 @@ def cmd_agent(ctx, args, ui):
             _agent_download(ctx, rest, ui)
         elif sub == 'search':
             _agent_search(ctx, rest, ui)
+        elif sub == 'sent':
+            _agent_sent(ctx, rest, ui)
         elif sub == 'batch':
             _agent_batch(ctx, rest, ui)
         elif sub == 'doctor':
@@ -2440,8 +2485,8 @@ def cmd_agent(ctx, args, ui):
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
-                'download, search, batch, doctor, pin, unpin, stop, '
-                'restart')
+                'download, search, sent, batch, doctor, pin, unpin, '
+                'stop, restart')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
