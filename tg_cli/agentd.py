@@ -1195,16 +1195,21 @@ class AgentDaemon:
                 compact_keep=self.cfg.harness_compact_keep,
                 executor=self._harness_tool,
                 tool_schemas=self._tool_schemas)
-            # MCP (HARNESS.md «MCP: план поддержки», фаза 3):
-            # настроенные локальные stdio-серверы; старт синхронный
-            # (асинхронный с grace — фаза 4); отказ сервера —
-            # предупреждение в лог, остальные стартуют
+            # MCP (HARNESS.md «MCP: план поддержки», фазы 3-4):
+            # настроенные локальные stdio-серверы; старт
+            # асинхронный (потоки-супервайзеры; ход ждёт новые
+            # серверы grace'ом — wait_grace в _harness_loop); отказ
+            # сервера — backoff-повторы, остальные стартуют.
+            # Отложенные тулзы: harness.mcp.json рядом с конфигом
+            # (как harness.session; TTL 30 дней)
             self._mcp = McpManager(
                 self.cfg.harness_mcp,
                 call_timeout=self.cfg.harness_mcp_call_timeout,
                 workdir=self.cfg.harness_workdir,
                 base_schemas=self._tool_schemas,
-                sink=self._tool_schemas)
+                sink=self._tool_schemas,
+                retained_path=(Path(self.cfg.path).parent
+                               / 'harness.mcp.json'))
             self._mcp.start_all()
             # Дневной потолок websearch (п48): счётчик в памяти,
             # сброс при рестарте — как TokenBudget; инструменты
@@ -2050,6 +2055,14 @@ class AgentDaemon:
             # пачки)
             self._harness_busy = True
             try:
+                mgr = getattr(self, '_mcp', None)
+                if mgr is not None:
+                    # MCP grace (HARNESS.md «MCP: план поддержки», фаза 4):
+                    # ждем первую попытку подключения нового сервера
+                    # (до 2 с от старта демона) — тулы медленного
+                    # сервера попадут в схемы первого хода; на
+                    # backoff-повторах не ждем
+                    mgr.wait_grace()
                 self._harness_answer(cid, self._merge_burst(cid, d))
             except Exception as e:
                 self.log.error('harness: сбой обработки чата=%s: %s', cid, e)
@@ -2467,6 +2480,11 @@ class AgentDaemon:
                         0, (svc.get('total_tokens') or 0) - svc_cached),
                     'service_cached': svc_cached,
                 }
+            mcp = getattr(self, '_mcp', None)
+            if mcp is not None:
+                # MCP-блок (HARNESS.md «MCP: план поддержки», фаза 4):
+                # состояние на сервер {status, tools}
+                out['mcp'] = mcp.status()
         return out
 
     def op_doctor(self, req):

@@ -128,6 +128,21 @@ def check(name, cond):
         failures.append(name)
 
 
+def wait_for(pred, timeout=5.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return pred()
+
+
+def wait_mcp(mgr, count, timeout=10.0):
+    """Дождаться подключения серверов: старт асинхронный (фаза 4 —
+    потоки-супервайзеры), соединения возникают не мгновенно."""
+    return wait_for(lambda: mgr.tool_count >= count, timeout=timeout)
+
+
 ADMIN_ID = '777'
 ALLOW_ID = '888'
 CHAT = '100'
@@ -173,12 +188,12 @@ mgr = McpManager({'fake': {'command': [sys.executable, str(FAKE)]}},
                  base_schemas=[{'type': 'function',
                                 'function': {'name': 'base'}}],
                  sink=sink)
-mgr.start_all()
-names = [s['function']['name'] for s in sink]
+mgr.start_all()          # старт асинхронный (фаза 4)
 check('менеджер: sink = встроенные + mcp-схемы',
-      names[:1] == ['base'] and
-      names[1:] == ['mcp__fake__echo', 'mcp__fake__boom',
-                    'mcp__fake__crash'])
+      wait_mcp(mgr, 3) and
+      [s['function']['name'] for s in sink] ==
+      ['base', 'mcp__fake__echo', 'mcp__fake__boom',
+       'mcp__fake__crash'])
 sch = next(s for s in sink
            if s['function']['name'] == 'mcp__fake__echo')
 check('менеджер: inputSchema сервера — как есть',
@@ -202,8 +217,9 @@ mgr2 = McpManager({'off': {'command': [sys.executable, '-c', 'pass'],
                    'fake': {'command': [sys.executable, str(FAKE)]}},
                   sink=sink2)
 mgr2.start_all()          # отказ не должен бросать
-check('менеджер: disabled пропуск, отказ — лог, остальные стартуют',
-      mgr2.tool_count == 3 and mgr2.failed == ['bad'])
+check('менеджер: disabled пропуск, отказ — backoff, остальные стартуют',
+      wait_mcp(mgr2, 3) and
+      wait_for(lambda: 'bad' in mgr2.failed, timeout=10))
 mgr2.stop_all()
 
 sink3 = []
@@ -211,10 +227,13 @@ mgr3 = McpManager({'a.b': {'command': [sys.executable, str(FAKE)]},
                    'a_b': {'command': [sys.executable, str(FAKE)]}},
                   sink=sink3)
 mgr3.start_all()
+# финал: сервер 'a.b' (меньше в сортировке) выиграл — его тулы в
+# реестре под именем mcp__a_b__echo; тулзы 'a_b' пропущены
 check('менеджер: коллизия имён после санитизации — пропуск '
       '(первый выиграл)',
-      mgr3.tool_count == 3
-      and mgr3.resolve('mcp__a_b__echo')[0] == 'a.b')
+      wait_for(lambda: mgr3.tool_count == 3
+               and (mgr3.resolve('mcp__a_b__echo') or ('',))[0] == 'a.b',
+               timeout=10))
 mgr3.stop_all()
 
 
@@ -266,15 +285,6 @@ def upd(uid, author_id, text='привет'):
         'from': {'id': author_id, 'first_name': 'Юзер'}, 'text': text}}
 
 
-def wait_for(pred, timeout=5.0):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        if pred():
-            return True
-        time.sleep(0.05)
-    return pred()
-
-
 # Каждому демону свой каталог: файл сессий живёт рядом с конфигом
 _n_dirs = [0]
 
@@ -307,6 +317,7 @@ def tool_messages(d):
 
 # 4a. Прямые вызовы диспетчера: админ, неизвестное имя, не-админ
 d, api = make_daemon()
+check('демон: сервер подключён (асинхронный старт)', wait_mcp(d._mcp, 3))
 d._harness_chat = CHAT
 d._harness_is_admin = True
 check('диспетчер: админ вызывает echo',
@@ -385,8 +396,10 @@ d.shutdown()
 
 # 4g. Shutdown демона — MCP-дочки остановлены (иначе сироты)
 d, api = make_daemon()
+ok = wait_mcp(d._mcp, 3)
 client = d._mcp.resolve('mcp__fake__echo')[1]
-check('shutdown: сервер жив до остановки', client.alive)
+check('shutdown: сервер жив до остановки',
+      ok and client is not None and client.alive)
 d.shutdown()
 check('shutdown: сервер остановлен', not client.alive)
 
