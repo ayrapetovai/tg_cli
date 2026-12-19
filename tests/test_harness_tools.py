@@ -52,6 +52,10 @@ CHAT = '100'
 class FakeAPI:
     def __init__(self):
         self.sent = []
+        self.pins = []            # п70: (chat, mid, silent)
+        self.unpins = []          # п70: (chat, mid)
+        self.unpin_alls = []      # п70: chat
+        self.chat_data = {}       # п70: ответ get_chat
 
     def send_message(self, chat, text, **kw):
         self.sent.append((chat, text))
@@ -59,6 +63,21 @@ class FakeAPI:
 
     def send_chat_action(self, chat):
         return True
+
+    def pin_chat_message(self, chat, mid, silent=False):   # п70
+        self.pins.append((chat, mid, silent))
+        return True
+
+    def unpin_chat_message(self, chat, mid):               # п70
+        self.unpins.append((chat, mid))
+        return True
+
+    def unpin_all_chat_messages(self, chat):               # п70
+        self.unpin_alls.append(chat)
+        return True
+
+    def get_chat(self, chat):                             # п70
+        return self.chat_data
 
 
 class FakeLLM:
@@ -250,6 +269,63 @@ for name in sorted(agentd.HARNESS_TOOL_NAMES):
         missing.append(name)
 check('whitelist: все имена реализованы (ops, файловые, веб, ветки демона)',
       not missing)
+
+# 9. п70: pin/unpin/pinned — инструменты закрепления. Op-коды уже
+#    были (CLI); тул добавил схему + дефолт chat на текущий чат хода
+d, api = make_daemon()
+names = {t['function']['name'] for t in agentd.HARNESS_TOOL_SCHEMAS}
+check('п70: pin/unpin/pinned в именах и схемах',
+      {'pin', 'unpin', 'pinned'} <= agentd.HARNESS_TOOL_NAMES
+      and {'pin', 'unpin', 'pinned'} <= names)
+pin_schema = next(t for t in agentd.HARNESS_TOOL_SCHEMAS
+                  if t['function']['name'] == 'pin')
+check('п70: схема pin — mid обязателен',
+      pin_schema['function']['parameters']['required'] == ['mid'])
+
+# pin: явные chat+mid (+silent)
+r = d._harness_tool('pin', {'chat': 200, 'mid': 42, 'silent': True})
+check('п70: pin — вызов API с параметрами',
+      api.pins == [(200, 42, True)]
+      and r == {'chat_id': 200, 'message_id': 42})
+# pin: без chat — дефолт текущий чат хода
+d._harness_chat = CHAT
+r = d._harness_tool('pin', {'mid': 7})
+check('п70: pin без chat — текущий чат хода',
+      api.pins[-1] == (CHAT, 7, False))
+# unpin: конкретный mid
+r = d._harness_tool('unpin', {'chat': 200, 'mid': 42})
+check('п70: unpin mid — вызов API',
+      api.unpins == [(200, 42)]
+      and r == {'chat_id': 200, 'message_id': 42})
+# unpin: все (без chat — дефолт текущего чата)
+r = d._harness_tool('unpin', {'all': True})
+check('п70: unpin all — unpinAllChatMessages + дефолт chat',
+      api.unpin_alls == [CHAT] and r == {'chat_id': CHAT, 'all': True})
+# pinned: есть закрепление (формат сообщения Bot API)
+api.chat_data = {'pinned_message': {
+    'message_id': 42, 'date': 1700000042,
+    'chat': {'id': CHAT, 'type': 'private', 'first_name': 'Юзер'},
+    'from': {'id': 777, 'first_name': 'Артем', 'last_name': 'Айрапетов'},
+    'text': 'закреплённый текст'}}
+r = d._harness_tool('pinned', {'chat': CHAT})
+check('п70: pinned — самое свежее закреплённое (текст/автор)',
+      r['pinned'] and r['pinned']['message_id'] == 42
+      and r['pinned']['text'] == 'закреплённый текст'
+      and r['pinned']['author'] == 'Артем Айрапетов')
+# pinned: ничего не закреплено
+api.chat_data = {}
+r = d._harness_tool('pinned', {'chat': CHAT})
+check('п70: pinned — нет закрепления null',
+      r == {'chat_id': CHAT, 'pinned': None})
+# pinned: user-режим (нет bot-маркера unpin_all) — честная ошибка
+d.api = SimpleNamespace()
+try:
+    d._harness_tool('pinned', {'chat': CHAT})
+    err = False
+except CommandError:
+    err = True
+check('п70: pinned user-режим — честная ошибка', err)
+d.api = api
 
 # Итог
 print()

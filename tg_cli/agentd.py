@@ -129,7 +129,7 @@ SCHED_TEXT_MARK = '[по расписанию] '
 # файловым инструментом).
 HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'save_media', 'edit_message', 'delete',
-    'react', 'forward',
+    'react', 'pin', 'unpin', 'pinned', 'forward',
     'export_records', 'sent', 'chats', 'status', 'restart', 'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
     'read', 'write', 'edit', 'glob', 'grep', 'shell', 'view_image',
@@ -192,6 +192,36 @@ HARNESS_TOOL_SCHEMAS = [
           {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'},
            'emoji': {'type': 'string'}},
           ('chat', 'mid', 'emoji')),
+    _tool('pin', 'Закрепить сообщение в чате (нужны права администратора '
+                 '"закрепление сообщений"; в личке с ботом Telegram '
+                 'закрепление не принимает)',
+          {'chat': {'type': 'integer',
+                    'description': 'id чата; если пропущен — текущий '
+                                   'чат хода'},
+           'mid': {'type': 'integer',
+                   'description': 'номер сообщения (message_id)'},
+           'silent': {'type': 'boolean',
+                      'description': 'закрепить без уведомления '
+                                     '(по умолчанию — с уведомением)'}},
+          ('mid',)),
+    _tool('unpin', 'Открепить сообщение в чате: mid — конкретное, '
+                   'all=true — все закреплённые (all — только bot-режим)',
+          {'chat': {'type': 'integer',
+                    'description': 'id чата; если пропущен — текущий '
+                                   'чат хода'},
+           'mid': {'type': 'integer',
+                   'description': 'номер сообщения (message_id)'},
+           'all': {'type': 'boolean',
+                   'description': 'открепить все закреплённые '
+                                  '(вместо mid)'}},
+          ()),
+    _tool('pinned', 'Самое свежее закреплённое сообщение чата (Bot API '
+                    'не отдаёт полный список закреплённых — только '
+                    'последнее; pinned=null — ничего не закреплено)',
+          {'chat': {'type': 'integer',
+                    'description': 'id чата; если пропущен — текущий '
+                                   'чат хода'}},
+          ()),
     _tool('forward', 'Переслать или скопировать сообщение (mode)',
           {'to': {'type': 'integer', 'description': 'куда'},
            'from': {'type': 'integer', 'description': 'откуда'},
@@ -408,7 +438,7 @@ BATCH_OPS = frozenset({
     'status', 'tail', 'download', 'search', 'send', 'send_later',
     'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
     'react', 'flag', 'allow_stranger', 'strangers', 'chats',
-    'export_records', 'sent', 'pin', 'unpin'})
+    'export_records', 'sent', 'pin', 'unpin', 'pinned'})
 
 # Типы апдейтов, которые демон просит у Telegram явно: сообщения
 # (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
@@ -1700,12 +1730,12 @@ class AgentDaemon:
         if op not in HARNESS_TOOL_NAMES:
             raise CommandError(f'инструмент модели недоступен: {op}')
         req = arguments if isinstance(arguments, dict) else {}
-        if op == 'send' and 'chat' not in req:
-            # п68: нет chat — текущий чат хода (страховка: модель
+        if op in ('send', 'pin', 'unpin', 'pinned') and 'chat' not in req:
+            # п68/п70: нет chat — текущий чат хода (страховка: модель
             # знает текущий чат из контекста и может не указывать id)
             cur = getattr(self, '_harness_chat', None)
             if cur is None:
-                raise CommandError('send: нет chat и нет контекста '
+                raise CommandError(f'{op}: нет chat и нет контекста '
                                    'текущего чата')
             req = dict(req)
             req['chat'] = cur
@@ -2767,6 +2797,36 @@ class AgentDaemon:
                                'или all=true')
         self.api.unpin_chat_message(chat, mid)
         return {'chat_id': chat, 'message_id': mid}
+
+    def op_pinned(self, req):
+        """Самое свежее закреплённое сообщение чата (getChat →
+        chat.pinned_message).
+
+        Bot API не отдаёт полный список закреплённых — только
+        самое свежее (поле Chat.pinned_message); pinned=null —
+        ничего не закреплено. User-режим: chat_to_dict закреплений
+        не содержит — честная ошибка (полный список возможен через
+        MTProto channels.getPinnedMessages — не реализован).
+        Квитанция: {ok, chat_id, pinned: {message_id, date, text,
+        media, author} | null}."""
+        chat = req.get('chat')
+        if chat is None:
+            raise CommandError('pinned: нужен chat')
+        if not hasattr(self.api, 'unpin_all_chat_messages'):
+            raise CommandError('pinned: только bot-режим '
+                               '(getChat.pinned_message); user-режим '
+                               'не реализован')
+        data = self.api.get_chat(chat) or {}
+        pinned = data.get('pinned_message')
+        if not isinstance(pinned, dict):
+            return {'chat_id': chat, 'pinned': None}
+        d = _agent_msg({'update_id': 0, 'message': pinned}) or {}
+        return {'chat_id': chat,
+                'pinned': {'message_id': pinned.get('message_id'),
+                           'date': pinned.get('date'),
+                           'text': (d.get('text') or '')[:500],
+                           'media': d.get('media'),
+                           'author': d.get('author')}}
 
     def op_send_later(self, req):
         rec = {'send_at': req['send_at'], 'chat': req['chat'],

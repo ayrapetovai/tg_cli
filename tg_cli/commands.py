@@ -2022,17 +2022,24 @@ def _agent_forward(ctx, args, ui, mode):
 
 def _agent_pin(ctx, args, ui, mode):
     """agent pin <chat_id> <message_id> [--silent] |
-    agent unpin <chat_id> <message_id> | agent unpin <chat_id> --all.
+    agent unpin <chat_id> <message_id> | agent unpin <chat_id> --all |
+    agent pinned <chat_id>.
 
     Закрепить/открепить сообщение (pinChatMessage /
-    unpinChatMessage / unpinAllChatMessages). User-режим — через
-    Telethon (реализация есть; в этой среде Telethon не установлен,
-    на живом не проверялась; --all только bot-режим). В личке с
-    ботом Telegram закрепление не принимает — ошибка API пройдёт
-    наверх. Квитанция: {ok, chat_id, message_id}; при --all: {ok,
-    chat_id, all}.
-    """
-    if mode == 'unpin' and '--all' in args:
+    unpinChatMessage / unpinAllChatMessages); pinned — самое свежее
+    закреплённое (getChat.pinned_message; Bot API полного списка не
+    отдаёт). User-режим — через Telethon (реализация есть; в этой
+    среде Telethon не установлен, на живом не проверялась; --all и
+    pinned только bot-режим). В личке с ботом Telegram закрепление
+    не принимает — ошибка API пройдёт наверх. Квитанция: {ok,
+    chat_id, message_id}; при --all: {ok, chat_id, all}; pinned:
+    {ok, chat_id, pinned|null}."""
+    if mode == 'pinned':
+        if not args:
+            raise CommandError('Использование: agent pinned <chat_id>')
+        chat = _int_arg(args, 0, 'chat_id')
+        op, params = 'pinned', {'chat': chat}
+    elif mode == 'unpin' and '--all' in args:
         if not args:
             raise CommandError('Использование: agent unpin <chat_id> --all')
         try:
@@ -2467,6 +2474,7 @@ def cmd_agent(ctx, args, ui):
                 'agent doctor | '
                 'agent pin <chat_id> <message_id> [--silent] | '
                 'agent unpin <chat_id> <message_id|--all> | '
+                'agent pinned <chat_id> | '
                 'agent stop | agent restart')
         sub, rest = args[0].lower(), args[1:]
         if sub == 'serve':
@@ -2520,7 +2528,7 @@ def cmd_agent(ctx, args, ui):
             _agent_doctor(ctx, rest, ui)
         elif sub in ('forward', 'copy'):
             _agent_forward(ctx, rest, ui, sub)
-        elif sub in ('pin', 'unpin'):
+        elif sub in ('pin', 'unpin', 'pinned'):
             _agent_pin(ctx, rest, ui, sub)
         elif sub == 'stop':
             _agent_stop(ctx, rest, ui)
@@ -2534,7 +2542,7 @@ def cmd_agent(ctx, args, ui):
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
                 'download, search, sent, batch, doctor, pin, unpin, '
-                'stop, restart')
+                'pinned, stop, restart')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

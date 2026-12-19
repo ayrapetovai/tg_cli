@@ -2109,3 +2109,22 @@ agentd — фейковый handle принял chat_title. Итог: 2×33/33 r
 - Тесты: config (дефолты обоих флагов), prompts (выбор варианта по auto_report_admin; user-роль — флаг не влияет), routing секция 9 (админ выкл/вкл/ошибка) + секция 9c — регресс п69: user-ход (не-админский автор) доставляется дефолтом auto_report_user=true, роль без инструментов; wipe/limits — флаг на user-стороне (авторы там не-админы); merge/vision/tools/status/filetools/group/agentd — auto_report → auto_report_admin (авторы — админы). Итог: 33/33 run_all зелёные. Живой демон: нужен рестарт.
 
 Версия: 1.48.76.
+
+### 70. Инструменты закрепления: pin / unpin / pinned (реализовано 2026-12-19)
+
+Задача (владелец 2026-12-19): дать LLM инструменты закрепления/открепления сообщений и просмотра закреплённого.
+
+Анализ:
+- Bot API: pinChatMessage / unpinChatMessage / unpinAllChatMessages — обёртки в api.py уже есть; op_pin/op_unpin реализованы (CLI-субкоманды pin/unpin).
+- Полный список закреплённых — в Bot API отсутствует: есть только Chat.pinned_message (самое свежее закрепление). User-режим: chat_to_dict закреплений не содержит (полный список — MTProto channels.getPinnedMessages, не реализуем в п70).
+- Личка с ботом: Telegram закрепление не принимает — ошибка API идёт наверх честно; в группе нужны права админа «закрепление сообщений» (can_pin_messages).
+
+Реализация:
+- HARNESS_TOOL_NAMES + схемы: pin (chat?, mid, silent?), unpin (chat?, mid | all=true), pinned (chat?). chat по умолчанию — текущий чат хода (ветка диспетчера _harness_tool расширена с send на pin/unpin/pinned).
+- Новый op_pinned: getChat → chat.pinned_message → {message_id, date, text, media, author} (формат через _agent_msg) либо null; user-режим — честная ошибка (bot-маркер unpin_all_chat_messages, как у op_pin/op_unpin).
+- CLI: субкоманда agent pinned <chat_id>; 'pinned' в BATCH_OPS.
+- Тесты: test_harness_tools секция 9 (9 проверок): имена/схемы, pin с параметрами, дефолт chat, unpin mid/all, pinned есть/нет, честная ошибка user-режима. Итог: 33/33 run_all зелёные. Живой демон: нужен рестарт.
+
+Ограничение (платформа): pinned отдаёт только ОДНО, самое свежее, закреплённое сообщение. Журнал событий закрепления (уведомления Message.pinned_message) — возможное развитие; доставка их боту вживую не проверена.
+
+Версия: 1.48.77.
