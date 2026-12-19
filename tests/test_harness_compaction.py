@@ -9,10 +9,10 @@ tool-ход), хвост до compact_keep, чекпоинт первым соо
 (рамка + шаблон + правила последним сообщением, весь диалог
 включая хвост), NUDGE при непрошедшей валидации, сбой дважды —
 фолбэк-обрезка (сессия выживает), режим обновления на второй
-компактификации, восстановление после отказа провайдера
-«слишком длинно» (принудительная компактификация), граница хвоста
-не внутри группы tool_calls, служебные токены не входят в дневной
-потолок пользователя.
+компактификации, ретрай после отказа провайдера «слишком длинно»
+(компактификация + повтор запроса один раз), граница хвоста
+не внутри группы tool_calls, урезка tool-выводов в хвосте,
+служебные токены не входят в дневной потолок пользователя.
 
 Запуск: python test_harness_compaction.py (cwd не важен).
 """
@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tg_cli.harness import (CHECKPOINT_MARK, LLMError, NUDGE, Harness,
                             SUMMARY_FRAME_PRIMARY, SUMMARY_FRAME_UPDATE,
-                            TokenBudget)
+                            TokenBudget, _clip)
 
 FAILED = []
 TOTAL = 0
@@ -299,6 +299,29 @@ h._truncate(sess)      # проверка границы напрямую (юн�
 check('граница: хвост не начинается с осиротевшего tool',
       bool(sess.history) and sess.history[0]['role'] == 'assistant'
       and len(sess.history) == 2)
+
+# 13. Урезка tool-выводов в <recent-context> (opencode: длинные
+#     tool-выводы в сохранённой свежей части урезаются)
+check('урезка: _clip — начало и конец, середина — маркер',
+      _clip('т' * 6000).startswith('т' * 1000)
+      and _clip('т' * 6000).endswith('т' * 1000)
+      and '…[урезано]…' in _clip('т' * 6000)
+      and len(_clip('т' * 6000)) < 6000
+      and _clip('короткий') == 'короткий')
+llm = FakeLLM([txt(GOOD)])
+h = Harness(llm, context_tokens=5500, compact_keep=2500, prompts=PROMPTS)
+sess = h.sessions.get(13)
+hist = sess.history
+for i in range(300):
+    hist.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+hist.append({'role': 'assistant', 'content': None,
+             'tool_calls': [{'id': '1', 'name': 't', 'arguments': {}}]})
+hist.append({'role': 'tool', 'content': 'т' * 6000})
+hist.append(msg('user', 'а' * 30))
+h.handle(13, 'б' * 30)          # триггер: оценка >= потолка
+cp = h.sessions.get(13).history[0]['content']
+check('урезка: длинный tool-вывод хвоста урезан в чекпоинте',
+      '…[урезано]…' in cp and 'т' * 2000 not in cp)
 
 # Итог
 print()

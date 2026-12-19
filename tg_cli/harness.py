@@ -1031,9 +1031,25 @@ def _summary_prompt(frame):
             + '\n\n' + SUMMARY_RULES + '\n\n' + SUMMARY_END)
 
 
+# Потолок tool-вывода в <recent-context> (opencode: длинные tool-выводы
+# в сохранённой свежей части урезаются). Клип сохраняет начало и конец.
+RENDER_TOOL_CAP = 2000
+
+
+def _clip(text, cap=RENDER_TOOL_CAP):
+    """Длинный текст — клип: начало и конец, середина — маркером."""
+    text = str(text or '')
+    if len(text) <= cap:
+        return text
+    half = cap // 2
+    return text[:half] + '…[урезано]…' + text[-half:]
+
+
 def _render_history(msgs):
     """История → текст для <recent-context> (дословно, по строкам
-    на сообщение; вызовы инструментов — пометкой)."""
+    на сообщение; вызовы инструментов — пометкой). Tool-выводы
+    урезаны (RENDER_TOOL_CAP) — как у opencode: длинные tool-выводы
+    в сохранённой свежей части усекаются, детали остаются в резюме."""
     lines = []
     for m in msgs:
         content = str(m.get('content') or '')
@@ -1041,6 +1057,8 @@ def _render_history(msgs):
             names = ', '.join(str(tc.get('name'))
                               for tc in m['tool_calls'] if tc)
             content = (content + ' ' if content else '') + f'[tools: {names}]'
+        if m.get('role') == 'tool':
+            content = _clip(content)
         lines.append(f"[{m.get('role')}] {content}".rstrip())
     return '\n'.join(lines)
 
