@@ -195,7 +195,10 @@ HARNESS_TOOL_SCHEMAS = [
     _tool('delete', 'Удалить сообщение',
           {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'}},
           ('chat', 'mid')),
-    _tool('react', 'Поставить реакцию на сообщение',
+    _tool('react', 'Поставить реакцию на сообщение. mid — номер из '
+                   'метки «[сообщение #N]» в тексте сообщения. '
+                   'emoji — любое, например: 👍 👎 ❤️ 🔥 💯 😂 😁 🥰 '
+                   '😮 🙏 👏 ✅ 🎉 🤔 😢 🤩',
           {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'},
            'emoji': {'type': 'string'}},
           ('chat', 'mid', 'emoji')),
@@ -2658,7 +2661,10 @@ class AgentDaemon:
 
     def _harness_input_text(self, d):
         """Текст сообщения для харнеса: расшифровка голосового, иначе
-        текст; если админ ответил на сообщение — префикс с номером и
+        текст; метка номера сообщения «[сообщение #N]» (решение
+        владельца 2026-12-20: mid для react модель берёт сразу, без
+        поиска по истории; для слитного хода — по одной на каждый
+        source); если админ ответил на сообщение — префикс с номером и
         цитатой (reply_to/reply_text есть в записи inbox), чтобы модель
         видела, на что указал админ. Медиа без текста — '' (молча
         пропускаем). Слитный ход п64 (sources): текст каждого сообщения
@@ -2671,12 +2677,13 @@ class AgentDaemon:
         text = (d.get('transcript') or d.get('text') or '').strip()
         if not text:
             return ''
+        mid = d.get('message_id')
+        head = f'[сообщение #{mid}] ' if mid is not None else ''
         if d.get('reply_to'):
             frag = d.get('reply_text') or ''
-            head = (f'[ответ на #{d["reply_to"]}: «{frag}»] ' if frag
-                    else f'[ответ на #{d["reply_to"]}] ')
-            text = head + text
-        return text
+            head += (f'[ответ на #{d["reply_to"]}: «{frag}»] ' if frag
+                     else f'[ответ на #{d["reply_to"]}] ')
+        return head + text
 
     def _harness_answer(self, cid, d):
         """Сообщение → LLM → ответ в чат. «Печатает…» держится всё
@@ -2698,8 +2705,11 @@ class AgentDaemon:
             text = (text + '\n' if text else '') + '\n'.join(notes)
         if not text and images:
             # картинка без текста: метка вложения — модель видит
-            # изображение частями запроса, в истории остаётся метка
-            text = '[приложено изображение: ' + ', '.join(
+            # изображение частями запроса, в истории остаётся метка;
+            # метка номера сообщения — как у текста (mid для react)
+            mid = d.get('message_id')
+            mark = f'[сообщение #{mid}] ' if mid is not None else ''
+            text = mark + '[приложено изображение: ' + ', '.join(
                 im['name'] for im in images) + ']'
         if not text:
             return

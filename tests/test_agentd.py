@@ -875,6 +875,20 @@ assert d17._harness_input_text(
     {'text': 'сырой', 'transcript': 'расшифровка'}) == 'расшифровка'
 # медиа без текста — пусто (молча пропускаем)
 assert d17._harness_input_text({'text': '', 'media': 'photo'}) == ''
+# 17c. метка номера сообщения (решение владельца 2026-12-20): префикс
+# «[сообщение #N]» — mid для react сразу под рукой; без message_id
+# метки нет; для слитного хода — по одной на каждый source
+assert d17._harness_input_text(
+    {'text': 'вопрос', 'message_id': 42}) == '[сообщение #42] вопрос'
+assert d17._harness_input_text(
+    {'text': 'вопрос', 'message_id': 42, 'reply_to': 5,
+     'reply_text': 'цитата'}) == \
+    '[сообщение #42] [ответ на #5: «цитата»] вопрос'
+assert d17._harness_input_text(
+    {'sources': [{'text': 'а', 'message_id': 1},
+                 {'text': 'б', 'message_id': 2}]}) == \
+    '[сообщение #1] а\n[сообщение #2] б'
+assert d17._harness_input_text({'text': 'а', 'message_id': None}) == 'а'
 
 # 17b. _schedule_tick: текст в чат с пометкой «[по расписанию]»
 sched_dir = Path(tempfile.mkdtemp(prefix='tgcli_sched17_'))
@@ -1427,8 +1441,8 @@ rec685 = agentd._agent_msg(u685)
 assert rec685 and rec685['reply_text'] == \
     'документ: image_2026-12-19_03-20-21.png', rec685
 assert d17._harness_input_text(rec685) == \
-    '[ответ на #682: «документ: image_2026-12-19_03-20-21.png»] ' \
-    'Куда ты сохранил этот файл?'
+    '[сообщение #685] [ответ на #682: «документ: ' \
+    'image_2026-12-19_03-20-21.png»] Куда ты сохранил этот файл?'
 print('21. п63 OK: ответ на нетекстовое — имя файла/метка типа в '
       'маркере; user-режим и приоритет текста сохранены')
 
@@ -1783,7 +1797,8 @@ assert 'а ещё вот это' in str(llm26a.calls26[1]), 'второй выз
 assert d26a._harness_steer == {}, 'inbox потреблён'
 assert d26a._harness_turn_chat is None, 'флаг снят'
 hist26a = d26a.harness.sessions.get('100').history
-assert any(m['role'] == 'user' and m['content'] == 'а ещё вот это'
+assert any(m['role'] == 'user'
+           and m['content'] == '[сообщение #55] а ещё вот это'
            for m in hist26a), hist26a
 sent26a = [t for _, t in d26a.api.sent18]
 assert 'учёл' in sent26a[-1], sent26a   # автоотчёт админ-хода доехал

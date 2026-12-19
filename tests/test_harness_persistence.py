@@ -111,14 +111,16 @@ ok = wait_for(lambda: sess_file.exists())
 check('демон: файл harness.session создан после сообщения', ok)
 hist = d.harness.sessions.get(CHAT).history
 check('демон: история в ОЗУ (user+assistant)',
-      len(hist) == 2 and hist[0]['content'] == 'первое сообщение')
+      len(hist) == 2
+      and hist[0]['content'] == '[сообщение #1] первое сообщение')
 
 # 2. «Рестарт»: новое хранилище из того же файла восстанавливает сессию
 d2 = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
                         None, 'allow')
 hist2 = d2.harness.sessions.get(CHAT).history
 check('рестарт: сессия восстановлена из файла',
-      len(hist2) == 2 and hist2[0]['content'] == 'первое сообщение'
+      len(hist2) == 2
+      and hist2[0]['content'] == '[сообщение #1] первое сообщение'
       and hist2[1]['role'] == 'assistant')
 
 # 3. Аудит безопасности: harness.session* в чувствительных путях

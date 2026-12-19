@@ -200,8 +200,12 @@ class TelegramApi:
         return self.call('deleteMessage', chat_id=chat_id, message_id=message_id)
 
     def set_message_reaction(self, chat_id, message_id, emoji):
-        # ReactionType emoji: [{"type":"emoji","emoji":"👍"}]; в личном чате
-        # бот reaction поставить не может — ошибка Bot API пройдёт наверх.
+        # ReactionType emoji: [{"type":"emoji","emoji":"👍"}]. Установка
+        # — живой тест 2026-12-20 в личном чате (True; старый комментарий
+        # «бот в личном чате поставить не может» — неверен). Снятие —
+        # пустой список reaction принят API (тоже True, там же тест) —
+        # в тулз react пока не выведено. Ошибки Bot API (права,
+        # удалённое сообщение) — наверх как есть.
         reaction = json.dumps([{'type': 'emoji', 'emoji': str(emoji)}],
                               ensure_ascii=False)
         return self.call('setMessageReaction', chat_id=chat_id,

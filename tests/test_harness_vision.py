@@ -287,7 +287,7 @@ check('память: download_file не вызывался (бот)', api.disk_c
 c = llm.calls[0]['messages'][1]['content']
 check('демон: части запроса — текст + картинка',
       isinstance(c, list) and len(c) == 2
-      and c[0] == {'type': 'text', 'text': 'что тут?'}
+      and c[0] == {'type': 'text', 'text': '[сообщение #1] что тут?'}
       and c[1]['image_url']['url'].startswith('data:image/png;base64,'))
 check('демон: inbox-запись без base64 (аудит лёгкий)',
       len(d.inbox) == 1 and 'base64' not in json.dumps(d.inbox[0]))
@@ -306,7 +306,8 @@ check('демон: photo — file_id самого большого размер�
 c = llm.calls[0]['messages'][1]['content']
 check('демон: метка вложения в тексте истории',
       isinstance(c, list) and c[0] == {'type': 'text',
-                                       'text': '[приложено изображение: '
+                                       'text': '[сообщение #2] '
+                                               '[приложено изображение: '
                                                'photo.jpg]'}
       and c[1]['image_url']['url'].startswith('data:image/jpeg;base64,'))
 
@@ -355,7 +356,8 @@ ok = wait_for(lambda: api.sent)
 time.sleep(0.3)
 check('не-картинки: скачиваний не было', api.fetches == [])
 check('не-картинки: текст обработан как раньше', ok
-      and llm.calls[0]['messages'][1]['content'] == 'прочитай')
+      and llm.calls[0]['messages'][1]['content'] == '[сообщение #6] '
+                                                    'прочитай')
 check('не-картинки: стикер без текста — по-прежнему пропуск',
       len(api.sent) == 1)
 

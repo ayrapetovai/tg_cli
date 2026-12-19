@@ -213,7 +213,9 @@ check('sessions: чат в списке',
       snap['sessions'] == [{'chat_id': CHAT, 'messages': 2}])
 h = d.op_session_history({'chat': CHAT})
 check('session_history: сообщения на месте',
-      h['count'] == 2 and h['messages'][0]['content'] == 'первое сообщение')
+      h['count'] == 2
+      and h['messages'][0]['content'] == '[сообщение #5] первое '
+                                         'сообщение')
 h2 = d.op_session_history({'chat': CHAT, 'limit': 1})
 check('session_history: limit — хвост', h2['count'] == 2
       and len(h2['messages']) == 1)

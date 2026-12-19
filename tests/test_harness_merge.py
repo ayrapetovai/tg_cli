@@ -269,13 +269,14 @@ user9 = [m for m in c9 if m.get('role') == 'user'][0]
 check('e2e склейка: текст + картинка частями',
       isinstance(user9.get('content'), list)
       and user9['content'][0] == {'type': 'text',
-                                  'text': 'Сохрани этот файл'}
+                                  'text': '[сообщение #681] '
+                                          'Сохрани этот файл'}
       and any(p.get('type') == 'image_url'
               for p in user9['content']))
 hist9 = d9.harness.sessions.get(CHAT).history
 check('e2e склейка: история — один user-message (текст)',
       sum(1 for m in hist9 if m['role'] == 'user') == 1
-      and hist9[0]['content'] == 'Сохрани этот файл')
+      and hist9[0]['content'] == '[сообщение #681] Сохрани этот файл')
 check('e2e склейка: картинка скачана по file_id',
       api9.fetches == ['doc1'])
 
@@ -291,8 +292,10 @@ d10._process_updates([upd(2, text='вопрос два')])
 check('разрыв > окна: два вызова модели',
       wait_for(lambda: len(llm10.calls) == 2 and len(api10.sent) == 2))
 check('разрыв > окна: тексты раздельные',
-      llm10.calls[0]['messages'][1]['content'] == 'вопрос один'
-      and llm10.calls[1]['messages'][-1]['content'] == 'вопрос два')
+      llm10.calls[0]['messages'][1]['content'] == '[сообщение #1] '
+                                                  'вопрос один'
+      and llm10.calls[1]['messages'][-1]['content'] == '[сообщение #2] '
+                                                        'вопрос два')
 
 # 11. Индикатор «печатает…»: в фазе ожидания окна НЕ поднят (решение
 # владельца 2026-12-19); после старта хода — поднят

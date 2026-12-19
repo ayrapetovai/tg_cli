@@ -181,8 +181,10 @@ d.harness.tool_schemas = []
 d.harness.context_tokens = 26
 d.harness.compact_keep = 10
 threading.Thread(target=d._harness_loop, daemon=True).start()
-d._process_updates([upd(2, 'у' * 30, author='888')])
-d._process_updates([upd(3, 'а' * 30, author='888')])
+# метка «[сообщение #N]» (15 симв.) вошла в длину сообщения:
+# 15+15=30 — арифметика оценок та же, что до меток
+d._process_updates([upd(2, 'у' * 15, author='888')])
+d._process_updates([upd(3, 'а' * 15, author='888')])
 check('служебные: обработка дошла', wait_for(lambda: len(api.sent) >= 2))
 h = d.op_status({})['harness']
 check('служебные: суммаризация учтена отдельно',
