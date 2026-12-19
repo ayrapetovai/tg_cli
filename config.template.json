@@ -36,6 +36,7 @@
     "model": "<имя модели>",
     "context_tokens": 100000,
     "compact_keep": 8000,
+    "compaction_background": true,
     "token_cap_per_day": 500000,
     "max_iters": 25,
     "prompts": {"admin": null, "user": null},

@@ -1203,6 +1203,7 @@ class AgentDaemon:
                 budget=TokenBudget(self.cfg.harness_token_cap_per_day),
                 context_tokens=self.cfg.harness_context_tokens,
                 compact_keep=self.cfg.harness_compact_keep,
+                background=self.cfg.harness_compaction_background,
                 executor=self._harness_tool,
                 tool_schemas=self._tool_schemas)
             # MCP (HARNESS.md «MCP: план поддержки», фазы 3-4):

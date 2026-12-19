@@ -39,6 +39,11 @@ HARNESS_DEFAULTS = {
     'model': None,                # имя модели (обязательно при enabled)
     'context_tokens': 100000,     # бюджет компактификации (оценка по символам)
     'compact_keep': 8000,         # хвост после компактификации (токены)
+    'compaction_background': True,  # фоновая прекомпактификация
+                                  # (opencode V2: саммари пишется
+                                  # заранее, на потолке подменяется без
+                                  # вызова модели; False — только
+                                  # синхронная на потолке)
     'token_cap_per_day': 500000,  # дневной токен-потолок на пользователя
                                   # (админы не ограничены — решение
                                   # владельца 2026-12-18; 0 — не
@@ -663,6 +668,12 @@ class Config:
     def harness_compact_keep(self):
         """Хвост после компактификации (токены)."""
         return self._harness_num('compact_keep')
+
+    @property
+    def harness_compaction_background(self):
+        """Фоновая прекомпактификация (bool; дефолт True — как
+        opencode V2)."""
+        return bool(self.harness.get('compaction_background', True))
 
     @property
     def harness_token_cap_per_day(self):

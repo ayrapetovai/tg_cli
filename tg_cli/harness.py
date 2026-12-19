@@ -25,6 +25,7 @@ import http.client
 import json
 import os
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -854,6 +855,21 @@ class WebSearchBudget:
 
 CHECKPOINT_MARK = '<conversation-checkpoint>'
 
+# Фоновая компактификация (фаза 4, opencode compaction.ts): пер-
+# сессийный «придержанный» саммари в ОЗУ (рестарс — теряется, как
+# у opencode); на пороге подменяется без вызова модели.
+PRECOMPUTE_LEAD = 60_000         # старт: токенов до потолка (фикс. опережение —
+                                 # написание саммари занимает 30–60 с, рост
+                                 # за это время зависит от него, а не от окна)
+PRECOMPUTED_TAIL_SHARE = 0.4     # рост хвоста с момента hold — порог замены
+                                 # (доля потолка): больше — суммаризация
+                                 # заново (opencode PRECOMPUTED_TAIL_SHARE)
+PRECOMPUTE_MAX_FAILURES = 2      # сбоя подряд — остановка новых фонов до
+                                 # следующей компактификации
+BG_JOIN_TIMEOUT = 150.0          # кап ожидания фонового потока на пороге
+                                 # (таймаут клиента 60 с × 2 вызова:
+                                 # саммари + NUDGE)
+
 # Оценка токенов по символам (~3 символа на токен; для русского
 # текста — с запасом). Точного счётчика нет — оценка достаточна
 # для триггера.
@@ -1173,7 +1189,8 @@ class Harness:
     def __init__(self, client, sessions=None, executor=None,
                  max_iters=25, prompts=None, tool_schemas=None,
                  budget=None, context_tokens=100000, compact_keep=8000,
-                 auto_report_admin=False, auto_report_user=True):
+                 auto_report_admin=False, auto_report_user=True,
+                 background=True):
         self.client = client          # LLMClient или FakeLLM (тесты)
         self.sessions = sessions if sessions is not None else SessionStore()
         self.executor = executor      # fn(name, arguments) -> результат
@@ -1192,6 +1209,11 @@ class Harness:
         # п71: тот же сплит нетто/кэш, что у tokens_today/cached_today
         self.service_usage = {'prompt_tokens': 0, 'completion_tokens': 0,
                               'total_tokens': 0, 'cached_tokens': 0}
+        # Фоновая компактификация (фаза 4): held-саммари на chat_key
+        # (ОЗУ; рестарс — теряется); лок — служебный учёт из потока
+        self.background = bool(background)
+        self._bg = {}
+        self._usage_lock = threading.Lock()
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
                images=None, chat_title=None):
@@ -1222,6 +1244,8 @@ class Harness:
         cmd = text.strip()
         if cmd in WIPE_COMMANDS:
             n = self.sessions.delete(chat_id)
+            # held-саммари (фаза 4) больше не описывает сессию
+            self._bg.pop(chat_id, None)
             answer = (WIPE_TEXT_DONE.format(n=n) if n
                       else WIPE_TEXT_EMPTY)
             # system: текст сгенерирован демоном (модель не вызывалась
@@ -1262,7 +1286,8 @@ class Harness:
                                                 usage,
                                                 img_msg=user_msg
                                                 if images else None,
-                                                images=images)
+                                                images=images,
+                                                chat_key=chat_id)
             except LLMError as e:
                 # неотвеченное — откат (согласованность); если компактификация
                 # за ход подменила историю — mark устарел, чекпоинт не трогаем
@@ -1279,13 +1304,18 @@ class Harness:
                 # (инцидент 2026-12-18: петля падений тяжёлых ходов)
                 if _is_context_overflow(e):
                     self.maybe_compact(session, sys_text=sys_text,
-                                       tools=tools, force=True)
+                                       tools=tools, force=True,
+                                       chat_key=chat_id)
                 raise
             if self.budget is not None:
                 # п71: потолок считает нетто (total − кэш-чтения)
                 self.budget.add(bkey, usage['total_tokens'],
                                 usage['cached_tokens'])
-            self.maybe_compact(session, sys_text=sys_text, tools=tools)
+            self.maybe_compact(session, sys_text=sys_text, tools=tools,
+                               chat_key=chat_id)
+            # Фоновая компактификация (фаза 4): контекст близко к потолку
+            # — саммари пишется заранее, на потолке подменится без вызова
+            self._bg_start(session, chat_id, sys_text=sys_text, tools=tools)
             return {'text': answer, 'iterations': iterations,
                     'usage': usage, 'limited': False}
         finally:
@@ -1295,7 +1325,7 @@ class Harness:
             self.sessions.persist(chat_id, session)
 
     def _loop(self, session, sys_text, tools, usage, img_msg=None,
-              images=None):
+              images=None, chat_key=None):
         iterations = 0
         wrap_at = max(1, self.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
@@ -1306,7 +1336,8 @@ class Harness:
                 # запроса ЦЕЛИКОМ; дорос — компактификация до отправки
                 # (инцидент 2026-12-18: длинный ход переполнял окно
                 # посреди хода — проверка была только между ходами)
-                self.maybe_compact(session, sys_text=sys_text, tools=tools)
+                self.maybe_compact(session, sys_text=sys_text, tools=tools,
+                                   chat_key=chat_key)
                 msgs = _turn_msgs(session.history, sys_text, img_msg,
                                   images, tool_imgs)
                 try:
@@ -1319,7 +1350,8 @@ class Harness:
                     # второй отказ — честная ошибка. Инцидент 2026-12-18
                     # был петлёй падений; ретрай разрывает её внутри хода.
                     self.maybe_compact(session, sys_text=sys_text,
-                                       tools=tools, force=True)
+                                       tools=tools, force=True,
+                                       chat_key=chat_key)
                     msgs = _turn_msgs(session.history, sys_text, img_msg,
                                       images, tool_imgs)
                     resp = self.client.complete(msgs, tools=tools)
@@ -1400,6 +1432,12 @@ class Harness:
             buf = max(buf, 16000)
         return max(1, w - buf)
 
+    def _summary_target(self, frame):
+        """Бюджет запроса суммаризации: окно минус промпт, NUDGE и запас
+        на ошибку оценки (sys/схемы инструментов в запрос не входят)."""
+        return (self.context_tokens - _est_tokens(_summary_prompt(frame))
+                - _est_tokens(NUDGE) - 16)
+
     def _est_request(self, sys_text, tools, history):
         """Оценка запроса ЦЕЛИКОМ: системный промпт + схемы инструментов +
         история (полная сериализация сообщений, включая tool_calls).
@@ -1412,7 +1450,8 @@ class Harness:
             total += _est_msg_tokens(m)
         return total
 
-    def maybe_compact(self, session, sys_text='', tools=None, force=False):
+    def maybe_compact(self, session, sys_text='', tools=None, force=False,
+                      chat_key=None):
         """Проверка бюджета контекста: оценка запроса целиком; достигнут
         потолок (окно минус буфер) — компактификация; при любом сбое —
         фолбэк-обрезка (сессия должна выжить). force — обязательная
@@ -1422,10 +1461,15 @@ class Harness:
         Ранний выход «оценка >= окна → сразу обрезка» убран (фаза 3):
         запрос суммаризации sys/схемы инструментов НЕ содержит —
         его размер меряется внутри _compact ступенями (opencode
-        deliver), голая обрезка — последний резерв."""
+        deliver), голая обрезка — последний резерв.
+
+        chat_key (фаза 4) — ключ сессии для held-саммари: на потолке
+        оно подменяется без вызова модели (_bg_swap)."""
         est = self._est_request(sys_text, tools, session.history)
         if not force and est < self._ceiling():
             return False
+        if self._bg_swap(session, chat_key):
+            return True
         ok = False
         try:
             ok = self._compact(session)
@@ -1489,8 +1533,7 @@ class Harness:
         start = 1 if has_checkpoint else 0
         # Бюджет запроса суммаризации: окно минус промпт, NUDGE и запас
         # на ошибку оценки (sys/схемы инструментов в запрос не входят)
-        target = (self.context_tokens - _est_tokens(prompt)
-                  - _est_tokens(NUDGE) - 16)
+        target = self._summary_target(frame)
         prompt_msgs = list(msgs) + [{'role': 'user', 'content': prompt}]
         if target > 0 and _est_msgs(prompt_msgs) > target:
             # Ступень 2: история без хвоста (opencode withoutTail)
@@ -1533,7 +1576,9 @@ class Harness:
             resp = self.client.complete(messages, tools=None)
         except LLMError:
             return None
-        _sum_usage(self.service_usage, resp.get('usage'))
+        with self._usage_lock:
+            # лок: фоновая компактификация (фаза 4) пишет из своего потока
+            _sum_usage(self.service_usage, resp.get('usage'))
         return resp
 
     def _truncate(self, session):
@@ -1547,3 +1592,108 @@ class Harness:
         head = msgs[:1] if str(msgs[0].get('content') or '').startswith(
             CHECKPOINT_MARK) else []
         session.history = head + msgs[cut:]
+
+    # ---- фоновая компактификация (фаза 4, opencode compaction.ts) -------------
+
+    def _bg_valid(self, hold, msgs):
+        """Hold ещё описывает этот разговор: старт истории не изменился
+        (первое сообщение то же — /wipe или компактификация подменили
+        историю) и граница реза в пределах истории."""
+        if not msgs or msgs[0] != hold['first']:
+            return False
+        return hold['cut'] <= len(msgs)
+
+    def _bg_start(self, session, chat_key, sys_text='', tools=None):
+        """Проверка конца хода (opencode precompute): контекст близко к
+        потолку — запуск фонового саммари. Саммари пишется потоком и
+        держится в ОЗУ (held); на потолке подменяется без вызова модели
+        (maybe_compact → _bg_swap). Валидный hold не дублируется."""
+        if not self.background or chat_key is None:
+            return
+        # Окно не помещает промпт суммаризации — фон бессмыслен
+        # (вырожденное окно; тесты используют крошечные окна)
+        if self._summary_target(SUMMARY_FRAME_PRIMARY) <= 0:
+            return
+        est = self._est_request(sys_text, tools, session.history)
+        ceiling = self._ceiling()
+        # Опережение: фиксированные 60k, но не больше половины пути до
+        # потолка (opencode: на малом окне саммари всё равно покрывает
+        # больше предыдущего; у нас нет измеренных токенов провайдера —
+        # cycleStart = 0)
+        lead = min(PRECOMPUTE_LEAD, max(1, ceiling // 2))
+        if est < ceiling - lead:
+            return
+        msgs = session.history
+        cut = self._tail_cut(msgs)
+        if cut <= 0:
+            return                      # суммаризовать нечего
+        hold = self._bg.get(chat_key)
+        failures = 0
+        if hold is not None:
+            failed = hold['done'].is_set() and not hold['text']
+            if self._bg_valid(hold, msgs) and not failed:
+                return                  # валидный hold (пишется/написан)
+            failures = hold.get('failures', 0) + (1 if failed else 0)
+            if failures >= PRECOMPUTE_MAX_FAILURES:
+                # Останов: hold остаётся в карте (счётчик виден
+                # следующим ходам — новые старты не нужны до следующей
+                # компактификации, как у opencode)
+                hold['failures'] = failures
+                return
+            self._bg.pop(chat_key, None)
+        else:
+            failures = 0
+        hold = {'first': dict(msgs[0]), 'cut': cut,
+                'snapshot': list(msgs[:cut]), 'failures': failures,
+                'done': threading.Event(), 'text': None, 'failed': False}
+        self._bg[chat_key] = hold
+        hold['thread'] = threading.Thread(
+            target=self._bg_run, args=(hold,), daemon=True,
+            name=f'harness-bg-{chat_key}')
+        hold['thread'].start()
+
+    def _bg_run(self, hold):
+        """Фоновый поток: саммари снятого снимка (тот же промпт, что у
+        синхронной компактификации). Сбой — hold['failed'] (счётчик
+        подхватится при следующем старте)."""
+        try:
+            msgs = hold['snapshot']
+            has_cp = str(msgs[0].get('content') or '').startswith(
+                CHECKPOINT_MARK)
+            frame = (SUMMARY_FRAME_UPDATE if has_cp
+                     else SUMMARY_FRAME_PRIMARY)
+            prompt_msgs = list(msgs) + [{'role': 'user',
+                                         'content': _summary_prompt(frame)}]
+            hold['text'] = self._summary_text(prompt_msgs)
+            hold['failed'] = hold['text'] is None
+        except Exception:
+            hold['failed'] = True
+        finally:
+            hold['done'].set()
+
+    def _bg_swap(self, session, chat_key):
+        """Подмена held-саммари на потолке (opencode usePrecomputed):
+        валидный hold — чекпоинт без вызова модели; поток не закончился
+        — ждём (кап BG_JOIN_TIMEOUT). Отброс: старт истории изменился /
+        хвост вырос сверх доли потолка / сбой — False (обычная
+        компактификация)."""
+        if chat_key is None:
+            return False
+        hold = self._bg.pop(chat_key, None)
+        if hold is None:
+            return False
+        msgs = session.history
+        if not self._bg_valid(hold, msgs):
+            return False                # старт истории изменился — отброс
+        tail = msgs[hold['cut']:]
+        if _est_msgs(tail) > int(self._ceiling() * PRECOMPUTED_TAIL_SHARE):
+            return False                # хвост вырос слишком — суммаризация заново
+        hold['thread'].join(BG_JOIN_TIMEOUT)
+        text = hold['text']
+        if not text:
+            return False                # сбой — обычная компактификация
+        session.history = [{'role': 'user',
+                            'content': CHECKPOINT_FORMAT.format(
+                                summary=text.strip(),
+                                recent=_render_history(tail))}]
+        return True

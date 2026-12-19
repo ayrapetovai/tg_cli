@@ -18,6 +18,7 @@ tool-ход), хвост до compact_keep, чекпоинт первым соо
 """
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -53,6 +54,30 @@ class FakeLLM:
         if isinstance(item, Exception):
             raise item
         return item
+
+
+class SlowSummaryLLM(FakeLLM):
+    """FakeLLM с задержкой на вызовах суммаризации (тест ожидания
+    фонового потока на потолке)."""
+
+    def __init__(self, script, delay):
+        FakeLLM.__init__(self, script)
+        self.delay = delay
+
+    def complete(self, messages, tools=None):
+        last = str((messages[-1] or {}).get('content') or '')
+        if 'You MUST summarize' in last:
+            time.sleep(self.delay)
+        return FakeLLM.complete(self, messages, tools=tools)
+
+
+def _wait_done(hold, timeout=5.0):
+    """Ждать завершения фонового потока (тест фоновой компактификации)."""
+    t0 = time.time()
+    while (hold is not None and not hold['done'].is_set()
+           and time.time() - t0 < timeout):
+        time.sleep(0.02)
+    return hold
 
 
 def txt(text, total=1):
@@ -372,6 +397,140 @@ check('упрощение: самый свежий обмен не выброш�
       tr[0]['content'].rstrip().endswith('х' * 30))
 check('упрощение: чекпоинт собран',
       sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+
+# 15. Фоновая компактификация (фаза 4, opencode compaction.ts):
+#     held-саммари в ОЗУ; старт — конец хода close к потолку;
+#     подмена на потолке без вызова модели
+# 15a. Старт и held: история не тронута, саммари записано, токены —
+#      служебный учёт
+llm = FakeLLM([txt('ок'), txt(GOOD)])
+h = Harness(llm, context_tokens=100000, compact_keep=10, prompts=PROMPTS)
+# потолок 85000; lead = min(60000, 42500) = 42500; старт: est >= 42500
+sess = h.sessions.get('15a')
+for i in range(4300):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+h.handle('15a', 'привет')               # est ~43004 >= 42500 — старт
+hold = _wait_done(h._bg.get('15a'))
+check('фон: hold запущен и саммари записано',
+      hold is not None and hold['done'].is_set() and hold['text'] == GOOD)
+check('фон: история не тронута (hold не применён)', len(sess.history) > 1)
+check('фон: служебные токены учтены отдельно',
+      h.service_usage['total_tokens'] > 0)
+check('фон: вызовов ровно два (ход + саммари)', len(llm.calls) == 2)
+
+# 15b. Подмена на потолке: валидный hold — чекпоинт без вызова модели
+#      (окно 200000: потолок 170000, lead 60000, порог хвоста 68000)
+llm = FakeLLM([txt('ок'), txt(GOOD), txt('ок2')])
+h = Harness(llm, context_tokens=200000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('15b')
+for i in range(11000):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+h.handle('15b', 'привет')               # est ~110004 >= 110000 — старт
+hold = _wait_done(h._bg.get('15b'))
+check('фон: hold записан до роста', hold is not None and hold['text'] == GOOD)
+for i in range(6000):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+n_calls = len(llm.calls)
+h.handle('15b', 'ещё')                  # потолок — подмена без вызова модели
+check('фон: подмена на потолке — нового вызова суммаризации нет',
+      len(llm.calls) == n_calls + 1)
+cp = sess.history[0]['content']
+check('фон: чекпоинт из hold (резюме + recent-context)',
+      cp.startswith(CHECKPOINT_MARK) and '<summary>' in cp and GOOD in cp
+      and '<recent-context>' in cp)
+check('фон: хвост дословно в recent-context',
+      ('х' * 30) in cp.split('<recent-context>')[-1])
+
+# 15c. Отброс по росту хвоста: > 40% потолка — компактификация заново
+GOOD2 = '## Objective\n- цель теста 15c\n\n## Next Move\n1. (none)'
+llm = FakeLLM([txt('ок'), txt(GOOD), txt(GOOD2)])
+h = Harness(llm, context_tokens=200000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('15c')
+for i in range(11000):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+h.handle('15c', 'привет')
+hold = _wait_done(h._bg.get('15c'))
+check('фон: hold записан (рост хвоста)', hold is not None)
+for i in range(7000):                   # хвост ~70000 > порог 68000
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+n_calls = len(llm.calls)
+h.handle('15c', 'ещё')
+check('фон: хвост вырос — отказ от hold, суммаризация заново',
+      len(llm.calls) == n_calls + 2)    # новое саммари + основной ответ
+check('фон: чекпоинт собран после отброса',
+      sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+check('фон: hold израсходован', '15c' not in h._bg)
+
+# 15d. Отброс по смене старта истории: /wipe сбрасывает hold
+llm = FakeLLM([txt('ок'), txt(GOOD)])
+h = Harness(llm, context_tokens=100000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('15d')
+for i in range(4300):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+h.handle('15d', 'привет')
+hold = _wait_done(h._bg.get('15d'))
+check('фон: hold существует до wipe', hold is not None)
+r = h.handle('15d', '/wipe')
+check('фон: /wipe сбрасывает hold', '15d' not in h._bg)
+check('фон: /wipe отвечает', bool(r.get('text')))
+
+# 15e. Поток не закончился к потолку — ждём (кап BG_JOIN_TIMEOUT)
+llm = SlowSummaryLLM([txt('ок'), txt(GOOD), txt('ок2')], 1.0)
+h = Harness(llm, context_tokens=200000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('15e')
+for i in range(11000):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+h.handle('15e', 'привет')
+hold = h._bg.get('15e')
+check('фон: поток запущен', hold is not None)
+for i in range(6000):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+h.handle('15e', 'ещё')                  # потолок — ждём поток
+check('фон: на потолке ждём поток — чекпоинт собран',
+      sess.history[0]['content'].startswith(CHECKPOINT_MARK)
+      and GOOD in sess.history[0]['content'])
+check('фон: подмена — без нового вызова суммаризации',
+      len(llm.calls) == 3)              # ход + саммари + ход
+
+# 15f. Сбой фонового саммари: счётчик до двух, потом останов
+llm = FakeLLM([txt('ок1'), LLMError('сбой сети'), LLMError('сбой сети'),
+               txt('ок2'), LLMError('сбой сети'), LLMError('сбой сети'),
+               txt('ок3')])
+h = Harness(llm, context_tokens=100000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('15f')
+for i in range(4300):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+h.handle('15f', 'раз')
+hold = _wait_done(h._bg.get('15f'))
+check('фон: сбой зафиксирован', hold is not None and hold['failed'])
+h.handle('15f', 'два')                  # failures=1 < 2 — рестарт
+hold = _wait_done(h._bg.get('15f'))
+check('фон: вторая попытка после сбоя', hold is not None and hold['failed'])
+h.handle('15f', 'три')                  # failures=2 — останов
+hold3 = h._bg.get('15f')
+check('фон: два сбоя — останов (hold сохранён со счётчиком)',
+      hold3 is not None and hold3.get('failures', 0) >= 2)
+h.handle('15f', 'четыре')               # останов действует
+n_prompt = sum(1 for c in llm.calls
+               if 'You MUST summarize'
+               in str(c['messages'][-1].get('content') or ''))
+n_nudge = sum(1 for c in llm.calls
+              if NUDGE in str(c['messages'][-1].get('content') or ''))
+check('фон: ровно 4 вызова суммаризации (2 попытки × (саммари+NUDGE))',
+      n_prompt == 2 and n_nudge == 2)
+r = h.handle('15f', 'пять')
+check('фон: ходы работают после сбоев', r['text'] == 'ок3')
+
+# 15g. Ключ выключен — фона нет
+llm = FakeLLM([txt('ок')])
+h = Harness(llm, context_tokens=100000, compact_keep=10, prompts=PROMPTS,
+            background=False)
+sess = h.sessions.get('15g')
+for i in range(4300):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
+h.handle('15g', 'привет')
+check('фон: ключ выключен — hold и вызов суммаризации отсутствуют',
+      '15g' not in h._bg and len(llm.calls) == 1)
 
 # Итог
 print()
