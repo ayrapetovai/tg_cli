@@ -21,6 +21,11 @@ save_media (п58.2): картинка хода → файл на диске — 
 перезапись со снимком, не-админ — отказ, нет медиа — ошибка,
 e2e через тул-цикл (модель вызывает save_media в ходу).
 
+save_media через ходы (п58.3): ответ на картинку (#636 → «сохрани
+на диск» отдельным сообщением — докачка по file_id) и явный
+message_id (photo/ошибки: не найдено/не картинка/потолок/user-режим
+через fetch_message).
+
 Запуск: python test_harness_vision.py (cwd не важен).
 """
 import base64
@@ -480,7 +485,7 @@ try:
     d._harness_tool('save_media', {'path': 'x.png'})
     check('save_media: без медиа — ошибка', False)
 except Exception as e:
-    check('save_media: без медиа — ошибка', 'нет изображений' in str(e))
+    check('save_media: без медиа — ошибка', 'нет изображения' in str(e))
 
 # 15. Не-админ — отказ (явная проверка, как у cd)
 d._harness_is_admin = False
@@ -542,6 +547,110 @@ check('save_media e2e: файл на диске с байтами картинк
       (wd2 / 'e2e.png').read_bytes() == PNG)
 check('save_media e2e: байты хода очищены после хода',
       d._harness_media == [])
+
+# ---- save_media через ходы (п58.3): ответ на картинку / message_id ------------
+
+# 20. Ответ на картинку: байты прошлого хода не живём — докачка по
+# file_id из записи inbox (сценарий владельца: картинка в одном
+# сообщении, «сохрани на диск» — ответом на него)
+api = FakeAPI()
+d = make_daemon(api)
+wd3 = TMP / 'wd_reply'
+wd3.mkdir(exist_ok=True)
+d.harness.sessions.get(CHAT).workdir = str(wd3)
+# запись картинки-сообщения — как демон её пишет в inbox
+d.inbox.append(agentd._agent_msg(upd_doc(636, 'pic.png')))
+llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'save_media',
+                           'arguments': {'path': 'reply.png'}}]),
+               text_resp('сохранил')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(639, {'reply_to_message': {
+    'message_id': 636, 'date': 1700000600,
+    'chat': {'id': CHAT, 'type': 'private'},
+    'from': {'id': ADMIN_ID, 'first_name': 'Артем'},
+    'text': 'pic.png'}}, 'сохрани на диск')])
+ok = wait_for(lambda: api.sent)
+check('save_media ответ: ответ дошёл', ok)
+check('save_media ответ: файл записан (докачка по file_id)',
+      (wd3 / 'reply.png').read_bytes() == PNG)
+check('save_media ответ: fetch_file вызван (сообщение 636)',
+      api.fetches == ['doc1'])
+check('save_media ответ: на диск само ничего не упало',
+      api.disk_calls == [])
+
+# 21. Явный message_id: photo — file_id самого большого размера
+api = FakeAPI()
+d = make_daemon(api)
+wd4 = TMP / 'wd_mid'
+wd4.mkdir(exist_ok=True)
+d.harness.sessions.get(CHAT).workdir = str(wd4)
+d._harness_chat = CHAT
+d._harness_is_admin = True
+d._harness_msg = None
+d.inbox.append(agentd._agent_msg(upd_photo(631)))
+d._harness_tool('save_media', {'path': 'by_mid.png', 'message_id': 631})
+check('save_media message_id: файл записан',
+      (wd4 / 'by_mid.png').read_bytes() == PNG)
+check('save_media message_id: photo → file_id большого размера',
+      api.fetches == ['p_big'])
+
+# 22. Ошибки источника: не найдено / не картинка / нет ответа / потолок
+try:
+    d._harness_tool('save_media', {'path': 'x.png', 'message_id': 999})
+    check('save_media message_id: не найдено — ошибка', False)
+except Exception as e:
+    check('save_media message_id: не найдено — ошибка',
+          'не найдено' in str(e))
+
+d.inbox.append(agentd._agent_msg(upd(634, {}, 'привет')))
+try:
+    d._harness_tool('save_media', {'path': 'x.png', 'message_id': 634})
+    check('save_media message_id: не картинка — ошибка', False)
+except Exception as e:
+    check('save_media message_id: не картинка — ошибка',
+          'не картинка' in str(e))
+
+d._harness_msg = {'reply_to': 634}
+try:
+    d._harness_tool('save_media', {'path': 'x.png'})
+    check('save_media ответ: на не-картинку — ошибка', False)
+except Exception as e:
+    check('save_media ответ: на не-картинку — ошибка',
+          'нет картинки' in str(e))
+
+d._harness_msg = None
+try:
+    d._harness_tool('save_media', {'path': 'x.png'})
+    check('save_media: без источника — ошибка с подсказкой', False)
+except Exception as e:
+    check('save_media: без источника — ошибка с подсказкой',
+          'export_records' in str(e))
+
+old_cap = agentd.HARNESS_VISION_MAX_BYTES
+agentd.HARNESS_VISION_MAX_BYTES = 10
+try:
+    d._harness_tool('save_media', {'path': 'x.png', 'message_id': 631})
+    check('save_media: потолок при докачке — ошибка', False)
+except Exception as e:
+    check('save_media: потолок при докачке — ошибка', 'потолок' in str(e))
+finally:
+    agentd.HARNESS_VISION_MAX_BYTES = old_cap
+
+# 23. User-режим: ответ на картинку — fetch_message (чат, message_id)
+api = FakeAPIUser()
+d = make_daemon(api)
+wd5 = TMP / 'wd_user_reply'
+wd5.mkdir(exist_ok=True)
+d.harness.sessions.get(CHAT).workdir = str(wd5)
+d.inbox.append(agentd._agent_msg(upd_doc(641, 'pic.png')))
+d._harness_chat = CHAT
+d._harness_is_admin = True
+d._harness_msg = {'reply_to': 641}
+d._harness_tool('save_media', {'path': 'user_reply.png'})
+check('save_media user-режим: ответ — fetch_message вызван',
+      api.msg_fetches == [(CHAT, 641)]
+      and (wd5 / 'user_reply.png').read_bytes() == PNG)
 
 # Итог
 print()
