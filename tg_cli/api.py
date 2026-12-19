@@ -278,6 +278,28 @@ class TelegramApi:
         dest.write_bytes(content)
         return dest, info
 
+    def fetch_file(self, file_id):
+        """getFile + скачивание В ПАМЯТЬ (без диска): bytes по file_id.
+
+        Для vision харнеса (п58.1): картинка уходит модели data-URL —
+        файл на диске не нужен (чувствительные образы не должны
+        оставлять следов; уборка temp-каталога при жёстком убийстве
+        процесса — best effort). download_file оставлен для случаев,
+        когда файл на диске нужен (agent download, транскрипция
+        голосовых — движку нужен путь). Ошибки — TelegramError, как у
+        download_file."""
+        info = self.get_file(file_id)
+        url = f"{API_BASE}/file/bot{self.token}/{info['file_path']}"
+        req = urllib.request.Request(url)
+        req.add_header('User-Agent', USER_AGENT)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout * 2) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            raise TelegramError(f'Не удалось скачать файл: HTTP {e.code}') from None
+        except urllib.error.URLError as e:
+            raise TelegramError(f'Ошибка сети: {e.reason}') from None
+
 
 class MockApi(TelegramApi):
     """Демо-режим: все методы возвращают фейковые данные, сеть не трогается."""
@@ -371,6 +393,12 @@ class MockApi(TelegramApi):
         dest.write_text('Это демо-файл, созданный MockApi в demo-режиме tg-cli.\n',
                         encoding='utf-8')
         return dest, info
+
+    def fetch_file(self, file_id):
+        # демо-режим: байты без сети и диска (п58.1)
+        self._fake('getFile', {'file_id': file_id})
+        return ('DEMO-IMAGE: файл не скачивался (demo-режим tg-cli).'
+                ).encode('utf-8')
 
     def _fake(self, method, params):
         if method == 'getMe':

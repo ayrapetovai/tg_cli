@@ -1611,11 +1611,17 @@ class AgentDaemon:
         размера, ошибка скачивания) — текст уходит модели, ответ
         остаётся честным, а не молчанием. Не-картинка → ([], []).
 
-        Скачивание: bot — getFile + download_file по file_id;
-        user-режим (MTProto) — download_message (чат, message_id);
-        паттерн как у транскрипции голосовых (_agent_voice_transcript).
+        Скачивание ТОЛЬКО В ПАМЯТЬ (п58.1): bytes → base64 → data-URL,
+        на диск ничего не пишется (чувствительные образы не должны
+        оставлять следов; уборка temp-каталога при жёстком убийстве
+        процесса — best effort). bot: fetch_file по file_id;
+        user-режим (MTProto) — fetch_message (чат, message_id);
+        дисковые download_file/download_message не трогаем (agent
+        download, транскрипция голосовых — движку нужен путь файла).
         Потолок размера — HARNESS_VISION_MAX_BYTES (data-URL
-        раздувает payload и повторяется каждый раунд хода).
+        раздувает payload и повторяется каждый раунд хода);
+        mime — по расширению записи (photo — JPEG от Telegram,
+        документ — расширение file_name).
         """
         info = _agent_image_info(d)
         if info is None:
@@ -1623,38 +1629,35 @@ class AgentDaemon:
         name, ext = info
         images, notes = [], []
         try:
-            with tempfile.TemporaryDirectory(prefix='tgcli_vision_') as tdir:
-                if hasattr(self.api, 'download_message'):   # user-режим
-                    path, _info = self.api.download_message(
-                        d['chat_id'], d['message_id'], tdir)
-                elif d.get('file_id'):                      # bot: file_id
-                    path, _info = self.api.download_file(d['file_id'], tdir)
-                else:
-                    path = None
-                if path is None:
-                    notes.append(f'изображение {name}: нет file_id — '
-                                 'модели не отправлено')
-                    return images, notes
-                size = os.path.getsize(path)
-                if size > HARNESS_VISION_MAX_BYTES:
-                    mib = 1024 * 1024
-                    notes.append(f'изображение {name}: {size // mib} МБ — '
-                                 f'потолок {HARNESS_VISION_MAX_BYTES // mib} '
-                                 'МБ, модели не отправлено')
-                    self.log.warning('harness: изображение пропущено '
-                                     'чат=%s сообщение=%s: размер %s байт',
-                                     cid, d.get('message_id'), size)
-                    return images, notes
-                data = path.read_bytes()
-                mime = (HARNESS_VISION_MIME.get(Path(path).suffix.lower())
-                        or HARNESS_VISION_MIME.get(ext, 'image/jpeg'))
-                images.append({'name': name, 'mime': mime,
-                               'url': 'data:%s;base64,%s' % (
-                                   mime,
-                                   base64.b64encode(data).decode('ascii'))})
-                self.log.info('harness: изображение чат=%s сообщение=%s '
-                              'имя=%s mime=%s байт=%s',
-                              cid, d.get('message_id'), name, mime, size)
+            if hasattr(self.api, 'download_message'):   # user-режим
+                data = self.api.fetch_message(d['chat_id'],
+                                              d['message_id'])
+            elif d.get('file_id'):                      # bot: file_id
+                data = self.api.fetch_file(d['file_id'])
+            else:
+                data = None
+            if data is None:
+                notes.append(f'изображение {name}: нет file_id — '
+                             'модели не отправлено')
+                return images, notes
+            size = len(data)
+            if size > HARNESS_VISION_MAX_BYTES:
+                mib = 1024 * 1024
+                notes.append(f'изображение {name}: {size // mib} МБ — '
+                             f'потолок {HARNESS_VISION_MAX_BYTES // mib} '
+                             'МБ, модели не отправлено')
+                self.log.warning('harness: изображение пропущено '
+                                 'чат=%s сообщение=%s: размер %s байт',
+                                 cid, d.get('message_id'), size)
+                return images, notes
+            mime = HARNESS_VISION_MIME.get(ext, 'image/jpeg')
+            images.append({'name': name, 'mime': mime,
+                           'url': 'data:%s;base64,%s' % (
+                               mime,
+                               base64.b64encode(data).decode('ascii'))})
+            self.log.info('harness: изображение чат=%s сообщение=%s '
+                          'имя=%s mime=%s байт=%s',
+                          cid, d.get('message_id'), name, mime, size)
         except Exception as e:   # noqa: BLE001 — сбой скачивания сессию не рвёт
             notes.append(f'изображение {name}: не удалось скачать '
                          f'({type(e).__name__}: {e})')

@@ -676,6 +676,25 @@ class UserApi:
                 'file_size': path.stat().st_size if path.exists() else 0}
         return path, info
 
+    def fetch_message(self, chat_id, message_id):
+        """Скачать медиа из сообщения чата В ПАМЯТЬ (без диска): bytes.
+
+        Для vision харнеса (п58.1): байтовый режим Telethon
+        (download_media(msg, bytes) — in-memory download; докстринг
+        Telethon 1.46). download_message оставлен для случаев, когда
+        файл на диске нужен (agent download, транскрипция голосовых).
+        """
+        entity = self._entity(chat_id)
+        msg = self._tl_call(lambda: self._client.get_messages(
+            entity, ids=int(message_id)))
+        if msg is None:
+            raise UserApiError(f'Сообщение {message_id} не найдено')
+        data = self._tl_call(lambda: self._client.download_media(
+            msg, bytes), timeout=self.timeout * 4)
+        if data is None:
+            raise UserApiError('В сообщении нет медиа для скачивания')
+        return data
+
     def export_history(self, chat_id, limit=None):
         """Полная история чата (user-режим): Telethon iter_messages.
 
@@ -949,6 +968,11 @@ class MockUserApi:
         dest.write_text('Демо-медиа из user-режима.\n', encoding='utf-8')
         return dest, {'file_id': str(message_id),
                       'file_size': dest.stat().st_size}
+
+    def fetch_message(self, chat_id, message_id):
+        # демо-режим: байты без сети и диска (п58.1)
+        return (f'DEMO-IMAGE: медиа сообщения {message_id} '
+                '(user-режим, демо).').encode('utf-8')
 
     def export_history(self, chat_id, limit=None):
         now = int(time.time())

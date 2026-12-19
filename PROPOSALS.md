@@ -1513,3 +1513,37 @@ photo, file_id большого размера, метка вложения, п�
 константу восстанавливать после завершения асинхронного хода.
 
 Версия: 1.48.62.
+
+### 58.1. Картинка харнеса — только в память, без диска (реализовано 2026-12-19)
+
+Вопрос владельца после п58 (2026-12-19): куда скачивается картинка и
+можно ли не записывать её на диск. Было: tempfile.TemporaryDirectory
+(tgcli_vision_* в %TEMP%), файл живёт секунды (скачал → прочитал →
+base64), каталог удаляется при выходе из области видимости — но
+уборка при жёстком убийстве процесса best effort, файл мог остаться;
+для чувствительных образов лишний след на диске не нужен.
+
+- api.py: TelegramApi.fetch_file(file_id) -> bytes — getFile +
+  чтение urllib, без записи на диск; download_file не тронут (agent
+  download, транскрипция голосовых — движку нужен путь файла);
+  ошибки мапятся в TelegramError как у download_file;
+- user_api.py: UserApi.fetch_message(chat_id, message_id) -> bytes —
+  байтовый режим Telethon (download_media(msg, bytes) — in-memory
+  download; Telethon 1.46, докстринг подтверждает: «file is the type
+  bytes, it will be downloaded in-memory and returned as a
+  bytestring»); download_message не тронут;
+- MockApi.fetch_file / MockUserApi.fetch_message — демо-байты без
+  сети и диска;
+- agentd._harness_images: без TemporaryDirectory — bytes → base64 →
+  data-URL; потолок размера по len(bytes); mime по расширению
+  записи (photo — JPEG от Telegram, документ — расширение file_name;
+  раньше суффикс скачанного файла — эквивалентно: Telegram сохраняет
+  расширение в file_path, а для фото оно всегда .jpg);
+- цена памяти: при потолке 10 МБ пик ≈ 24 МБ (байты + base64-
+  строка) на время хода — несущественно;
+- тесты: tests/test_harness_vision.py — 35 проверок (+8: sentinel
+  «дисковые методы не вызывались» в бот- и user-режимах; юнит
+  fetch_file — успех/URL с токеном и file_path, HTTP-ошибка, сетевая
+  ошибка стабом urlopen (паттерн test_harness_web), демо-моки).
+
+Версия: 1.48.63.

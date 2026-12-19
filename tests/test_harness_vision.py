@@ -6,12 +6,15 @@
 ни в историю, ни в персистентность), повторный раунд инструментов
 видит картинку снова, без картинок поведение прежнее.
 
-Уровень демона (маршрутизация): документ-картинка и photo качаются
-(бот — download_file по file_id, user-режим — download_message),
-data-URL строится с mime по расширению; потолок размера и сбой
-скачивания — честная пометка в тексте модели, а не молчание;
-картинка без текста — метка вложения; не-картинки (документ .txt,
-стикер) — как раньше (пропуск/без скачивания).
+Уровень демона (маршрутизация): документ-картинка и photo скачиваются
+ТОЛЬКО В ПАМЯТЬ (п58.1: bot — fetch_file по file_id, user-режим —
+fetch_message; дисковые download_file/download_message не вызываются
+— sentinel-проверка), data-URL строится с mime по расширению записи;
+потолок размера и сбой скачивания — честная пометка в тексте модели,
+а не молчание; картинка без текста — метка вложения; не-картинки
+(документ .txt, стикер) — как раньше (пропуск/без скачивания).
+Юнит fetch_file: успех/HTTP-ошибка/сеть стабом urlopen (паттерн
+test_harness_web), демо-моки без сети и диска.
 
 Запуск: python test_harness_vision.py (cwd не важен).
 """
@@ -23,14 +26,18 @@ import sys
 import tempfile
 import threading
 import time
+import unittest.mock
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
+from tg_cli.api import API_BASE, MockApi, TelegramApi, TelegramError
 from tg_cli.config import Config
 from tg_cli.harness import Harness, SessionStore
+from tg_cli.user_api import MockUserApi
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_vision_unit'
 if TMP.exists():
@@ -178,12 +185,17 @@ _cfg_n = 0
 
 
 class FakeAPI:
-    def __init__(self, fail_download=False, dl_suffix='.jpg'):
+    """Бот-режим: fetch_file (в память, п58.1). download_file —
+    sentinel: вызов означал бы запись на диск (проверка «ничего на
+    диск» в демо-секции)."""
+
+    def __init__(self, fail_fetch=False, fetch_data=None):
         self.sent = []
         self.actions = []
-        self.downloads = []        # file_id
-        self.fail_download = fail_download
-        self.dl_suffix = dl_suffix
+        self.fetches = []         # file_id
+        self.disk_calls = []      # sentinel: должно остаться пустым
+        self.fail_fetch = fail_fetch
+        self.fetch_data = fetch_data if fetch_data is not None else PNG
 
     def send_message(self, chat, text, **kw):
         self.sent.append((chat, text))
@@ -193,13 +205,15 @@ class FakeAPI:
         self.actions.append(chat)
         return True
 
-    def download_file(self, file_id, dest_dir='.'):
-        if self.fail_download:
+    def fetch_file(self, file_id):
+        if self.fail_fetch:
             raise RuntimeError('сеть упала')
-        self.downloads.append(file_id)
-        p = Path(dest_dir) / ('file_1' + self.dl_suffix)
-        p.write_bytes(PNG)
-        return p, {'file_path': 'files/file_1' + self.dl_suffix}
+        self.fetches.append(file_id)
+        return self.fetch_data
+
+    def download_file(self, file_id, dest_dir='.'):
+        self.disk_calls.append(('download_file', file_id))
+        raise AssertionError('дисковое скачивание не должно вызываться')
 
 
 def upd(uid, extra, text=None, author_id=ADMIN_ID):
@@ -242,9 +256,10 @@ def wait_for(pred, timeout=5.0):
     return pred()
 
 
-# 7. Документ-картинка с текстом: качается (по file_id), mime по
-# расширению файла, текст сохранён, inbox-аудит лёгкий
-api = FakeAPI(dl_suffix='.png')
+# 7. Документ-картинка с текстом: скачивание по file_id (только в
+# память, п58.1), mime по расширению записи, текст сохранён,
+# inbox-аудит лёгкий
+api = FakeAPI()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('на картинке синее всё')])
 d.harness.client = llm
@@ -252,7 +267,8 @@ start_worker(d)
 d._process_updates([upd_doc(1, 'pic.png', 'что тут?')])
 ok = wait_for(lambda: api.sent)
 check('демон: документ-картинка — ответ дошёл', ok)
-check('демон: скачивание по file_id (бот)', api.downloads == ['doc1'])
+check('демон: скачивание по file_id (бот)', api.fetches == ['doc1'])
+check('память: download_file не вызывался (бот)', api.disk_calls == [])
 c = llm.calls[0]['messages'][1]['content']
 check('демон: части запроса — текст + картинка',
       isinstance(c, list) and len(c) == 2
@@ -271,7 +287,7 @@ d._process_updates([upd_photo(2)])
 ok = wait_for(lambda: api.sent)
 check('демон: photo без текста — ответ дошёл (не пропуск)', ok)
 check('демон: photo — file_id самого большого размера',
-      api.downloads == ['p_big'])
+      api.fetches == ['p_big'])
 c = llm.calls[0]['messages'][1]['content']
 check('демон: метка вложения в тексте истории',
       isinstance(c, list) and c[0] == {'type': 'text',
@@ -280,7 +296,7 @@ check('демон: метка вложения в тексте истории',
       and c[1]['image_url']['url'].startswith('data:image/jpeg;base64,'))
 
 # 9. Потолок размера: честная пометка, картинки в запросе нет
-api = FakeAPI(dl_suffix='.png')
+api = FakeAPI()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('понял, файл велик')])
 d.harness.client = llm
@@ -301,7 +317,7 @@ check('потолок: пометка о лимите в тексте модел
       isinstance(c, str) and 'потолок' in c and 'модели не отправлено' in c)
 
 # 10. Сбой скачивания: пометка модели, демон жив
-api = FakeAPI(fail_download=True)
+api = FakeAPI(fail_fetch=True)
 d = make_daemon(api)
 llm = FakeLLM([text_resp('не вижу файл'), text_resp('второе прошло')])
 d.harness.client = llm
@@ -322,21 +338,27 @@ start_worker(d)
 d._process_updates([upd_doc(6, 'notes.txt', 'прочитай'), upd_sticker(7)])
 ok = wait_for(lambda: api.sent)
 time.sleep(0.3)
-check('не-картинки: скачиваний не было', api.downloads == [])
+check('не-картинки: скачиваний не было', api.fetches == [])
 check('не-картинки: текст обработан как раньше', ok
       and llm.calls[0]['messages'][1]['content'] == 'прочитай')
 check('не-картинки: стикер без текста — по-прежнему пропуск',
       len(api.sent) == 1)
 
-# 12. User-режим (MTProto): download_message (чат, message_id)
+# 12. User-режим (MTProto): fetch_message (чат, message_id), в память
 class FakeAPIUser(FakeAPI):
+    """User-режим: fetch_message; download_message — sentinel (диск)."""
+
     def __init__(self):
-        super().__init__(dl_suffix='.png')
-        self.msg_downloads = []
+        super().__init__()
+        self.msg_fetches = []
+
+    def fetch_message(self, chat_id, message_id):
+        self.msg_fetches.append((chat_id, message_id))
+        return self.fetch_data
 
     def download_message(self, chat_id, message_id, dest_dir='.'):
-        self.msg_downloads.append((chat_id, message_id))
-        return self.download_file('msg', dest_dir)
+        self.disk_calls.append(('download_message', chat_id, message_id))
+        raise AssertionError('дисковое скачивание не должно вызываться')
 
 
 api = FakeAPIUser()
@@ -346,8 +368,81 @@ d.harness.client = llm
 start_worker(d)
 d._process_updates([upd_doc(8, 'pic.png', 'смотри', author_id=ADMIN_ID)])
 ok = wait_for(lambda: api.sent)
-check('user-режим: download_message вызван (чат, message_id)',
-      ok and api.msg_downloads == [(CHAT, 8)])
+check('user-режим: fetch_message вызван (чат, message_id)',
+      ok and api.msg_fetches == [(CHAT, 8)])
+check('память: download_message не вызывался (user-режим)',
+      api.disk_calls == [])
+
+# ---- fetch_file юнит (п58.1): в память, стаб urlopen --------------------------
+
+
+class FakeResp:
+    """Фейковый ответ urlopen: тело как контекст-менеджер."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def read(self):
+        return self.data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+api = TelegramApi('TOK', timeout=5.0)
+seen = {}
+
+
+def fake_urlopen(req, timeout=None):
+    seen['url'] = req.full_url
+    return FakeResp(PNG)
+
+
+with unittest.mock.patch('urllib.request.urlopen', fake_urlopen), \
+        unittest.mock.patch.object(
+            api, 'get_file',
+            lambda fid: {'file_id': fid, 'file_path': 'photos/file_9.jpg'}):
+    data = api.fetch_file('fid9')
+check('fetch_file: bytes вернулись (без диска)', data == PNG)
+check('fetch_file: URL = API_BASE/file/bot<токен>/file_path',
+      seen.get('url') == f'{API_BASE}/file/botTOK/photos/file_9.jpg')
+
+
+def http_404(req, timeout=None):
+    raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, None)
+
+
+def url_err(req, timeout=None):
+    raise urllib.error.URLError('нет сети')
+
+
+with unittest.mock.patch('urllib.request.urlopen', http_404), \
+        unittest.mock.patch.object(api, 'get_file',
+                                   lambda fid: {'file_path': 'x.jpg'}):
+    try:
+        api.fetch_file('f')
+        check('fetch_file: HTTP-ошибка — TelegramError', False)
+    except TelegramError as e:
+        check('fetch_file: HTTP-ошибка — TelegramError',
+              'HTTP 404' in str(e))
+
+with unittest.mock.patch('urllib.request.urlopen', url_err), \
+        unittest.mock.patch.object(api, 'get_file',
+                                   lambda fid: {'file_path': 'x.jpg'}):
+    try:
+        api.fetch_file('f')
+        check('fetch_file: сетевая ошибка — TelegramError', False)
+    except TelegramError as e:
+        check('fetch_file: сетевая ошибка — TelegramError',
+              'Ошибка сети' in str(e))
+
+check('MockApi.fetch_file: демо-байты (сеть/диск не трогаются)',
+      isinstance(MockApi().fetch_file('x'), bytes))
+check('MockUserApi.fetch_message: демо-байты (сеть не трогается)',
+      isinstance(MockUserApi().fetch_message(1, 2), bytes))
 
 # Итог
 print()
