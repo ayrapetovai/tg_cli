@@ -1735,3 +1735,14 @@ client видит steer в msgs), восстановление при LLMError,
 (колонка) + media; v1.48.108 — regex; v1.48.109 — chat_stats.
 Миграций схемы (кроме reply_to-колонки) не нужно: фильтры — по
 record JSON и существующим столбцам.
+
+**Реализовано v1.48.107 (2026-12-20)**: курсор before_id (id —
+7-й элемент кортежа search; поле id в квитанции CLI + футер
+«следующая страница» в выдаче тула), reply_to-колонка (миграция
+ALTER TABLE ADD COLUMN + разовый backfill из record JSON; record()
+пишет колонку; фильтр search/count), фильтр media (тип или 'any'
+через json_extract; валидация на вызывающем; исходящие записи
+получают поле media — op_send_media прокидывает kind). Поверхности:
+схема тула chat_history, CLI-флаги --reply-to/--media/--before-id,
+опы history/chat_history. Тесты: test_chathistory.py секции 30-36,
+test_agentd.py секция 23.

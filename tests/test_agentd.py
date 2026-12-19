@@ -1552,6 +1552,12 @@ for args23, frag23 in (
         (['--since'], 'unix-время'),
         (['--since', 'abc'], 'unix-время'),
         (['--until'], 'unix-время'),
+        (['--reply-to'], 'нужно целое'),
+        (['--reply-to', 'abc'], 'целый номер'),
+        (['--before-id'], 'нужно целое'),
+        (['--before-id', 'abc'], 'целый номер'),
+        (['--media'], 'нужен тип'),
+        (['--media', 'мусор'], 'тип из списка'),
         (['--foo'], 'Неизвестный ключ'),
 ):
     ok23, msg23 = run_cli23(args23)
@@ -1571,7 +1577,8 @@ agentd.client_call = _fake_call23
 try:
     ok23, out23 = run_cli23(['найди', 'это', '--chat', '42',
                              '--author', 'Тимур', '--since', '100',
-                             '--limit', '7'])
+                             '--limit', '7', '--reply-to', '5',
+                             '--media', 'photo', '--before-id', '99'])
     ok23b, _ = run_cli23([])
 finally:
     agentd.client_call = _orig_call23
@@ -1581,10 +1588,14 @@ assert ok23 and out23 == {'count': 1, 'total': 5,
 assert ok23b, ok23b
 assert calls23 == [('history', {'query': 'найди это', 'chat': 42,
                                 'author': 'Тимур', 'since': 100.0,
-                                'until': None, 'limit': 7}),
+                                'until': None, 'limit': 7,
+                                'reply_to': 5, 'media': 'photo',
+                                'before_id': 99}),
                    ('history', {'query': None, 'chat': None,
                                 'author': None, 'since': None,
-                                'until': None, 'limit': 50})], calls23
+                                'until': None, 'limit': 50,
+                                'reply_to': None, 'media': None,
+                                'before_id': None})], calls23
 print('23. CLI agent chat-history OK: ошибки парсинга — до '
       'client_call, параметры и квитанция — проброс')
 

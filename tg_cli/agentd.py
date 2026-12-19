@@ -293,7 +293,21 @@ HARNESS_TOOL_SCHEMAS = [
                      'description': 'unix-время: не позже'},
            'limit': {'type': 'integer',
                      'description': 'сколько записей выдать (1..200, '
-                                    'по умолчанию 50)'}},
+                                    'по умолчанию 50)'},
+           'reply_to': {'type': 'integer',
+                        'description': 'номер сообщения, на которое '
+                                       'был ответ (фильтр «ответы на '
+                                       '#N»)'},
+           'media': {'type': 'string',
+                     'description': 'фильтр по медиа: тип ('
+                                    'photo/document/video/video_note/'
+                                    'voice/audio/animation/sticker) '
+                                    'или any — любое медиа'},
+           'before_id': {'type': 'integer',
+                         'description': 'курсор пагинации: записи '
+                                        'старше внутреннего id (в '
+                                        'выдаче упёрся в limit — футер '
+                                        '«следующая страница»)'}},
           ()),
     # Файловые инструменты (фаза 10): как в opencode; пути — по всей
     # системе (относительные — от harness.workdir)
@@ -584,6 +598,11 @@ _CHATHISTORY_MEDIA_LABELS = {
     'video_note': 'видеосообщение', 'voice': 'голосовое сообщение',
     'audio': 'аудио', 'animation': 'анимация', 'sticker': 'стикер',
 }
+
+# Значения фильтра media поиска истории (LLM-ревью 2026-12-20):
+# типы записей + 'any' (любое медиа). Валидация — на вызывающем
+# (конвенция: ясный отказ, а не тихий игнор).
+CHAT_HISTORY_MEDIA_TYPES = tuple(_CHATHISTORY_MEDIA_LABELS) + ('any',)
 
 
 def _fmt_unix(ts):
@@ -1862,7 +1881,8 @@ class AgentDaemon:
         with self.lock:
             self.sent_lines = len(self.inbox)
 
-    def _log_sent(self, chat, msg, text, origin, reply_to=None):
+    def _log_sent(self, chat, msg, text, origin, reply_to=None,
+                  media=None):
         """Журнал исходящих (п43): запись при каждой УСПЕШНОЙ
         отправке; deque — старые записи вытесняются. origin — путь
         отправки (SENT_ORIGINS): по нему видно, КАК ушло сообщение.
@@ -1874,6 +1894,11 @@ class AgentDaemon:
         2026-12-20: исходящая запись обязана содержать цитату —
         иначе модель не видит своих ответов цитатой). RAM-кольцо
         (журнал отправлений) не меняется.
+
+        media — тип медиа исходящей записи (send_media: photo/
+        document/voice/sticker; решение владельца 2026-12-20 —
+        структурный поиск по медиа, раньше был только caption/
+        маркер '[фото]' в тексте). RAM-кольцо не меняется.
 
         Дополнительно — персистентная история чата (фаза 3, решение
         владельца 2026-12-19): исходящие НЕ приходят в getUpdates
@@ -1897,10 +1922,10 @@ class AgentDaemon:
         # всегда есть (__init__)
         if getattr(self, '_chathistory', None) is not None:
             self._chathistory_record_out(chat, msg, full, origin,
-                                         reply_to)
+                                         reply_to, media)
 
     def _chathistory_record_out(self, chat, msg, text, origin,
-                                reply_to=None):
+                                reply_to=None, media=None):
         """Исходящее сообщение → история чата (фаза 3). Запись —
         форма входящей (record() не меняется): автор — бот, маркер
         out: true, origin — путь отправки. Правка (origin='edit') —
@@ -1909,6 +1934,9 @@ class AgentDaemon:
         цитатой, решение владельца 2026-12-20): в записи поле
         reply_to; без цитаты поля нет (не None — как у входящих,
         где reply_to есть только при ответе).
+        media — тип медиа (send_media, решение владельца
+        2026-12-20 — структурный поиск по медиа в истории): поле
+        есть только у отправки медиа; без него поля нет.
         ID — строки (согласованность с входящими: _id_str и
         convention «ID — строки» 2026-12-19): chat от вызывающего
         может прийти числом, bot_id — число из getMe.
@@ -1933,6 +1961,8 @@ class AgentDaemon:
             d['edited'] = True
         if reply_to is not None:
             d['reply_to'] = reply_to
+        if media:
+            d['media'] = media
         self._chathistory.record(d)
 
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
@@ -3299,7 +3329,7 @@ class AgentDaemon:
             raise CommandError(f'неизвестный тип медиа: {kind!r}')
         self._mark_sent()
         self._log_sent(chat, msg, caption or f'[{kind}]', 'media',
-                       reply_id)
+                       reply_id, media=kind)
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date')}
@@ -3495,12 +3525,16 @@ class AgentDaemon:
         chat_history (форматированная строка для LLM), квитанция —
         структура: {count, total, messages} — новые сверху; total —
         всего совпадений под фильтрами (диагностика: «count ==
-        limit» иначе неоднозначно). Поля записи: date, chat_id,
-        message_id, author, author_id, out (исходящее ли — Telegram
-        не отдаёт боту его собственные сообщения, их пишет демон),
-        origin (путь отправки), deleted_at, text — ПОЛНЫЙ текст
-        (аудит; кап 1000 — только выдача тула), фолбэк на
-        транскрипт голосовых. Харнес выключен — честная ошибка."""
+        limit» иначе неоднозначно). Поля записи: id (внутренний —
+        курсор before_id), date, chat_id, message_id, author,
+        author_id, out (исходящее ли — Telegram не отдаёт боту его
+        собственные сообщения, их пишет демон), origin (путь
+        отправки), deleted_at, text — ПОЛНЫЙ текст (аудит; кап
+        1000 — только выдача тула), фолбэк на транскрипт
+        голосовых. Фильтры (LLM-ревью 2026-12-20): reply_to — номер
+        сообщения, на который был ответ; media — тип медиа или
+        'any'; before_id — курсор пагинации (id < before_id).
+        Харнес выключен — честная ошибка."""
         if self._chathistory is None:
             raise CommandError('история чата не запущена '
                                '(harness.enabled=false)')
@@ -3510,6 +3544,11 @@ class AgentDaemon:
         author = str(author) if author is not None else None
         since = self._chathistory_arg_time(req, 'since', prefix='history')
         until = self._chathistory_arg_time(req, 'until', prefix='history')
+        reply_to = self._chathistory_arg_int(req, 'reply_to',
+                                             prefix='history')
+        before_id = self._chathistory_arg_int(req, 'before_id',
+                                              prefix='history')
+        media = self._chathistory_arg_media(req, prefix='history')
         try:
             limit = int(req.get('limit') or 50)
         except (TypeError, ValueError):
@@ -3518,18 +3557,24 @@ class AgentDaemon:
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
         rows = self._chathistory.search(
             query=query, chat=req.get('chat'), author=author,
-            since=since, until=until, limit=limit)
+            since=since, until=until, limit=limit, reply_to=reply_to,
+            media=media, before_id=before_id)
         total = self._chathistory.count(
             query=query, chat=req.get('chat'), author=author,
-            since=since, until=until)
+            since=since, until=until, reply_to=reply_to, media=media,
+            before_id=before_id)
         messages = []
-        for date, cid, mid, auth, deleted_at, raw in rows:
+        for date, cid, mid, auth, deleted_at, raw, rid in rows:
             try:
                 rec = json.loads(raw)
             except (ValueError, TypeError):
                 rec = {}
             aid = rec.get('author_id')
             messages.append({
+                # id — внутренний (курсор before_id для пагинации;
+                # решение 2026-12-20 — курсор по внутреннему id,
+                # message_id уникален только внутри чата)
+                'id': rid,
                 'date': date, 'chat_id': cid, 'message_id': mid,
                 'author': auth,
                 # ID строкой в обоих направлениях: входящие приходят
@@ -3590,12 +3635,17 @@ class AgentDaemon:
         фильтр по автору: имя (регистр не важен) или ID (решение
         владельца 2026-12-20); since/until —
         unix-время (date >= since, date <= until); limit — потолок
-        выдачи (1..200, по умолчанию 50). Выдача — построчно: дата,
-        чат, автор, message_id, текст (кап CHATHISTORY_TEXT_CAP
-        символов); удалённым сообщениям — метка «[удалено: время]»
-        (запись физически НЕ удалена); исходящим (ответы бота —
-        Telegram не отдаёт их в getUpdates, их пишет демон) —
-        «[исх.]» у автора. Харнес выключен — честная ошибка."""
+        выдачи (1..200, по умолчанию 50). Фильтры пагинации и
+        медиа (LLM-ревью 2026-12-20): reply_to — номер сообщения,
+        на который был ответ; media — тип медиа или 'any';
+        before_id — курсор: записи старше внутреннего id (в
+        выдаче упёрся в limit — футер с курсором следующей
+        страницы). Выдача — построчно: дата, чат, автор,
+        message_id, текст (кап CHATHISTORY_TEXT_CAP символов);
+        удалённым сообщениям — метка «[удалено: время]» (запись
+        физически НЕ удалена); исходящим (ответы бота — Telegram
+        не отдаёт их в getUpdates, их пишет демон) — «[исх.]» у
+        автора. Харнес выключен — честная ошибка."""
         if self._chathistory is None:
             raise CommandError('история чата не запущена '
                                '(harness.enabled=false)')
@@ -3605,6 +3655,9 @@ class AgentDaemon:
         author = str(author) if author is not None else None
         since = self._chathistory_arg_time(req, 'since')
         until = self._chathistory_arg_time(req, 'until')
+        reply_to = self._chathistory_arg_int(req, 'reply_to')
+        before_id = self._chathistory_arg_int(req, 'before_id')
+        media = self._chathistory_arg_media(req)
         try:
             limit = int(req.get('limit') or 50)
         except (TypeError, ValueError):
@@ -3613,9 +3666,12 @@ class AgentDaemon:
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
         rows = self._chathistory.search(
             query=query, chat=req.get('chat'), author=author,
-            since=since, until=until, limit=limit)
+            since=since, until=until, limit=limit, reply_to=reply_to,
+            media=media, before_id=before_id)
         return self._format_chathistory(rows, query, req.get('chat'),
-                                        author, limit)
+                                        author, limit,
+                                        reply_to=reply_to, media=media,
+                                        before_id=before_id)
 
     @staticmethod
     def _chathistory_arg_time(req, key, prefix='chat_history'):
@@ -3630,15 +3686,46 @@ class AgentDaemon:
             raise CommandError(
                 f'{prefix}: {key} — unix-время (число)') from None
 
-    def _format_chathistory(self, rows, query, chat, author, limit):
+    @staticmethod
+    def _chathistory_arg_int(req, key, prefix='chat_history'):
+        """Целочисленный аргумент (reply_to/before_id) или None;
+        мусор — CommandError (конвенция ясного отказа)."""
+        v = req.get(key)
+        if v is None:
+            return None
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            raise CommandError(
+                f'{prefix}: {key} — целое число') from None
+
+    @staticmethod
+    def _chathistory_arg_media(req, prefix='chat_history'):
+        """Аргумент media: тип из CHAT_HISTORY_MEDIA_TYPES или
+        'any' (любое медиа); мусор — CommandError со списком
+        типов (конвенция ясного отказа, LLM-ревью 2026-12-20)."""
+        v = req.get('media')
+        if v is None or str(v) == '':
+            return None
+        mv = str(v)
+        if mv not in CHAT_HISTORY_MEDIA_TYPES:
+            raise CommandError(
+                f'{prefix}: media — тип из списка: '
+                + ', '.join(CHAT_HISTORY_MEDIA_TYPES))
+        return mv
+
+    def _format_chathistory(self, rows, query, chat, author, limit,
+                            reply_to=None, media=None, before_id=None):
         """Результаты поиска → текст построчно (для модели). Заголовок:
         число записей и фильтры; на запись — «дата | чат | автор |
         #mid», затем текст (усечён), удалённым — «[удалено: время]».
-        Выдача упёрлась в limit — намёк сузить поиск."""
+        Выдача упёрлась в limit — футер с курсором следующей
+        страницы: before_id = внутренний id самой старой записи
+        выдачи (пагинация по внутреннему id, LLM-ревью 2026-12-20 —
+        message_id уникален только внутри чата)."""
         head = f'chat_history: записей {len(rows)}'
         if len(rows) >= limit:
-            head += (f' (показано {limit} — возможно, есть ещё: сузь '
-                     'запрос)')
+            head += f' (показано {limit} — возможно, есть ещё)'
         filters = []
         if query:
             filters.append(f'query="{query}"')
@@ -3646,13 +3733,19 @@ class AgentDaemon:
             filters.append(f'chat={chat}')
         if author:
             filters.append(f'author="{author}"')
+        if reply_to is not None:
+            filters.append(f'reply_to={reply_to}')
+        if media:
+            filters.append(f'media={media}')
+        if before_id is not None:
+            filters.append(f'before_id={before_id}')
         if filters:
             head += ' [' + ', '.join(filters) + ']'
         lines = [head]
         if not rows:
             lines.append('Ничего не найдено.')
             return '\n'.join(lines)
-        for date, cid, mid, auth, deleted_at, raw in rows:
+        for date, cid, mid, auth, deleted_at, raw, rid in rows:
             try:
                 rec = json.loads(raw)
             except (ValueError, TypeError):
@@ -3667,6 +3760,9 @@ class AgentDaemon:
                 lines.append(text)
             if deleted_at is not None:
                 lines.append(f'[удалено: {_fmt_unix(deleted_at)}]')
+        if len(rows) >= limit:
+            lines.append(f'Следующая страница (старее): '
+                         f'before_id={rows[-1][6]}')
         return '\n'.join(lines)
 
     def op_stop(self, req):

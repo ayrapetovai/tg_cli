@@ -53,6 +53,18 @@ def _casefold(s):
     return s.casefold() if isinstance(s, str) else s
 
 
+def _reply_to_col(d):
+    """reply_to записи → значение колонки (целое; нет/мусор — None).
+    Колонка — решение владельца 2026-12-20 (миграция из record
+    JSON); в самой записи поле остаётся как было (полный аудит)."""
+    v = (d or {}).get('reply_to')
+    if v is None:
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
 
 class ChatHistoryStore:
     """История сообщений чатов: SQLite chat_history.db рядом с
@@ -102,10 +114,10 @@ class ChatHistoryStore:
                 conn.execute(
                     'INSERT INTO chat_history '
                     '(chat_id, message_id, author_id, author, date, '
-                    'record) VALUES (?, ?, ?, ?, ?, ?)',
+                    'reply_to, record) VALUES (?, ?, ?, ?, ?, ?, ?)',
                     (chat_id, d.get('message_id'),
                      str(author_id) if author_id is not None else None,
-                     d.get('author'), date, raw))
+                     d.get('author'), date, _reply_to_col(d), raw))
                 if self._limit > 0:
                     # Срезка per-chat: сверх лимита — самые старые
                     # (id ASC; AUTOINCREMENT — порядок arrivals)
@@ -160,11 +172,16 @@ class ChatHistoryStore:
 
     # ---- поиск -----------------------------------------------------------------
 
-    def _search_where(self, query, chat, author, since, until):
+    def _search_where(self, query, chat, author, since, until,
+                     reply_to=None, media=None, before_id=None):
         """WHERE + аргументы для search и count — единая семантика
         фильтров. author — имя автора ИЛИ author_id (решение
         владельца 2026-12-20; имя — регистр не важен). Мусор
-        since/until — тихий игнор (ясный отказ — на вызывающем)."""
+        since/until/reply_to/before_id — тихий игнор (ясный отказ —
+        на вызывающем). reply_to — колонка (решение владельца
+        2026-12-20); media — тип в record JSON ('any' — любое
+        медиа); before_id — курсор пагинации: id < before_id
+        (внутренний id таблицы, ORDER BY id DESC)."""
         where = []
         args = []
         if query:
@@ -191,19 +208,44 @@ class ChatHistoryStore:
                 args.append(float(until))
             except (TypeError, ValueError):
                 pass
+        if reply_to is not None:
+            try:
+                where.append('reply_to = ?')
+                args.append(int(reply_to))
+            except (TypeError, ValueError):
+                pass
+        if media is not None and str(media) != '':
+            mv = str(media)
+            if mv == 'any':
+                where.append("json_extract(record, '$.media') IS NOT NULL")
+            else:
+                where.append("json_extract(record, '$.media') = ?")
+                args.append(mv)
+        if before_id is not None:
+            try:
+                where.append('id < ?')
+                args.append(int(before_id))
+            except (TypeError, ValueError):
+                pass
         return where, args
 
     def search(self, query=None, chat=None, author=None, since=None,
-               until=None, limit=50):
+               until=None, limit=50, reply_to=None, media=None,
+               before_id=None):
         """Поиск по истории: query — подстрока в record (регистр не
         важен, кириллица через casefold); chat/author — фильтры
         (author — имя автора или ID); since/until — unix-время
         (date >= since, date <= until); limit — потолок выдачи
-        (1..SEARCH_LIMIT_CAP, newest first). Возврат: список
-        кортежей (date, chat_id, message_id, author, deleted_at,
-        record) — record строкой JSON (парсит вызывающий). Пусто —
-        файла/таблицы нет или совпадений нет. Ошибка — warning:
-        пустой список (конвейер жив)."""
+        (1..SEARCH_LIMIT_CAP, newest first); reply_to — номер
+        сообщения, на который был ответ (колонка, решение
+        владельца 2026-12-20); media — тип медиа в record ('any' —
+        любое); before_id — курсор пагинации (id < before_id).
+        Возврат: список кортежей (date, chat_id, message_id, author,
+        deleted_at, record, id) — record строкой JSON (парсит
+        вызывающий), id — внутренний (курсор для before_id;
+        раскрывается в квитанции CLI и футере тула). Пусто — файла/
+        таблицы нет или совпадений нет. Ошибка — warning: пустой
+        список (конвейер жив)."""
         if not self._path or not os.path.exists(self._path):
             return []
         try:
@@ -211,9 +253,11 @@ class ChatHistoryStore:
         except (TypeError, ValueError):
             limit = 50
         limit = max(1, min(limit, SEARCH_LIMIT_CAP))
-        where, args = self._search_where(query, chat, author, since, until)
+        where, args = self._search_where(query, chat, author, since,
+                                         until, reply_to=reply_to,
+                                         media=media, before_id=before_id)
         sql = ('SELECT date, chat_id, message_id, author, deleted_at, '
-               'record FROM chat_history')
+               'record, id FROM chat_history')
         if where:
             sql += ' WHERE ' + ' AND '.join(where)
         sql += ' ORDER BY id DESC LIMIT ?'
@@ -230,13 +274,15 @@ class ChatHistoryStore:
             return []
 
     def count(self, query=None, chat=None, author=None, since=None,
-              until=None):
+              until=None, reply_to=None, media=None, before_id=None):
         """Всего записей, подходящих под фильтры (total квитанции
         CLI/диагностики): тот же WHERE, что у search. Файла/
         таблицы нет — 0; ошибка — warning: 0 (конвейер жив)."""
         if not self._path or not os.path.exists(self._path):
             return 0
-        where, args = self._search_where(query, chat, author, since, until)
+        where, args = self._search_where(query, chat, author, since,
+                                         until, reply_to=reply_to,
+                                         media=media, before_id=before_id)
         sql = 'SELECT COUNT(*) FROM chat_history'
         if where:
             sql += ' WHERE ' + ' AND '.join(where)
@@ -254,10 +300,11 @@ class ChatHistoryStore:
     # ---- схема -----------------------------------------------------------------
 
     def _connect(self):
-        """Соединение + схема + индексы; свежий файл — сразу с
-        приватными правами (как конфиг: best effort). deleted_at —
-        метка удаления (фаза 2: хук op_delete); физическое удаление
-        записей не выполняется (решение владельца 2026-12-19)."""
+        """Соединение + схема + индексы + миграции; свежий файл —
+        сразу с приватными правами (как конфиг: best effort).
+        deleted_at — метка удаления (фаза 2: хук op_delete);
+        физическое удаление записей не выполняется (решение
+        владельца 2026-12-19)."""
         fresh = not os.path.exists(self._path)
         conn = sqlite3.connect(self._path)
         conn.execute(
@@ -269,13 +316,15 @@ class ChatHistoryStore:
             'author TEXT, '
             'date REAL NOT NULL DEFAULT 0, '
             'record TEXT NOT NULL, '
-            'deleted_at REAL)')
+            'deleted_at REAL, '
+            'reply_to INTEGER)')
         conn.execute(
             'CREATE INDEX IF NOT EXISTS idx_ch_chat '
             'ON chat_history (chat_id, id)')
         conn.execute(
             'CREATE INDEX IF NOT EXISTS idx_ch_mid '
             'ON chat_history (chat_id, message_id)')
+        self._migrate_reply_to(conn)
         if fresh:
             try:
                 security.create_private_dir(os.path.dirname(self._path))
@@ -283,6 +332,38 @@ class ChatHistoryStore:
             except OSError:
                 pass        # защита best effort: запись не роняем
         return conn
+
+    def _migrate_reply_to(self, conn):
+        """Миграция reply_to-колонки (решение владельца 2026-12-20):
+        номер сообщения, на которое был ответ, поднимается из record
+        JSON в отдельный столбец — фильтр «ответы на #N» без
+        json_extract по каждой записи. ALTER TABLE ADD COLUMN (NULL
+        по умолчанию — существующие строки не тронуты) + разовый
+        backfill из record JSON. Ошибка (нет json_extract и т.п.) —
+        warning: фильтр по reply_to видит только новые записи
+        (конвейер жив). Индекс не нужен: БД личная, малая."""
+        try:
+            cols = [r[1] for r in conn.execute(
+                'PRAGMA table_info(chat_history)').fetchall()]
+            if 'reply_to' in cols:
+                return
+            conn.execute('ALTER TABLE chat_history '
+                         'ADD COLUMN reply_to INTEGER')
+            try:
+                conn.execute(
+                    "UPDATE chat_history SET reply_to = "
+                    "CAST(json_extract(record, '$.reply_to') "
+                    'AS INTEGER) WHERE reply_to IS NULL')
+            except sqlite3.OperationalError as e:
+                _log.warning('chat_history: backfill reply_to не '
+                             'сделан (%s) — фильтр по reply_to видит '
+                             'только новые записи', e)
+            conn.commit()
+            _log.info('chat_history: миграция reply_to-колонки '
+                      'выполнена (ALTER + backfill)')
+        except sqlite3.Error as e:
+            _log.warning('chat_history: миграция reply_to не удалась: '
+                         '%s', e)
 
     # ---- чистка старых записей и потолок файла ------------------------------
 

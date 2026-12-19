@@ -593,8 +593,8 @@ check('op_history: входящее (out False, автор, чат)',
 check('op_history: author_id строкой — входящее', m['author_id'] == '777')
 check('op_history: поля квитанции полные',
       sorted(m.keys()) == ['author', 'author_id', 'chat_id',
-                           'date', 'deleted_at', 'message_id', 'origin',
-                           'out', 'text'])
+                           'date', 'deleted_at', 'id', 'message_id',
+                           'origin', 'out', 'text'])
 resp = d11.op_history({'query': 'ответ'})
 check('op_history: query-фильтр + total',
       resp['count'] == 1 and resp['total'] == 1)
@@ -679,6 +679,166 @@ rs = rows(TMP / 'd12' / 'chat_history.db')
 check('исх.: отложенная + reply_to — номер в записи',
       json.loads(rs[4][3]).get('reply_to') == 55
       and json.loads(rs[4][3]).get('text') == 'отложенная')
+
+# ---- фильтры истории: курсор before_id, reply_to-колонка, media ----
+# (LLM-ревью #1081 + consultation #1082 + владелец, 2026-12-20)
+
+# 30. Миграция reply_to-колонки: старая БД (без колонки) →
+#      ALTER + разовый backfill из record JSON; новые записи —
+#      колонка заполняется write-стороной
+p = TMP / 'migrate.db'
+conn = sqlite3.connect(str(p))
+conn.execute(
+    'CREATE TABLE chat_history ('
+    'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+    'chat_id TEXT NOT NULL, '
+    'message_id INTEGER, '
+    'author_id TEXT, '
+    'author TEXT, '
+    'date REAL NOT NULL DEFAULT 0, '
+    'record TEXT NOT NULL, '
+    'deleted_at REAL)')
+conn.execute(
+    'INSERT INTO chat_history (chat_id, message_id, author_id, '
+    'author, date, record) VALUES (?, ?, ?, ?, ?, ?)',
+    ('100', 1, '777', 'Юзер', 1700000001,
+     json.dumps({'chat_id': '100', 'message_id': 1, 'text': 'старое',
+                 'reply_to': 42}, ensure_ascii=False)))
+conn.execute(
+    'INSERT INTO chat_history (chat_id, message_id, author_id, '
+    'author, date, record) VALUES (?, ?, ?, ?, ?, ?)',
+    ('100', 2, '777', 'Юзер', 1700000002,
+     json.dumps({'chat_id': '100', 'message_id': 2,
+                 'text': 'без ответа'}, ensure_ascii=False)))
+conn.commit()
+conn.close()
+st = ChatHistoryStore(p, per_chat_limit=100)
+conn = sqlite3.connect(str(p))
+cols = [r[1] for r in conn.execute('PRAGMA table_info(chat_history)')]
+vals = conn.execute('SELECT reply_to FROM chat_history '
+                    'ORDER BY id').fetchall()
+conn.close()
+check('миграция: reply_to-колонка добавлена старой БД',
+      'reply_to' in cols)
+check('миграция: backfill из record JSON (42 и NULL)',
+      vals[0][0] == 42 and vals[1][0] is None)
+st.record(rec(3, 'новое', reply_to=7))
+conn = sqlite3.connect(str(p))
+v3 = conn.execute('SELECT reply_to FROM chat_history '
+                  'WHERE message_id = 3').fetchone()[0]
+conn.close()
+check('миграция: новая запись — колонка заполняется', v3 == 7)
+r = st.search(reply_to=42)
+check('фильтр reply_to: мигрированная запись находится',
+      len(r) == 1 and r[0][2] == 1)
+
+# 31. Фильтр reply_to: search + count + комбинации
+p = TMP / 'replyto.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+st.record(rec(1, 'первое'))
+st.record(rec(2, 'ответ на первое', reply_to=1))
+st.record(rec(3, 'ответ на первое ещё', reply_to=1))
+st.record(rec(4, 'ответ на другое', reply_to=99))
+r = st.search(reply_to=1)
+check('reply_to: все ответы на #1', sorted(x[2] for x in r) == [2, 3])
+check('reply_to: нет такого — пусто', st.search(reply_to=999) == [])
+check('count: reply_to', st.count(reply_to=1) == 2)
+check('reply_to + chat: комбинация фильтров',
+      st.search(reply_to=1, chat='200') == [])
+
+# 32. Фильтр media: тип + 'any' (любое медиа)
+p = TMP / 'media.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+st.record(rec(1, 'текст'))
+st.record(rec(2, media='voice', transcript='голосовое'))
+st.record(rec(3, media='photo', file_id='fid'))
+st.record(rec(4, media='document', file_name='doc.pdf'))
+r = st.search(media='voice')
+check('media: фильтр по типу', len(r) == 1 and r[0][2] == 2)
+r = st.search(media='photo')
+check('media: photo находит', len(r) == 1 and r[0][2] == 3)
+r = st.search(media='any')
+check('media: any — любое медиа', sorted(x[2] for x in r) == [2, 3, 4])
+check('media: нет такого типа — пусто', st.search(media='video') == [])
+check('count: media any', st.count(media='any') == 3)
+
+# 33. Курсор before_id: id — 7-й элемент кортежа; страницы не
+#      пересекаются (пагинация по внутреннему id)
+p = TMP / 'cursor.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+for i in range(1, 6):
+    st.record(rec(i, f'сообщение {i}'))
+r = st.search()
+check('курсор: id — 7-й элемент, свежие первыми',
+      all(len(x) == 7 for x in r) and [x[6] for x in r] == [5, 4, 3, 2, 1])
+r = st.search(before_id=4)
+check('курсор: before_id — записи старше',
+      [x[2] for x in r] == [3, 2, 1])
+r1 = st.search(limit=2)
+r2 = st.search(limit=2, before_id=r1[-1][6])
+r3 = st.search(limit=2, before_id=r2[-1][6])
+check('курсор: страницы не пересекаются и покрывают всё',
+      [x[2] for x in r1] == [5, 4] and [x[2] for x in r2] == [3, 2]
+      and [x[2] for x in r3] == [1])
+check('курсор: за последней страницей — пусто',
+      st.search(before_id=r3[-1][6]) == [])
+
+# 34. Исходящее медиа: send_media пишет поле media в запись
+#      (раньше был только caption/маркер '[фото]' в тексте)
+cfg13 = make_cfg('d13')
+d13 = agentd.AgentDaemon(SimpleNamespace(config=cfg13,
+                                         api=FakeAPIMedia()),
+                         None, 'allow')
+d13.op_send_media({'kind': 'photo', 'chat': 100, 'source': 'x.jpg',
+                   'caption': 'фото'})
+rs = rows(TMP / 'd13' / 'chat_history.db')
+check('исх. медиа: поле media в записи (kind)',
+      json.loads(rs[0][3]).get('media') == 'photo')
+check('исх. медиа: фильтр media находит запись бота',
+      len(d13._chathistory.search(media='photo')) == 1)
+d13._log_sent(100, {'message_id': 2, 'date': 1700001001}, 'текст',
+              'send')
+rs = rows(TMP / 'd13' / 'chat_history.db')
+check('исх. текст: media-поля нет (не None)',
+      'media' not in json.loads(rs[1][3]))
+
+# 35. op_history: новые фильтры + id в квитанции + валидация
+resp = d13.op_history({})
+check('op_history: id в квитанции (курсор)',
+      all('id' in m for m in resp['messages']))
+resp = d13.op_history({'media': 'photo'})
+check('op_history: фильтр media', resp['count'] == 1)
+resp = d13.op_history({'before_id': 100})
+check('op_history: before_id — записи старше курсора',
+      resp['count'] == 2)
+for bad, name in (({'media': 'мусор'}, 'media'),
+                  ({'reply_to': 'мусор'}, 'reply_to'),
+                  ({'before_id': 'мусор'}, 'before_id')):
+    try:
+        d13.op_history(bad)
+        check(f'op_history: мусор {name} — отказ', False)
+    except agentd.CommandError:
+        check(f'op_history: мусор {name} — отказ', True)
+
+# 36. Выдача тула: фильтры в заголовке; футер с курсором при упоре
+#      в limit; вторая страница по курсору
+cfg14 = make_cfg('d14')
+d14 = agentd.AgentDaemon(SimpleNamespace(config=cfg14, api=FakeAPI()),
+                         None, 'allow')
+for i in range(1, 6):
+    d14._process_updates([upd(i, f'сообщение {i}')])
+out = d14._harness_tool('chat_history', {'media': 'any'})
+check('тулз: нет медиа — пусто, фильтры не мешают',
+      'Ничего не найдено' in out)
+out = d14._harness_tool('chat_history', {'limit': 2})
+check('тулз: упор в limit — футер с курсором',
+      'Следующая страница' in out and 'before_id=' in out)
+cursor = d14._chathistory.search(limit=2)[-1][6]
+out2 = d14._harness_tool('chat_history', {'limit': 2,
+                                          'before_id': cursor})
+check('тулз: вторая страница по курсору (фильтр в заголовке)',
+      'before_id=' in out2 and 'сообщение 3' in out2
+      and 'сообщение 5' not in out2)
 
 # Итог
 print()

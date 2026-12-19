@@ -1604,20 +1604,26 @@ def _agent_sent(ctx, args, ui):
 
 def _agent_history(ctx, args, ui):
     """agent chat-history [запрос...] [--chat ID] [--author имя|ID]
-    [--since TS] [--until TS] [--limit N]: чтение истории чата
-    (персистентный аудит chat_history.db — переживает рестарт
-    демона и /wipe; входящие после фильтров + ответы бота).
+    [--since TS] [--until TS] [--limit N] [--reply-to N] [--media Т]
+    [--before-id N]: чтение истории чата (персистентный аудит
+    chat_history.db — переживает рестарт демона и /wipe; входящие
+    после фильтров + ответы бота).
 
     Запрос — все аргументы вне ключей, соединяются пробелом (как
     agent search); без аргументов — хвост последних записей.
     --chat — фильтр по чату; --author — имя автора или ID;
     --since/--until — unix-время; --limit — 1..200 (по умолчанию
-    50). Чтение через демона (harness должен быть включён).
-    Квитанция: {count, total, messages:[{date, chat_id,
+    50); --reply-to — номер сообщения, на который был ответ;
+    --media — тип медиа или any; --before-id — курсор пагинации
+    (записи старше внутреннего id). Чтение через демона (harness
+    должен быть включён).
+    Квитанция: {count, total, messages:[{id, date, chat_id,
     message_id, author, author_id, out, origin, deleted_at, text}]}
-    — новые сверху; text — полный текст."""
+    — новые сверху; id — внутренний (курсор before_id); text —
+    полный текст."""
     parts, chat, author = [], None, None
     since, until, limit = None, None, 50
+    reply_to, media, before_id = None, None, None
     i = 0
     while i < len(args):
         a = args[i]
@@ -1659,6 +1665,29 @@ def _agent_history(ctx, args, ui):
                     f'--limit: целый номер: {args[i]!r}') from None
             if limit < 1:
                 raise CommandError('--limit: положительное целое число')
+        elif a in ('--reply-to', '--before-id'):
+            if i + 1 >= len(args):
+                raise CommandError(f'{a}: нужно целое число')
+            i += 1
+            try:
+                v = int(args[i])
+            except ValueError:
+                raise CommandError(
+                    f'{a}: целый номер: {args[i]!r}') from None
+            if a == '--reply-to':
+                reply_to = v
+            else:
+                before_id = v
+        elif a == '--media':
+            if i + 1 >= len(args):
+                raise CommandError('--media: нужен тип или any')
+            i += 1
+            from . import agentd
+            types = agentd.CHAT_HISTORY_MEDIA_TYPES
+            if args[i] not in types:
+                raise CommandError(
+                    '--media: тип из списка: ' + ', '.join(types))
+            media = args[i]
         elif a.startswith('-'):
             raise CommandError(f'Неизвестный ключ: {a} (см. help agent)')
         else:
@@ -1669,7 +1698,9 @@ def _agent_history(ctx, args, ui):
     resp = agentd.client_call(ctx.config, 'history',
                               {'query': query, 'chat': chat,
                                'author': author, 'since': since,
-                               'until': until, 'limit': limit})
+                               'until': until, 'limit': limit,
+                               'reply_to': reply_to, 'media': media,
+                               'before_id': before_id})
     _agent_out(resp)
 
 
@@ -2507,7 +2538,8 @@ def _agent_msg_op(ctx, op, args, ui):
           'исходящих демона (что и куда отправлял; диагностика '
           'доставки, п43); '
           'chat-history [запрос...] [--chat ID] [--author имя|ID] '
-          '[--since TS] [--until TS] [--limit N] — чтение истории '
+          '[--since TS] [--until TS] [--limit N] [--reply-to N] '
+          '[--media Т] [--before-id N] — чтение истории '
           'чата (персистентный аудит chat_history.db: входящие после '
           'фильтров + ответы бота; переживает рестарт демона и /wipe; '
           'чтение через демона); '
@@ -2548,7 +2580,8 @@ def cmd_agent(ctx, args, ui):
                 'agent sent [N] [--chat ID] [--origin путь] | '
                 'agent chat-history [запрос...] [--chat ID] '
                 '[--author имя|ID] [--since TS] [--until TS] '
-                '[--limit N] | '
+                '[--limit N] [--reply-to N] [--media Т] '
+                '[--before-id N] | '
                 'agent forward|copy <куда> <откуда> <message_id> | '
                 'agent download <chat_id> <message_id> [папка] | '
                 'agent search <запрос> [--chat ID] [--author ID] '
