@@ -557,6 +557,14 @@ def _reply_fragment(rt):
     return frag
 
 
+def _id_str(v):
+    """Идентификатор → строка (решение владельца 2026-12-19: все ID —
+    чатов/групп/авторов — строковые значения; Telegram присылает
+    числа — приведение один раз на границе, при создании записи).
+    None остаётся None (анонимные реакции и т.п.)."""
+    return str(v) if v is not None else None
+
+
 def _agent_callback(cq):
     """callback_query → запись inbox (нажатие inline-кнопки).
 
@@ -569,7 +577,7 @@ def _agent_callback(cq):
     sender = cq.get('from') or {}
     return {
         'type': 'callback',
-        'chat_id': chat.get('id'),
+        'chat_id': _id_str(chat.get('id')),
         'chat': (chat.get('title') or chat.get('first_name')
                  or chat.get('username')),
         'message_id': m.get('message_id'),
@@ -578,7 +586,7 @@ def _agent_callback(cq):
         'author': (_sender_name(sender)
                    or (str(sender['id'])
                        if sender.get('id') is not None else None)),
-        'author_id': sender.get('id'),
+        'author_id': _id_str(sender.get('id')),
         'data': cq.get('data'),
         'text': m.get('text') or '',
     }
@@ -622,7 +630,7 @@ def _agent_reaction(u):
              if x.get('type') == 'emoji' and x.get('emoji')]
     return {
         'type': 'reaction',
-        'chat_id': chat.get('id'),
+        'chat_id': _id_str(chat.get('id')),
         'chat': (chat.get('title') or chat.get('first_name')
                  or chat.get('username')),
         'message_id': r.get('message_id'),
@@ -631,7 +639,7 @@ def _agent_reaction(u):
                    or (actor.get('title') or actor.get('first_name'))
                    or (str(user['id'])
                        if user.get('id') is not None else None)),
-        'author_id': user.get('id'),
+        'author_id': _id_str(user.get('id')),
         'reaction': ' '.join(emoji),
         'text': '',
     }
@@ -687,6 +695,8 @@ def _agent_msg(u):
     (edited_message) — та же запись с метками edited/edit_date.
     Служебные сообщения без контента (закрепление, состав) не
     записываются — пустая запись в inbox была бы шумом.
+    Идентификаторы (chat_id/author_id) — строки: числа Telegram
+    приводятся к строке на границе (решение владельца 2026-12-19).
     """
     if u.get('message_reaction'):
         return _agent_reaction(u)
@@ -722,7 +732,7 @@ def _agent_msg(u):
         return None
     rt = m.get('reply_to_message') or {}
     d = {
-        'chat_id': chat.get('id'),
+        'chat_id': _id_str(chat.get('id')),
         'chat': (chat.get('title') or chat.get('first_name')
                  or chat.get('username')),
         # п68: тип чата (private/group/supergroup/...) — гейт
@@ -731,7 +741,7 @@ def _agent_msg(u):
         'message_id': m.get('message_id'),
         'date': m.get('date'),
         'author': author,
-        'author_id': sender.get('id'),
+        'author_id': _id_str(sender.get('id')),
         'text': m.get('text') or m.get('caption') or '',
         'media': media, 'file_name': file_name, 'file_id': file_id,
         'reply_to': rt.get('message_id'),
@@ -2756,7 +2766,7 @@ class AgentDaemon:
         self._harness_q.put((str(chat_id), {
             'text': text,
             'admin': is_admin,
-            'author_id': chat_id,
+            'author_id': str(chat_id),   # ID — строки (2026-12-19)
             'message_id': None,
             'ask_slot': slot}))
         deadline = time.time() + timeout
@@ -2765,12 +2775,12 @@ class AgentDaemon:
                and time.time() < deadline):
             slot['done'].wait(min(0.3, max(0.05, deadline - time.time())))
         if not slot['done'].is_set():
-            return {'chat_id': chat_id, 'timed_out': True, 'text': None,
+            return {'chat_id': str(chat_id), 'timed_out': True, 'text': None,
                     'iterations': None, 'usage': None,
                     'note': 'ход не уложился в таймаут — он доработает, '
                             'ответ придёт в чат по обычным правилам'}
         result = slot['result'] or {}
-        return {'chat_id': chat_id, 'timed_out': False,
+        return {'chat_id': str(chat_id), 'timed_out': False,
                 'text': result.get('text'),
                 'iterations': result.get('iterations'),
                 'usage': result.get('usage')}

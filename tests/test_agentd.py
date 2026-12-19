@@ -328,7 +328,7 @@ assert r['received'] == 2, r                    # не записано
 assert 'banned_drops' not in r, r               # счётчика больше нет
 assert r.get('strangers') == 0, r
 chs = call('chats')['chats']
-assert all(c['chat_id'] != 333 for c in chs), chs
+assert all(str(c['chat_id']) != '333' for c in chs), chs
 r = call('poll')
 assert r['count'] == 0, r
 print('7b. бан-отброс OK: молча, без записи/счётчиков/чатов')
@@ -374,7 +374,7 @@ assert r['count'] == 1, r
 m = r['messages'][0]
 assert m['type'] == 'reaction', m
 assert m['reaction'] == '👍' and m['message_id'] == 1, m
-assert m['author_id'] == 111 and m['chat_id'] == 111, m
+assert m['author_id'] == '111' and m['chat_id'] == '111', m
 assert m['admin'] is False, m
 print('13b. реакция OK:', json.dumps(
     {k: m[k] for k in ('type', 'reaction', 'message_id', 'author')},
@@ -490,7 +490,7 @@ wait_processed([17, 18])
 r = call('search', query='СИНХРОФАЗОТРОН')
 assert r['total'] == 2 and r['count'] == 2, r
 r2 = call('search', query=uniq, chat=111)
-assert r2['total'] == 1 and r2['matches'][0]['chat_id'] == 111, r2
+assert r2['total'] == 1 and r2['matches'][0]['chat_id'] == '111', r2
 r3 = call('search', query=uniq, limit=1)
 assert r3['count'] == 1 and r3['total'] == 2, r3
 m = r3['matches'][0]
@@ -975,14 +975,14 @@ assert resp18['timed_out'] is False, resp18
 assert resp18['text'] == 'ответ модели', resp18
 assert resp18['iterations'] == 2, resp18
 assert resp18['usage'] == {'total_tokens': 100}, resp18
-assert resp18['chat_id'] == 42, resp18
+assert resp18['chat_id'] == '42', resp18
 # чат ушёл строкой; admin-флаг вычисляется автоматически (42 — админ)
-assert h18.calls18 == [('42', 'привет', True, 42)], h18.calls18
+assert h18.calls18 == [('42', 'привет', True, '42')], h18.calls18
 assert d18.api.sent18 == [('42', 'ответ модели')], d18.api.sent18
 # не-админский id — admin-флаг False
 resp18b = d18.op_ask({'chat': 111, 'text': 'здравствуй', 'timeout': 5})
 assert resp18b['timed_out'] is False, resp18b
-assert h18.calls18[-1] == ('111', 'здравствуй', False, 111), h18.calls18
+assert h18.calls18[-1] == ('111', 'здравствуй', False, '111'), h18.calls18
 # дефолтный таймаут (не передан) — работает
 resp18d0 = d18.op_ask({'chat': 42, 'text': 'дефолт'})
 assert resp18d0['timed_out'] is False, resp18d0

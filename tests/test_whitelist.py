@@ -151,7 +151,7 @@ check('фильтр: автор вне списка — сообщение от�
 d2.op_whitelist({'action': 'add', 'id': '222'})
 d2._process_updates([upd('222')])
 check('фильтр: после whitelist-add сообщение прошло',
-      len(d2.inbox) == 1 and d2.inbox[0]['author_id'] == 222)
+      len(d2.inbox) == 1 and d2.inbox[0]['author_id'] == '222')
 d2.op_whitelist({'action': 'del', 'id': '222'})
 d2._process_updates([upd('222')])
 check('фильтр: после whitelist-del сообщение отброшено',
@@ -174,7 +174,10 @@ check('авторы: чат-запись двери не открывает (а�
       len(d9.inbox) == 0 and '444' in d9.strangers)
 d9._process_updates([upd_group('333')])
 check('авторы: автор в списке проходит из любого чата',
-      len(d9.inbox) == 1 and d9.inbox[0]['author_id'] == 333)
+      len(d9.inbox) == 1 and d9.inbox[0]['author_id'] == '333')
+check('ID записи — строки (числа Telegram приводятся на границе)',
+      isinstance(d9.inbox[0]['chat_id'], str)
+      and isinstance(d9.inbox[0]['author_id'], str))
 
 # 4. Статус: filt_allow из памяти (после add — новый id виден)
 d3 = make_daemon(allow=['111'])
