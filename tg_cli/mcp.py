@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """MCP-клиент: локальные серверы через stdio (HARNESS.md «MCP: план
-поддержки», фаза 2).
+поддержки», фазы 2-3).
 
 JSON-RPC 2.0 построчно (UTF-8; протокол MCP, protocolVersion
 2025-03-26 — решение плана): stdout занят только протоколом, stderr
@@ -16,22 +16,34 @@ tools/list_changed → перезапрос списка тулов в отде�
 ание дерева harness_tools._kill_tree (паттерн shell-инструмента).
 Потоки: reader stdout/stderr — daemon-потоки на весь жизненный цикл
 клиента; запись в stdin и регистрация ожидающих — под локом.
+
+Фаза 3 (мост к харнесу): McpManager — клиенты настроенных серверов,
+имена тулов модели `mcp__<сервер>__<тул>` (санитизация как у
+opencode, лимит 64 с усечкой+хэшем), схемы в формате OpenAI function
+calling, реестр для диспетчера, аудит вызова в client.log.
 """
 
+import hashlib
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
 
 from . import __version__
 from . import harness_tools
+from .commands import CommandError
 from .logging_setup import get_logger
 
 PROTOCOL_VERSION = '2025-03-26'
 HANDSHAKE_TIMEOUT = 10.0   # сек: handshake + tools/list (локальный spawn)
 STOP_GRACE = 5.0           # сек на terminate перед добиванием дерева
+MCP_TOOL_PREFIX = 'mcp__'  # префикс имён тулов модели: изолирует
+                           # MCP-пространство от встроенных тулов и
+                           # даёт диспетчеру гейт (план, решение 2)
+MCP_NAME_MAX = 64          # потолок длины имени тула модели
 
 
 class McpError(Exception):
@@ -46,16 +58,18 @@ class McpClient:
     своя очередь по id."""
 
     def __init__(self, name, command, env=None, cwd=None,
-                 call_timeout=60.0):
+                 call_timeout=60.0, on_tools_changed=None):
         self.name = str(name)
         self.command = [str(c) for c in command]
         self.env = dict(env or {})
         self.cwd = cwd
         self.call_timeout = float(call_timeout or 0)
+        self._on_tools_changed = on_tools_changed
         self._proc = None
         self._dead = False
         self._closed = False
         self._lock = threading.Lock()
+        self._tools_lock = threading.Lock()   # сериализация tools/list
         self._next_id = 0
         self._pending = {}      # id запроса → Queue для ответа
         self._tools = []        # тулы последнего tools/list
@@ -168,33 +182,46 @@ class McpClient:
 
     def _list_tools(self):
         """tools/list с пагинацией (nextCursor — решение плана):
-        результат — в self._tools."""
-        tools = []
-        cursor = None
-        while True:
-            params = {'cursor': cursor} if cursor else None
-            result = self._request('tools/list', params,
-                                   timeout=HANDSHAKE_TIMEOUT)
-            if not isinstance(result, dict):
-                raise McpError(
-                    f'mcp {self.name}: tools/list — неожиданный ответ')
-            batch = result.get('tools')
-            if isinstance(batch, list):
-                tools.extend(t for t in batch if isinstance(t, dict))
-            cursor = result.get('nextCursor')
-            if not cursor:
-                break
-        self._tools = tools
+        результат — в self._tools. Под локом: старт и обновление по
+        list_changed могут идти параллельно — без сериализации
+        ответы переплутываются и последним записывается устаревший
+        список (гонка поймана полным прогоном тестов)."""
+        with self._tools_lock:
+            tools = []
+            cursor = None
+            while True:
+                params = {'cursor': cursor} if cursor else None
+                result = self._request('tools/list', params,
+                                       timeout=HANDSHAKE_TIMEOUT)
+                if not isinstance(result, dict):
+                    raise McpError(
+                        f'mcp {self.name}: tools/list — неожиданный ответ')
+                batch = result.get('tools')
+                if isinstance(batch, list):
+                    tools.extend(t for t in batch if isinstance(t, dict))
+                cursor = result.get('nextCursor')
+                if not cursor:
+                    break
+            self._tools = tools
 
     def _refresh_tools(self):
         """tools/list_changed: перезапрос списка (отдельный поток —
         reader не блокируем; параллельно с вызовами безопасно: у
-        каждого запроса своя очередь по id)."""
+        каждого запроса своя очередь по id). Успех — callback
+        (менеджер пересобирает схемы демона; схемы текущего хода не
+        меняются — список читается на старте следующего)."""
         try:
             self._list_tools()
         except McpError as e:
             get_logger().warning('mcp %s: обновление списка тулов не '
                                  'удалось: %s', self.name, e)
+            return
+        if self._on_tools_changed is not None:
+            try:
+                self._on_tools_changed(self)
+            except Exception as e:   # callback — чужой код, не роняем поток
+                get_logger().warning('mcp %s: сбой callback обновления '
+                                     'схем: %s', self.name, e)
 
     # ---- транспорт JSON-RPC ------------------------------------------------
 
@@ -327,3 +354,231 @@ class McpClient:
         get_logger().warning('mcp %s: соединение потеряно '
                              '(сервер умер, pid=%s)', self.name,
                              getattr(proc, 'pid', None))
+
+
+# ---- имена тулов модели (фаза 3) ------------------------------------------------
+
+def sanitize_name(name):
+    """Санитизация имени сервера/тула (opencode runtime.ts
+    normalizedName): всё кроме [a-zA-Z0-9_-] → «_»."""
+    return re.sub(r'[^a-zA-Z0-9_-]', '_', str(name))
+
+
+def mcp_tool_name(server, tool):
+    """Имя тула для модели: mcp__<сервер>__<тул> (план, решение 2).
+    Разделитель — двойное подчёркивание: префикс изолирует
+    MCP-пространство от встроенных тулов и даёт диспетчеру гейт;
+    одиночный «_» коллидирует (сервер foo + тул bar_baz ≡ сервер
+    foo_bar + тул baz). Имя длиннее MCP_NAME_MAX — усечка с
+    хвостом-хэшем (страховка: у opencode лимита нет, но он
+    мультипровайдерный)."""
+    full = (MCP_TOOL_PREFIX + sanitize_name(server) + '__'
+            + sanitize_name(tool))
+    if len(full) > MCP_NAME_MAX:
+        tail = hashlib.sha256(full.encode('utf-8')).hexdigest()[:8]
+        full = full[:MCP_NAME_MAX - 9] + '_' + tail
+    return full
+
+
+def result_text(result):
+    """Результат tools/call → текст для модели (фаза 3): text-блоки
+    склеиваются переносами; не-текст (картинки и прочее) — не
+    поддерживается (отсрочка фазы 5: tool-сообщения OpenAI API
+    текстовые). Возвращает (текст, флаг не-текста)."""
+    if not isinstance(result, dict):
+        return '', result is not None
+    blocks = result.get('content')
+    if blocks is None:
+        return '', False
+    texts = []
+    nontext = False
+    if isinstance(blocks, list):
+        for b in blocks:
+            if (isinstance(b, dict) and b.get('type') == 'text'
+                    and isinstance(b.get('text'), str)):
+                texts.append(b['text'])
+            else:
+                nontext = True
+    else:
+        nontext = True
+    return '\n'.join(texts), nontext
+
+
+class McpManager:
+    """MCP-серверы харнеса (HARNESS.md «MCP: план поддержки», фаза 3):
+    клиенты настроенных серверов, схемы тулов в формате OpenAI
+    function calling (inputSchema сервера — уже JSON Schema,
+    передаётся как есть), реестр имён для диспетчера.
+
+    Синхронизация схем: демон передаёт свою КОПИЮ списка схем
+    (модульный HARNESS_TOOL_SCHEMAS не мутируем — тесты его
+    импортируют); менеджер заменяет записи в месте (sink[:] = ...) —
+    харнес читает список каждый ход, изменения между ходами видны
+    модели. Отказ сервера не останавливает остальные. Фаза 4:
+    асинхронный старт с grace, backoff переподключения, отложенные
+    тулзы."""
+
+    def __init__(self, servers, call_timeout=60.0, workdir=None,
+                 base_schemas=None, sink=None):
+        self._servers = {str(k): dict(v or {})
+                         for k, v in (servers or {}).items()}
+        self._call_timeout = float(call_timeout or 0)
+        self._workdir = workdir
+        self._base = list(base_schemas or [])   # встроенные схемы (копия)
+        self._sink = sink                       # список демона (тот же объект)
+        self._clients = {}    # сервер → McpClient (только запущенные)
+        self._failed = []     # серверы с отказом запуска (диагностика)
+        self._registry = {}   # имя модели → (сервер, клиент, тул-имя)
+        self._log = get_logger()
+
+    # ---- жизненный цикл ------------------------------------------------
+
+    def start_all(self):
+        """Запустить все настроенные серверы (фаза 3 — синхронно;
+        асинхронный старт с grace — фаза 4). disabled — пропуск;
+        отказ запуска — предупреждение в лог, остальные стартуют."""
+        for name in sorted(self._servers):
+            srv = self._servers[name]
+            if srv.get('disabled'):
+                self._log.info('mcp %s: disabled — не запускаем', name)
+                continue
+            client = McpClient(name, srv.get('command') or [],
+                               env=srv.get('env'),
+                               cwd=self._resolve_cwd(srv.get('cwd')),
+                               call_timeout=self._call_timeout,
+                               on_tools_changed=self._on_tools_changed)
+            try:
+                client.start()
+            except McpError as e:
+                self._failed.append(name)
+                self._log.warning('mcp %s: запуск не удался: %s',
+                                  name, e)
+                continue
+            self._clients[name] = client
+            self._log.info('mcp %s: запущен, тулов=%d', name,
+                           len(client.tools))
+        self._sync()
+
+    def stop_all(self):
+        """Остановить всех MCP-дочек (стоп/рестарт демона — иначе
+        сироты; паттерн — как у shell-инструмента)."""
+        for client in self._clients.values():
+            client.stop()
+        self._clients.clear()
+        self._failed.clear()
+        self._registry.clear()
+        self._sync()
+
+    def _on_tools_changed(self, client):
+        """Уведомление клиента о tools/list_changed: пересобрать
+        схемы в копии демона (текущий ход не трогаем — список
+        читается на старте следующего)."""
+        self._log.info('mcp %s: список тулов изменился — обновляем схемы',
+                       client.name)
+        self._sync()
+
+    def _resolve_cwd(self, cwd):
+        """cwd сервера (семантика конфига): абсолютный — как есть;
+        относительный — от harness.workdir; не задан — None (текущий
+        каталог демона)."""
+        if not cwd:
+            return None
+        if os.path.isabs(cwd) or not self._workdir:
+            return cwd
+        return os.path.join(self._workdir, cwd)
+
+    # ---- схемы и реестр ---------------------------------------------------
+
+    def _build(self):
+        """Схемы тулов: inputSchema сервера — как есть; детерминированный
+        порядок (серверы отсортированы, тулы — в порядке tools/list);
+        коллизия имён (санитизация сливает разных серверов) —
+        предупреждение в лог, тул пропускается (первый выиграл)."""
+        schemas = []
+        registry = {}
+        for name in sorted(self._clients):
+            client = self._clients[name]
+            for tool in client.tools:
+                tname = tool.get('name')
+                if not isinstance(tname, str) or not tname.strip():
+                    continue
+                full = mcp_tool_name(name, tname)
+                if full in registry:
+                    self._log.warning('mcp %s: коллизия имени тула (%s) — '
+                                      'тул пропущен', name, full)
+                    continue
+                desc = tool.get('description')
+                schema = tool.get('inputSchema')
+                schemas.append({
+                    'type': 'function',
+                    'function': {
+                        'name': full,
+                        'description': (desc if isinstance(desc, str)
+                                        and desc.strip()
+                                        else '(без описания)'),
+                        'parameters': schema if isinstance(schema, dict)
+                        else {'type': 'object', 'properties': {}}}})
+                registry[full] = (name, client, tname)
+        return schemas, registry
+
+    def _sync(self):
+        """Пересобрать схемы и заменить записи в копии демона
+        (in-place: харнес держит тот же список)."""
+        schemas, registry = self._build()
+        self._registry = registry
+        if self._sink is not None:
+            self._sink[:] = self._base + schemas
+
+    @property
+    def tool_count(self):
+        """Число тулов в реестре (для диагностики/статуса)."""
+        return len(self._registry)
+
+    @property
+    def failed(self):
+        """Серверы с отказом запуска (диагностика; статус — фаза 4)."""
+        return list(self._failed)
+
+    def resolve(self, full_name):
+        """Диспетчер: имя модели → (сервер, клиент, тул-имя на
+        сервере); None — такого тула нет."""
+        return self._registry.get(full_name)
+
+    # ---- вызов (для диспетчера) ----------------------------------------------
+
+    def call(self, full_name, arguments, chat_id=None):
+        """Вызов тула: аудит старт/готово/ошибка в client.log (образец
+        shell-инструмента); результат — текст для модели (text-блоки;
+        не-текст — отметка о неподдержке); isError/потеря связи/
+        таймаут — CommandError: харнес превратит в строку для модели,
+        цикл хода не падает."""
+        entry = self._registry.get(full_name)
+        if entry is None:
+            raise CommandError(f'неизвестный инструмент: {full_name}')
+        server, client, tool_name = entry
+        req = arguments if isinstance(arguments, dict) else {}
+        # Старт — до исполнения: висящий тул иначе невидим в диагностике
+        # (образец shell: инцидент 2026-12-18)
+        self._log.info('harness mcp: старт чат=%s сервер=%s тул=%s',
+                       chat_id, server, tool_name)
+        try:
+            result = client.call_tool(tool_name, req)
+        except McpError as e:
+            self._log.info('harness mcp: ошибка чат=%s сервер=%s тул=%s '
+                           'ошибка=%s', chat_id, server, tool_name, e)
+            raise CommandError(f'mcp {server}/{tool_name}: {e}')
+        text, nontext = result_text(result)
+        if isinstance(result, dict) and result.get('isError'):
+            self._log.info('harness mcp: ошибка чат=%s сервер=%s тул=%s '
+                           'ошибка=%s', chat_id, server, tool_name,
+                           text[:200])
+            raise CommandError(f'mcp {server}/{tool_name}: '
+                               f'{text or "ошибка тула"}')
+        if nontext:
+            text = ((text + '\n') if text else '') + \
+                '[сервер вернул не-текстовое содержимое — ' \
+                'не поддерживается]'
+        self._log.info('harness mcp: готово чат=%s сервер=%s тул=%s '
+                       'символов=%d', chat_id, server, tool_name,
+                       len(text))
+        return text or '(пустой результат)'

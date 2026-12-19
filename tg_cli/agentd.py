@@ -41,6 +41,7 @@ from .config import harness_config_error, token_placeholder_error
 from .harness import (Harness, LLMClient, LLMError, SessionStore,
                       TokenBudget, WebSearchBudget)
 from .logging_setup import get_logger as _get_log
+from .mcp import MCP_TOOL_PREFIX, McpManager
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
 # полный текст сообщения может быть длинным (до 4096), для контекста
@@ -1148,6 +1149,10 @@ class AgentDaemon:
         # переживает рестарт (фазы 14–15, дополнение 4 HARNESS.md).
         self.harness = None
         self._harness_q = None
+        # MCP (HARNESS.md «MCP: план поддержки», фаза 3): менеджер
+        # настроенных stdio-серверов; None — харнес выключен или
+        # серверов нет
+        self._mcp = None
         # Картинки текущего хода (п58.2): [{'name', 'mime', 'data',
         # 'message_id'}] — байты в памяти для save_media; на диск
         # автоматически ничего не пишется (п58.1), запись — только по
@@ -1168,6 +1173,11 @@ class AgentDaemon:
             # каталога конфига — Config.harness_session_path)
             session_file = (self.cfg.harness_session_path or
                             str(Path(self.cfg.path).parent / 'harness.session'))
+            # Схемы инструментов: КОПИЯ модульного списка (MCP-план,
+            # фаза 3) — менеджер MCP добавляет свои схемы в копию
+            # на месте (sink); модульный HARNESS_TOOL_SCHEMAS не
+            # мутируем — тесты его импортируют
+            self._tool_schemas = list(HARNESS_TOOL_SCHEMAS)
             self.harness = Harness(
                 LLMClient(self.cfg.harness_base_url,
                           self.cfg.harness_api_key,
@@ -1184,7 +1194,18 @@ class AgentDaemon:
                 context_tokens=self.cfg.harness_context_tokens,
                 compact_keep=self.cfg.harness_compact_keep,
                 executor=self._harness_tool,
-                tool_schemas=HARNESS_TOOL_SCHEMAS)
+                tool_schemas=self._tool_schemas)
+            # MCP (HARNESS.md «MCP: план поддержки», фаза 3):
+            # настроенные локальные stdio-серверы; старт синхронный
+            # (асинхронный с grace — фаза 4); отказ сервера —
+            # предупреждение в лог, остальные стартуют
+            self._mcp = McpManager(
+                self.cfg.harness_mcp,
+                call_timeout=self.cfg.harness_mcp_call_timeout,
+                workdir=self.cfg.harness_workdir,
+                base_schemas=self._tool_schemas,
+                sink=self._tool_schemas)
+            self._mcp.start_all()
             # Дневной потолок websearch (п48): счётчик в памяти,
             # сброс при рестарте — как TokenBudget; инструменты
             # только у админа — по-user счётчик не нужен
@@ -1273,6 +1294,12 @@ class AgentDaemon:
     def shutdown(self):
         """Закрыть сокет демона (файлов сессии больше нет)."""
         self.stop_event.set()
+        # MCP-дочки (HARNESS.md «MCP: план поддержки», фаза 3):
+        # останавливаем до выхода — иначе сироты при дренаже/
+        # рестарте (паттерн — как у shell-инструмента)
+        mcp = getattr(self, '_mcp', None)
+        if mcp is not None:
+            mcp.stop_all()
         try:
             if self._server is not None:
                 self._server.close()
@@ -1721,17 +1748,32 @@ class AgentDaemon:
 
 
     def _harness_tool(self, name, arguments):
-        """Вызов инструмента моделью: имя → op демона, файлово-
-        оболочечный инструмент (модуль harness_tools) или веб-
-        инструмент (webfetch/websearch, п48). Безопасность — как у
-        сокет-протокола: проверка набора символов + белый список
-        (вне subset админских инструментов модель не имеет доступа:
-        poll/wait/stop и прочее); файловые/оболочные — по всей
-        системе (относительные пути — от harness.workdir); веб-
-        поиск — под дневным потолком (_web_search_budget).
-        Ошибка — исключение: харнес превратит его в строку для
-        модели, цикл не падает."""
+        """Вызов инструмента моделью: имя → op демона, MCP-тул
+        (mcp__сервер__тул, план «MCP», фаза 3), файлово-оболочечный
+        инструмент (модуль harness_tools) или веб-инструмент
+        (webfetch/websearch, п48). Безопасность — как у сокет-
+        протокола: проверка набора символов + белый список (вне
+        subset админских инструментов модель не имеет доступа:
+        poll/wait/stop и прочее); MCP-имена динамические — ветка
+        стоит ДО обоих гейтов, диспетчеризация по реестру менеджера;
+        файловые/оболочные — по всей системе (относительные пути — от
+        harness.workdir); веб-поиск — под дневным потолком
+        (_web_search_budget). Ошибка — исключение: харнес превратит
+        его в строку для модели, цикл не падает."""
         op = str(name or '').strip()
+        if op.startswith(MCP_TOOL_PREFIX):
+            # MCP (HARNESS.md «MCP: план поддержки», фаза 3): имена
+            # тулов серверов динамические — в статический белый
+            # список ниже не попадут никогда; диспетчеризация — по
+            # реестру менеджера. Только админ (страж как у cd).
+            mgr = getattr(self, '_mcp', None)
+            if mgr is None:
+                raise CommandError(f'неизвестный инструмент: {name}')
+            if not getattr(self, '_harness_is_admin', False):
+                raise CommandError(
+                    'MCP-инструменты доступны только администратору')
+            return mgr.call(op, arguments,
+                            chat_id=getattr(self, '_harness_chat', None))
         if not op or not all(c.isalnum() or c == '_' for c in op):
             raise CommandError(f'неизвестный инструмент: {name!r}')
         if op not in HARNESS_TOOL_NAMES:
