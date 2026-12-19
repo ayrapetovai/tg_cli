@@ -13,6 +13,10 @@ tool-ход), хвост до compact_keep, чекпоинт первым соо
 (компактификация + повтор запроса один раз), граница хвоста
 не внутри группы tool_calls, урезка tool-выводов в хвосте,
 служебные токены не входят в дневной потолок пользователя.
+Секция 18 — пробелы мутационного ревью: пересборка payload при
+ретрае, защита свежего обмена транскрипта, резерв под пометку,
+кап лида фонового саммари, дедупликация валидного hold,
+фингерпринт старта истории.
 
 Запуск: python test_harness_compaction.py (cwd не важен).
 """
@@ -24,7 +28,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tg_cli.harness import (CHECKPOINT_MARK, LLMError, NUDGE, Harness,
                             SUMMARY_FRAME_PRIMARY, SUMMARY_FRAME_UPDATE,
-                            TokenBudget, _clip, _shrink_transcript)
+                            TokenBudget, _clip, _est_msgs,
+                            _shrink_transcript)
 
 FAILED = []
 TOTAL = 0
@@ -68,6 +73,24 @@ class SlowSummaryLLM(FakeLLM):
         last = str((messages[-1] or {}).get('content') or '')
         if 'You MUST summarize' in last:
             time.sleep(self.delay)
+        return FakeLLM.complete(self, messages, tools=tools)
+
+
+class OverflowBySize(FakeLLM):
+    """FakeLLM, моделирующий отказ провайдера ПО РАЗМЕРУ запроса:
+    оценка выше `limit` — отказ «prompt is too long» (отказ записан
+    в calls — тест сравнивает размеры payload). У секции 11 такой
+    модели нет: там отказ задан скриптом, а не размером запроса."""
+
+    def __init__(self, script, limit):
+        FakeLLM.__init__(self, script)
+        self.limit = limit
+
+    def complete(self, messages, tools=None):
+        if _est_msgs(messages) > self.limit:
+            self.calls.append({'messages': [dict(m) for m in messages],
+                               'tools': tools})
+            raise LLMError('HTTP 400: prompt is too long for the model')
         return FakeLLM.complete(self, messages, tools=tools)
 
 
@@ -625,6 +648,115 @@ tr = _shrink_transcript(tight, 100)
 check('транскрипт: пометка — только реально пропущенные',
       tr is not None and '1 older exchanges omitted' in tr[0]['content']
       and '2 older exchanges omitted' not in tr[0]['content'])
+
+# 18. Мутационное ревью (v1.48.95): пробелы покрытия — выжившие
+#     мутации закреплены здесь. M2: ретрай пересобирает payload;
+#     M7: защита свежего обмена; M8: резерв под пометку; M11: кап
+#     лида фона; M12: дедупликация валидного hold; M18: фингерпринт
+#     старта истории.
+# 18a. Ретрай после переполнения ПО РАЗМЕРУ: провайдер отказывает
+#      тяжёлый запрос; повтор собирается из компактной истории
+#      (секция 11 отказ задаёт скриптом — пересборку payload не
+#      видела; без пересборки повтор ушёл бы тем же тяжёлым
+#      запросом и ход честно упал бы)
+llm = OverflowBySize([txt('готово')], 1000)
+sum_llm = FakeLLM([txt(GOOD)])
+h = Harness(llm, context_tokens=3000, compact_keep=10, prompts=PROMPTS,
+            summary_client=sum_llm)
+sess = h.sessions.get('18a')
+for i in range(20):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant',
+                            'х' * 300))
+try:
+    r = h.handle('18a', 'новый')
+    ok18 = r['text'] == 'готово'
+except LLMError:
+    ok18 = False
+check('ретрай по размеру: ход завершён ответом', ok18)
+check('ретрай по размеру: повтор собран из компактной истории',
+      len(llm.calls) == 2
+      and _est_msgs(llm.calls[1]['messages']) < 1000
+      and _est_msgs(llm.calls[1]['messages'])
+      < _est_msgs(llm.calls[0]['messages']))
+check('ретрай по размеру: история компактифицирована (чекпоинт)',
+      sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+
+# 18b. Защита самого свежего обмена: даже при тесноте не выбрасывается
+#      — при нехватке бюджета результат None (голая обрезка), а не
+#      транскрипт из одной пометки (мутация: защита не включалась —
+#      в 14c бюджета хватало на выброс старых обменов)
+m7 = [msg('user', 'у' * 3), msg('assistant', 'а' * 3),
+      msg('user', 'у' * 3), msg('assistant', 'а' * 3),
+      msg('user', 'у' * 3000), msg('assistant', 'а' * 3000)]
+check('транскрипт: свежий обмен не выброшен и при тесноте (None)',
+      _shrink_transcript(m7, 500) is None)
+
+# 18c. Резерв под пометку: бюджет = комната минус самая длинная
+#      пометка; результат никогда не превышает комнату (мутация: без
+#      резерва итог с пометкой выходил за комнату)
+m8 = [msg('user', 'у' * 3000), msg('user', 'у' * 1985)]
+tr8 = _shrink_transcript(m8, 670)
+check('транскрипт: резерв под пометку — результат не выше комнаты',
+      tr8 is None
+      or _est_tokens(tr8[0]['content']) + 2 <= 670)
+
+# 18d. Кап лида фона: min(60000, потолок//2) — на окне 100k фон не
+#      стартует каждый ход (мутация: без капа порог 25000 вместо
+#      42500 — саммари лилось бы на каждом ходу)
+llm = FakeLLM([txt('ок')])
+h = Harness(llm, context_tokens=100000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('18d')
+for i in range(3000):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant',
+                            'х' * 30))
+h.handle('18d', 'привет')               # est ~30003 < 42500 — рано
+check('фон: кап лида — на 30k фон не стартует',
+      '18d' not in h._bg and len(llm.calls) == 1)
+for i in range(1300):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant',
+                            'х' * 30))
+h.handle('18d', 'ещё раз')               # est ~43005 >= 42500 — старт
+check('фон: кап лида — на 43k фон стартует',
+      h._bg.get('18d') is not None)
+
+# 18e. Дедупликация валидного hold: следующий ход рядом с порогом не
+#      перезапускает саммари (мутация: каждый ход пересаммаризовал —
+#      жиг токенов)
+llm = FakeLLM([txt('ок'), txt(GOOD), txt('ок2')])
+h = Harness(llm, context_tokens=100000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('18e')
+for i in range(4300):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant',
+                            'х' * 30))
+h.handle('18e', 'привет')
+hold = _wait_done(h._bg.get('18e'))
+check('фон: hold записан', hold is not None and hold['text'] == GOOD)
+n18 = len(llm.calls)
+h.handle('18e', 'ещё')
+_wait_done(h._bg.get('18e'))
+check('фон: валидный hold не перезапускается (вызовов нет)',
+      len(llm.calls) == n18 + 1)
+check('фон: hold тот же (не подменён)', h._bg.get('18e') is hold)
+
+# 18f. Фингерпринт старта истории: старт подменён извне (сравнение с
+#      hold['first']) — hold отбрасывается, суммаризация заново
+#      (мутация: фингерпринт не сверялся — старое саммари подменяло
+#      чужую историю)
+GOOD18 = '## Objective\n- цель 18f\n\n## Next Move\n1. (none)'
+llm = FakeLLM([txt('ок'), txt(GOOD), txt(GOOD18)])
+h = Harness(llm, context_tokens=100000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('18f')
+for i in range(4300):
+    sess.history.append(msg('user' if i % 2 == 0 else 'assistant',
+                            'х' * 30))
+h.handle('18f', 'привет')
+hold = _wait_done(h._bg.get('18f'))
+check('фон: hold записан (фингерпринт)',
+      hold is not None and hold['text'] == GOOD)
+sess.history[0] = msg('user', 'совсем другое начало')
+h.maybe_compact(sess, force=True, chat_key='18f')
+check('фон: старт истории подменён — hold отброшен, саммари заново',
+      len(llm.calls) == 3 and GOOD18 in sess.history[0]['content'])
 
 # Итог
 print()

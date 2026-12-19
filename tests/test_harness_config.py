@@ -19,7 +19,8 @@
     предупреждение в лог, старт не блокируется; mcp_call_timeout —
     coerce (мусор/отрицательное — дефолт, 0 — без потолка);
   * встраивание: AgentDaemon.__init__ падает при enabled без модели
-    и проходит при корректной секции (ключ не обязателен);
+    и проходит при корректной секции (ключ не обязателен); ключи
+    компактификации (фон/буфер/модель саммари) доходят до Harness;
   * save/load: секция переживает round-trip;
   * session_path: дефолт None, относительный — от каталога конфига,
     абсолютный — как есть; предупреждения «неизвестные ключи» нет.
@@ -423,6 +424,39 @@ try:
     check('демон: плейсхолдер при enabled=false — старт проходит', True)
 except Exception:
     check('демон: плейсхолдер при enabled=false — старт проходит', False)
+
+# 12c. Проводка: ключи компактификации доходят до Harness (мутационное
+#      ревью v1.48.95: убери проводку — тесты молчали; ключи конфига
+#      могли тихо не работать)
+w = cfg_with({'token': 'x', 'harness': {
+    'enabled': True, 'model': 'm', 'context_tokens': 100000,
+    'compaction_background': False, 'compact_buffer': '20%',
+    'compaction_model': 'sum-model'}})
+try:
+    d = agentd.AgentDaemon(_Ctx(w), None, 'open')
+    hw = d.harness
+    check('проводка: compaction_background=False дошёл до Harness',
+          hw.background is False)
+    check('проводка: compact_buffer дошёл (потолок 80000)',
+          hw.compact_buffer == '20%' and hw._ceiling() == 80000)
+    check('проводка: compaction_model — клиент суммаризации',
+          hw.summary_client is not None
+          and hw.summary_client.model == 'sum-model')
+except Exception as e:
+    check('проводка: ключи компактификации дошли до Harness', False)
+    print(f'       unexpected: {e!r}')
+w2 = cfg_with({'token': 'x',
+               'harness': {'enabled': True, 'model': 'm'}})
+try:
+    d2 = agentd.AgentDaemon(_Ctx(w2), None, 'open')
+    hw2 = d2.harness
+    check('проводка: без ключей — дефолты Harness (фон вкл, буфера '
+          'нет, клиента нет)',
+          hw2.background is True and hw2.compact_buffer is None
+          and hw2.summary_client is None)
+except Exception as e:
+    check('проводка: без ключей — дефолты Harness', False)
+    print(f'       unexpected: {e!r}')
 
 # 13. save/load: секция переживает round-trip
 c = cfg_with({'token': 'x'})
