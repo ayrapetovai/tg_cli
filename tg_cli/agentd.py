@@ -134,6 +134,7 @@ HARNESS_TOOL_NAMES = frozenset({
     'react', 'pin', 'unpin', 'pinned', 'forward',
     'export_records', 'sent', 'chats', 'status', 'restart', 'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
+    'chat_history',
     'read', 'write', 'edit', 'glob', 'grep', 'shell', 'view_image',
     'snapshots', 'revert', 'cd', 'webfetch', 'websearch'})
 
@@ -264,6 +265,28 @@ HARNESS_TOOL_SCHEMAS = [
            'limit': {'type': 'integer',
                      'description': 'хвост истории (по умолчанию 50)'}},
           ('chat',)),
+    _tool('chat_history', 'Поиск по персистентной истории чата '
+                          '(chat_history.db): все сообщения, прошедшие '
+                          'фильтры, переживают рестарт демона и /wipe '
+                          '(в отличие от inbox и сессии). Удалённые '
+                          'сообщения помечены «[удалено: время]» — '
+                          'физически не удаляются и остаются в выдаче.',
+          {'query': {'type': 'string',
+                     'description': 'подстрока поиска по тексту '
+                                    'сообщений (регистр не важен)'},
+           'chat': {'type': 'integer',
+                    'description': 'id чата для фильтрации; если '
+                                   'пропущен — поиск по всем чатам'},
+           'author': {'type': 'string',
+                      'description': 'фильтр по имени автора'},
+           'since': {'type': 'integer',
+                     'description': 'unix-время: не раньше'},
+           'until': {'type': 'integer',
+                     'description': 'unix-время: не позже'},
+           'limit': {'type': 'integer',
+                     'description': 'сколько записей выдать (1..200, '
+                                    'по умолчанию 50)'}},
+          ()),
     # Файловые инструменты (фаза 10): как в opencode; пути — по всей
     # системе (относительные — от harness.workdir)
     _tool('read', 'Прочитать содержимое файла или каталога. Текстовый '
@@ -539,6 +562,51 @@ def _reply_label(rt):
         if isinstance(rt.get(key), dict):
             return label
     return None
+
+
+# ---- chat_history: формат выдачи (HARNESS.md «Персистентная
+# история чата», решение владельца 2026-12-19) ----------------------------------
+
+# Кап текста записи в выдаче поиска (символы; с маркером усечения)
+CHATHISTORY_TEXT_CAP = 1000
+
+# Метки типов медиа (для записей без текста/транскрипта)
+_CHATHISTORY_MEDIA_LABELS = {
+    'photo': 'фото', 'document': 'документ', 'video': 'видео',
+    'video_note': 'видеосообщение', 'voice': 'голосовое сообщение',
+    'audio': 'аудио', 'animation': 'анимация', 'sticker': 'стикер',
+}
+
+
+def _fmt_unix(ts):
+    """Unix-время → человекочитаемый «YYYY-MM-DD HH:MM» (местное);
+    None/0/мусор — «—»."""
+    try:
+        ts = float(ts)
+    except (TypeError, ValueError):
+        return '—'
+    if ts <= 0:
+        return '—'
+    return time.strftime('%Y-%m-%d %H:%M', time.localtime(ts))
+
+
+def _chathistory_text(rec):
+    """Отображаемый текст записи истории: текст сообщения, иначе
+    транскрипт голосового, иначе метка медиа; кап
+    CHATHISTORY_TEXT_CAP символов (с маркером усечения)."""
+    rec = rec if isinstance(rec, dict) else {}
+    text = str(rec.get('text') or '').strip()
+    if not text:
+        text = str(rec.get('transcript') or '').strip()
+    if not text:
+        media = rec.get('media')
+        if media:
+            label = _CHATHISTORY_MEDIA_LABELS.get(media, str(media))
+            name = str(rec.get('file_name') or '').strip()
+            text = f'[{label}: {name}]' if name else f'[{label}]'
+    if len(text) > CHATHISTORY_TEXT_CAP:
+        text = text[:CHATHISTORY_TEXT_CAP] + '…'
+    return text
 
 
 def _reply_fragment(rt):
@@ -3035,6 +3103,15 @@ class AgentDaemon:
     def op_delete(self, req):
         chat, mid = req['chat'], req['mid']
         self.api.delete_message(chat, mid)
+        # Метка в истории чата (решение владельца 2026-12-19, пункт 5):
+        # удаление БОТОМ помечается deleted_at — запись ФИЗИЧЕСКИ не
+        # удаляется и остаётся в поиске с меткой «[удалено: время]».
+        # Bot API событий об удалениях чужих сообщений не передаёт
+        # (сверено с чейнджлогом) — хук покрывает удаления самого бота;
+        # внешние удаления в bot-режиме не обнаружимы (ограничение
+        # принято владельцем 2026-12-19). Харнес выключен — стора нет.
+        if self._chathistory is not None:
+            self._chathistory.mark_deleted(chat, mid)
         return {'chat_id': chat, 'message_id': mid}
 
     def op_react(self, req):
@@ -3216,6 +3293,96 @@ class AgentDaemon:
             raise CommandError(f'сессии для чата {cid} нет')
         hist = [dict(m) for m in s.history]
         return {'chat': cid, 'count': len(hist), 'messages': hist[-limit:]}
+
+    def op_chat_history(self, req):
+        """Поиск по персистентной истории чата (chat_history.db).
+
+        HARNESS.md «Персистентная история чата» (решение владельца
+        2026-12-19). В отличие от export_records (inbox — ОЗУ, горячее
+        окно внешнего агента), история переживает рестарт демона
+        и /wipe. Тулз только админский (гейт harness.handle:
+        tools=None у неадмина), поэтому chat не указан — поиск по
+        всем чатам (аудит «админу все», как session_history).
+
+        Аргументы: query — подстрока в сообщениях (регистр не важен,
+        включая кириллицу); chat — фильтр по чату (id); author —
+        фильтр по имени автора (регистр не важен); since/until —
+        unix-время (date >= since, date <= until); limit — потолок
+        выдачи (1..200, по умолчанию 50). Выдача — построчно: дата,
+        чат, автор, message_id, текст (кап CHATHISTORY_TEXT_CAP
+        символов); удалённым сообщениям — метка «[удалено: время]»
+        (запись физически НЕ удалена). Харнес выключен — честная
+        ошибка."""
+        if self._chathistory is None:
+            raise CommandError('история чата не запущена '
+                               '(harness.enabled=false)')
+        query = req.get('query')
+        query = str(query) if query is not None else None
+        author = req.get('author')
+        author = str(author) if author is not None else None
+        since = self._chathistory_arg_time(req, 'since')
+        until = self._chathistory_arg_time(req, 'until')
+        try:
+            limit = int(req.get('limit') or 50)
+        except (TypeError, ValueError):
+            raise CommandError(
+                'chat_history: limit — целое число') from None
+        limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
+        rows = self._chathistory.search(
+            query=query, chat=req.get('chat'), author=author,
+            since=since, until=until, limit=limit)
+        return self._format_chathistory(rows, query, req.get('chat'),
+                                        author, limit)
+
+    @staticmethod
+    def _chathistory_arg_time(req, key):
+        """Числовой аргумент (unix-время) или None; мусор —
+        CommandError (модели ясный отказ, а не тихий игнор)."""
+        v = req.get(key)
+        if v is None:
+            return None
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            raise CommandError(
+                f'chat_history: {key} — unix-время (число)') from None
+
+    def _format_chathistory(self, rows, query, chat, author, limit):
+        """Результаты поиска → текст построчно (для модели). Заголовок:
+        число записей и фильтры; на запись — «дата | чат | автор |
+        #mid», затем текст (усечён), удалённым — «[удалено: время]».
+        Выдача упёрлась в limit — намёк сузить поиск."""
+        head = f'chat_history: записей {len(rows)}'
+        if len(rows) >= limit:
+            head += (f' (показано {limit} — возможно, есть ещё: сузь '
+                     'запрос)')
+        filters = []
+        if query:
+            filters.append(f'query="{query}"')
+        if chat is not None and str(chat) != '':
+            filters.append(f'chat={chat}')
+        if author:
+            filters.append(f'author="{author}"')
+        if filters:
+            head += ' [' + ', '.join(filters) + ']'
+        lines = [head]
+        if not rows:
+            lines.append('Ничего не найдено.')
+            return '\n'.join(lines)
+        for date, cid, mid, auth, deleted_at, raw in rows:
+            try:
+                rec = json.loads(raw)
+            except (ValueError, TypeError):
+                rec = {}
+            who = auth or rec.get('author') or '?'
+            lines.append(f'{_fmt_unix(date)} | чат {cid} | {who} | '
+                         f'#{mid}')
+            text = _chathistory_text(rec)
+            if text:
+                lines.append(text)
+            if deleted_at is not None:
+                lines.append(f'[удалено: {_fmt_unix(deleted_at)}]')
+        return '\n'.join(lines)
 
     def op_stop(self, req):
         self.stop_event.set()

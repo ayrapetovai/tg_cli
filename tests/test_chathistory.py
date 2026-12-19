@@ -64,11 +64,13 @@ ADMIN_ID = '777'
 CHAT = '100'
 
 
-def rec(mid, text='привет', chat=CHAT, author=ADMIN_ID, **extra):
-    """Нормализованная запись inbox (форма _agent_msg)."""
+def rec(mid, text='привет', chat=CHAT, author=ADMIN_ID, name='Юзер',
+        **extra):
+    """Нормализованная запись inbox (форма _agent_msg): author —
+    author_id, name — имя автора (колонка author)."""
     d = {'chat_id': chat, 'chat': 'Юзер', 'chat_type': 'private',
          'message_id': mid, 'date': 1700000000 + mid,
-         'author': 'Юзер', 'author_id': author, 'text': text,
+         'author': name, 'author_id': author, 'text': text,
          'media': None, 'file_name': None, 'file_id': None,
          'reply_to': None, 'reply_text': None}
     d.update(extra)
@@ -194,6 +196,9 @@ class FakeAPI:
 
     def send_chat_action(self, chat):
         return True
+
+    def delete_message(self, chat, mid):
+        return {'chat_id': chat, 'message_id': mid}
 
 
 def upd(uid, text):
@@ -329,6 +334,126 @@ targets_c = security.sensitive_targets(cfgc)
 names_c = {Path(t).name for t in targets_c}
 check('аудит: кастомный chat_history_path накрывается',
       'my_history.db' in names_c)
+
+# ---- фаза 2: поиск, метки удалений, инструмент chat_history --------------------
+
+# 18. search: query (подстрока, регистр не важен, кириллица), фильтры
+#      chat/author/период, limit
+p = TMP / 'search.db'
+st = ChatHistoryStore(p, per_chat_limit=1000)
+st.record(rec(1, 'Привет мир', chat='100', name='Тимур'))
+st.record(rec(2, 'пока мир', chat='100', name='Артем'))
+st.record(rec(3, 'что-то ещё', chat='200', name='Тимур'))
+r = st.search(query='привет')
+check('поиск: query — регистр не важен (кириллица)',
+      len(r) == 1 and r[0][2] == 1)
+r = st.search(query='МИР')
+check('поиск: query — ВЕРХНИЙ регистр тоже находит (casefold)',
+      len(r) == 2)
+r = st.search(query='мир')
+check('поиск: query — подстрока в нескольких',
+      sorted(x[2] for x in r) == [1, 2])
+r = st.search(chat='200')
+check('поиск: фильтр chat', len(r) == 1 and r[0][1] == '200')
+r = st.search(author='тимур')
+check('поиск: фильтр author — регистр не важен',
+      sorted(x[2] for x in r) == [1, 3])
+r = st.search(since=1700000002)
+check('поиск: since — не раньше', sorted(x[2] for x in r) == [2, 3])
+r = st.search(until=1700000002)
+check('поиск: until — не позже', sorted(x[2] for x in r) == [1, 2])
+r = st.search(limit=2)
+check('поиск: limit — свежие первыми', [x[2] for x in r] == [3, 2])
+check('поиск: нет совпадений — пусто',
+      st.search(query='нет_такой_подстроки') == [])
+
+# 19. mark_deleted: метка без физического удаления; первичное время
+#      сохраняется; помеченная видна в поиске
+p = TMP / 'markdel.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+st.record(rec(1, 'удаляемое сообщение'))
+st.record(rec(2, 'оставляемое сообщение'))
+n = st.mark_deleted('100', 1, when=1700000500)
+check('метка: помечена одна запись', n == 1)
+check('метка: запись НЕ удалена физически', len(rows(p)) == 2)
+conn = sqlite3.connect(str(p))
+da = conn.execute('SELECT deleted_at FROM chat_history '
+                  'WHERE message_id = 1').fetchone()[0]
+conn.close()
+check('метка: deleted_at = when', da == 1700000500)
+n2 = st.mark_deleted('100', 1, when=1700000900)
+check('метка: повторный delete — 0 (уже помечена)', n2 == 0)
+conn = sqlite3.connect(str(p))
+da2 = conn.execute('SELECT deleted_at FROM chat_history '
+                   'WHERE message_id = 1').fetchone()[0]
+conn.close()
+check('метка: время не сдвинулось (первичная сохраняется)',
+      da2 == 1700000500)
+check('метка: нет такого сообщения — 0', st.mark_deleted('100', 999) == 0)
+r = st.search(query='удаляемое сообщение')
+check('метка: помеченная видна в поиске с deleted_at',
+      len(r) == 1 and r[0][4] == 1700000500)
+
+# 20. Тулз chat_history: диспетчер, выдача, метка удаления через delete
+cfg5 = make_cfg('d5')
+d5 = agentd.AgentDaemon(SimpleNamespace(config=cfg5, api=FakeAPI()),
+                        None, 'allow')
+d5._process_updates([upd(1, 'Привет мир'), upd(2, 'второе сообщение')])
+out = d5._harness_tool('chat_history', {'query': 'привет'})
+check('тулз: диспетчер → выдача строкой с текстом',
+      isinstance(out, str) and 'Привет мир' in out)
+check('тулз: заголовок с фильтром query', 'query=' in out)
+# удаление тулзом delete → метка в истории (хук op_delete)
+d5._harness_tool('delete', {'chat': 100, 'mid': 1})
+out = d5._harness_tool('chat_history', {'query': 'Привет мир'})
+check('delete-хук: метка «[удалено:» в выдаче', '[удалено:' in out)
+rs = rows(TMP / 'd5' / 'chat_history.db')
+check('delete-хук: запись физически в истории (не удалена)',
+      len(rs) == 2)
+# limit кап: не падает
+check('тулз: limit кап (200) — не падает',
+      isinstance(d5._harness_tool('chat_history', {'limit': 999}), str))
+# мусор since → CommandError
+try:
+    d5._harness_tool('chat_history', {'since': 'мусор'})
+    check('тулз: мусор since — отказ', False)
+except agentd.CommandError:
+    check('тулз: мусор since — отказ', True)
+# харнес выключен → отказ
+try:
+    d4._harness_tool('chat_history', {})
+    check('тулз: харнес выключен — отказ', False)
+except agentd.CommandError:
+    check('тулз: харнес выключен — отказ', True)
+
+# 21. Кап текста записи; поиск по всем чатам vs фильтр chat
+long_text = 'д' * 2000
+cfg6 = make_cfg('d6')
+d6 = agentd.AgentDaemon(SimpleNamespace(config=cfg6, api=FakeAPI()),
+                        None, 'allow')
+d6._process_updates([upd(1, long_text)])
+out = d6._harness_tool('chat_history', {'query': 'ддд'})
+check('тулз: текст усечён до капа с «…»',
+      '…' in out and long_text[:1000] in out and long_text not in out)
+# два чата: без chat — все чаты, с chat — фильтр
+cfg7 = make_cfg('d7')
+d7 = agentd.AgentDaemon(SimpleNamespace(config=cfg7, api=FakeAPI()),
+                        None, 'allow')
+u1 = {'update_id': 1, 'message': {
+    'message_id': 1, 'date': 1700000001,
+    'chat': {'id': 100, 'type': 'private', 'first_name': 'Юзер'},
+    'from': {'id': 777, 'first_name': 'Юзер'}, 'text': 'в личке'}}
+u2 = {'update_id': 2, 'message': {
+    'message_id': 2, 'date': 1700000002,
+    'chat': {'id': -100200, 'type': 'supergroup', 'title': 'Группа'},
+    'from': {'id': 777, 'first_name': 'Юзер'}, 'text': 'в группе'}}
+d7._process_updates([u1, u2])
+out_all = d7._harness_tool('chat_history', {'query': 'в '})
+check('тулз: без chat — поиск по всем чатам',
+      'в личке' in out_all and 'в группе' in out_all)
+out_one = d7._harness_tool('chat_history', {'chat': 100, 'query': 'в '})
+check('тулз: фильтр chat — только чат 100',
+      'в личке' in out_one and 'в группе' not in out_one)
 
 # Итог
 print()

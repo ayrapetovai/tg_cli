@@ -40,6 +40,18 @@ _CLEANUP_INTERVAL = 24 * 3600     # чистка не чаще раза в су�
 _CLEANUP_OVERHEAD = 32 * 1024     # накладные расходы SQLite на файл
 _CLEANUP_ROW_OVERHEAD = 200       # байт на строку (служебные данные)
 
+# Потолок выдачи поиска (записей на вызов) — как у op_sent (200)
+SEARCH_LIMIT_CAP = 200
+
+
+def _casefold(s):
+    """Регистронезависимое сравнение для SQLite: LOWER()/LIKE у
+    stdlib-SQLite ASCII-only, кириллицу не нижний регистр — поэтому
+    поиск гоняет record и запрос через casefold (Unicode) и сверяет
+    LIKE'ом. Не-строки (None) — как есть."""
+    return s.casefold() if isinstance(s, str) else s
+
+
 
 class ChatHistoryStore:
     """История сообщений чатов: SQLite chat_history.db рядом с
@@ -109,6 +121,103 @@ class ChatHistoryStore:
                          '(chat=%s): %s', chat_id, e)
             return
         self._maybe_cleanup()
+
+    # ---- метка удаления --------------------------------------------------------
+
+    def mark_deleted(self, chat_id, message_id, when=None):
+        """Пометить сообщение удалённым (решение владельца
+        2026-12-19, пункт 5): deleted_at — время удаления, запись
+        ФИЗИЧЕСКИ НЕ удаляется и остаётся доступной (поиск её
+        видит с меткой). Хук — op_delete после успешного
+        deleteMessage. Первичная метка сохраняется (повторный
+        delete не сдвигает время). Возврат: число помеченных
+        записей (0 — в истории нет или уже помечена). Ошибка —
+        warning: конвейер жив."""
+        if not self._path or not os.path.exists(self._path):
+            return 0
+        try:
+            when = float(when if when is not None else time.time())
+            mid = int(message_id)
+        except (TypeError, ValueError):
+            return 0
+        try:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    'UPDATE chat_history SET deleted_at = ? '
+                    'WHERE chat_id = ? AND message_id = ? '
+                    'AND deleted_at IS NULL',
+                    (when, str(chat_id), mid))
+                conn.commit()
+                return cur.rowcount
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('chat_history: метка удаления не поставлена '
+                         '(chat=%s mid=%s): %s', chat_id, message_id, e)
+            return 0
+
+    # ---- поиск -----------------------------------------------------------------
+
+    def search(self, query=None, chat=None, author=None, since=None,
+               until=None, limit=50):
+        """Поиск по истории: query — подстрока в record (регистр не
+        важен, кириллица через casefold); chat/author — фильтры
+        (регистр не важен для author); since/until — unix-время
+        (date >= since, date <= until); limit — потолок выдачи
+        (1..SEARCH_LIMIT_CAP, newest first). Возврат: список
+        кортежей (date, chat_id, message_id, author, deleted_at,
+        record) — record строкой JSON (парсит вызывающий). Пусто —
+        файла/таблицы нет или совпадений нет. Ошибка — warning:
+        пустой список (конвейер жив)."""
+        if not self._path or not os.path.exists(self._path):
+            return []
+        try:
+            limit = int(limit or 50)
+        except (TypeError, ValueError):
+            limit = 50
+        limit = max(1, min(limit, SEARCH_LIMIT_CAP))
+        where = []
+        args = []
+        if query:
+            q = str(query)
+            if q:
+                where.append("nolower(record) LIKE '%' || nolower(?) || '%'")
+                args.append(q)
+        if chat is not None and str(chat) != '':
+            where.append('chat_id = ?')
+            args.append(str(chat))
+        if author is not None and str(author).strip() != '':
+            where.append('nolower(author) = nolower(?)')
+            args.append(str(author).strip())
+        if since is not None:
+            try:
+                where.append('date >= ?')
+                args.append(float(since))
+            except (TypeError, ValueError):
+                pass
+        if until is not None:
+            try:
+                where.append('date <= ?')
+                args.append(float(until))
+            except (TypeError, ValueError):
+                pass
+        sql = ('SELECT date, chat_id, message_id, author, deleted_at, '
+               'record FROM chat_history')
+        if where:
+            sql += ' WHERE ' + ' AND '.join(where)
+        sql += ' ORDER BY id DESC LIMIT ?'
+        args.append(limit)
+        try:
+            conn = self._connect()
+            try:
+                conn.create_function('nolower', 1, _casefold)
+                return conn.execute(sql, args).fetchall()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('chat_history: поиск не удался: %s', e)
+            return []
 
     # ---- схема -----------------------------------------------------------------
 
