@@ -1548,3 +1548,60 @@ test_chathistory.py — 78 проверок; полный прогон 37/37.
 НЕТ — модель явно выбирает чат параметром chat; не указан —
 поиск по всем чатам (тулз только админский, аудит «админу
 все»). Демон перезапущен на новом коде.
+
+### CLI: agent chat-history (план, 2026-12-20)
+
+Просьба владельца: команда чтения истории чата из CLI — поиск по
+чатам, по авторам, по сообщениям в чате, несколько сообщений за
+раз. Решения владельца (2026-12-20): имя по стилю субкоманд
+(дефисные уже есть — send-later/allow-stranger/whitelist-add —
+значит chat-history); автор — имя ИЛИ ID; чтение через демона;
+остальное (total, фильтры направления) — на усмотрение исполнителя,
+критерий — удобство диагностики, которую проводит LLM.
+
+Прецеденты (agent sent/search/chats): парсинг флагов в
+commands.py (ошибки — до client_call), client_call(ctx.config,
+op, {...}), _agent_out — JSON-квитанция в stdout;
+SessionNotRunning — подкласс CommandError, «демон не отвечает»
+уходит в {'ok': false} как есть; sub send-later → op send_later
+(дефис → подчёркивание).
+
+1. Команда: `agent chat-history [запрос...] [--chat ID]
+   [--author имя|ID] [--since TS] [--until TS] [--limit N]`.
+   Запрос — все аргументы вне ключей, соединяются пробелом (как
+   agent search); без аргументов — хвост последних записей;
+   --limit 1..200, дефолт 50 (SEARCH_LIMIT_CAP); ошибки парсинга
+   — до client_call.
+2. Демон: сокет-op 'history' (op_history) — чтение через демона.
+   Имя НЕ chat_history: сокет-диспетчер мапит op → op_<name>, а
+   op_chat_history (тулз харнеса) возвращает строку для LLM —
+   dict(fn(req)) на строке упал бы. Гейт: _chathistory None —
+   честная ошибка (harness.enabled=false). Квитанция
+   {count, total, messages: [{date, chat_id, message_id, author,
+   author_id, out, origin, deleted_at, text}]} — новые сверху;
+   text — полный текст (аудит; кап 1000 — только выдача LLM-
+   тула), фолбэк на транскрипт голосовых.
+3. total — ДЕЛАЕМ (решение исполнителя, критерий — диагностика
+   LLM): store.count(...) — COUNT(*) с тем же WHERE (общий
+   построитель _search_where у search и count). Иначе «count ==
+   limit» неоднозначно (совпало ровно N или больше — сузить
+   поиск?).
+4. Фильтр направления (--out и т.п.) — НЕ делаем (решение
+   исполнителя): в квитанции out-флаг + author/author_id — LLM
+   отфильтрует сама; SQL-фильтр по полю внутри record JSON —
+   без индекса и хрупко, колонка out — миграция схемы.
+5. Автор — имя ИЛИ ID (решение владельца): условие author в
+   сторе — (nolower(author) = nolower(?) OR author_id = ?);
+   LLM-тулз chat_history наследует поиск по ID (описание схемы
+   и докстринг обновить).
+6. BATCH_OPS: добавить 'history' (прецедент sent/search).
+7. Доки: строка в таблицу команд README + упоминание в абзаце
+   chat_history; help cmd_agent (usage + список доступных).
+8. Тесты: test_chathistory.py — стор (author имя/ID, count),
+   op_history (гейт, фильтры, поля квитанции, limit/total,
+   мусор limit); test_agentd.py — секция CLI-парсинга (паттерн
+   19j: ошибки до client_call, fake client_call — параметры и
+   квитанция).
+
+Объём: ~110 строк кода + ~80 строк тестов. Один коммит с bump
+(v1.48.100).
