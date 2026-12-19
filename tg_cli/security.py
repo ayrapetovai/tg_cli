@@ -2,8 +2,9 @@
 
 Чувствительное: каталог конфигурации (~/.tg_cli или путь из --config),
 сам config.json (токен бота, api_hash), history.txt, сессия user-режима
-(user.session* — ключи MTProto) и файл сессий харнеса (harness.session*
-— история диалогов).
+(user.session* — ключи MTProto), файл сессий харнеса (harness.session*
+— история диалогов) и файл истории чата (chat_history* — аудит
+сообщений).
 
 POSIX (Linux/macOS):
     каталог должен быть 0700, файлы — 0600 (только владелец); проверяются
@@ -317,6 +318,7 @@ def sensitive_targets(config):
         try:
             targets.extend(sorted(base.glob('user.session*')))
             targets.extend(sorted(base.glob('harness.session*')))
+            targets.extend(sorted(base.glob('chat_history*')))
             # Кастомный файл сессий (harness.session_path): glob по
             # имени файла накрывает и sidecar'ы SQLite (-wal/-shm/
             # -journal); дефолт в каталоге конфига уже покрыт
@@ -329,6 +331,16 @@ def sensitive_targets(config):
                     if sp_path.parent.exists():
                         targets.extend(
                             sorted(sp_path.parent.glob(sp_path.name + '*')))
+            # Кастомный файл истории чата (chat_history_path) — та же
+            # логика (sidecar'ы SQLite накрываются glob'ом)
+            cp = getattr(config, 'harness_chat_history_path', None)
+            if cp:
+                cp_path = Path(cp)
+                if not (cp_path.parent == base
+                        and cp_path.name.startswith('chat_history')):
+                    if cp_path.parent.exists():
+                        targets.extend(
+                            sorted(cp_path.parent.glob(cp_path.name + '*')))
         except OSError:
             pass
     hist = DEFAULT_HISTORY

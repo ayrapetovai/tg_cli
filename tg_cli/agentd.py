@@ -33,7 +33,8 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import file_snapshots, harness_tools, scheduler as scheduler_mod
+from . import (chathistory, file_snapshots, harness_tools,
+               scheduler as scheduler_mod)
 from .api import TelegramError
 from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir, md_to_html)
@@ -1137,6 +1138,14 @@ class AgentDaemon:
         # инструменты модели. Чистка TTL — на старте (снимки на диске
         # переживают рестарт; harness выключен — хранилище не нужно).
         self.snapshots = None
+        # История чата (HARNESS.md «Персистентная история чата»,
+        # решение владельца 2026-12-19): SQLite-аудит переписки рядом
+        # с конфигом (прецедент harness.session); запись — в
+        # _process_updates (независимо от ёмкости inbox); читатель —
+        # LLM (инструмент chat_history, фаза 2). None — харнес
+        # выключен (гейт harness_enabled: пишем только когда есть
+        # читатель)
+        self._chathistory = None
         # Планировщик заданий (п29 v1): персистентный schedule.json
         # рядом с конфигом; _schedule_tick в главном цикле отправляет
         # наступившие тексты в чат. Задания создаются CLI (agent
@@ -1151,6 +1160,17 @@ class AgentDaemon:
                 self.log.warning('снимки: чистка при старте не удалась: %s',
                                  e)
             self.scheduler = scheduler_mod.make_scheduler(self.cfg)
+            # Файл истории: chat_history_path из конфига или дефолт
+            # рядом с конфигом (относительный путь разрешается от
+            # каталога конфига — Config.harness_chat_history_path)
+            ch_file = (self.cfg.harness_chat_history_path
+                       or str(Path(self.cfg.path).parent
+                              / 'chat_history.db'))
+            self._chathistory = chathistory.ChatHistoryStore(
+                ch_file,
+                per_chat_limit=self.cfg.harness_chat_history_limit,
+                max_bytes=self.cfg.harness_chat_history_max_mb * 1024
+                * 1024)
         # Харнес (фаза 5): LLM-ассистент внутри демона. Выключен
         # (дефолт) — None: поведение как раньше (inbox + внешний
         # агент). Включён: очередь + worker-поток (обработка
@@ -1409,12 +1429,18 @@ class AgentDaemon:
                         self.media_index.pop(next(iter(self.media_index)))
                     self.media_index[
                         f'{cid_s}:{d["message_id"]}'] = d['file_id']
-            # Жёсткий потолок inbox (count + МБ): достигли — не записываем
-            # (старые сохраняются); счётчик — в agent status (dropped).
-            # Проверка ДО транскрипции: отброшенное голосовое не тратит
-            # скачивание/распознавание (итоговая — под lock при записи)
+            # Жёсткий потолок inbox (count + МБ): достигли — не
+            # записываем в inbox (старые сохраняются); счётчик — в
+            # agent status (dropped). Проверка ДО транскрипции: если
+            # история чата выключена, отброшенное голосовое не тратит
+            # скачивание/распознавание (итоговая — под lock при
+            # записи). История чата пишется НЕЗАВИСИМО от ёмкости
+            # inbox (постоянный аудит; HARNESS.md «Персистентная
+            # история чата») — при выключенной истории поведение как
+            # раньше
             line_b = len(json.dumps(d, ensure_ascii=False).encode('utf-8')) + 1
-            if not self._room(line_b):
+            room = self._room(line_b)
+            if not room and self._chathistory is None:
                 with self.lock:
                     self.dropped += 1
                 continue
@@ -1435,14 +1461,27 @@ class AgentDaemon:
                         d['transcript'] = res['text']
                     if res.get('error'):
                         d['transcript_error'] = res['error']
-            with self.lock:
-                if not self._room(line_b):
+            # История чата (HARNESS.md «Персистентная история чата»,
+            # решение владельца 2026-12-19): постоянный аудит всех
+            # сообщений, прошедших фильтры (белый список, баны), —
+            # переживает рестарт демона и /wipe; пишется независимо
+            # от ёмкости inbox. Ошибка записи — warning внутри
+            # хранилища: конвейер жив. Гейт — harness_enabled (стор
+            # создаётся только при включённом харнесу; читатель — LLM)
+            if self._chathistory is not None:
+                self._chathistory.record(d)
+            if room:
+                with self.lock:
+                    if not self._room(line_b):
+                        self.dropped += 1
+                    else:
+                        self.inbox.append(d)
+                        self.inbox_bytes += line_b
+                        self.received += 1
+                        self.cond.notify_all()
+            else:
+                with self.lock:
                     self.dropped += 1
-                else:
-                    self.inbox.append(d)
-                    self.inbox_bytes += line_b
-                    self.received += 1
-                    self.cond.notify_all()
             # Харнес получает сообщение независимо от ёмкости inbox:
             # inbox — аудит, харнес — ответ. Выключен — harness None,
             # поведение демона как раньше

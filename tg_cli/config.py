@@ -76,6 +76,20 @@ HARNESS_DEFAULTS = {
                                   # рядом с конфигом. Относительные
                                   # пути разрешаются от каталога
                                   # конфига
+    'chat_history_limit': 10000,  # персистентная история чата
+                                  # (chat_history.db): потолок
+                                  # записей НА ЧАТ (самые старые —
+                                  # первыми); 0 — без лимита
+                                  # (решение владельца 2026-12-19)
+    'chat_history_max_mb': 50,    # потолок размера файла истории
+                                  # (МБ; 0 — не ограничен): при
+                                  # превышении — срезка самых
+                                  # старых записей + VACUUM
+    'chat_history_path': None,    # путь к файлу истории (SQLite);
+                                  # None — дефолт: chat_history.db
+                                  # рядом с конфигом. Относительные
+                                  # пути разрешаются от каталога
+                                  # конфига
     'read_line_limit': 2000,      # потолок длины строки в read (символы;
                                   # как MAX_LINE_LENGTH у opencode —
                                   # одна минифицированная строка не
@@ -809,6 +823,32 @@ class Config:
         рядом с конфигом). Относительный путь разрешается от каталога
         конфига (файл сессий по умолчанию живёт рядом с конфигом)."""
         s = str(self.harness.get('session_path') or '').strip()
+        if not s:
+            return None
+        p = Path(s)
+        if not p.is_absolute():
+            p = Path(self.path).parent / p
+        return str(p)
+
+    @property
+    def harness_chat_history_limit(self):
+        """Лимит записей истории чата НА ЧАТ (chat_history_limit);
+        самые старые — первыми; 0 — без лимита; мусор/ниже 0 —
+        дефолт."""
+        return self._harness_num('chat_history_limit')
+
+    @property
+    def harness_chat_history_max_mb(self):
+        """Потолок размера файла истории chat_history.db (МБ);
+        0 — не ограничен; мусор/ниже 0 — дефолт."""
+        return self._harness_float('chat_history_max_mb')
+
+    @property
+    def harness_chat_history_path(self):
+        """Путь к файлу истории чата (строка; None — дефолт:
+        chat_history.db рядом с конфигом). Относительный путь
+        разрешается от каталога конфига."""
+        s = str(self.harness.get('chat_history_path') or '').strip()
         if not s:
             return None
         p = Path(s)

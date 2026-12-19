@@ -1,0 +1,340 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты фазы 1 истории чата (HARNESS.md «Персистентная
+история чата», решение владельца 2026-12-19).
+
+Проверяет: round-trip записи (колонки + record JSON; медиа — только
+file_id/транскрипт, без байтов); лимит per-chat (самые старые —
+первыми, другие чаты не затрагиваются); лимит 0 — без срезки;
+потолок файла — срезка самых старых + VACUUM (файл реально
+сжимается); крошечный потолок удаляет всё; «рестарт» (новое
+хранилище из того же файла) — записи целы; ошибка (путь —
+каталог) — исключение не наружу; режим ОЗУ (path=None) — no-op;
+мусор на входе — no-op.
+
+Проводка демона: харнес включён — стор указывает на chat_history.db
+рядом с конфигом; _process_updates пишет сообщения (с admin-маркером);
+история пишется НЕЗАВИСИМО от ёмкости inbox; «рестарт» — история
+цела; /wipe (реальный путь Harness.handle) стирает сессию, история
+не тронута; кастомный chat_history_path (относительный) — от
+каталога конфига; харнес выключен — стора нет, файл не создаётся.
+Конфиг: дефолты ключей, мусор/отрицательные — дефолт, разрешение
+пути. Аудит безопасности покрывает chat_history* и кастомный путь.
+
+Запуск: python test_chathistory.py (cwd не важен).
+"""
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd, security
+from tg_cli.chathistory import ChatHistoryStore
+from tg_cli.config import Config
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_chathistory_unit'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+for _ in range(20):
+    if not TMP.exists():
+        break
+    time.sleep(0.1)
+TMP.mkdir(parents=True)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+ADMIN_ID = '777'
+CHAT = '100'
+
+
+def rec(mid, text='привет', chat=CHAT, author=ADMIN_ID, **extra):
+    """Нормализованная запись inbox (форма _agent_msg)."""
+    d = {'chat_id': chat, 'chat': 'Юзер', 'chat_type': 'private',
+         'message_id': mid, 'date': 1700000000 + mid,
+         'author': 'Юзер', 'author_id': author, 'text': text,
+         'media': None, 'file_name': None, 'file_id': None,
+         'reply_to': None, 'reply_text': None}
+    d.update(extra)
+    return d
+
+
+def rows(path, chat=None):
+    """Сырые записи из файла: [(id, chat_id, message_id, record)]."""
+    conn = sqlite3.connect(str(path))
+    try:
+        q = 'SELECT id, chat_id, message_id, record FROM chat_history'
+        args = ()
+        if chat is not None:
+            q += ' WHERE chat_id = ?'
+            args = (chat,)
+        q += ' ORDER BY id'
+        return conn.execute(q, args).fetchall()
+    finally:
+        conn.close()
+
+
+# 1. Round-trip: запись → колонки + record JSON
+p = TMP / 'h1.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+st.record(rec(1, 'первое сообщение'))
+rs = rows(p)
+check('round-trip: одна запись', len(rs) == 1)
+check('round-trip: колонки (chat_id/message_id)',
+      rs[0][1] == CHAT and rs[0][2] == 1)
+data = json.loads(rs[0][3])
+check('round-trip: record JSON (текст/автор/date)',
+      data['text'] == 'первое сообщение'
+      and data['author_id'] == ADMIN_ID and data['date'] == 1700000001)
+
+# 2. Медиа: file_id/транскрипт — без байтов
+st.record(rec(2, media='voice', file_id='fid123',
+              transcript='привет — голосовое'))
+rs = rows(p)
+data2 = json.loads(rs[1][3])
+check('запись: медиа — file_id/транскрипт, без байтов',
+      data2.get('file_id') == 'fid123'
+      and data2.get('transcript') == 'привет — голосовое'
+      and 'bytes' not in data2 and 'data' not in data2)
+
+# 3. Лимит per-chat: самые старые — первыми; другие чаты целы
+p = TMP / 'limit.db'
+st = ChatHistoryStore(p, per_chat_limit=3)
+for i in range(1, 6):
+    st.record(rec(i, f'чат сто {i}'))
+for i in range(1, 4):
+    st.record(rec(100 + i, f'чат двести {i}', chat='200'))
+rs = rows(p)
+check('лимит: чат 100 — три свежих (старые срезаны)',
+      [r[2] for r in rs if r[1] == CHAT] == [3, 4, 5])
+check('лимит: чат 200 — три записи (не затронут)',
+      [r[2] for r in rs if r[1] == '200'] == [101, 102, 103])
+
+# 4. Лимит 0 — без срезки
+p = TMP / 'nolimit.db'
+st = ChatHistoryStore(p, per_chat_limit=0)
+for i in range(1, 11):
+    st.record(rec(i))
+check('лимит=0: срезки нет', len(rows(p)) == 10)
+
+# 5. Потолок файла: срезка самых старых + VACUUM
+p = TMP / 'cap.db'
+CAP = 96 * 1024
+big = 'ы' * 5000
+st = ChatHistoryStore(p, per_chat_limit=0, max_bytes=CAP)
+for i in range(1, 9):          # 8 записей × ~10 КБ — потолок превышен
+    st.record(rec(i, f'{i} ' + big))
+size = os.path.getsize(p)
+rs = rows(p)
+ids = [r[2] for r in rs]
+check('потолок: старые записи срезаны, хвост непрерывен',
+      0 < len(rs) < 8 and ids == list(range(9 - len(rs), 9)))
+check('потолок: файл уложился в лимит (VACUUM)', size <= CAP)
+
+# 6. Крошечный потолок: удаляет всё (лимит есть лимит)
+p = TMP / 'tiny.db'
+st = ChatHistoryStore(p, per_chat_limit=0, max_bytes=100)
+st.record(rec(1, big))
+check('крошечный потолок: все записи срезаны', rows(p) == [])
+
+# 7. «Рестарт»: новое хранилище из того же файла — записи целы
+p = TMP / 'restart.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+st.record(rec(1, 'до рестарта'))
+st2 = ChatHistoryStore(p, per_chat_limit=100)
+rs = rows(p)
+check('рестарт: запись цела (чистка стартап её не тронула)',
+      len(rs) == 1 and json.loads(rs[0][3])['text'] == 'до рестарта')
+
+# 8. Ошибка (путь — каталог): исключение не наружу, конвейер жив
+adir = TMP / 'adir'
+adir.mkdir()
+st = ChatHistoryStore(str(adir), per_chat_limit=10)
+try:
+    st.record(rec(1))
+    check('ошибка: исключение не наружу (warning — внутри)', True)
+except Exception:
+    check('ошибка: исключение не наружу', False)
+
+# 9. Режим ОЗУ (path=None): record — no-op
+st = ChatHistoryStore(None, per_chat_limit=10)
+st.record(rec(1))
+check('ОЗУ: record — no-op', st._path is None)
+
+# 10. Мусор на входе: нет chat_id / не словарь — no-op, файл не создан
+p = TMP / 'garbage.db'
+st = ChatHistoryStore(p, per_chat_limit=10)
+st.record({'text': 'без чата'})
+st.record('не словарь')
+st.record(None)
+check('мусор: записей нет, файл не создан', not p.exists())
+
+# ---- проводка демона ----------------------------------------------------------
+
+
+class FakeAPI:
+    def send_message(self, chat, text, **kw):
+        return {'message_id': 1, 'text': text}
+
+    def send_chat_action(self, chat):
+        return True
+
+
+def upd(uid, text):
+    return {'update_id': uid, 'message': {
+        'message_id': uid, 'date': 1700000000 + uid,
+        'chat': {'id': 100, 'type': 'private', 'first_name': 'Юзер'},
+        'from': {'id': 777, 'first_name': 'Юзер'}, 'text': text}}
+
+
+def make_cfg(name, top=None, harness_extra=None):
+    """Конфиг в своём каталоге (chat_history.db рядом с ним)."""
+    d = TMP / name
+    d.mkdir(parents=True, exist_ok=True)
+    data = {'token': 'x', 'admins': [ADMIN_ID]}
+    data.update(top or {})
+    harness = {'enabled': True, 'model': 'm', 'workdir': str(TMP)}
+    harness.update(harness_extra or {})
+    data['harness'] = harness
+    p = d / 'cfg.json'
+    p.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+    return Config(p)
+
+
+# 11. Демон: стор — chat_history.db рядом с конфигом; запись есть
+cfg = make_cfg('d1')
+d = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
+                       None, 'allow')
+ch1 = TMP / 'd1' / 'chat_history.db'
+check('демон: стор указывает на chat_history.db рядом с конфигом',
+      d._chathistory is not None and d._chathistory._path == str(ch1))
+d._process_updates([upd(1, 'первое сообщение')])
+rs = rows(ch1)
+check('демон: сообщение записано в историю',
+      len(rs) == 1
+      and json.loads(rs[0][3])['text'] == 'первое сообщение')
+check('демон: запись с admin-маркером',
+      json.loads(rs[0][3]).get('admin') is True)
+
+# 12. Inbox полон: история пишется независимо от ёмкости
+cfg2 = make_cfg('d2', top={'inbox_max_messages': 1})
+d2 = agentd.AgentDaemon(SimpleNamespace(config=cfg2, api=FakeAPI()),
+                        None, 'allow')
+d2._process_updates([upd(1, 'первое')])
+d2._process_updates([upd(2, 'второе')])
+ch2 = TMP / 'd2' / 'chat_history.db'
+rs = rows(ch2)
+check('inbox полон: история записана независимо от ёмкости', len(rs) == 2)
+check('inbox полон: inbox — потолок (dropped)',
+      len(d2.inbox) == 1 and d2.dropped == 1)
+
+# 13. «Рестарт» демона: история цела; /wipe историю не трогает
+d2b = agentd.AgentDaemon(SimpleNamespace(config=cfg2, api=FakeAPI()),
+                         None, 'allow')
+d2b._process_updates([upd(3, 'третье')])
+rs = rows(ch2)
+check('рестарт: история цела (новый демон дописал — 3 записи)',
+      len(rs) == 3 and [r[2] for r in rs] == [1, 2, 3])
+sess = d2b.harness.sessions.get(CHAT)
+sess.history.append({'role': 'user', 'content': 'ручное сообщение'})
+res = d2b.harness.handle(CHAT, '/wipe', is_admin=True)
+check('/wipe: сессия стёрта (реальный путь Harness.handle)',
+      res.get('iterations') == 0
+      and CHAT not in d2b.harness.sessions.chats())
+rs = rows(ch2)
+check('/wipe: история чата не тронута', len(rs) == 3)
+
+# 14. Кастомный chat_history_path: относительный — от каталога конфига
+cfg3 = make_cfg('d3',
+                harness_extra={'chat_history_path': 'custom/my_history.db'})
+d3 = agentd.AgentDaemon(SimpleNamespace(config=cfg3, api=FakeAPI()),
+                        None, 'allow')
+check('демон: кастомный chat_history_path — от каталога конфига',
+      d3._chathistory is not None
+      and d3._chathistory._path
+      == str(TMP / 'd3' / 'custom' / 'my_history.db'))
+
+# 15. Харнес выключен: стора нет, файл истории не создаётся
+cfg4 = make_cfg('d4', harness_extra={'enabled': False})
+d4 = agentd.AgentDaemon(SimpleNamespace(config=cfg4, api=FakeAPI()),
+                        None, 'allow')
+check('харнес выключен: стора нет', d4._chathistory is None)
+d4._process_updates([upd(1, 'сообщение')])
+check('харнес выключен: файл истории не создан',
+      not (TMP / 'd4' / 'chat_history.db').exists())
+
+# ---- конфиг и аудит ------------------------------------------------------------
+
+# 16. Конфиг: дефолты, мусор/отрицательные — дефолт, разрешение пути
+pp = TMP / 'cfg_props'
+pp.mkdir(parents=True, exist_ok=True)
+c = Config(pp / 'cfg.json')
+check('конфиг: дефолт лимита — 10000',
+      c.harness_chat_history_limit == 10000)
+check('конфиг: дефолт потолка — 50 МБ',
+      c.harness_chat_history_max_mb == 50.0)
+check('конфиг: дефолт пути — None', c.harness_chat_history_path is None)
+c.data['harness']['chat_history_limit'] = 'мусор'
+check('конфиг: мусор лимита — дефолт',
+      c.harness_chat_history_limit == 10000)
+c.data['harness']['chat_history_limit'] = -5
+check('конфиг: отрицательный лимит — дефолт',
+      c.harness_chat_history_limit == 10000)
+c.data['harness']['chat_history_max_mb'] = 'x'
+check('конфиг: мусор МБ — дефолт',
+      c.harness_chat_history_max_mb == 50.0)
+c.data['harness']['chat_history_path'] = 'rel/history.db'
+check('конфиг: относительный путь — от каталога конфига',
+      c.harness_chat_history_path == str(pp / 'rel' / 'history.db'))
+c.data['harness']['chat_history_path'] = r'C:\abs\history.db'
+check('конфиг: абсолютный путь — как есть',
+      c.harness_chat_history_path == r'C:\abs\history.db')
+c.data['harness']['chat_history_path'] = '   '
+check('конфиг: только пробелы — None',
+      c.harness_chat_history_path is None)
+
+# 17. Аудит безопасности: chat_history* накрывается + кастомный путь
+SEC = TMP / 'sec'
+SEC.mkdir()
+sec_cfg = SEC / 'cfg.json'
+sec_cfg.write_text('{}', encoding='utf-8')
+(SEC / 'chat_history.db').write_bytes(b'x')
+(SEC / 'chat_history.db-wal').write_bytes(b'x')
+targets = security.sensitive_targets(SimpleNamespace(path=sec_cfg))
+names = {Path(t).name for t in targets}
+check('аудит: chat_history.db + sidecar накрываются',
+      'chat_history.db' in names and 'chat_history.db-wal' in names)
+custom = SEC / 'custom' / 'my_history.db'
+custom.parent.mkdir(parents=True, exist_ok=True)
+custom.write_bytes(b'x')
+cfgc = SimpleNamespace(path=sec_cfg,
+                       harness_chat_history_path=str(custom))
+targets_c = security.sensitive_targets(cfgc)
+names_c = {Path(t).name for t in targets_c}
+check('аудит: кастомный chat_history_path накрывается',
+      'my_history.db' in names_c)
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')
