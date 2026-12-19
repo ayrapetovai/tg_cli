@@ -5,7 +5,8 @@
 Матрица: числа backoff (холодный старт 2с × 4ⁿ, 6 попыток и
 капитуляция; реконнект 1/2/4/8 с, потолок 10 — числа opencode
 resilience.ts); отложенные тулзы harness.mcp.json (чтение до
-соединений, TTL 30 дней, битый файл, сохранение при успехе);
+соединений, TTL 30 дней, битый файл, сохранение при успехе,
+disabled не воскрешает, одновременная запись двух серверов);
 вызов лежащего сервера — честная ошибка модели; капитуляция после
 N попыток; реконнект после смерти сервера; grace хода (медленный
 сервер не блокирует сессию); остановка при дренаже (супервайзеры
@@ -153,6 +154,34 @@ RET.write_text('-totalный мусор {{{', encoding='utf-8')
 mgr = McpManager({}, retained_path=RET)
 check('retained: битый файл — пусто, без падения',
       mgr.tool_count == 0)
+mgr.stop_all()
+
+# 2b. disabled-сервер: схемы из отложенных тулзов не воскрешаем
+RET3 = TMP / 'retained_disabled.json'
+RET3.write_text(json.dumps(
+    {'off': {'tools': tools, 'ts': now},
+     'a': {'tools': tools, 'ts': now}}), encoding='utf-8')
+sink = []
+mgr = McpManager({'off': {'command': ['tgcli-нет'], 'disabled': True},
+                  'a': {'command': ['tgcli-нет']}},
+                 retained_path=RET3, sink=sink)
+check('retained: disabled-сервер — схемы не воскрешаем',
+      [s['function']['name'] for s in sink] == ['mcp__a__echo'])
+mgr.stop_all()
+
+# 2c. Два сервера подключаются одновременно: записи ОБЕИХ в файле
+# (read-modify-write под локом — иначе записи затираются)
+RET4 = TMP / 'retained_two.json'
+sink = []
+mgr = McpManager({'srv1': {'command': [sys.executable, str(FAKE)]},
+                  'srv2': {'command': [sys.executable, str(FAKE)]}},
+                 retained_path=RET4, sink=sink)
+mgr.start_all()
+ok = wait_for(lambda: mgr.tool_count == 4, timeout=15)
+data = json.loads(RET4.read_text(encoding='utf-8')) \
+    if RET4.exists() else {}
+check('retained: одновременные подключения — обе записи в файле',
+      ok and sorted(data) == ['srv1', 'srv2'])
 mgr.stop_all()
 
 # 3. Отложенные тулзы: сохранение при удачном подключении

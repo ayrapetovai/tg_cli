@@ -1299,7 +1299,7 @@ class AgentDaemon:
     def shutdown(self):
         """Закрыть сокет демона (файлов сессии больше нет)."""
         self.stop_event.set()
-        # MCP-дочки (HARNESS.md «MCP: план поддержки», фаза 3):
+        # MCP-дочки (HARNESS.md «MCP: план поддержки», фазы 3-4):
         # останавливаем до выхода — иначе сироты при дренаже/
         # рестарте (паттерн — как у shell-инструмента)
         mcp = getattr(self, '_mcp', None)

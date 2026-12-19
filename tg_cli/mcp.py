@@ -682,6 +682,9 @@ class McpManager:
         schemas = []
         registry = {}
         for name in sorted(self._servers):
+            if self._servers[name].get('disabled'):
+                continue    # отключённый сервер: схемы из отложенных
+                # тулзов не воскрешаем (семантика disabled — как в фазе 3)
             client = clients.get(name)
             if client is not None and client.alive:
                 tools, src = client.tools, client
@@ -784,28 +787,32 @@ class McpManager:
     def _save_retained(self, name, tools):
         """Сохранить удачный tools/list сервера (отложенные тулзы:
         схемы переживут лежание сервера и рестарт демона). Запись —
-        через tmp+replace (атомарно); запись в реестр — под локом."""
+        через tmp+replace (атомарно). Всё чтение-изменение-запись
+        файла — под локом: два сервера, подключающихся одновременно
+        (параллельные супервайзеры), иначе затёрли бы записи друг
+        друга. Реестр в памяти обновляем сразу — схемы не должны
+        зависеть от удачи записи файла."""
         if not self._retained_path:
             return
-        try:
-            data = {}
+        with self._state_lock:
+            self._retained[str(name)] = tools
             try:
-                raw = json.loads(Path(self._retained_path).read_text(
-                    encoding='utf-8'))
-                if isinstance(raw, dict):
-                    data = raw
-            except (OSError, ValueError):
-                pass    # нет файла/мусор — начинаем заново
-            data[str(name)] = {'tools': tools, 'ts': time.time()}
-            tmp = str(self._retained_path) + '.tmp'
-            Path(tmp).write_text(json.dumps(data, ensure_ascii=False),
-                                 encoding='utf-8')
-            os.replace(tmp, str(self._retained_path))
-            with self._state_lock:
-                self._retained[str(name)] = tools
-        except OSError as e:
-            self._log.warning('mcp %s: не удалось сохранить отложенные '
-                              'тулзы: %s', name, e)
+                data = {}
+                try:
+                    raw = json.loads(Path(self._retained_path).read_text(
+                        encoding='utf-8'))
+                    if isinstance(raw, dict):
+                        data = raw
+                except (OSError, ValueError):
+                    pass    # нет файла/мусор — начинаем заново
+                data[str(name)] = {'tools': tools, 'ts': time.time()}
+                tmp = str(self._retained_path) + '.tmp'
+                Path(tmp).write_text(json.dumps(data, ensure_ascii=False),
+                                     encoding='utf-8')
+                os.replace(tmp, str(self._retained_path))
+            except OSError as e:
+                self._log.warning('mcp %s: не удалось сохранить отложенные '
+                                  'тулзы: %s', name, e)
 
     # ---- вызов (для диспетчера) ----------------------------------------------
 
