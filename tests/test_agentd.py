@@ -815,7 +815,8 @@ class _Harness18:
         self.delay18 = delay
         self.answer18 = answer
 
-    def handle(self, chat_id, text, is_admin=False, author_id=None):
+    def handle(self, chat_id, text, is_admin=False, author_id=None,
+               images=None):     # п58: картинки (ask — только текст)
         self.calls18.append((chat_id, text, is_admin, author_id))
         if self.delay18:
             time.sleep(self.delay18)

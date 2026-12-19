@@ -1,0 +1,359 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты vision харнеса (п58): картинка сообщения → модели.
+
+Уровень ядра (FakeLLM): картинки подставляются частями запроса
+(текст + image_url), история остаётся текстом (base64 не попадает
+ни в историю, ни в персистентность), повторный раунд инструментов
+видит картинку снова, без картинок поведение прежнее.
+
+Уровень демона (маршрутизация): документ-картинка и photo качаются
+(бот — download_file по file_id, user-режим — download_message),
+data-URL строится с mime по расширению; потолок размера и сбой
+скачивания — честная пометка в тексте модели, а не молчание;
+картинка без текста — метка вложения; не-картинки (документ .txt,
+стикер) — как раньше (пропуск/без скачивания).
+
+Запуск: python test_harness_vision.py (cwd не важен).
+"""
+import base64
+import json
+import shutil
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd
+from tg_cli.config import Config
+from tg_cli.harness import Harness, SessionStore
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_vision_unit'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(parents=True)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+# «Картинка» для тестов (магии байт код не смотрит — важно только
+# что файл есть, читается и base64 из него строится)
+PNG = b'\x89PNG\r\n\x1a\n' + bytes(range(64))
+
+ADMIN_ID = '777'
+CHAT = '100'   # в очереди демона chat_id — строка (cid_s)
+
+
+def text_resp(text):
+    return {'text': text, 'tool_calls': [],
+            'usage': {'prompt_tokens': 1, 'completion_tokens': 1,
+                      'total_tokens': 2}}
+
+
+def tool_resp(calls):
+    return {'text': None, 'tool_calls': calls,
+            'usage': {'prompt_tokens': 1, 'completion_tokens': 1,
+                      'total_tokens': 2}}
+
+
+class FakeLLM:
+    """Сценарные ответы: по одному на вызов; последний переиспользуется."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+
+    def complete(self, messages, tools=None):
+        self.calls.append({'messages': [dict(m) for m in messages],
+                           'tools': tools})
+        item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+IMG = {'name': 'pic.png', 'mime': 'image/png',
+       'url': 'data:image/png;base64,' + base64.b64encode(PNG).decode('ascii')}
+
+
+# ---- уровень ядра (FakeLLM) -------------------------------------------------
+
+# 1. Картинки подставляются частями запроса: текст + image_url
+llm = FakeLLM([text_resp('синий')])
+h = Harness(llm)
+r = h.handle(1, 'какого цвета?', images=[IMG])
+content = llm.calls[0]['messages'][1]['content']
+check('ядро: контент пользователя — список частей',
+      isinstance(content, list) and len(content) == 2)
+check('ядро: первая часть — текст сообщения',
+      content[0] == {'type': 'text', 'text': 'какого цвета?'})
+check('ядро: вторая часть — image_url с data-URL',
+      content[1] == {'type': 'image_url', 'image_url': {'url': IMG['url']}})
+check('ядро: ответ дошёл', r['text'] == 'синий')
+
+# 2. История остаётся текстом: base64 в сессию не попал
+hist = h.sessions.get(1).history
+check('ядро: история — текст (без base64)',
+      hist[0] == {'role': 'user', 'content': 'какого цвета?'}
+      and 'base64' not in json.dumps(hist, ensure_ascii=False))
+
+# 3. Раунд инструментов: картинка видна снова (API stateless)
+llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'look', 'arguments': {}}]),
+               text_resp('да, синий')])
+h = Harness(llm, executor=lambda n, a: 'ок', max_iters=5)
+h.handle(2, 'посмотри', images=[IMG])
+c2 = llm.calls[1]['messages'][1]['content']
+check('ядро: второй вызов снова видит картинку',
+      isinstance(c2, list) and any(
+          p.get('type') == 'image_url' for p in c2))
+
+# 4. Без картинок — как раньше: content остаётся строкой
+llm = FakeLLM([text_resp('привет')])
+h = Harness(llm)
+h.handle(3, 'привет')
+check('ядро: без картинок content — строка',
+      llm.calls[0]['messages'][1]['content'] == 'привет')
+
+# 5. Персистентность: base64 не попал в файл сессий
+db = TMP / 'vision.session'
+store = SessionStore(path=str(db))
+llm = FakeLLM([text_resp('ок')])
+h = Harness(llm, sessions=store)
+h.handle(4, 'смотри', images=[IMG])
+conn = sqlite3.connect(str(db))
+raw = conn.execute('SELECT history FROM sessions').fetchone()[0]
+conn.close()
+check('персистентность: в файл сессий base64 не попал',
+      'base64' not in raw and 'data:image' not in raw)
+
+# 6. _agent_image_info: что считается картинкой
+check('инфо: photo → условное имя и .jpg',
+      agentd._agent_image_info({'media': 'photo'}) == ('photo.jpg', '.jpg'))
+check('инфо: документ .png → имя и расширение',
+      agentd._agent_image_info({'media': 'document',
+                                'file_name': 'Картинка.PNG'})
+      == ('Картинка.PNG', '.png'))
+check('инфо: документ .txt — не картинка',
+      agentd._agent_image_info({'media': 'document',
+                                'file_name': 'notes.txt'}) is None)
+check('инфо: video — не картинка',
+      agentd._agent_image_info({'media': 'video',
+                                'file_name': 'clip.mp4'}) is None)
+
+# ---- уровень демона (маршрутизация) -----------------------------------------
+
+
+def make_daemon(api):
+    global _cfg_n
+    _cfg_n += 1
+    cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
+                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
+    # отдельный каталог на демон: файл сессий harness.session лежит
+    # рядом с конфигом (в каталоге-родителе) — общий файл между
+    # демонами тащил бы историю прошлых проверок в контекст
+    run_dir = TMP / f'run_{_cfg_n}'
+    run_dir.mkdir(parents=True, exist_ok=True)
+    p = run_dir / 'cfg.json'
+    p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
+    cfg = Config(p)
+    ctx = SimpleNamespace(config=cfg, api=api)
+    return agentd.AgentDaemon(ctx, {ADMIN_ID}, 'allow')
+
+
+_cfg_n = 0
+
+
+class FakeAPI:
+    def __init__(self, fail_download=False, dl_suffix='.jpg'):
+        self.sent = []
+        self.actions = []
+        self.downloads = []        # file_id
+        self.fail_download = fail_download
+        self.dl_suffix = dl_suffix
+
+    def send_message(self, chat, text, **kw):
+        self.sent.append((chat, text))
+        return {'message_id': len(self.sent), 'text': text}
+
+    def send_chat_action(self, chat):
+        self.actions.append(chat)
+        return True
+
+    def download_file(self, file_id, dest_dir='.'):
+        if self.fail_download:
+            raise RuntimeError('сеть упала')
+        self.downloads.append(file_id)
+        p = Path(dest_dir) / ('file_1' + self.dl_suffix)
+        p.write_bytes(PNG)
+        return p, {'file_path': 'files/file_1' + self.dl_suffix}
+
+
+def upd(uid, extra, text=None, author_id=ADMIN_ID):
+    m = {'message_id': uid, 'date': 1700000000 + uid,
+         'chat': {'id': CHAT, 'type': 'private', 'first_name': 'Артем'},
+         'from': {'id': author_id, 'first_name': 'Артем'}}
+    m.update(extra)
+    if text is not None:
+        m['caption'] = text
+    return {'update_id': uid, 'message': m}
+
+
+def upd_doc(uid, file_name, text=None, file_id='doc1', author_id=ADMIN_ID):
+    return upd(uid, {'document': {'file_id': file_id,
+                                  'file_name': file_name}}, text,
+               author_id=author_id)
+
+
+def upd_photo(uid, text=None):
+    return upd(uid, {'photo': [{'file_id': 'p_small', 'width': 90,
+                                'height': 90},
+                               {'file_id': 'p_big', 'width': 800,
+                                'height': 600}]}, text)
+
+
+def upd_sticker(uid):
+    return upd(uid, {'sticker': {'file_id': 'st1', 'emoji': 'laugh'}})
+
+
+def start_worker(d):
+    threading.Thread(target=d._harness_loop, daemon=True).start()
+
+
+def wait_for(pred, timeout=5.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return pred()
+
+
+# 7. Документ-картинка с текстом: качается (по file_id), mime по
+# расширению файла, текст сохранён, inbox-аудит лёгкий
+api = FakeAPI(dl_suffix='.png')
+d = make_daemon(api)
+llm = FakeLLM([text_resp('на картинке синее всё')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd_doc(1, 'pic.png', 'что тут?')])
+ok = wait_for(lambda: api.sent)
+check('демон: документ-картинка — ответ дошёл', ok)
+check('демон: скачивание по file_id (бот)', api.downloads == ['doc1'])
+c = llm.calls[0]['messages'][1]['content']
+check('демон: части запроса — текст + картинка',
+      isinstance(c, list) and len(c) == 2
+      and c[0] == {'type': 'text', 'text': 'что тут?'}
+      and c[1]['image_url']['url'].startswith('data:image/png;base64,'))
+check('демон: inbox-запись без base64 (аудит лёгкий)',
+      len(d.inbox) == 1 and 'base64' not in json.dumps(d.inbox[0]))
+
+# 8. Photo без текста: метка вложения + картинка частями запроса
+api = FakeAPI()
+d = make_daemon(api)
+llm = FakeLLM([text_resp('фото принято')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd_photo(2)])
+ok = wait_for(lambda: api.sent)
+check('демон: photo без текста — ответ дошёл (не пропуск)', ok)
+check('демон: photo — file_id самого большого размера',
+      api.downloads == ['p_big'])
+c = llm.calls[0]['messages'][1]['content']
+check('демон: метка вложения в тексте истории',
+      isinstance(c, list) and c[0] == {'type': 'text',
+                                       'text': '[приложено изображение: '
+                                               'photo.jpg]'}
+      and c[1]['image_url']['url'].startswith('data:image/jpeg;base64,'))
+
+# 9. Потолок размера: честная пометка, картинки в запросе нет
+api = FakeAPI(dl_suffix='.png')
+d = make_daemon(api)
+llm = FakeLLM([text_resp('понял, файл велик')])
+d.harness.client = llm
+start_worker(d)
+old = agentd.HARNESS_VISION_MAX_BYTES
+agentd.HARNESS_VISION_MAX_BYTES = 10
+try:
+    d._process_updates([upd_doc(3, 'big.png', 'смотри файл')])
+    # константу восстанавливаем ПОСЛЕ завершения хода: worker
+    # асинхронный — восстановление раньше давало прогон мимо потолка
+    ok = wait_for(lambda: api.sent)
+    time.sleep(0.1)
+finally:
+    agentd.HARNESS_VISION_MAX_BYTES = old
+c = llm.calls[0]['messages'][1]['content']
+check('потолок: ответ дошёл', ok)
+check('потолок: пометка о лимите в тексте модели',
+      isinstance(c, str) and 'потолок' in c and 'модели не отправлено' in c)
+
+# 10. Сбой скачивания: пометка модели, демон жив
+api = FakeAPI(fail_download=True)
+d = make_daemon(api)
+llm = FakeLLM([text_resp('не вижу файл'), text_resp('второе прошло')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd_doc(4, 'pic.png', 'что тут?'),
+                    upd_doc(5, 'pic2.png', 'и это?')])
+ok = wait_for(lambda: len(api.sent) == 2)
+check('сбой: оба ответа дошли (worker жив)', ok)
+check('сбой: пометка «не удалось скачать» в тексте модели',
+      'не удалось скачать' in str(llm.calls[0]['messages'][1]['content']))
+
+# 11. Не-картинки: как раньше (скачивания нет; стикер без текста — пропуск)
+api = FakeAPI()
+d = make_daemon(api)
+llm = FakeLLM([text_resp('текст прочитал')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd_doc(6, 'notes.txt', 'прочитай'), upd_sticker(7)])
+ok = wait_for(lambda: api.sent)
+time.sleep(0.3)
+check('не-картинки: скачиваний не было', api.downloads == [])
+check('не-картинки: текст обработан как раньше', ok
+      and llm.calls[0]['messages'][1]['content'] == 'прочитай')
+check('не-картинки: стикер без текста — по-прежнему пропуск',
+      len(api.sent) == 1)
+
+# 12. User-режим (MTProto): download_message (чат, message_id)
+class FakeAPIUser(FakeAPI):
+    def __init__(self):
+        super().__init__(dl_suffix='.png')
+        self.msg_downloads = []
+
+    def download_message(self, chat_id, message_id, dest_dir='.'):
+        self.msg_downloads.append((chat_id, message_id))
+        return self.download_file('msg', dest_dir)
+
+
+api = FakeAPIUser()
+d = make_daemon(api)
+llm = FakeLLM([text_resp('user-режим ок')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd_doc(8, 'pic.png', 'смотри', author_id=ADMIN_ID)])
+ok = wait_for(lambda: api.sent)
+check('user-режим: download_message вызван (чат, message_id)',
+      ok and api.msg_downloads == [(CHAT, 8)])
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

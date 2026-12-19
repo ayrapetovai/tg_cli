@@ -20,6 +20,7 @@ accept (приём соединений) и на каждое соединени
 состояние — под lock (RLock); wait ждёт через Condition.
 """
 
+import base64
 import json
 import os
 import queue
@@ -86,6 +87,20 @@ RESUME_RETRY_DELAY = 0.5
 # из-за одного таймаута нельзя (инцидент 2026-12-18: WinError 10060).
 HARNESS_SEND_RETRIES = 3
 HARNESS_SEND_RETRY_DELAY = 5
+
+# Vision харнеса (п58, решение владельца 2026-12-19): картинка
+# сообщения уходит модели частями OpenAI (image_url, data-URL
+# base64). Потолок размера: data-URL раздувает payload примерно на
+# 4/3, и payload повторяется каждый раунд инструментов; фото
+# Telegram (сервер сжимает) в лимит обычно влезают. Форматы:
+# media 'photo' (Telegram отдаёт JPEG) или документ с расширением
+# из списка. Скачивание — в момент ответа (worker-поток), запись
+# inbox остаётся лёгкой: base64 в аудит не пишем.
+HARNESS_VISION_MAX_BYTES = 10 * 1024 * 1024
+HARNESS_VISION_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.webp', '.gif'})
+HARNESS_VISION_MIME = {'.png': 'image/png', '.jpg': 'image/jpeg',
+                       '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+                       '.gif': 'image/gif'}
 
 # Харнес: честный ответ в чат, когда модель недоступна (подробности —
 # в client.log; в чат не светим детали провайдера)
@@ -614,6 +629,23 @@ def _agent_voice_transcript(ctx, d):
             return {'text': res.get('text') or None}
     except Exception as e:      # noqa: BLE001 — сбой движка/сети: сессия живёт
         return {'error': f'{type(e).__name__}: {e}'}
+
+
+def _agent_image_info(d):
+    """Картинка сообщения для vision (п58): (имя, расширение) либо
+    None. media 'photo' — файл отдаёт Telegram (сжатый JPEG; имя
+    условное, file_name у фото нет); документ — только с расширением
+    изображения из HARNESS_VISION_EXTS (прочие документы — не трогаем).
+    """
+    media = d.get('media')
+    if media == 'photo':
+        return (d.get('file_name') or 'photo.jpg'), '.jpg'
+    if media == 'document':
+        fn = str(d.get('file_name') or '')
+        ext = os.path.splitext(fn)[1].lower()
+        if ext in HARNESS_VISION_EXTS:
+            return fn, ext
+    return None
 
 
 # ---- транспорт сокета (TCP loopback; адрес и auth — в конфиге) --------------
@@ -1571,6 +1603,66 @@ class AgentDaemon:
                          'очередь отложенной отправки', cid)
         return False
 
+    def _harness_images(self, cid, d):
+        """Картинка сообщения → (images, notes) для харнеса (п58).
+
+        images: [{'name', 'mime', 'url'}] — url data-URL base64;
+        notes: честные пометки о пропуске/сбое (нет file_id, потолок
+        размера, ошибка скачивания) — текст уходит модели, ответ
+        остаётся честным, а не молчанием. Не-картинка → ([], []).
+
+        Скачивание: bot — getFile + download_file по file_id;
+        user-режим (MTProto) — download_message (чат, message_id);
+        паттерн как у транскрипции голосовых (_agent_voice_transcript).
+        Потолок размера — HARNESS_VISION_MAX_BYTES (data-URL
+        раздувает payload и повторяется каждый раунд хода).
+        """
+        info = _agent_image_info(d)
+        if info is None:
+            return [], []
+        name, ext = info
+        images, notes = [], []
+        try:
+            with tempfile.TemporaryDirectory(prefix='tgcli_vision_') as tdir:
+                if hasattr(self.api, 'download_message'):   # user-режим
+                    path, _info = self.api.download_message(
+                        d['chat_id'], d['message_id'], tdir)
+                elif d.get('file_id'):                      # bot: file_id
+                    path, _info = self.api.download_file(d['file_id'], tdir)
+                else:
+                    path = None
+                if path is None:
+                    notes.append(f'изображение {name}: нет file_id — '
+                                 'модели не отправлено')
+                    return images, notes
+                size = os.path.getsize(path)
+                if size > HARNESS_VISION_MAX_BYTES:
+                    mib = 1024 * 1024
+                    notes.append(f'изображение {name}: {size // mib} МБ — '
+                                 f'потолок {HARNESS_VISION_MAX_BYTES // mib} '
+                                 'МБ, модели не отправлено')
+                    self.log.warning('harness: изображение пропущено '
+                                     'чат=%s сообщение=%s: размер %s байт',
+                                     cid, d.get('message_id'), size)
+                    return images, notes
+                data = path.read_bytes()
+                mime = (HARNESS_VISION_MIME.get(Path(path).suffix.lower())
+                        or HARNESS_VISION_MIME.get(ext, 'image/jpeg'))
+                images.append({'name': name, 'mime': mime,
+                               'url': 'data:%s;base64,%s' % (
+                                   mime,
+                                   base64.b64encode(data).decode('ascii'))})
+                self.log.info('harness: изображение чат=%s сообщение=%s '
+                              'имя=%s mime=%s байт=%s',
+                              cid, d.get('message_id'), name, mime, size)
+        except Exception as e:   # noqa: BLE001 — сбой скачивания сессию не рвёт
+            notes.append(f'изображение {name}: не удалось скачать '
+                         f'({type(e).__name__}: {e})')
+            self.log.warning('harness: изображение пропущено чат=%s '
+                             'сообщение=%s: %s',
+                             cid, d.get('message_id'), e)
+        return images, notes
+
     def _harness_input_text(self, d):
         """Текст сообщения для харнеса: расшифровка голосового, иначе
         текст; если админ ответил на сообщение — префикс с номером и
@@ -1594,10 +1686,21 @@ class AgentDaemon:
         светится).
 
         Текст сообщения: _harness_input_text (расшифровка голосового /
-        текст + контекст ответа). Медиа без текста — не на что
-        отвечать (молча пропускаем).
+        текст + контекст ответа). Картинка (п58): _harness_images —
+        частями запроса модели; пометки о пропуске/сбое (потолок
+        размера, скачивание) — честный текст для модели. Медиа без
+        текста, кроме картинок, — не на что отвечать (молча
+        пропускаем, как раньше).
         """
         text = self._harness_input_text(d)
+        images, notes = self._harness_images(cid, d)
+        if notes:
+            text = (text + '\n' if text else '') + '\n'.join(notes)
+        if not text and images:
+            # картинка без текста: метка вложения — модель видит
+            # изображение частями запроса, в истории остаётся метка
+            text = '[приложено изображение: ' + ', '.join(
+                im['name'] for im in images) + ']'
         if not text:
             return
         self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
@@ -1611,7 +1714,8 @@ class AgentDaemon:
         ask_slot = d.get('ask_slot')
         try:
             r = self.harness.handle(cid, text, is_admin=bool(d.get('admin')),
-                                    author_id=d.get('author_id'))
+                                    author_id=d.get('author_id'),
+                                    images=images or None)
             answer = r.get('text') or ''
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)
