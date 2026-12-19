@@ -1823,6 +1823,73 @@ assert any(agentd.HARNESS_ERROR_TEXT in t for t in sent26c), sent26c
 print('26. Steering e2e OK: граница шага видит steer (настоящий ход), '
       'LLMError → restore → остаточный ход, пустой restore без мусора')
 
+# 27. CLI agent chat-stats (HARNESS.md «Фильтры истории» — агрегаты):
+# ошибки парсинга — до client_call; параметры и квитанция — проброс;
+# chat_stats в белом списке инструментов и в схемах
+from tg_cli.commands import _agent_chat_stats as _cli_stats27
+
+
+def run_cli27(args):
+    buf = _io18.StringIO()
+    try:
+        with _ctx18.redirect_stdout(buf):
+            _cli_stats27(SN18(config=None), args, None)
+        return True, json.loads(buf.getvalue())
+    except CE18 as e:
+        return False, str(e)
+
+
+for args27, frag27 in (
+        (['--group-by'], 'author или day'),
+        (['--group-by', 'week'], 'author или day'),
+        (['--chat'], 'нужен ID'),
+        (['--chat', 'abc'], 'целый номер'),
+        (['--since'], 'unix-время'),
+        (['--since', 'abc'], 'unix-время'),
+        (['--until', 'abc'], 'unix-время'),
+        (['--limit'], 'нужно число'),
+        (['--limit', '0'], 'положительное'),
+        (['--limit', 'abc'], 'целый номер'),
+        (['--foo'], 'Неизвестный ключ'),
+        (['позиционный'], 'только ключи'),
+):
+    ok27, msg27 = run_cli27(args27)
+    assert not ok27 and frag27 in msg27, (args27, ok27, msg27)
+
+assert 'chat_stats' in agentd.HARNESS_TOOL_NAMES
+names27 = {s['function']['name'] for s in agentd.HARNESS_TOOL_SCHEMAS}
+assert 'chat_stats' in names27
+
+calls27 = []
+_orig_call27 = agentd.client_call
+
+
+def _fake_call27(cfg, op, params=None, timeout=15.0):
+    calls27.append((op, params))
+    return {'group_by': 'author', 'total_records': 5,
+            'groups': [{'key': 'Юзер', 'count': 5, 'chars': 10,
+                        'words': 2}]}
+
+
+agentd.client_call = _fake_call27
+try:
+    ok27, out27 = run_cli27(['--group-by', 'day', '--chat', '42',
+                             '--since', '100', '--until', '200',
+                             '--limit', '7'])
+    ok27b, _ = run_cli27([])
+finally:
+    agentd.client_call = _orig_call27
+assert ok27 and out27['total_records'] == 5, out27
+assert ok27b, ok27b
+assert calls27 == [('stats', {'group_by': 'day', 'chat': 42,
+                              'since': 100.0, 'until': 200.0,
+                              'limit': 7}),
+                   ('stats', {'group_by': 'author', 'chat': None,
+                              'since': None, 'until': None,
+                              'limit': 50})], calls27
+print('27. CLI agent chat-stats OK: ошибки парсинга — до client_call, '
+      'параметры и квитанция — проброс, белый список и схемы')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'

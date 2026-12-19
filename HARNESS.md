@@ -1759,3 +1759,16 @@ re.compile в search/count (re.error наружу; UDF-исключения
 sqlite3 оборачивает, поэтому до try) и CommandError в
 op_history/op_chat_history. Поверхности: схема тула, CLI --regex,
 опы. Тесты: test_chathistory.py секции 37-38, test_agentd.py 23.
+
+**Реализовано v1.48.109 (2026-12-20)**: агрегаты истории — отдельный
+тул chat_stats (LLM-ревью #1081: «сколько/где больше» — сводная
+таблица, не список записей). Стор: stats(group_by=author|day,
+chat/since/until, limit) — на группу count/chars/words; текст —
+text, иначе транскрипт голосовых (NULLIF/COALESCE), reply_text
+(цитата чужого) не считается; автор — по убыванию count, день — по
+возрастанию локальной даты. Поверхности: схема+белый список тула
+chat_stats, сокет-оп stats (BATCH_OPS), оп stats (квитанция
+{group_by, total_records, groups}) / chat_stats (таблица для
+модели), CLI agent chat-stats (--group-by/--chat/--since/--until/
+--limit). Тесты: test_chathistory.py секции 39-40, test_agentd.py
+секция 27.

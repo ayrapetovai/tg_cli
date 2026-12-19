@@ -135,7 +135,7 @@ HARNESS_TOOL_NAMES = frozenset({
     'react', 'pin', 'unpin', 'pinned', 'forward',
     'export_records', 'sent', 'chats', 'status', 'restart', 'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
-    'chat_history',
+    'chat_history', 'chat_stats',
     'read', 'write', 'edit', 'glob', 'grep', 'shell', 'view_image',
     'snapshots', 'revert', 'cd', 'webfetch', 'websearch'})
 
@@ -315,6 +315,27 @@ HARNESS_TOOL_SCHEMAS = [
                                     'в выдаче помечается, какое поле '
                                     'сматчилось; битый паттерн — ошибка'}},
           ()),
+    _tool('chat_stats', 'Агрегаты истории чата (chat_history.db): '
+                        'GROUP BY автор или день — число записей, '
+                        'символов, слов (голосовые — по транскрипту). '
+                        'В отличие от chat_history (список записей) — '
+                        'сводная таблица для вопросов «сколько / где '
+                        'больше». Фильтры: chat, since/until.',
+          {'group_by': {'type': 'string',
+                        'description': 'группировка: author (по '
+                                       'автору, по умолчанию) или '
+                                       'day (по дням)'},
+           'chat': {'type': 'integer',
+                    'description': 'id чата для фильтрации; если '
+                                   'пропущен — по всем чатам'},
+           'since': {'type': 'integer',
+                     'description': 'unix-время: не раньше'},
+           'until': {'type': 'integer',
+                     'description': 'unix-время: не позже'},
+           'limit': {'type': 'integer',
+                     'description': 'потолок числа групп (по '
+                                    'умолчанию 50)'}},
+          ()),
     # Файловые инструменты (фаза 10): как в opencode; пути — по всей
     # системе (относительные — от harness.workdir)
     _tool('read', 'Прочитать содержимое файла или каталога. Текстовый '
@@ -491,7 +512,8 @@ BATCH_OPS = frozenset({
     'status', 'tail', 'download', 'search', 'send', 'send_later',
     'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
     'react', 'flag', 'allow_stranger', 'strangers', 'chats',
-    'export_records', 'sent', 'pin', 'unpin', 'pinned', 'history'})
+    'export_records', 'sent', 'pin', 'unpin', 'pinned', 'history',
+    'stats'})
 
 # Типы апдейтов, которые демон просит у Telegram явно: сообщения
 # (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
@@ -3722,6 +3744,87 @@ class AgentDaemon:
                                         reply_to=reply_to, media=media,
                                         before_id=before_id,
                                         regex=query if regex else None)
+
+    def op_stats(self, req):
+        """Агрегаты истории чата (сокет-оп — CLI agent chat-stats):
+        GROUP BY автор/день + фильтры chat/since/until. Квитанция —
+        структура: {group_by, total_records, groups:[{key, count,
+        chars, words}]}. Харнес выключен — честная ошибка."""
+        if self._chathistory is None:
+            raise CommandError('история чата не запущена '
+                               '(harness.enabled=false)')
+        group_by, chat, since, until, limit = \
+            self._stats_args(req, 'stats')
+        groups = self._chathistory.stats(group_by=group_by, chat=chat,
+                                         since=since, until=until,
+                                         limit=limit)
+        total = self._chathistory.count(chat=chat, since=since,
+                                        until=until)
+        return {'group_by': group_by, 'total_records': total,
+                'groups': groups}
+
+    def op_chat_stats(self, req):
+        """Агрегаты истории чата (тулз chat_stats — для модели):
+        таблица построчно «ключ: N записей, X симв., Y слов» +
+        заголовок с группировкой и фильтрами. В отличие от
+        chat_history (список записей) — сводные данные. Харнес
+        выключен — честная ошибка."""
+        if self._chathistory is None:
+            raise CommandError('история чата не запущена '
+                               '(harness.enabled=false)')
+        group_by, chat, since, until, limit = \
+            self._stats_args(req, 'chat_stats')
+        groups = self._chathistory.stats(group_by=group_by, chat=chat,
+                                         since=since, until=until,
+                                         limit=limit)
+        return self._format_chathistory_stats(groups, group_by, chat,
+                                              since, until, limit)
+
+    def _stats_args(self, req, prefix):
+        """Разбор и валидация аргументов агрегатов: group_by
+        (author/day), chat, since/until, limit. Мусор — CommandError
+        (конвенция ясного отказа)."""
+        group_by = req.get('group_by')
+        group_by = str(group_by) if group_by is not None else 'author'
+        if group_by not in ('author', 'day'):
+            raise CommandError(
+                f'{prefix}: group_by — author или day')
+        chat = req.get('chat')
+        since = self._chathistory_arg_time(req, 'since', prefix=prefix)
+        until = self._chathistory_arg_time(req, 'until', prefix=prefix)
+        try:
+            limit = int(req.get('limit') or 50)
+        except (TypeError, ValueError):
+            raise CommandError(
+                f'{prefix}: limit — целое число') from None
+        return group_by, chat, since, until, max(1, limit)
+
+    def _format_chathistory_stats(self, groups, group_by, chat, since,
+                                  until, limit):
+        """Агрегаты → таблица построчно (для модели). Заголовок —
+        группировка и фильтры; на группу — «ключ: N записей, X
+        симв., Y слов»; при упоре в limit — намёк сузить фильтр."""
+        head = f'chat_stats: групп {len(groups)} ({group_by})'
+        filters = []
+        if chat is not None and str(chat) != '':
+            filters.append(f'chat={chat}')
+        if since is not None:
+            filters.append(f'since={since}')
+        if until is not None:
+            filters.append(f'until={until}')
+        if filters:
+            head += ' [' + ', '.join(filters) + ']'
+        lines = [head]
+        if not groups:
+            lines.append('Нет записей под фильтрами.')
+            return '\n'.join(lines)
+        for g in groups:
+            lines.append(f"{g['key']}: {g['count']} записей, "
+                         f"{g['chars']} симв., {g['words']} слов")
+        if len(groups) >= limit:
+            lines.append('Групп может быть больше — сузь фильтр '
+                         '(chat/since/until) или увеличь limit')
+        return '\n'.join(lines)
 
     @staticmethod
     def _chathistory_arg_time(req, key, prefix='chat_history'):

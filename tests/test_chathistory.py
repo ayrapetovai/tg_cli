@@ -901,6 +901,103 @@ try:
 except agentd.CommandError:
     check('op_history regex: битый паттерн — отказ', True)
 
+# 39. stats(): агрегаты по автору/дню (count/chars/words), фильтры
+#      chat/since/until, limit — потолок; голосовые — по транскрипту,
+#      reply_text (цитата) НЕ считается; файла нет — []
+p = TMP / 'stats.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+st.record(rec(1, 'кот спит', name='Кот'))
+st.record(rec(2, 'кот играет', name='Кот'))
+st.record(rec(3, 'кот рядом', name='Кот'))
+st.record(rec(4, 'собака лает', name='Пёс'))
+st.record(rec(5, '', name='Пёс', transcript='голосовое привет'))
+items = st.stats()
+check('stats: по автору — 2 группы', len(items) == 2)
+check('stats: автор — по убыванию count',
+      items[0]['key'] == 'Кот' and items[0]['count'] == 3)
+check('stats: chars/words текста (Кот)',
+      items[0]['chars'] == 27 and items[0]['words'] == 6)
+check('stats: голосовые — по транскрипту (Пёс)',
+      items[1]['key'] == 'Пёс' and items[1]['count'] == 2
+      and items[1]['chars'] == 27 and items[1]['words'] == 4)
+st.record(rec(6, 'в другом чате', chat='200', name='Кот'))
+check('stats: фильтр chat', len(st.stats(chat='200')) == 1
+      and st.stats(chat='200')[0]['count'] == 1)
+check('stats: фильтр since',
+      sorted(g['key'] for g in st.stats(since=1700000004))
+      == ['Кот', 'Пёс'])
+check('stats: фильтр until',
+      len(st.stats(until=1700000002)) == 1
+      and st.stats(until=1700000002)[0]['count'] == 2)
+check('stats: limit — потолок числа групп',
+      len(st.stats(limit=1)) == 1)
+st.record(rec(7, 'текст', name='Иван', reply_to=1,
+              reply_text='цитата очень длинная'))
+g = [x for x in st.stats() if x['key'] == 'Иван'][0]
+check('stats: reply_text (цитата) не считается в chars',
+      g['chars'] == 5 and g['words'] == 1)
+check('stats: файла нет — []',
+      ChatHistoryStore(TMP / 'stats_none.db').stats() == [])
+# день: ключ — локальная дата (TZ-независимо сверяем со strftime)
+p2 = TMP / 'stats_day.db'
+st2 = ChatHistoryStore(p2, per_chat_limit=100)
+ds1 = 1700000000
+st2.record(rec(8, 'день первый', date=ds1))
+st2.record(rec(9, 'день второй', date=ds1 + 172800))
+st2.record(rec(10, 'день второй снова', date=ds1 + 172860))
+items = st2.stats(group_by='day')
+k1 = time.strftime('%Y-%m-%d', time.localtime(ds1))
+k2 = time.strftime('%Y-%m-%d', time.localtime(ds1 + 172800))
+check('stats: по дню — 2 группы, ключи — локальные даты',
+      [g['key'] for g in items] == sorted([k1, k2]))
+check('stats: по дню — count по дням',
+      [g['count'] for g in items] == [1, 2])
+
+# 40. Тулз chat_stats + опы stats/chat_stats: таблица «ключ: N
+#      записей, X симв., Y слов», заголовок с группировкой;
+#      квитанция оп stats {group_by, total_records, groups}; мусор
+#      group_by/limit — отказ; харнес выключен — отказ
+cfg16 = make_cfg('d16')
+d16 = agentd.AgentDaemon(SimpleNamespace(config=cfg16, api=FakeAPI()),
+                         None, 'allow')
+d16._process_updates([upd(1, 'кот спит'), upd(2, 'кот играет'),
+                      upd(3, 'собака лает')])
+out = d16._harness_tool('chat_stats', {})
+check('тулз chat_stats: заголовок с группировкой',
+      out.startswith('chat_stats: групп 1 (author)'))
+check('тулз chat_stats: строка группы (count/chars/words)',
+      'Юзер: 3 записей, 29 симв., 6 слов' in out)
+out = d16.op_chat_stats({'group_by': 'day'})
+check('op chat_stats day: заголовок (day)', '(day)' in out)
+resp = d16.op_stats({})
+check('op stats: квитанция {group_by, total_records, groups}',
+      resp['group_by'] == 'author' and resp['total_records'] == 3
+      and len(resp['groups']) == 1
+      and resp['groups'][0]['count'] == 3)
+try:
+    d16._harness_tool('chat_stats', {'group_by': 'week'})
+    check('тулз chat_stats: мусор group_by — отказ', False)
+except agentd.CommandError:
+    check('тулз chat_stats: мусор group_by — отказ', True)
+try:
+    d16.op_stats({'limit': 'abc'})
+    check('op stats: мусор limit — отказ', False)
+except agentd.CommandError:
+    check('op stats: мусор limit — отказ', True)
+cfg17 = make_cfg('d17', harness_extra={'enabled': False})
+d17 = agentd.AgentDaemon(SimpleNamespace(config=cfg17, api=FakeAPI()),
+                         None, 'allow')
+try:
+    d17.op_stats({})
+    check('op stats: харнес выключен — отказ', False)
+except agentd.CommandError:
+    check('op stats: харнес выключен — отказ', True)
+try:
+    d17._harness_tool('chat_stats', {})
+    check('тулз chat_stats: харнес выключен — отказ', False)
+except agentd.CommandError:
+    check('тулз chat_stats: харнес выключен — отказ', True)
+
 # Итог
 print()
 if FAILED:

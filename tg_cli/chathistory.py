@@ -366,6 +366,83 @@ class ChatHistoryStore:
             _log.warning('chat_history: счётчик не сработал: %s', e)
             return 0
 
+    def stats(self, group_by='author', chat=None, since=None,
+              until=None, limit=50):
+        """Агрегаты истории (тулз chat_stats / agent chat-stats):
+        GROUP BY автор или день (+фильтры chat/since/until). На
+        группу: count — записей, chars — символов текста (голосовые
+        — по транскрипту), words — слов (разделение по пробелам).
+        Возврат: список dict {key, count, chars, words} — автор: по
+        убыванию count, день: по возрастанию даты; limit — потолок
+        числа групп. Файла/таблицы нет — []; ошибка — warning: []
+        (конвейер жив)."""
+        if not self._path or not os.path.exists(self._path):
+            return []
+        try:
+            limit = max(1, int(limit))
+        except (TypeError, ValueError):
+            limit = 50
+        where, args = [], []
+        if chat is not None and str(chat) != '':
+            where.append('chat_id = ?')
+            args.append(str(chat))
+        if since is not None:
+            try:
+                where.append('date >= ?')
+                args.append(float(since))
+            except (TypeError, ValueError):
+                pass
+        if until is not None:
+            try:
+                where.append('date <= ?')
+                args.append(float(until))
+            except (TypeError, ValueError):
+                pass
+        # Текст: text, иначе транскрипт голосовых (NULLIF — пустая
+        # строка → NULL, иначе COALESCE не дошёл бы до транскрипта);
+        # reply_text НЕ считаем (это цитата чужого сообщения)
+        sql = ("SELECT author_id, author, date, "
+               "COALESCE(NULLIF(json_extract(record, '$.text'), ''), "
+               "json_extract(record, '$.transcript'), '') AS text "
+               "FROM chat_history")
+        if where:
+            sql += ' WHERE ' + ' AND '.join(where)
+        try:
+            conn = self._connect()
+            try:
+                rows = conn.execute(sql, args).fetchall()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('chat_history: агрегаты не сработали: %s', e)
+            return []
+        by_day = str(group_by) == 'day'
+        groups = {}
+        for aid, auth, date, text in rows:
+            text = text or ''
+            if by_day:
+                try:
+                    ts = float(date)
+                    key = (time.strftime('%Y-%m-%d',
+                                         time.localtime(ts))
+                           if ts > 0 else '—')
+                except (TypeError, ValueError, OverflowError):
+                    key = '—'
+            else:
+                key = (auth or (str(aid) if aid is not None else None)
+                       or '?')
+            g = groups.setdefault(key, {'count': 0, 'chars': 0,
+                                        'words': 0})
+            g['count'] += 1
+            g['chars'] += len(text)
+            g['words'] += len(text.split())
+        items = [dict(key=k, **v) for k, v in groups.items()]
+        if by_day:
+            items.sort(key=lambda x: str(x['key']))
+        else:
+            items.sort(key=lambda x: (-x['count'], str(x['key'])))
+        return items[:limit]
+
     # ---- схема -----------------------------------------------------------------
 
     def _connect(self):
