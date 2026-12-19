@@ -1190,7 +1190,7 @@ class Harness:
                  max_iters=25, prompts=None, tool_schemas=None,
                  budget=None, context_tokens=100000, compact_keep=8000,
                  auto_report_admin=False, auto_report_user=True,
-                 background=True):
+                 background=True, compact_buffer=None, summary_client=None):
         self.client = client          # LLMClient или FakeLLM (тесты)
         self.sessions = sessions if sessions is not None else SessionStore()
         self.executor = executor      # fn(name, arguments) -> результат
@@ -1201,9 +1201,14 @@ class Harness:
         self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
         self.budget = budget          # TokenBudget или None (без потолка)
         # Окно контекста модели; потолок компактификации = окно минус
-        # буфер (15%, минимум 16k — как inputWindow у opencode): _ceiling()
+        # буфер (compact_buffer; дефолт 15%, минимум 16k — как
+        # calculateCeiling у opencode): _ceiling()
         self.context_tokens = context_tokens
         self.compact_keep = compact_keep       # хвост после компактификации
+        self.compact_buffer = compact_buffer   # буфер: «20%» или токены
+        # Клиент суммаризации (фаза 5): второй клиент тем же endpoint;
+        # None — клиент сессии (self.client)
+        self.summary_client = summary_client
         # Служебный расход (суммаризация): отдельный учёт — в дневной
         # потолок пользователя НЕ входит (решение из HARNESS.md);
         # п71: тот же сплит нетто/кэш, что у tokens_today/cached_today
@@ -1421,15 +1426,36 @@ class Harness:
 
     # ---- компактификация (фаза 7) --------------------------------------------
 
+    def _buffer_tokens(self, value, window):
+        """compact_buffer → токены (opencode calculateCeiling): строка
+        «20%» (или «20») — процент окна; число — токены. None — мусор/
+        не задан."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            s = value.strip().rstrip('%').strip()
+            try:
+                pct = float(s)
+            except ValueError:
+                return None
+            return round(window * pct / 100)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return int(value)
+        return None
+
     def _ceiling(self):
-        """Потолок компактификации: окно минус буфер — как inputWindow
-        у opencode: 15% окна, но для окон >= 32k не менее 16k токенов.
-        Буфер — зазор под ответ модели и ошибку оценки (инцидент
-        2026-12-18: порог, равный окну, — переполнение посреди хода)."""
+        """Потолок компактификации: окно минус буфер — как calculateCeiling
+        у opencode. Буфер — зазор под ответ модели и ошибку оценки
+        (инцидент 2026-12-18: порог, равный окну, — переполнение посреди
+        хода). compact_buffer (фаза 5): «20%» или токены; буфер, от
+        которого не остаётся места (>= окна), игнорируется; дефолт —
+        15% окна, но для окон >= 32k не менее 16k токенов."""
         w = self.context_tokens
-        buf = w * 3 // 20
-        if w >= 32000:
-            buf = max(buf, 16000)
+        buf = self._buffer_tokens(self.compact_buffer, w)
+        if buf is None or buf >= w:
+            buf = w * 3 // 20
+            if w >= 32000:
+                buf = max(buf, 16000)
         return max(1, w - buf)
 
     def _summary_target(self, frame):
@@ -1572,8 +1598,9 @@ class Harness:
         return text if _has_heading(text) else None
 
     def _summary_call(self, messages):
+        client = self.summary_client or self.client   # фаза 5: модель саммари
         try:
-            resp = self.client.complete(messages, tools=None)
+            resp = client.complete(messages, tools=None)
         except LLMError:
             return None
         with self._usage_lock:

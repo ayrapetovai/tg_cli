@@ -44,6 +44,15 @@ HARNESS_DEFAULTS = {
                                   # заранее, на потолке подменяется без
                                   # вызова модели; False — только
                                   # синхронная на потолке)
+    'compact_buffer': None,       # буфер компактификации: процент
+                                  # («20%») или число токенов; None —
+                                  # дефолт 15%/мин 16k (opencode
+                                  # calculateCeiling); буфер, от
+                                  # которого не остаётся места,
+                                  # игнорируется
+    'compaction_model': None,     # модель суммаризации: второй клиент
+                                  # тем же endpoint; None — модель
+                                  # сессии
     'token_cap_per_day': 500000,  # дневной токен-потолок на пользователя
                                   # (админы не ограничены — решение
                                   # владельца 2026-12-18; 0 — не
@@ -674,6 +683,20 @@ class Config:
         """Фоновая прекомпактификация (bool; дефолт True — как
         opencode V2)."""
         return bool(self.harness.get('compaction_background', True))
+
+    @property
+    def harness_compact_buffer(self):
+        """Буфер компактификации: процент («20%») или число токенов
+        (None — дефолт 15%/мин 16k; буфер без места игнорируется —
+        Harness._buffer_tokens). Значение передаётся как есть."""
+        return self.harness.get('compact_buffer')
+
+    @property
+    def harness_compaction_model(self):
+        """Модель суммаризации: второй клиент тем же endpoint (строка;
+        None/пусто — модель сессии)."""
+        s = str(self.harness.get('compaction_model') or '').strip()
+        return s or None
 
     @property
     def harness_token_cap_per_day(self):

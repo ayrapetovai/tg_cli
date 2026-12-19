@@ -1188,6 +1188,13 @@ class AgentDaemon:
             # на месте (sink); модульный HARNESS_TOOL_SCHEMAS не
             # мутируем — тесты его импортируют
             self._tool_schemas = list(HARNESS_TOOL_SCHEMAS)
+            # Модель суммаризации (фаза 5): второй клиент тем же
+            # endpoint; не задана — None (фолбэк на клиент сессии)
+            _summary_client = None
+            _cm = self.cfg.harness_compaction_model
+            if _cm:
+                _summary_client = LLMClient(self.cfg.harness_base_url,
+                                            self.cfg.harness_api_key, _cm)
             self.harness = Harness(
                 LLMClient(self.cfg.harness_base_url,
                           self.cfg.harness_api_key,
@@ -1204,6 +1211,8 @@ class AgentDaemon:
                 context_tokens=self.cfg.harness_context_tokens,
                 compact_keep=self.cfg.harness_compact_keep,
                 background=self.cfg.harness_compaction_background,
+                compact_buffer=self.cfg.harness_compact_buffer,
+                summary_client=_summary_client,
                 executor=self._harness_tool,
                 tool_schemas=self._tool_schemas)
             # MCP (HARNESS.md «MCP: план поддержки», фазы 3-4):

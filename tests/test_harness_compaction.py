@@ -532,6 +532,60 @@ h.handle('15g', 'привет')
 check('фон: ключ выключен — hold и вызов суммаризации отсутствуют',
       '15g' not in h._bg and len(llm.calls) == 1)
 
+# 16. Конфиг-ключи (фаза 5): compact_buffer и compaction_model
+# 16a. compact_buffer: дефолт (None) — 15%, минимум 16k для окон >= 32k
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS)
+check('buffer: дефолт — минимум 16k для окна >= 32k', h._ceiling() == 84000)
+h = Harness(FakeLLM([txt('ок')]), context_tokens=20000, prompts=PROMPTS)
+check('buffer: дефолт — 15% для малого окна', h._ceiling() == 17000)
+
+# 16b. compact_buffer: процент «20%» — 20% окна
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
+            compact_buffer='20%')
+check('buffer: процент «20%» — 20% окна', h._ceiling() == 80000)
+
+# 16c. compact_buffer: число токенов
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
+            compact_buffer=30000)
+check('buffer: число токенов — окно минус буфер', h._ceiling() == 70000)
+
+# 16d. Буфер без места (>= окна) игнорируется — дефолт
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
+            compact_buffer=150000)
+check('buffer: без места — игнор, дефолт', h._ceiling() == 84000)
+
+# 16e. Мусорная строка — дефолт
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
+            compact_buffer='abc')
+check('buffer: мусор — дефолт', h._ceiling() == 84000)
+
+# 16f. compaction_model: суммаризация — отдельный клиент сессии
+session_llm = FakeLLM([txt('ок')])
+summary_llm = FakeLLM([txt(GOOD)])
+h = Harness(session_llm, context_tokens=60, compact_keep=10, prompts=PROMPTS,
+            summary_client=summary_llm)
+sess = h.sessions.get('16f')
+sess.history = [msg('user' if i % 2 == 0 else 'assistant', 'х' * 3)
+                for i in range(20)]
+h.maybe_compact(sess, force=True)
+check('модель: суммаризация — отдельный клиент',
+      len(summary_llm.calls) == 1)
+check('модель: клиент сессии не вызывался для суммаризации',
+      len(session_llm.calls) == 0)
+check('модель: чекпоинт собран',
+      sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+
+# 16g. Без summary_client — фолбэк на клиент сессии
+session_llm = FakeLLM([txt(GOOD)])
+h = Harness(session_llm, context_tokens=60, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('16g')
+sess.history = [msg('user' if i % 2 == 0 else 'assistant', 'х' * 3)
+                for i in range(20)]
+h.maybe_compact(sess, force=True)
+check('модель: без summary_client — суммаризация у клиента сессии',
+      len(session_llm.calls) == 1
+      and sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+
 # Итог
 print()
 if FAILED:
