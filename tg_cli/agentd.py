@@ -24,6 +24,7 @@ import base64
 import json
 import os
 import queue
+import re
 import socket
 import subprocess
 import sys
@@ -307,7 +308,12 @@ HARNESS_TOOL_SCHEMAS = [
                          'description': 'курсор пагинации: записи '
                                         'старше внутреннего id (в '
                                         'выдаче упёрся в limit — футер '
-                                        '«следующая страница»)'}},
+                                        '«следующая страница»)'},
+           'regex': {'type': 'boolean',
+                     'description': 'query как регулярное выражение '
+                                    '(Python re, регистр не важен); '
+                                    'в выдаче помечается, какое поле '
+                                    'сматчилось; битый паттерн — ошибка'}},
           ()),
     # Файловые инструменты (фаза 10): как в opencode; пути — по всей
     # системе (относительные — от harness.workdir)
@@ -603,6 +609,31 @@ _CHATHISTORY_MEDIA_LABELS = {
 # типы записей + 'any' (любое медиа). Валидация — на вызывающем
 # (конвенция: ясный отказ, а не тихий игнор).
 CHAT_HISTORY_MEDIA_TYPES = tuple(_CHATHISTORY_MEDIA_LABELS) + ('any',)
+
+# Метки значимых полей записи в выдаче regex-поиска (LLM-ревью
+# #1082: помечать, какое поле сматчилось, — иначе тихий матч по
+# автору/цитате был бы unexpected). Порядок — как chathistory.
+# REGEX_FIELDS.
+_REGEX_FIELD_LABELS = {
+    'text': 'текст', 'transcript': 'транскрипт',
+    'reply_text': 'цитата', 'author': 'автор',
+}
+
+
+def _regex_matched_fields(rec, pattern):
+    """Какие значимые поля записи сматчил regex (для метки в выдаче
+    тула). Возврат: список меток (_REGEX_FIELD_LABELS); битый
+    record/паттерн — []."""
+    try:
+        rx = re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return []
+    out = []
+    for key in chathistory.REGEX_FIELDS:
+        v = rec.get(key)
+        if isinstance(v, str) and rx.search(v):
+            out.append(_REGEX_FIELD_LABELS.get(key, key))
+    return out
 
 
 def _fmt_unix(ts):
@@ -3533,7 +3564,9 @@ class AgentDaemon:
         1000 — только выдача тула), фолбэк на транскрипт
         голосовых. Фильтры (LLM-ревью 2026-12-20): reply_to — номер
         сообщения, на который был ответ; media — тип медиа или
-        'any'; before_id — курсор пагинации (id < before_id).
+        'any'; before_id — курсор пагинации (id < before_id);
+        regex — query как регулярное выражение (регистр не важен,
+        битый паттерн — CommandError).
         Харнес выключен — честная ошибка."""
         if self._chathistory is None:
             raise CommandError('история чата не запущена '
@@ -3549,6 +3582,13 @@ class AgentDaemon:
         before_id = self._chathistory_arg_int(req, 'before_id',
                                               prefix='history')
         media = self._chathistory_arg_media(req, prefix='history')
+        regex = bool(req.get('regex'))
+        if regex and query:
+            try:
+                re.compile(query)
+            except re.error as e:
+                raise CommandError(
+                    f'history: regex — битый паттерн: {e}') from None
         try:
             limit = int(req.get('limit') or 50)
         except (TypeError, ValueError):
@@ -3558,11 +3598,11 @@ class AgentDaemon:
         rows = self._chathistory.search(
             query=query, chat=req.get('chat'), author=author,
             since=since, until=until, limit=limit, reply_to=reply_to,
-            media=media, before_id=before_id)
+            media=media, before_id=before_id, regex=regex)
         total = self._chathistory.count(
             query=query, chat=req.get('chat'), author=author,
             since=since, until=until, reply_to=reply_to, media=media,
-            before_id=before_id)
+            before_id=before_id, regex=regex)
         messages = []
         for date, cid, mid, auth, deleted_at, raw, rid in rows:
             try:
@@ -3640,12 +3680,14 @@ class AgentDaemon:
         на который был ответ; media — тип медиа или 'any';
         before_id — курсор: записи старше внутреннего id (в
         выдаче упёрся в limit — футер с курсором следующей
-        страницы). Выдача — построчно: дата, чат, автор,
-        message_id, текст (кап CHATHISTORY_TEXT_CAP символов);
-        удалённым сообщениям — метка «[удалено: время]» (запись
-        физически НЕ удалена); исходящим (ответы бота — Telegram
-        не отдаёт их в getUpdates, их пишет демон) — «[исх.]» у
-        автора. Харнес выключен — честная ошибка."""
+        страницы); regex — query как регулярное выражение (регистр
+        не важен; в выдаче помечается, какое поле сматчилось; битый
+        паттерн — CommandError). Выдача — построчно: дата, чат,
+        автор, message_id, текст (кап CHATHISTORY_TEXT_CAP
+        символов); удалённым сообщениям — метка «[удалено: время]»
+        (запись физически НЕ удалена); исходящим (ответы бота —
+        Telegram не отдаёт их в getUpdates, их пишет демон) —
+        «[исх.]» у автора. Харнес выключен — честная ошибка."""
         if self._chathistory is None:
             raise CommandError('история чата не запущена '
                                '(harness.enabled=false)')
@@ -3658,6 +3700,13 @@ class AgentDaemon:
         reply_to = self._chathistory_arg_int(req, 'reply_to')
         before_id = self._chathistory_arg_int(req, 'before_id')
         media = self._chathistory_arg_media(req)
+        regex = bool(req.get('regex'))
+        if regex and query:
+            try:
+                re.compile(query)
+            except re.error as e:
+                raise CommandError(
+                    f'chat_history: regex — битый паттерн: {e}') from None
         try:
             limit = int(req.get('limit') or 50)
         except (TypeError, ValueError):
@@ -3667,11 +3716,12 @@ class AgentDaemon:
         rows = self._chathistory.search(
             query=query, chat=req.get('chat'), author=author,
             since=since, until=until, limit=limit, reply_to=reply_to,
-            media=media, before_id=before_id)
+            media=media, before_id=before_id, regex=regex)
         return self._format_chathistory(rows, query, req.get('chat'),
                                         author, limit,
                                         reply_to=reply_to, media=media,
-                                        before_id=before_id)
+                                        before_id=before_id,
+                                        regex=query if regex else None)
 
     @staticmethod
     def _chathistory_arg_time(req, key, prefix='chat_history'):
@@ -3715,20 +3765,27 @@ class AgentDaemon:
         return mv
 
     def _format_chathistory(self, rows, query, chat, author, limit,
-                            reply_to=None, media=None, before_id=None):
+                            reply_to=None, media=None, before_id=None,
+                            regex=None):
         """Результаты поиска → текст построчно (для модели). Заголовок:
         число записей и фильтры; на запись — «дата | чат | автор |
         #mid», затем текст (усечён), удалённым — «[удалено: время]».
         Выдача упёрлась в limit — футер с курсором следующей
         страницы: before_id = внутренний id самой старой записи
         выдачи (пагинация по внутреннему id, LLM-ревью 2026-12-20 —
-        message_id уникален только внутри чата)."""
+        message_id уникален только внутри чата). regex — паттерн
+        (не None): режим регулярного выражения; на записи — метка
+        «[match→поля]», какие значимые поля сматчил regex (LLM-
+        ревью #1082 — иначе тихий матч по автору/цитате был бы
+        unexpected)."""
         head = f'chat_history: записей {len(rows)}'
         if len(rows) >= limit:
             head += f' (показано {limit} — возможно, есть ещё)'
         filters = []
         if query:
             filters.append(f'query="{query}"')
+        if regex:
+            filters.append('regex')
         if chat is not None and str(chat) != '':
             filters.append(f'chat={chat}')
         if author:
@@ -3753,8 +3810,13 @@ class AgentDaemon:
             who = auth or rec.get('author') or '?'
             if rec.get('out'):
                 who += ' [исх.]'
-            lines.append(f'{_fmt_unix(date)} | чат {cid} | {who} | '
-                         f'#{mid}')
+            line = (f'{_fmt_unix(date)} | чат {cid} | {who} | '
+                    f'#{mid}')
+            if regex:
+                fields = _regex_matched_fields(rec, regex)
+                if fields:
+                    line += f' [match→{",".join(fields)}]'
+            lines.append(line)
             text = _chathistory_text(rec)
             if text:
                 lines.append(text)

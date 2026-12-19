@@ -1746,3 +1746,16 @@ ALTER TABLE ADD COLUMN + разовый backfill из record JSON; record()
 схема тула chat_history, CLI-флаги --reply-to/--media/--before-id,
 опы history/chat_history. Тесты: test_chathistory.py секции 30-36,
 test_agentd.py секция 23.
+
+**Реализовано v1.48.108 (2026-12-20)**: regex-поиск — параметр
+regex (query как регулярное выражение, Python re, IGNORECASE).
+Сопоставление по значимым полям record (REGEX_FIELDS: текст/
+транскрипт/цитата/автор — тот же охват, что у подстроки); SQLite
+UDF regex_match (create_function, прецедент nolower) + кеш
+скомпилированных паттернов. В выдаче тула — метка «[match→поля]»
+какое поле сматчилось (LLM-ревью #1082 — иначе тихий матч по
+автору/цитате). Битый паттерн — честная ошибка: пре-валидация
+re.compile в search/count (re.error наружу; UDF-исключения
+sqlite3 оборачивает, поэтому до try) и CommandError в
+op_history/op_chat_history. Поверхности: схема тула, CLI --regex,
+опы. Тесты: test_chathistory.py секции 37-38, test_agentd.py 23.

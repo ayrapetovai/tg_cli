@@ -33,6 +33,7 @@ Telegram не отдаёт боту его собственные сообщен
 """
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -839,6 +840,66 @@ out2 = d14._harness_tool('chat_history', {'limit': 2,
 check('тулз: вторая страница по курсору (фильтр в заголовке)',
       'before_id=' in out2 and 'сообщение 3' in out2
       and 'сообщение 5' not in out2)
+
+# 37. regex: UDF сопоставляет по значимым полям record
+#      (текст/транскрипт/цитата/автор), регистр не важен; настоящая
+#     regex-функциональность (чередование, класс символов, точка =
+#      любой символ); битый паттерн — re.error (честно, не пусто)
+p = TMP / 'regex.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+st.record(rec(1, 'кот спит'))
+st.record(rec(2, 'Кот играет'))
+st.record(rec(3, 'собака лает'))
+st.record(rec(4, 'нет совпадений'))
+r = st.search(query='кот', regex=True)
+check('regex: регистр не важен (кот и Кот)',
+      sorted(x[2] for x in r) == [1, 2])
+r = st.search(query='кот|собак', regex=True)
+check('regex: чередование находит оба',
+      sorted(x[2] for x in r) == [1, 2, 3])
+r = st.search(query='к[ао]т', regex=True)
+check('regex: класс символов', sorted(x[2] for x in r) == [1, 2])
+check('regex: точка = любой символ (иначе чем подстрока)',
+      st.search(query='к.т') == []
+      and len(st.search(query='к.т', regex=True)) == 2)
+st.record(rec(5, 'обычный текст', name='RegexАвтор'))
+r = st.search(query='regexавтор', regex=True)
+check('regex: матчит по автору', len(r) == 1 and r[0][2] == 5)
+try:
+    st.search(query='[', regex=True)
+    check('regex: битый паттерн — re.error (честная ошибка)', False)
+except re.error:
+    check('regex: битый паттерн — re.error (честная ошибка)', True)
+check('count: regex', st.count(query='кот', regex=True) == 2)
+
+# 38. Тулз chat_history + op_history: regex-параметр — метка
+#      сматчившегося поля в выдаче, токен regex в заголовке,
+#      CommandError на битый паттерн (честная ошибка)
+cfg15 = make_cfg('d15')
+d15 = agentd.AgentDaemon(SimpleNamespace(config=cfg15, api=FakeAPI()),
+                         None, 'allow')
+d15._process_updates([upd(1, 'кот спит'), upd(2, 'собака лает'),
+                      upd(3, 'обычный текст')])
+out = d15._harness_tool('chat_history', {'query': 'кот', 'regex': True})
+check('тулз regex: метка [match→текст] при матче текста',
+      '[match→текст]' in out and 'собака' not in out)
+check('тулз regex: токен regex в заголовке', 'regex' in out)
+out = d15._harness_tool('chat_history', {'query': 'юзер', 'regex': True})
+check('тулз regex: метка [match→автор] при матче автора',
+      '[match→автор]' in out)
+try:
+    d15._harness_tool('chat_history', {'query': '[', 'regex': True})
+    check('тулз regex: битый паттерн — отказ', False)
+except agentd.CommandError:
+    check('тулз regex: битый паттерн — отказ', True)
+resp = d15.op_history({'query': 'кот', 'regex': True})
+check('op_history regex: находит', resp['count'] == 1
+      and resp['messages'][0]['message_id'] == 1)
+try:
+    d15.op_history({'query': '[', 'regex': True})
+    check('op_history regex: битый паттерн — отказ', False)
+except agentd.CommandError:
+    check('op_history regex: битый паттерн — отказ', True)
 
 # Итог
 print()

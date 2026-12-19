@@ -1578,7 +1578,8 @@ try:
     ok23, out23 = run_cli23(['найди', 'это', '--chat', '42',
                              '--author', 'Тимур', '--since', '100',
                              '--limit', '7', '--reply-to', '5',
-                             '--media', 'photo', '--before-id', '99'])
+                             '--media', 'photo', '--before-id', '99',
+                             '--regex'])
     ok23b, _ = run_cli23([])
 finally:
     agentd.client_call = _orig_call23
@@ -1590,12 +1591,13 @@ assert calls23 == [('history', {'query': 'найди это', 'chat': 42,
                                 'author': 'Тимур', 'since': 100.0,
                                 'until': None, 'limit': 7,
                                 'reply_to': 5, 'media': 'photo',
-                                'before_id': 99}),
+                                'before_id': 99, 'regex': True}),
                    ('history', {'query': None, 'chat': None,
                                 'author': None, 'since': None,
                                 'until': None, 'limit': 50,
                                 'reply_to': None, 'media': None,
-                                'before_id': None})], calls23
+                                'before_id': None, 'regex': False})], \
+    calls23
 print('23. CLI agent chat-history OK: ошибки парсинга — до '
       'client_call, параметры и квитанция — проброс')
 

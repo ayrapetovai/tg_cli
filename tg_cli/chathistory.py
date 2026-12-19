@@ -29,6 +29,7 @@ LLM (инструмент chat_history, фаза 2).
 
 import json
 import os
+import re
 import sqlite3
 import time
 
@@ -51,6 +52,51 @@ def _casefold(s):
     поиск гоняет record и запрос через casefold (Unicode) и сверяет
     LIKE'ом. Не-строки (None) — как есть."""
     return s.casefold() if isinstance(s, str) else s
+
+
+# Значимые поля записи для regex-поиска (LLM-ревью #1081/#1082:
+# regex сопоставляет по ВСЕМУ record — текст + транскрипт + цитата +
+# автор; тот же охват, что у подстрочного поиска). Публичная —
+# agentd берёт её для метки сматчившегося поля в выдаче.
+REGEX_FIELDS = ('text', 'transcript', 'reply_text', 'author')
+
+# Кеш скомпилированных паттернов для UDF (один паттерн на запрос;
+# потолок записей — паттерн приходит от админа/модели)
+_REGEX_CACHE = {}
+_REGEX_CACHE_CAP = 64
+
+
+def _regex_compile(pattern):
+    """Компиляция regex с IGNORECASE (консистентно с подстрочным
+    поиском — регистр не важен); кеш скомпилированного (потолок
+    записей). Битый паттерн — re.error наружу (честная ошибка, не
+    пустая выдача); в нормальном потоке паттерн проверен вызывающим
+    (agentd → CommandError)."""
+    rx = _REGEX_CACHE.get(pattern)
+    if rx is None:
+        rx = re.compile(pattern, re.IGNORECASE)
+        if len(_REGEX_CACHE) < _REGEX_CACHE_CAP:
+            _REGEX_CACHE[pattern] = rx
+    return rx
+
+
+def _regex_match(record_json, pattern):
+    """SQLite UDF (create_function, прецедент — nolower): regex-
+    сопоставление по значимым полям записи (REGEX_FIELDS). 1/0 для
+    SQL WHERE. Битый record (не JSON/не dict) — 0; битый паттерн —
+    re.error наружу (честная ошибка)."""
+    try:
+        rec = json.loads(record_json)
+    except (ValueError, TypeError):
+        return 0
+    if not isinstance(rec, dict):
+        return 0
+    rx = _regex_compile(pattern)
+    for key in REGEX_FIELDS:
+        v = rec.get(key)
+        if isinstance(v, str) and rx.search(v):
+            return 1
+    return 0
 
 
 def _reply_to_col(d):
@@ -173,7 +219,8 @@ class ChatHistoryStore:
     # ---- поиск -----------------------------------------------------------------
 
     def _search_where(self, query, chat, author, since, until,
-                     reply_to=None, media=None, before_id=None):
+                     reply_to=None, media=None, before_id=None,
+                     regex=False):
         """WHERE + аргументы для search и count — единая семантика
         фильтров. author — имя автора ИЛИ author_id (решение
         владельца 2026-12-20; имя — регистр не важен). Мусор
@@ -181,13 +228,18 @@ class ChatHistoryStore:
         на вызывающем). reply_to — колонка (решение владельца
         2026-12-20); media — тип в record JSON ('any' — любое
         медиа); before_id — курсор пагинации: id < before_id
-        (внутренний id таблицы, ORDER BY id DESC)."""
+        (внутренний id таблицы, ORDER BY id DESC); regex — query
+        интерпретировать как регулярное выражение (UDF regex_match,
+        регистр не важен), иначе подстрока LIKE."""
         where = []
         args = []
         if query:
             q = str(query)
             if q:
-                where.append("nolower(record) LIKE '%' || nolower(?) || '%'")
+                if regex:
+                    where.append('regex_match(record, ?)')
+                else:
+                    where.append("nolower(record) LIKE '%' || nolower(?) || '%'")
                 args.append(q)
         if chat is not None and str(chat) != '':
             where.append('chat_id = ?')
@@ -231,7 +283,7 @@ class ChatHistoryStore:
 
     def search(self, query=None, chat=None, author=None, since=None,
                until=None, limit=50, reply_to=None, media=None,
-               before_id=None):
+               before_id=None, regex=False):
         """Поиск по истории: query — подстрока в record (регистр не
         важен, кириллица через casefold); chat/author — фильтры
         (author — имя автора или ID); since/until — unix-время
@@ -239,13 +291,16 @@ class ChatHistoryStore:
         (1..SEARCH_LIMIT_CAP, newest first); reply_to — номер
         сообщения, на который был ответ (колонка, решение
         владельца 2026-12-20); media — тип медиа в record ('any' —
-        любое); before_id — курсор пагинации (id < before_id).
+        любое); before_id — курсор пагинации (id < before_id);
+        regex — query как регулярное выражение (регистр не важен,
+        сопоставление по значимым полям record).
         Возврат: список кортежей (date, chat_id, message_id, author,
         deleted_at, record, id) — record строкой JSON (парсит
         вызывающий), id — внутренний (курсор для before_id;
         раскрывается в квитанции CLI и футере тула). Пусто — файла/
         таблицы нет или совпадений нет. Ошибка — warning: пустой
-        список (конвейер жив)."""
+        список (конвейер жив); битый regex-паттерн — re.error наружу
+        (честная ошибка)."""
         if not self._path or not os.path.exists(self._path):
             return []
         try:
@@ -253,9 +308,15 @@ class ChatHistoryStore:
         except (TypeError, ValueError):
             limit = 50
         limit = max(1, min(limit, SEARCH_LIMIT_CAP))
+        if regex and query:
+            # Битый паттерн — re.error наружу (честная ошибка, а не
+            # пустая выдача); до try, чтобы sqlite3 не обёрнул её в
+            # sqlite3.Error (UDF-исключения оборачиваются)
+            _regex_compile(str(query))
         where, args = self._search_where(query, chat, author, since,
                                          until, reply_to=reply_to,
-                                         media=media, before_id=before_id)
+                                         media=media, before_id=before_id,
+                                         regex=regex)
         sql = ('SELECT date, chat_id, message_id, author, deleted_at, '
                'record, id FROM chat_history')
         if where:
@@ -266,6 +327,8 @@ class ChatHistoryStore:
             conn = self._connect()
             try:
                 conn.create_function('nolower', 1, _casefold)
+                if regex:
+                    conn.create_function('regex_match', 2, _regex_match)
                 return conn.execute(sql, args).fetchall()
             finally:
                 conn.close()
@@ -274,15 +337,19 @@ class ChatHistoryStore:
             return []
 
     def count(self, query=None, chat=None, author=None, since=None,
-              until=None, reply_to=None, media=None, before_id=None):
+              until=None, reply_to=None, media=None, before_id=None,
+              regex=False):
         """Всего записей, подходящих под фильтры (total квитанции
         CLI/диагностики): тот же WHERE, что у search. Файла/
         таблицы нет — 0; ошибка — warning: 0 (конвейер жив)."""
         if not self._path or not os.path.exists(self._path):
             return 0
+        if regex and query:
+            _regex_compile(str(query))   # битый паттерн — re.error
         where, args = self._search_where(query, chat, author, since,
                                          until, reply_to=reply_to,
-                                         media=media, before_id=before_id)
+                                         media=media, before_id=before_id,
+                                         regex=regex)
         sql = 'SELECT COUNT(*) FROM chat_history'
         if where:
             sql += ' WHERE ' + ' AND '.join(where)
@@ -290,6 +357,8 @@ class ChatHistoryStore:
             conn = self._connect()
             try:
                 conn.create_function('nolower', 1, _casefold)
+                if regex:
+                    conn.create_function('regex_match', 2, _regex_match)
                 return conn.execute(sql, args).fetchone()[0]
             finally:
                 conn.close()
