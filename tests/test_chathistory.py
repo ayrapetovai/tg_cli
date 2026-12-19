@@ -581,10 +581,13 @@ check('op_history: квитанция count/total/messages',
 check('op_history: новые сверху',
       resp['messages'][0]['message_id'] == 2
       and resp['messages'][0]['out'] is True)
+check('op_history: author_id строкой — исходящее (ID из getMe — число)',
+      resp['messages'][0]['author_id'] == '42')
 m = resp['messages'][1]
 check('op_history: входящее (out False, автор, чат)',
       m['out'] is False and m['author'] == 'Юзер'
       and m['chat_id'] == '100' and m['message_id'] == 1)
+check('op_history: author_id строкой — входящее', m['author_id'] == '777')
 check('op_history: поля квитанции полные',
       sorted(m.keys()) == ['author', 'author_id', 'chat_id',
                            'date', 'deleted_at', 'message_id', 'origin',

@@ -3365,9 +3365,14 @@ class AgentDaemon:
                 rec = json.loads(raw)
             except (ValueError, TypeError):
                 rec = {}
+            aid = rec.get('author_id')
             messages.append({
                 'date': date, 'chat_id': cid, 'message_id': mid,
-                'author': auth, 'author_id': rec.get('author_id'),
+                'author': auth,
+                # ID строкой в обоих направлениях: входящие приходят
+                # строкой (_agent_msg), исходящие — число из getMe;
+                # диагностика сравнивает/фильтрует — типы равны
+                'author_id': str(aid) if aid is not None else None,
                 'out': bool(rec.get('out')),
                 'origin': rec.get('origin'),
                 'deleted_at': deleted_at,
