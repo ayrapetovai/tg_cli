@@ -323,6 +323,56 @@ cp = h.sessions.get(13).history[0]['content']
 check('урезка: длинный tool-вывод хвоста урезан в чекпоинте',
       '…[урезано]…' in cp and 'т' * 2000 not in cp)
 
+# 14. Сокращённая версия для суммаризации (фаза 3, opencode deliver):
+#     ранний выход «>= окна → обрезка» убран; ступени: весь диалог →
+#     история без хвоста → транскрипт со сжатием обменов
+# 14a. огромное sys+tools: оценка запроса >= окна, но запрос
+#      суммаризации sys/схемы не содержит — суммаризация случается
+llm = FakeLLM([txt(GOOD)])
+h = Harness(llm, context_tokens=4000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('14a')
+sess.history = [msg('user' if i % 2 == 0 else 'assistant', 'х' * 3)
+                for i in range(60)]
+h.maybe_compact(sess, sys_text='S' * 12000, force=True)
+# оценка = 4000 (sys) + 60 >= окно 4000; запрос суммаризации = 60 + ~907
+cp = sess.history[0]['content']
+check('упрощение: огромное sys+tools — суммаризация случается',
+      cp.startswith(CHECKPOINT_MARK))
+check('упрощение: ступень 1 — отправлен весь диалог + промпт',
+      len(llm.calls[-1]['messages']) == 61)
+
+# 14b. Ступень 2: весь диалог не влезает, история без хвоста — влезает
+#      (окно 4000: target ~3022; est истории 2200, хвост ~200)
+llm = FakeLLM([txt(GOOD)])
+h = Harness(llm, context_tokens=4000, compact_keep=200, prompts=PROMPTS)
+sess = h.sessions.get('14b')
+sess.history = [msg('user' if i % 2 == 0 else 'assistant', 'х' * 30)
+                for i in range(220)]
+h.maybe_compact(sess, force=True)
+check('упрощение: ступень 2 — история без хвоста (200 + промпт)',
+      len(llm.calls[-1]['messages']) == 201
+      and sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+
+# 14c. Ступень 3: не влезает и без хвоста — транскрипт; обмены
+#      режутся старые первыми, отметка о пропущенных
+llm = FakeLLM([txt(GOOD)])
+h = Harness(llm, context_tokens=4000, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('14c')
+sess.history = [msg('user' if i % 2 == 0 else 'assistant', 'х' * 30)
+                for i in range(600)]
+h.maybe_compact(sess, force=True)
+tr = llm.calls[-1]['messages']
+check('упрощение: ступень 3 — транскрипт одним сообщением + промпт',
+      len(tr) == 2 and tr[0]['role'] == 'user')
+check('упрощение: транскрипт — отметка о пропущенных обменах',
+      'older exchanges omitted' in tr[0]['content'])
+check('упрощение: транскрипт — только user-текст (уровень сжатия)',
+      '[user]' in tr[0]['content'] and '[assistant]' not in tr[0]['content'])
+check('упрощение: самый свежий обмен не выброшен',
+      tr[0]['content'].rstrip().endswith('х' * 30))
+check('упрощение: чекпоинт собран',
+      sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+
 # Итог
 print()
 if FAILED:

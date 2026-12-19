@@ -1003,6 +1003,93 @@ def _est_msg_tokens(m):
     return n
 
 
+def _est_msgs(msgs):
+    """Оценка списка сообщений (полная сериализация каждого)."""
+    return sum(_est_msg_tokens(m) for m in msgs)
+
+
+# Уровни сжатия транскрипта для запроса суммаризации (opencode
+# TRANSCRIPT_LEVELS): целое → tool-выводы урезаны → tool-выводы
+# выброшены → только user-текст (урезан) → обмены пропущены. Клип —
+# 2000 символов (TRANSCRIPT_CLIP: начало и конец).
+_TRANSCRIPT_CLIP = 2000
+_TRANSCRIPT_LEVELS = 5
+
+
+def _render_level(m, level):
+    """Одно сообщение транскрипта на уровне (0..4); пустая строка —
+    сообщение пропущено."""
+    role = m.get('role')
+    content = str(m.get('content') or '')
+    if role == 'tool':
+        if level <= 0:
+            return content
+        return _clip(content, _TRANSCRIPT_CLIP) if level == 1 else ''
+    if level >= 4:
+        return ''
+    if level >= 3:
+        # только user-текст, урезанный (assistant/tool уже выброшены)
+        return _clip(content, _TRANSCRIPT_CLIP) if role == 'user' else ''
+    tc = m.get('tool_calls')
+    if tc:
+        names = ', '.join(str(t.get('name')) for t in tc if t)
+        content = (content + ' ' if content else '') + f'[tools: {names}]'
+    return content
+
+
+def _shrink_transcript(msgs, room):
+    """Транскрипт истории для запроса суммаризации, когда она не влезает
+    целиком и без хвоста (opencode flattenAndDropOldest): обмены
+    (сообщение user + ответы до следующего user) сжимаются уровнями
+    (_TRANSCRIPT_LEVELS), старые первыми — детали теряются из самой
+    старой истории; самый свежий обмен сжимается, но НЕ выбрасывается.
+    Возврат: одно user-сообщение (пометка о пропущенных обменах +
+    транскрипт) или None — в `room` не влезает и так (вызов обрезает)."""
+    exchanges = []
+    cur = None
+    for m in msgs:
+        if m.get('role') == 'user' or cur is None:
+            cur = [m]
+            exchanges.append(cur)
+        else:
+            cur.append(m)
+    if not exchanges:
+        return None
+    renders = [[
+        '\n'.join(f"[{m.get('role')}] {t}".rstrip()
+                  for t in (_render_level(m, lv) for m in ex) if t)
+        for lv in range(_TRANSCRIPT_LEVELS)]
+        for ex in exchanges]
+
+    def size(text):
+        return _est_tokens(text) + 1 if text else 0
+
+    # Место под самую длинную возможную пометку — до выбора содержимого
+    note_max = _est_tokens(f'[{len(exchanges)} older exchanges omitted]') + 1
+    budget = room - note_max
+    if budget <= 0:
+        return None
+    levels = [0] * len(exchanges)
+    total = sum(size(r[0]) for r in renders)
+    newest = len(exchanges) - 1
+    for lv in range(1, _TRANSCRIPT_LEVELS):
+        for i in range(len(exchanges)):
+            if total <= budget:
+                break
+            if i == newest and not renders[i][lv]:
+                continue      # самый свежий — сжать, но не выбросить
+            total += size(renders[i][lv]) - size(renders[i][levels[i]])
+            levels[i] = lv
+    if total > budget:
+        return None
+    omitted = sum(1 for i, lv in enumerate(levels) if not renders[i][lv])
+    note = f'[{omitted} older exchanges omitted]\n\n' if omitted else ''
+    text = note + '\n\n'.join(
+        t for t in (renders[i][levels[i]] for i in range(len(exchanges)))
+        if t)
+    return [{'role': 'user', 'content': text}]
+
+
 # Маркеры отказа провайдера «слишком длинно» (opencode: ContextOverflow/
 # PayloadTooLarge → ступени сжатия). Инцидент 2026-12-18: переполнение
 # не распознавалось как отдельный случай — компактификация на пути
@@ -1330,14 +1417,15 @@ class Harness:
         потолок (окно минус буфер) — компактификация; при любом сбое —
         фолбэк-обрезка (сессия должна выжить). force — обязательная
         обработка (восстановление после переполнения: провайдер отказал
-        «слишком длинно»). Возврат: была ли обработка."""
+        «слишком длинно»). Возврат: была ли обработка.
+
+        Ранний выход «оценка >= окна → сразу обрезка» убран (фаза 3):
+        запрос суммаризации sys/схемы инструментов НЕ содержит —
+        его размер меряется внутри _compact ступенями (opencode
+        deliver), голая обрезка — последний резерв."""
         est = self._est_request(sys_text, tools, session.history)
         if not force and est < self._ceiling():
             return False
-        if est >= self.context_tokens:
-            # запрос суммаризации сам не влезет в окно — сразу обрезка
-            self._truncate(session)
-            return True
         ok = False
         try:
             ok = self._compact(session)
@@ -1375,10 +1463,16 @@ class Harness:
         """Старшая история → чекпоинт-резюме. True — успех; False —
         сбой (вызовет фолбэк-обрезку).
 
-        Модели отправляется ВЕСЬ диалог (включая хвост) + промпт
-        суммаризации последним сообщением (неизменяемый префикс
-        сохраняет prompt-кэш). Валидация: хотя бы один заголовок
-        шаблона; нет — одно напоминание (NUDGE); снова нет — сбой.
+        Промпт суммаризации — последним сообщением; запрос меряется
+        ступенями (opencode deliver): 1) ВЕСЬ диалог (включая хвост)
+        + промпт, если влезает в бюджет (неизменяемый префикс
+        сохраняет prompt-кэш); 2) иначе история БЕЗ хвоста (хвост и
+        так остаётся дословно в чекпоинте); 3) иначе транскрипт со
+        сжатием обменов (старые первыми). Голая обрезка — последний
+        резерв (вызов). Окно не помещает даже промпт (target <= 0) —
+        запрос уходит как есть (старое поведение). Валидация: хотя бы
+        один заголовок шаблона; нет — одно напоминание (NUDGE);
+        снова нет — сбой.
         """
         msgs = session.history
         if len(msgs) < 2:
@@ -1391,8 +1485,26 @@ class Harness:
             CHECKPOINT_MARK)
         frame = (SUMMARY_FRAME_UPDATE if has_checkpoint
                  else SUMMARY_FRAME_PRIMARY)
-        prompt_msgs = list(msgs) + [{'role': 'user',
-                                     'content': _summary_prompt(frame)}]
+        prompt = _summary_prompt(frame)
+        start = 1 if has_checkpoint else 0
+        # Бюджет запроса суммаризации: окно минус промпт, NUDGE и запас
+        # на ошибку оценки (sys/схемы инструментов в запрос не входят)
+        target = (self.context_tokens - _est_tokens(prompt)
+                  - _est_tokens(NUDGE) - 16)
+        prompt_msgs = list(msgs) + [{'role': 'user', 'content': prompt}]
+        if target > 0 and _est_msgs(prompt_msgs) > target:
+            # Ступень 2: история без хвоста (opencode withoutTail)
+            prompt_msgs = (list(msgs[:cut])
+                           + [{'role': 'user', 'content': prompt}])
+            if _est_msgs(prompt_msgs) > target:
+                # Ступень 3: транскрипт со сжатием обменов
+                lead = msgs[:start]
+                transcript = _shrink_transcript(msgs[start:cut],
+                                                target - _est_msgs(lead))
+                if transcript is None:
+                    return False    # не влезает и так — голая обрезка
+                prompt_msgs = (list(lead) + transcript
+                               + [{'role': 'user', 'content': prompt}])
         text = self._summary_text(prompt_msgs)
         if text is None:
             return False
