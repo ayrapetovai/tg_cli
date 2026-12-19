@@ -267,10 +267,14 @@ HARNESS_TOOL_SCHEMAS = [
           ('chat',)),
     _tool('chat_history', 'Поиск по персистентной истории чата '
                           '(chat_history.db): все сообщения, прошедшие '
-                          'фильтры, переживают рестарт демона и /wipe '
-                          '(в отличие от inbox и сессии). Удалённые '
-                          'сообщения помечены «[удалено: время]» — '
-                          'физически не удаляются и остаются в выдаче.',
+                          'фильтры, плюс ответы самого бота (Telegram '
+                          'не отдаёт боту его собственные сообщения — '
+                          'исходящие пишет демон); всё переживает '
+                          'рестарт демона и /wipe (в отличие от inbox '
+                          'и сессии). Удалённые сообщения помечены '
+                          '«[удалено: время]» — физически не '
+                          'удаляются и остаются в выдаче. Исходящие '
+                          'помечены «[исх.]».',
           {'query': {'type': 'string',
                      'description': 'подстрока поиска по тексту '
                                     'сообщений (регистр не важен)'},
@@ -1209,10 +1213,11 @@ class AgentDaemon:
         # История чата (HARNESS.md «Персистентная история чата»,
         # решение владельца 2026-12-19): SQLite-аудит переписки рядом
         # с конфигом (прецедент harness.session); запись — в
-        # _process_updates (независимо от ёмкости inbox); читатель —
-        # LLM (инструмент chat_history, фаза 2). None — харнес
-        # выключен (гейт harness_enabled: пишем только когда есть
-        # читатель)
+        # _process_updates (входящие, независимо от ёмкости inbox) и
+        # _log_sent (исходящие, фаза 3: Telegram не отдаёт боту его
+        # собственные сообщения); читатель — LLM (инструмент
+        # chat_history, фаза 2). None — харнес выключен (гейт
+        # harness_enabled: пишем только когда есть читатель)
         self._chathistory = None
         # Планировщик заданий (п29 v1): персистентный schedule.json
         # рядом с конфигом; _schedule_tick в главном цикле отправляет
@@ -1265,6 +1270,9 @@ class AgentDaemon:
         # при первом групповом сообщении (getMe); None — ещё не
         # получены (сбой — повторная попытка на следующем сообщении)
         self._bot_names_cache = None
+        # Ответ getMe для истории исходящих (фаза 3): id + имя
+        # автора; None — ещё не получен (сбой — повтор на отправке)
+        self._bot_me = None
         if self.cfg.harness_enabled:
             # Файл сессий: harness.session_path из конфига или дефолт
             # рядом с конфигом (относительный путь разрешается от
@@ -1847,8 +1855,16 @@ class AgentDaemon:
         отправке; deque — старые записи вытесняются. origin — путь
         отправки (SENT_ORIGINS): по нему видно, КАК ушло сообщение.
         Текст усечён SENT_TEXT_CAP с пометкой многоточия (как у
-        REPLY_TEXT_LIMIT — видно, что хвост обрезан)."""
-        text = str(text or '')
+        REPLY_TEXT_LIMIT — видно, что хвост обрезан).
+
+        Дополнительно — персистентная история чата (фаза 3, решение
+        владельца 2026-12-19): исходящие НЕ приходят в getUpdates
+        (Telegram не отдаёт боту его собственные сообщения), поэтому
+        без этой записи история была бы только входящей. Пиется
+        ПОЛНЫЙ текст (кап усечения — только RAM-кольцо и выдача
+        поиска); ошибки record() гасит внутри — конвейер жив."""
+        full = str(text or '')
+        text = full
         if len(text) > SENT_TEXT_CAP:
             text = text[:SENT_TEXT_CAP] + '…'
         rec = {'chat_id': chat,
@@ -1858,6 +1874,37 @@ class AgentDaemon:
                'origin': origin}
         with self.lock:
             self.sent_log.append(rec)
+        # getattr: голые демоны тестов (__new__ без __init__) —
+        # паттерн shutdown() (_mcp); у реального демона атрибут
+        # всегда есть (__init__)
+        if getattr(self, '_chathistory', None) is not None:
+            self._chathistory_record_out(chat, msg, full, origin)
+
+    def _chathistory_record_out(self, chat, msg, text, origin):
+        """Исходящее сообщение → история чата (фаза 3). Запись —
+        форма входящей (record() не меняется): автор — бот, маркер
+        out: true, origin — путь отправки. Правка (origin='edit') —
+        с меткой edited, как входящие правки (_agent_msg).
+        Гейт (_chathistory is not None) — на вызывающем."""
+        msg = msg if isinstance(msg, dict) else {}
+        try:
+            date = float(msg.get('date') or 0)
+        except (TypeError, ValueError):
+            date = 0.0
+        if date <= 0:
+            date = time.time()
+        bot_id, bot_name = self._bot_identity()
+        d = {'chat_id': chat,
+             'message_id': msg.get('message_id'),
+             'author_id': bot_id,
+             'author': bot_name,
+             'date': date,
+             'text': text,
+             'out': True,
+             'origin': origin}
+        if origin == 'edit':
+            d['edited'] = True
+        self._chathistory.record(d)
 
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
 
@@ -2136,6 +2183,21 @@ class AgentDaemon:
                 names.add('@' + n)
         self._bot_names_cache = frozenset(names)
         return self._bot_names_cache
+
+    def _bot_identity(self):
+        """Id + отображаемое имя бота (автор исходящих в истории
+        чата, фаза 3): getMe при первом вызове, результат кешируется.
+        Сбой — (None, None): запись истории без автора (конвейер
+        жив), повторная попытка на следующей отправке."""
+        if self._bot_me is None:
+            try:
+                self._bot_me = self.api.get_me() or {}
+            except Exception:
+                return None, None
+        me = self._bot_me
+        name = (str(me.get('first_name') or '').strip()
+                or str(me.get('username') or '').strip())
+        return me.get('id'), (name or None)
 
     def _group_addressed(self, d):
         """Групповой чат — харнес только на сообщения, адресованные
@@ -3311,8 +3373,9 @@ class AgentDaemon:
         выдачи (1..200, по умолчанию 50). Выдача — построчно: дата,
         чат, автор, message_id, текст (кап CHATHISTORY_TEXT_CAP
         символов); удалённым сообщениям — метка «[удалено: время]»
-        (запись физически НЕ удалена). Харнес выключен — честная
-        ошибка."""
+        (запись физически НЕ удалена); исходящим (ответы бота —
+        Telegram не отдаёт их в getUpdates, их пишет демон) —
+        «[исх.]» у автора. Харнес выключен — честная ошибка."""
         if self._chathistory is None:
             raise CommandError('история чата не запущена '
                                '(harness.enabled=false)')
@@ -3375,6 +3438,8 @@ class AgentDaemon:
             except (ValueError, TypeError):
                 rec = {}
             who = auth or rec.get('author') or '?'
+            if rec.get('out'):
+                who += ' [исх.]'
             lines.append(f'{_fmt_unix(date)} | чат {cid} | {who} | '
                          f'#{mid}')
             text = _chathistory_text(rec)

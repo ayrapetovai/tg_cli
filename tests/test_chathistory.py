@@ -20,6 +20,15 @@ file_id/транскрипт, без байтов); лимит per-chat (сам�
 Конфиг: дефолты ключей, мусор/отрицательные — дефолт, разрешение
 пути. Аудит безопасности покрывает chat_history* и кастомный путь.
 
+Фаза 2: поиск (query регистр/подстрока, фильтры chat/author/период,
+limit); метки удалений (mark_deleted — без физ. удаления, первичная
+метка сохраняется); тулз chat_history (диспетчер, выдача, кап).
+
+Фаза 3: исходящие (ответы бота) пишутся в историю через _log_sent —
+Telegram не отдаёт боту его собственные сообщения; полный текст
+(кап — только RAM-кольцо); автор — бот (getMe, кеш; сбой — без
+автора); правка — edited-маркер; выдача — «[исх.]».
+
 Запуск: python test_chathistory.py (cwd не важен).
 """
 import json
@@ -199,6 +208,9 @@ class FakeAPI:
 
     def delete_message(self, chat, mid):
         return {'chat_id': chat, 'message_id': mid}
+
+    def get_me(self):
+        return {'id': 42, 'first_name': 'ТестБот', 'username': 'test_bot'}
 
 
 def upd(uid, text):
@@ -454,6 +466,86 @@ check('тулз: без chat — поиск по всем чатам',
 out_one = d7._harness_tool('chat_history', {'chat': 100, 'query': 'в '})
 check('тулз: фильтр chat — только чат 100',
       'в личке' in out_one and 'в группе' not in out_one)
+
+# ---- фаза 3: исходящие (ответы бота) ------------------------------------------
+
+# 22. _log_sent → история: исходящая запись (маркер out, автор —
+#      бот, полный текст, origin), оба направления в одном файле
+cfg8 = make_cfg('d8')
+d8 = agentd.AgentDaemon(SimpleNamespace(config=cfg8, api=FakeAPI()),
+                        None, 'allow')
+d8._log_sent(100, {'message_id': 5, 'date': 1700000500},
+             'ответ бота', 'answer')
+rs = rows(TMP / 'd8' / 'chat_history.db')
+check('исх.: запись есть (1)', len(rs) == 1)
+data = json.loads(rs[0][3])
+check('исх.: маркер out + origin',
+      data.get('out') is True and data.get('origin') == 'answer')
+check('исх.: автор — бот (getMe)',
+      data.get('author') == 'ТестБот' and str(data.get('author_id')) == '42')
+check('исх.: колонки (chat/mid/date)',
+      rs[0][1] == '100' and rs[0][2] == 5
+      and data.get('date') == 1700000500)
+long_out = 'о' * 500
+d8._log_sent(100, {'message_id': 6, 'date': 1700000501}, long_out, 'send')
+rs = rows(TMP / 'd8' / 'chat_history.db')
+check('исх.: полный текст (кап 200 — только RAM-кольцо)',
+      json.loads(rs[1][3]).get('text') == long_out)
+check('исх.: RAM-кольцо — текст усечён (прежнее поведение)',
+      len(d8.sent_log[-1]['text']) == 201)
+d8._log_sent(100, {'message_id': 5, 'date': 1700000502}, 'правка', 'edit')
+rs = rows(TMP / 'd8' / 'chat_history.db')
+data = json.loads(rs[2][3])
+check('исх.: правка — edited-маркер + origin=edit',
+      data.get('edited') is True and data.get('origin') == 'edit')
+d8._log_sent(100, {}, 'текст', 'send')
+rs = rows(TMP / 'd8' / 'chat_history.db')
+check('исх.: нет даты в квитанции — текущее время (не 0)',
+      json.loads(rs[3][3]).get('date', 0) > 0)
+d8._process_updates([upd(1, 'входящее')])
+rs = rows(TMP / 'd8' / 'chat_history.db')
+check('исх.: входящие и исходящие вместе (5 записей)', len(rs) == 5)
+out = d8._harness_tool('chat_history', {'query': 'ответ бота'})
+check('исх.: поиск находит ответ бота', 'ответ бота' in out)
+check('исх.: выдача — «[исх.]» у автора', '[исх.]' in out)
+
+# 23. Харнес выключен: _log_sent не падает, файл истории не создан
+d4._log_sent(100, {'message_id': 1, 'date': 1700000600}, 'текст', 'send')
+check('исх.: харнес выключен — не падает, файл не создан',
+      not (TMP / 'd4' / 'chat_history.db').exists())
+
+
+# 24. Сбой getMe: запись без автора, конвейер жив
+class BadAPINoMe(FakeAPI):
+    def get_me(self):
+        raise RuntimeError('сеть упала')
+
+
+cfg9 = make_cfg('d9')
+d9 = agentd.AgentDaemon(SimpleNamespace(config=cfg9, api=BadAPINoMe()),
+                        None, 'allow')
+d9._log_sent(100, {'message_id': 7, 'date': 1700000700}, 'текст', 'send')
+rs = rows(TMP / 'd9' / 'chat_history.db')
+data = json.loads(rs[0][3])
+check('исх.: getMe упал — запись без автора, out цел',
+      len(rs) == 1 and data.get('author') is None
+      and data.get('out') is True)
+
+# 25. Полный путь тула send: send_message → история
+cfg10 = make_cfg('d10')
+d10 = agentd.AgentDaemon(SimpleNamespace(config=cfg10, api=FakeAPI()),
+                         None, 'allow')
+d10._harness_tool('send', {'chat': 200, 'text': 'привет из тула'})
+rs = rows(TMP / 'd10' / 'chat_history.db')
+check('исх.: тулз send → запись в истории',
+      len(rs) == 1 and rs[0][1] == '200'
+      and json.loads(rs[0][3]).get('text') == 'привет из тула')
+
+# 26. Метка удаления работает и для исходящих (таблица общая)
+n = d10._chathistory.mark_deleted('200', 1, when=1700000800)
+out = d10._harness_tool('chat_history', {'query': 'привет из тула'})
+check('исх.: метка удаления — и для исходящих',
+      n == 1 and '[удалено:' in out)
 
 # Итог
 print()
