@@ -2910,6 +2910,22 @@ class AgentDaemon:
                         0, (svc.get('total_tokens') or 0) - svc_cached),
                     'service_cached': svc_cached,
                 }
+                # Заполненность контекста по сессиям (решение владельца
+                # 2026-12-20): оценка запроса против потолка
+                # компактификации (pct); роль — последнего хода
+                # (session.role, после рестарта — 'user'). context_max_pct
+                # — самая заполненная сессия
+                contexts = {}
+                max_pct = 0.0
+                for cid in self.harness.sessions.chats():
+                    u = self.harness.context_usage(cid)
+                    if u is None:
+                        continue
+                    contexts[str(cid)] = u
+                    if u['pct'] > max_pct:
+                        max_pct = u['pct']
+                out['harness']['contexts'] = contexts
+                out['harness']['context_max_pct'] = max_pct
             mcp = getattr(self, '_mcp', None)
             if mcp is not None:
                 # MCP-блок (HARNESS.md «MCP: план поддержки», фаза 4):

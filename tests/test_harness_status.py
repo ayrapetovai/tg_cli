@@ -87,10 +87,10 @@ def make(harness_on=True):
                               None, 'open'), api
 
 
-def upd(uid, text='привет', author='777'):
+def upd(uid, text='привет', author='777', chat=100):
     return {'update_id': uid, 'message': {
         'message_id': uid, 'date': 1700000000 + uid,
-        'chat': {'id': 100, 'type': 'private', 'first_name': 'Юзер'},
+        'chat': {'id': chat, 'type': 'private', 'first_name': 'Юзер'},
         'from': {'id': author, 'first_name': 'Юзер'}, 'text': text}}
 
 
@@ -113,6 +113,8 @@ check('статус: до обработки — нули',
       h.get('sessions') == 0 and h.get('tokens_today') == 0
       and h.get('service_tokens') == 0
       and h.get('cached_today') == 0 and h.get('service_cached') == 0)
+check('статус: до обработки — контексты пусты',
+      h.get('contexts') == {} and h.get('context_max_pct') == 0.0)
 
 # 2. После сообщения: сессия и токены растут
 resp = {'text': 'ок', 'tool_calls': [],
@@ -186,6 +188,39 @@ h = d.op_status({})['harness']
 check('служебные: суммаризация учтена отдельно',
       h['service_tokens'] == 500 and h['tokens_today'] == 20
       and h.get('service_cached') == 0)
+
+# 6. Заполненность контекста (agent status): оценка запроса против
+# потолка компактификации по каждой сессии. Чат 100 — админ (777),
+# чат 200 — не-админ (888): у админа в оценке тулзы + блок Current
+# chat, у пользователя — нет: оценка админской сессии обязана быть
+# выше при одинаковой истории
+d, api = make()
+d.harness.client = FakeLLM(resp)
+d.harness.prompts = {'admin': 'S', 'user': 'S'}
+d.harness.tool_schemas = [{'type': 'function',
+                           'function': {'name': 'z',
+                                        'description': 'd' * 300}}]
+d.harness.context_tokens = 100000
+threading.Thread(target=d._harness_loop, daemon=True).start()
+d._process_updates([upd(10, 'б' * 30, author='777', chat=100)])
+d._process_updates([upd(11, 'б' * 30, author='888', chat=200)])
+check('контекст: обработка дошла', wait_for(lambda: len(api.sent) >= 2))
+h = d.op_status({})['harness']
+ctxs = h.get('contexts') or {}
+check('контекст: сессия на чат', set(ctxs) == {'100', '200'})
+u_adm = ctxs.get('100') or {}
+u_usr = ctxs.get('200') or {}
+check('контекст: поля est/ceiling/pct',
+      all(k in u_adm for k in ('est', 'ceiling', 'pct'))
+      and u_adm['ceiling'] > 0)
+check('контекст: админская сессия тяжелее (тулзы + Current chat)',
+      u_adm['est'] > u_usr['est'])
+check('контекст: pct — арифметика est/ceiling',
+      u_adm['pct'] == round(u_adm['est'] * 100.0 / u_adm['ceiling'], 1))
+check('context_max_pct: самая заполненная сессия',
+      h.get('context_max_pct') == u_adm['pct'])
+check('context_usage: сессии нет — None',
+      d.harness.context_usage(999) is None)
 
 # Итог
 print()

@@ -476,6 +476,10 @@ class Session:
 
     def __init__(self):
         self.history = []   # [{'role', 'content'}, ...]
+        # Роль последнего хода ('admin'/'user'): context_usage для agent
+        # status собирает промпт/тулзы как ход этой роли. Не персистится:
+        # после рестарта демона сессия — 'user' до первого хода.
+        self.role = 'user'
         # Рабочая директория (п56.2): меняется инструментом cd в
         # пределах сессии (сессии изолированы); None — дефолт из
         # конфига (harness.workdir). Не персистится: при рестарте
@@ -1288,6 +1292,7 @@ class Harness:
         history = session.history
         mark = len(history)
         role = 'admin' if is_admin else 'user'
+        session.role = role      # роль хода — для context_usage (status)
         sys_text = system_prompt(role, self.prompts, self.auto_report_admin)
         if is_admin:
             # п68: контекст текущего чата — модель знает, в какой чат
@@ -1513,6 +1518,30 @@ class Harness:
         for m in history:
             total += _est_msg_tokens(m)
         return total
+
+    def context_usage(self, chat_id):
+        """Оценка заполненности контекста сессии (agent status): запрос
+        ЦЕЛИКОМ (системный промпт + тулзы + история) против потолка
+        компактификации. Промпт/тулзы — как ход роли последнего хода
+        сессии (session.role); блок Current chat — без заголовка чата
+        (вне хода он неизвестен). Оценка — по символам (_est_tokens),
+        та же, что триггерит компактификацию: приближение, не токены
+        провайдера. Нет сессии — None."""
+        s = self.sessions.chats().get(chat_id)
+        if s is None:
+            return None
+        is_admin = s.role == 'admin'
+        sys_text = system_prompt('admin' if is_admin else 'user',
+                                 self.prompts, self.auto_report_admin)
+        if is_admin:
+            sys_text = _chat_context(sys_text, chat_id)
+        tools = None
+        if is_admin and self.executor and self.tool_schemas:
+            tools = self.tool_schemas
+        est = self._est_request(sys_text, tools, s.history)
+        ceil = self._ceiling()
+        return {'est': est, 'ceiling': ceil,
+                'pct': round(est * 100.0 / ceil, 1)}
 
     def maybe_compact(self, session, sys_text='', tools=None, force=False,
                       chat_key=None):
