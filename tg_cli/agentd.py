@@ -2638,7 +2638,14 @@ class AgentDaemon:
             raise CommandError(f'таймаут должен быть от 0 до '
                                f'{ASK_TIMEOUT_MAX:g} секунд: {timeout}')
         slot = {'done': threading.Event(), 'result': None}
-        is_admin = str(chat_id) in self.admins_set
+        # п68.1: ask в групповой чат — админская роль. Флаг живого хода
+        # ставится по АВТОРУ (группа: сообщение админа → admin=True);
+        # у ask автора нет, id группы в admins_set никогда не бывает —
+        # id group/supergroup отрицательны (конвенция Telegram),
+        # CLI-инъектор — владелец. Ограничение: обычная группа
+        # (positive id) получит user-роль — Edge-кейс, живые ходы не
+        # затронуты (там флаг по автору)
+        is_admin = str(chat_id) in self.admins_set or chat_id < 0
         self.log.info('harness: ask-запрос чат=%s длина=%s админ=%s',
                       chat_id, len(text), is_admin)
         self._harness_q.put((str(chat_id), {
