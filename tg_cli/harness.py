@@ -435,6 +435,21 @@ def _with_tool_images(msgs, tool_imgs):
     return list(msgs) + [{'role': 'user', 'content': parts}]
 
 
+def _turn_msgs(history, sys_text, img_msg, images, tool_imgs):
+    """Сборка запроса хода: системный промпт + история + картинки.
+    п58: картинка хода — частями запроса (история остаётся текстом;
+    компактификация подменила историю — msg не найдётся, ход пойдёт
+    текстом). п62: картинки view_image — пользовательское сообщение с
+    image-частями в конце запроса (видны каждый раунд хода; в историю
+    не сохраняются)."""
+    msgs = build_messages(history, sys_text)
+    if images and img_msg is not None:
+        msgs = _with_images(msgs, img_msg, images)
+    if tool_imgs:
+        msgs = _with_tool_images(msgs, tool_imgs)
+    return msgs
+
+
 # ---- сессии и ядро цикла (фаза 4) --------------------------------------------
 
 # Белый список ролей при загрузке персистентной истории: битая запись
@@ -1153,11 +1168,10 @@ class Harness:
                             m0.get('content') or ''
                             ).startswith(CHECKPOINT_MARK)):
                         del cur[mark:]
-                # восстановление после переполнения (opencode): провайдер
-                # отказал «слишком длинно» — компактифицируем историю, чтобы
-                # следующий ход не падал снова (инцидент 2026-12-18: петля
-                # падений тяжёлых ходов — на пути ошибки компактификация
-                # пропускалась)
+                # Вторая линия защиты после переполнения (основное
+                # восстановление — ретрай в _loop): компактифицируем
+                # историю, чтобы следующий ход не падал снова
+                # (инцидент 2026-12-18: петля падений тяжёлых ходов)
                 if _is_context_overflow(e):
                     self.maybe_compact(session, sys_text=sys_text,
                                        tools=tools, force=True)
@@ -1188,18 +1202,22 @@ class Harness:
                 # (инцидент 2026-12-18: длинный ход переполнял окно
                 # посреди хода — проверка была только между ходами)
                 self.maybe_compact(session, sys_text=sys_text, tools=tools)
-                msgs = build_messages(session.history, sys_text)
-                if images and img_msg is not None:
-                    # п58: картинка хода — частями запроса (история
-                    # остаётся текстом; компактификация подменила
-                    # историю — msg не найдётся, ход пойдёт текстом)
-                    msgs = _with_images(msgs, img_msg, images)
-                if tool_imgs:
-                    # п62: картинки view_image — user-сообщение с
-                    # image-частями в конце запроса (видны каждый
-                    # раунд хода; в историю не попадают)
-                    msgs = _with_tool_images(msgs, tool_imgs)
-                resp = self.client.complete(msgs, tools=tools)
+                msgs = _turn_msgs(session.history, sys_text, img_msg,
+                                  images, tool_imgs)
+                try:
+                    resp = self.client.complete(msgs, tools=tools)
+                except LLMError as e:
+                    if not _is_context_overflow(e):
+                        raise
+                    # Восстановление после переполнения (opencode):
+                    # компактифицировали — ПОВТОРИЛИ запрос один раз;
+                    # второй отказ — честная ошибка. Инцидент 2026-12-18
+                    # был петлёй падений; ретрай разрывает её внутри хода.
+                    self.maybe_compact(session, sys_text=sys_text,
+                                       tools=tools, force=True)
+                    msgs = _turn_msgs(session.history, sys_text, img_msg,
+                                      images, tool_imgs)
+                    resp = self.client.complete(msgs, tools=tools)
                 _sum_usage(usage, resp.get('usage'))
                 calls = resp.get('tool_calls') or []
                 if not calls:

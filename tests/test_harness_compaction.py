@@ -247,28 +247,42 @@ check('посреди хода: история — чекпоинт + ответ
       len(sess.history) == 2
       and sess.history[0]['content'].startswith(CHECKPOINT_MARK))
 
-# 11. Переполнение: провайдер отказал «слишком длинно» — восстановление
-#     (принудительная компактификация после отката; следующий ход не падает)
+# 11. Переполнение: провайдер отказал «слишком длинно» — компактификация
+#     + ПОВТОР запроса один раз (opencode): ход завершается ответом
 llm = FakeLLM([LLMError('HTTP 400: prompt is too long for the model'),
-               txt(GOOD)])
+               txt(GOOD),          # резюме компактификации
+               txt('готово')])     # ответ после ретрая
 h = Harness(llm, context_tokens=100, compact_keep=10, prompts=PROMPTS)
 sess = h.sessions.get(11)
 sess.history = [msg('user' if i % 2 == 0 else 'assistant', 'х' * 3)
                 for i in range(60)]
+r = h.handle(11, 'новый')
+check('ретрай переполнения: ход завершён ответом', r['text'] == 'готово')
+check('ретрай переполнения: история компактифицирована',
+      sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+check('ретрай переполнения: в истории чекпоинт + ответ',
+      len(sess.history) == 2 and sess.history[1]['content'] == 'готово')
+
+# 11b. Второй отказ — честная LLMError; сессия выживает
+llm = FakeLLM([LLMError('HTTP 400: prompt is too long for the model'),
+               txt(GOOD),
+               LLMError('HTTP 400: prompt is too long for the model')])
+h = Harness(llm, context_tokens=100, compact_keep=10, prompts=PROMPTS)
+sess = h.sessions.get('11b')
+sess.history = [msg('user' if i % 2 == 0 else 'assistant', 'х' * 3)
+                for i in range(60)]
 try:
-    h.handle(11, 'новый')
-    check('переполнение: LLMError проброшен', False)
+    h.handle('11b', 'новый')
+    check('ретрай переполнения: второй отказ — LLMError', False)
 except LLMError:
-    check('переполнение: LLMError проброшен', True)
-sess = h.sessions.get(11)
-check('переполнение: история компактифицирована (восстановление)',
+    check('ретрай переполнения: второй отказ — LLMError', True)
+check('ретрай переполнения: компактификация случилась до ретрая',
       bool(sess.history)
       and sess.history[0]['content'].startswith(CHECKPOINT_MARK))
-check('переполнение: неотвеченный вопрос откачен',
-      'новый' not in sess.history[0]['content'])
 llm.script = [txt('ок')]
-r = h.handle(11, 'дальше')
-check('переполнение: следующий ход работает', r['text'] == 'ок')
+r = h.handle('11b', 'дальше')
+check('ретрай переполнения: сессия выживает после ошибки',
+      r['text'] == 'ок')
 
 # 12. Граница хвоста не внутри группы tool_calls (осиротевший
 #     tool-результат сервер отвергнет запрос)
