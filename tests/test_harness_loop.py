@@ -241,6 +241,54 @@ check('сессия переиспользуется: история растё�
 check('второй вызов видит историю чата',
       'первое' in str(llm.calls[1]['messages']))
 
+# 10. Steering (HARNESS.md «Steering: сообщения во время хода — в
+#      LLM», opencode): сообщения, пришедшие во время хода,
+#      внедряются на границе итераций; при LLMError steer_restore
+#      возвращает их в inbox
+# Сообщение пришло «во время первого вызова LLM» (drain на границе
+# первой итерации пуст), модель позвала тул; на границе второй
+# итерации steer-сообщения внедрены — второй вызов их видит
+steer_script10 = [[], ['сообщение во время хода — одно',
+                       'сообщение во время хода — два']]
+llm = FakeLLM([tool_resp([{'id': 'c', 'name': 'f', 'arguments': {}}]),
+               text_resp('готово')])
+h = Harness(llm, executor=executor, max_iters=5)
+restored10 = []
+r = h.handle(77, 'старт', is_admin=True,
+             steer_drain=lambda: (steer_script10.pop(0)
+                                  if steer_script10 else []),
+             steer_restore=lambda: restored10.append(1))
+check('steering: ответ дошёл', r['text'] == 'готово')
+check('steering: второй вызов LLM видит steer-сообщения',
+      'сообщение во время хода — одно' in str(llm.calls[1]['messages'])
+      and 'сообщение во время хода — два' in str(llm.calls[1]['messages']))
+check('steering: первый вызов их не видел (пришли позже)',
+      'во время хода' not in str(llm.calls[0]['messages']))
+check('steering: steer-сообщения в истории (user)',
+      any(m['role'] == 'user'
+          and m['content'] == 'сообщение во время хода — два'
+          for m in h.sessions.get(77).history))
+check('steering: при успехе восстановления нет', restored10 == [])
+check('steering: лишних вызовов нет (inbox потреблён)', len(llm.calls) == 2)
+
+# LLMError: внедрённое сообщение откачено вместе с историей —
+# steer_restore вернул его в inbox (следующий ход повторит; иначе
+# потерялось бы для модели: из очереди оно уже извлечено)
+llm = FakeLLM([LLMError('провайдер лёг')])
+h = Harness(llm, max_iters=5)
+restored10 = []
+try:
+    h.handle(78, 'основное',
+             steer_drain=lambda: ['steer во время хода'],
+             steer_restore=lambda: restored10.append('steer во время хода'))
+    check('steering: LLMError — проброшен', False)
+except LLMError:
+    check('steering: LLMError — проброшен', True)
+check('steering: LLMError — steer-сообщение возвращено (restore)',
+      restored10 == ['steer во время хода'])
+check('steering: LLMError — сессия откатана',
+      h.sessions.get(78).history == [])
+
 # Итог
 print()
 if FAILED:

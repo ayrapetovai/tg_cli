@@ -132,6 +132,17 @@ c = cfg_with({'harness': {'enabled': True, 'model': 'm',
                           'auto_report_user': False}})
 check('auto_report_user: false (п69)', c.harness_auto_report_user is False)
 
+# 4a2. steer (steering — HARNESS.md «Steering: сообщения во время
+#      хода — в LLM», план 2026-12-20): дефолт true — сообщение во
+#      время хода внедряется в текущий ход (opencode); false —
+#      прежнее поведение (сообщение ждёт конца хода)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm'}})
+check('steer: дефолт true', c.harness_steer is True)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm', 'steer': False}})
+check('steer: false — kill switch', c.harness_steer is False)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm', 'steer': 'мусор'}})
+check('steer: мусор — bool-семантика (truthy)', c.harness_steer is True)
+
 # 4b. Неизвестные ключи — не фатально: старт не блокируется,
 #     предупреждение пишется в лог (фикс LLM 2026-12-18, доработано)
 class _Capture(logging.Handler):

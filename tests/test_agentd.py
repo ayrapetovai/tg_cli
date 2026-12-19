@@ -935,8 +935,10 @@ class _Harness18:
         self.answer18 = answer
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
-               images=None, chat_title=None):   # п58: картинки; п68:
-        # контекст чата (ask — только текст, без заголовка)
+               images=None, chat_title=None,   # п58: картинки; п68:
+               steer_drain=None, steer_restore=None):   # контекст чата
+        # (ask — только текст, без заголовка); steering 2026-12-20:
+        # колбэки демона — фейк их не использует
         self.calls18.append((chat_id, text, is_admin, author_id))
         if self.delay18:
             time.sleep(self.delay18)
@@ -953,6 +955,10 @@ def _mk18(harness_obj):
     d._harness_q = queue18.Queue()
     d._harness_busy = False
     d._merge_window = 0.0    # п64: склейка выключена (голый демон без __init__)
+    # steering (план 2026-12-20): атрибуты __init__ — голым демоном
+    # выдать вручную (прецедент _merge_window выше)
+    d._harness_turn_chat = None
+    d._harness_steer = {}
     d._harness_chat = None
     d.lock = threading.Lock()      # журнал исходящих (п43)
     d.sent_log = []
@@ -1618,6 +1624,71 @@ _s24 = next(s for s in agentd.HARNESS_TOOL_SCHEMAS
 assert 'reply_to' in _s24['function']['parameters']['properties'], _s24
 print('24. send reply_to OK: плоский параметр и kwargs — до API; '
       'слияние с markdown; схема экспортирует параметр')
+
+# 25. Steering (HARNESS.md «Steering: сообщения во время хода — в
+#      LLM», владелец 2026-12-20): маршрутизация — сообщение во
+#      время хода чата уходит в steer-inbox чата (харнес внедряет
+#      его на границе шага); медиа/слэш-команды — основная
+#      очередь; остаток после хода → немедленный новый ход
+import queue as q25
+
+d25 = _mk19()
+d25.cfg = SN18(send_md=False, harness_steer=True)
+d25._harness_q = q25.Queue()
+d25._harness_steer = {}
+d25._harness_turn_chat = None
+
+d25._harness_enqueue('100', {'message_id': 1, 'text': 'до хода'})
+assert d25._harness_q.qsize() == 1, 'хода нет — основная очередь'
+
+d25._harness_turn_chat = '100'
+d25._harness_enqueue('100', {'message_id': 2, 'text': 'текст во время хода'})
+d25._harness_enqueue('100', {'message_id': 3, 'text': 'фото',
+                             'media': 'photo'})
+d25._harness_enqueue('100', {'message_id': 4, 'text': '/wipe'})
+d25._harness_enqueue('100', {'message_id': 5, 'transcript': 'голосовое'})
+d25._harness_enqueue('200', {'message_id': 6, 'text': 'чужой чат'})
+assert d25._harness_q.qsize() == 4, d25._harness_q.qsize()
+assert [x['message_id'] for x in d25._harness_steer['100']] == [2, 5]
+
+# ключ конфига выключен — inbox не используется (прежнее поведение)
+d25._harness_steer = {}
+d25.cfg = SN18(send_md=False, harness_steer=False)
+d25._harness_enqueue('100', {'message_id': 7, 'text': 'во время хода'})
+assert d25._harness_q.qsize() == 5 and d25._harness_steer == {}
+d25.cfg = SN18(send_md=False, harness_steer=True)
+
+# _steer_take/_steer_put_front: потребление и возврат в голову
+d25._harness_steer = {'100': coll19.deque([{'message_id': 8},
+                                           {'message_id': 9}])}
+got25 = d25._steer_take('100')
+assert [g['message_id'] for g in got25] == [8, 9]
+assert '100' not in d25._harness_steer, 'пустой inbox удалён'
+d25._steer_put_front('100', [{'message_id': 10}, {'message_id': 11}])
+assert [x['message_id'] for x in d25._harness_steer['100']] == [10, 11]
+
+# остаток после хода → новый ход (аналог doorbell opencode)
+d25._harness_steer = {}
+calls25 = []
+
+
+def fake_answer25(cid, rec):
+    calls25.append((cid, rec))
+    if rec.get('message_id') == 1:
+        # «пришли во время хода»: к концу хода inbox непуст
+        d25._harness_steer.setdefault(cid, coll19.deque()).extend(
+            [{'message_id': 2, 'text': 'остаток один'},
+             {'message_id': 3, 'text': 'остаток два'}])
+
+
+d25._harness_answer = fake_answer25
+d25._harness_turn('100', {'message_id': 1, 'text': 'основное'})
+assert [cid for cid, _ in calls25] == ['100', '100'], calls25
+assert calls25[1][1].get('message_id') == 3, calls25[1][1]
+assert len(calls25[1][1].get('sources') or []) == 2, calls25[1][1]
+assert d25._harness_turn_chat is None, 'флаг снят после хода'
+print('25. Steering OK: маршрутизация (текст — inbox, медиа/команды — '
+      'очередь), остаток → новый ход, take/put_front')
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)

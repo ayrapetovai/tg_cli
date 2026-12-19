@@ -1181,6 +1181,13 @@ class AgentDaemon:
         # свойства); дочка перезапуска ждёт порт на этот потолок + запас
         self._drain_timeout = float(self.cfg.harness_restart_drain_timeout)
         self._harness_busy = False  # worker отвечает прямо сейчас
+        # Steering (HARNESS.md «Steering: сообщения во время хода — в
+        # LLM», план 2026-12-20): чей ход активен (воркер внутри
+        # _harness_answer) и inbox сообщений, пришедших во время хода
+        # — внедряются в текущий ход на границе шага (opencode).
+        # Под self.lock: поток опроса пишет, воркер читает
+        self._harness_turn_chat = None
+        self._harness_steer = {}
         # п64: окно объединения сообщений (сек; 0 — выключено)
         self._merge_window = float(self.cfg.harness_merge_window)
         self.inbox = []             # принятые сообщения (list, порядок)
@@ -1567,7 +1574,7 @@ class AgentDaemon:
             # поведение демона как раньше
             if self.harness is not None:
                 if self._group_addressed(d):
-                    self._harness_q.put((cid_s, d))
+                    self._harness_enqueue(cid_s, d)
                 else:
                     # п68: групповое сообщение не адресовано боту — ход
                     # не запускается (запись inbox остаётся — аудит)
@@ -2275,11 +2282,92 @@ class AgentDaemon:
                     # сервера попадут в схемы первого хода; на
                     # backoff-повторах не ждем
                     mgr.wait_grace()
-                self._harness_answer(cid, self._merge_burst(cid, d))
+                self._harness_turn(cid, self._merge_burst(cid, d))
             except Exception as e:
                 self.log.error('harness: сбой обработки чата=%s: %s', cid, e)
             finally:
                 self._harness_busy = False
+
+    def _harness_enqueue(self, cid_s, d):
+        """Сообщение → харнес: обычная очередь ИЛИ steer-inbox.
+
+        Пока ход этого чата активен (воркер внутри _harness_answer),
+        сообщение уходит в steer-inbox чата — харнес внедряет его в
+        текущий ход на границе следующего шага (opencode; HARNESS.md
+        «Steering»). Фильтр v1: только текст (text/транскрипт) —
+        медиа и слэш-команды ждут хода в обычной очереди (внедрение
+        медиа посреди хода требует механизма _with_images, команды
+        обрабатываются на входе handle — отдельный ход). Флаг и
+        inbox под self.lock — гонки с воркером нет; промах гонки
+        harmless: сообщение уходит в очередь и обрабатывается
+        следующим ходом (не теряется)."""
+        if (self.cfg.harness_steer and self._steerable(d)
+                and self._harness_turn_chat == cid_s):
+            with self.lock:
+                if self._harness_turn_chat == cid_s:
+                    self._harness_steer.setdefault(cid_s, deque()).append(d)
+                    self.log.info('harness: steering чат=%s сообщение=%s '
+                                  '— в текущий ход', cid_s,
+                                  d.get('message_id'))
+                    return
+        self._harness_q.put((cid_s, d))
+
+    @staticmethod
+    def _steerable(d):
+        """Фильтр steering v1: текст (или расшифровка голосового),
+        без медиа, не слэш-команда. Медиа/команды — обычная
+        очередь (см. _harness_enqueue)."""
+        text = (d.get('transcript') or d.get('text') or '').strip()
+        if not text or d.get('media') or text.startswith('/'):
+            return False
+        return True
+
+    def _steer_take(self, cid):
+        """Steer-inbox → список записей (потреблены; под lock)."""
+        out = []
+        while True:
+            with self.lock:
+                dq = self._harness_steer.get(cid)
+                if not dq:
+                    break
+                out.append(dq.popleft())
+                if not dq:
+                    self._harness_steer.pop(cid, None)
+        return out
+
+    def _steer_put_front(self, cid, records):
+        """Записи обратно в голову steer-inbox (откат хода —
+        LLMError; опencode: «Resume steering input...»)."""
+        with self.lock:
+            dq = self._harness_steer.setdefault(cid, deque())
+            for r in reversed(records):
+                dq.appendleft(r)
+
+    def _harness_turn(self, cid, d):
+        """Ход сообщения + steer-остаток (HARNESS.md «Steering»).
+
+        Ход идёт с steer-inbox чата (воркер-колбэки _harness_answer);
+        после хода остаток — сообщения, пришедшие во время финальной
+        генерации LLM (тулов уже не было — границ шага не наступит) —
+        становится НЕМЕДЛЕННЫМ новым ходом (аналог doorbell opencode:
+        pending между ходами запускает следующий drain). Цикл
+        завершается: каждый ход потребляет inbox на границах;
+        новые сообщения во время остаточного хода — снова steer."""
+        while True:
+            with self.lock:
+                self._harness_turn_chat = cid
+            try:
+                self._harness_answer(cid, d)
+            finally:
+                with self.lock:
+                    self._harness_turn_chat = None
+                    leftover = self._harness_steer.pop(cid, None)
+            if not leftover:
+                return
+            self.log.info('harness: steering чат=%s остаток=%s — '
+                          'новый ход', cid, len(leftover))
+            d = (self._merge_records(list(leftover))
+                 if len(leftover) > 1 else leftover[0])
 
     def _merge_burst(self, cid, d):
         """Окно объединения сообщений (п64): сообщения того же чата и
@@ -2522,12 +2610,35 @@ class AgentDaemon:
         # п64: ask-слот у каждого сообщения пачки свой — ответ уйдёт всем
         ask_slots = (d.get('ask_slots')
                      or ([d['ask_slot']] if d.get('ask_slot') else []))
+        # Steering (HARNESS.md «Steering»): колбэки steer-inbox для
+        # границ шага хода (harness._loop). box — потреблённые записи
+        # хода: при откате LLMError restore кладёт их обратно в голову
+        # inbox (следующий ход повторит); при успехе box просто
+        # умирает вместе с вызовом
+        steer_box = []
+
+        def _steer_drain():
+            items = self._steer_take(cid)
+            if not items:
+                return []
+            steer_box.extend(items)
+            parts = [t for t in (self._harness_input_text(x)
+                                 for x in items) if t]
+            # несколько сообщений — одна user-строка (стиль п64)
+            return ['\n'.join(parts)] if parts else []
+
+        def _steer_restore():
+            self._steer_put_front(cid, steer_box)
+            steer_box.clear()
+
         err = False
         try:
             r = self.harness.handle(cid, text, is_admin=bool(d.get('admin')),
                                     author_id=d.get('author_id'),
                                     images=images or None,
-                                    chat_title=d.get('chat'))
+                                    chat_title=d.get('chat'),
+                                    steer_drain=_steer_drain,
+                                    steer_restore=_steer_restore)
             answer = r.get('text') or ''
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)

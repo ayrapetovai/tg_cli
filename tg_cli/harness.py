@@ -1227,7 +1227,8 @@ class Harness:
         self._usage_lock = threading.Lock()
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
-               images=None, chat_title=None):
+               images=None, chat_title=None, steer_drain=None,
+               steer_restore=None):
         """Обработать одно сообщение до конца. Возврат:
         {'text': ответ, 'iterations': раундов, 'usage': {токены},
          'limited': попалась на потолок или нет}.
@@ -1251,7 +1252,16 @@ class Harness:
 
         chat_title (п68) — заголовок чата хода: добавляется в контекст
         системного промпта админа (модель видит, в какой чат
-        работает; личка/ask — без заголовка, просто id)."""
+        работает; личка/ask — без заголовка, просто id).
+
+        steer_drain/steer_restore — steering (HARNESS.md «Steering:
+        сообщения во время хода — в LLM», opencode): колбэки демона.
+        На границе каждой итерации (перед отправкой) steer_drain()
+        вычитывает сообщения, пришедшие во время хода, — они
+        добавляются в историю как user-сообщения, следующий вызов
+        LLM их видит. При LLMError с откатом истории steer_restore()
+        возвращает внедрённые сообщения в inbox демона (следующий
+        ход повторит)."""
         cmd = text.strip()
         if cmd in WIPE_COMMANDS:
             n = self.sessions.delete(chat_id)
@@ -1298,17 +1308,27 @@ class Harness:
                                                 img_msg=user_msg
                                                 if images else None,
                                                 images=images,
-                                                chat_key=chat_id)
+                                                chat_key=chat_id,
+                                                steer_drain=steer_drain)
             except LLMError as e:
                 # неотвеченное — откат (согласованность); если компактификация
                 # за ход подменила историю — mark устарел, чекпоинт не трогаем
                 cur = session.history
+                rolled = False
                 if mark < len(cur):
                     m0 = cur[mark]
                     if (m0.get('role') == 'user' and not str(
                             m0.get('content') or ''
                             ).startswith(CHECKPOINT_MARK)):
                         del cur[mark:]
+                        rolled = True
+                # Steering (opencode: «Resume steering input...»):
+                # внедрённые за ход сообщения откачены вместе с
+                # историей — возвращаем их в inbox демона, следующий
+                # ход повторит (иначе сообщение потерялось бы для
+                # модели: из очереди оно уже извлечено)
+                if rolled and steer_restore is not None:
+                    steer_restore()
                 # Вторая линия защиты после переполнения (основное
                 # восстановление — ретрай в _loop): компактифицируем
                 # историю, чтобы следующий ход не падал снова
@@ -1336,13 +1356,23 @@ class Harness:
             self.sessions.persist(chat_id, session)
 
     def _loop(self, session, sys_text, tools, usage, img_msg=None,
-              images=None, chat_key=None):
+              images=None, chat_key=None, steer_drain=None):
         iterations = 0
         wrap_at = max(1, self.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
         tool_imgs = []   # п62: картинки view_image — видимы в ходу
         try:
             while True:
+                # Steering (HARNESS.md «Steering: сообщения во время
+                # хода — в LLM», opencode step boundary): сообщения,
+                # пришедшие во время предыдущей итерации, — в историю
+                # перед отправкой: следующий вызов LLM их видит.
+                # Граница — между итерациями (тулы исполнены), текущий
+                # вызов LLM не прерывается
+                if steer_drain is not None:
+                    for t in steer_drain():
+                        session.history.append({'role': 'user',
+                                                'content': t})
                 # авто-триггер (opencode): перед каждой отправкой — бюджет
                 # запроса ЦЕЛИКОМ; дорос — компактификация до отправки
                 # (инцидент 2026-12-18: длинный ход переполнял окно

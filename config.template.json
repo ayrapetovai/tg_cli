@@ -62,6 +62,7 @@
     "schedule_retention_days": 7,
     "restart_drain_timeout": 150.0,
     "merge_window": 1.5,
+    "steer": true,
     "auto_report_admin": false,
     "auto_report_user": true,
     "group_address_only": true,
