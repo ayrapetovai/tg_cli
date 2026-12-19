@@ -314,8 +314,9 @@ HARNESS_TOOL_SCHEMAS = [
                 'shell) и cwd shell-команд резолвятся от неё. '
                 'Доступен только администратору. Выход за пределы '
                 'папки разрешён (абсолютные пути и ..). Смена '
-                'живёт в сессии; при перезапуске демона '
-                'возвращается к конфигу (harness.workdir).',
+                'живёт в сессии (сессии изолированы); при '
+                'перезапуске демона возвращается к конфигу '
+                '(harness.workdir).',
            {'path': {'type': 'string',
                      'description': 'новый рабочий каталог '
                                     '(относительный — от текущего, '
@@ -862,11 +863,10 @@ class AgentDaemon:
         self.sent_log = deque(maxlen=SENT_LOG_CAP)  # исходящие (п43)
         self.interrupt = False      # флаг прерывания (стоп-слово админа)
         self.interrupt_info = None  # подробности последнего прерывания
-        # Рабочая директория харнеса (п56): сессия может её менять
-        # инструментом cd (только админ); дефолт — из конфига
-        # (harness.workdir), смена живёт в памяти, при рестарте
-        # возвращается к конфигу.
-        self._harness_workdir = self.cfg.harness_workdir
+        # Рабочая директория харнеса (п56.2): живёт в LLM-сессии
+        # (Session.workdir), меняется инструментом cd (только админ) —
+        # сессии изолированы; см. _harness_cwd()/_harness_session().
+
         self.queue = []             # очередь отложенной отправки
         self.tk = {'last_fire': 0.0, 'since': None}
         self.started = time.time()
@@ -1428,6 +1428,25 @@ class AgentDaemon:
 
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
 
+    def _harness_session(self):
+        """Текущая LLM-сессия хода (п56.2): один чат = одна сессия
+        (ключ — id чата; сессии изолированы). None — харнес выключен
+        или нет контекста хода."""
+        cid = getattr(self, '_harness_chat', None)
+        if cid is None or self.harness is None:
+            return None
+        return self.harness.sessions.get(cid)
+
+    def _harness_cwd(self):
+        """Рабочая директория текущего хода (п56.2): живёт в сессии
+        (Session.workdir), меняется инструментом cd; дефолт — из
+        конфига (harness.workdir)."""
+        session = self._harness_session()
+        if session is not None and session.workdir:
+            return session.workdir
+        return self.cfg.harness_workdir
+
+
     def _harness_tool(self, name, arguments):
         """Вызов инструмента моделью: имя → op демона, файлово-
         оболочечный инструмент (модуль harness_tools) или веб-
@@ -1451,17 +1470,20 @@ class AgentDaemon:
                 # (решение владельца 2026-12-18). Админ-ход
                 # гарантирован: неадмин получает промпт без
                 # инструментов (harness.handle), но проверяем явно.
+                # п56.2: смена живёт в сессии — сессии изолированы
+                # (один чат = одна сессия).
                 if not getattr(self, '_harness_is_admin', False):
                     raise CommandError(
                         'cd доступен только администратору')
-                new_wd = harness_tools.cd_workdir(req, self._harness_workdir,
-                                                  chat_id=getattr(
-                                                      self, '_harness_chat',
-                                                      None))
-                self._harness_workdir = json.loads(new_wd)['workdir']
+                session = self._harness_session()
+                new_wd = harness_tools.cd_workdir(
+                    req, self._harness_cwd(),
+                    chat_id=getattr(self, '_harness_chat', None))
+                if session is not None:
+                    session.workdir = json.loads(new_wd)['workdir']
                 return new_wd
             return harness_tools.execute(
-                op, arguments, self._harness_workdir,
+                op, arguments, self._harness_cwd(),
                 chat_id=getattr(self, '_harness_chat', None),
                 shell_exe=self.cfg.harness_shell,
                 read_line_limit=self.cfg.harness_read_line_limit,

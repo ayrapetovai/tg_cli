@@ -329,6 +329,11 @@ class Session:
 
     def __init__(self):
         self.history = []   # [{'role', 'content'}, ...]
+        # Рабочая директория (п56.2): меняется инструментом cd в
+        # пределах сессии (сессии изолированы); None — дефолт из
+        # конфига (harness.workdir). Не персистится: при рестарте
+        # демона возвращается к конфигу.
+        self.workdir = None
 
 
 class SessionStore:
