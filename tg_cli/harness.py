@@ -199,7 +199,7 @@ class LLMClient:
 # ('admin'), остальным — версия пользователя (без инструментов).
 # Override в конфиге (harness.prompts) заменяет версию целиком.
 
-SYSTEM_PROMPT_ADMIN = (
+_ADMIN_CHAT_HEAD = (
     'You are an AI agent inside a Telegram bot daemon: help the owner '
     'accomplish their goals in the chat using the tools you have '
     'available.\n'
@@ -214,12 +214,30 @@ SYSTEM_PROMPT_ADMIN = (
     'including continuations of ongoing work): before your first '
     'tool call, send one short sentence in the user\'s language '
     'saying what you are about to do — via the send tool; text '
-    'inside a tool round is not delivered to the chat. The final '
-    'result is delivered automatically: end the turn with your '
-    'final text (the response without tool calls) — it goes to the '
-    'chat as the last message. Do not send the final result '
-    'through the send tool: it would arrive twice. A simple '
-    'question gets a direct answer — no announcement.\n'
+    'inside a tool round is not delivered to the chat. '
+)
+
+# Абзац доставки (п66, решение владельца 2026-12-19) — зависит от
+# harness.auto_report: True — демон доставляет финальный текст в чат
+# (прежнее поведение, правила п40); False (дефолт) — демон итог не
+# доставляет, модель отчитывается через send (единый канал, без
+# дублей).
+_ADMIN_DELIVERY_AUTO = (
+    'The final result is delivered automatically: end the turn '
+    'with your final text (the response without tool calls) — it '
+    'goes to the chat as the last message. Do not send the final '
+    'result through the send tool: it would arrive twice. A '
+    'simple question gets a direct answer — no announcement.\n'
+)
+
+_ADMIN_DELIVERY_REPORT = (
+    'Your final text is NOT delivered to the chat: send the '
+    'final result through the send tool as the last message of '
+    'the turn. A simple question gets a direct send — no '
+    'announcement.\n'
+)
+
+_ADMIN_TOOLS_TAIL = (
     '\n'
     '# Tools\n'
     '- Telegram: send a message or media, edit and delete your own '
@@ -289,6 +307,14 @@ SYSTEM_PROMPT_ADMIN = (
     '- do not delete chats or data outside the conversation without '
     'a direct request from the owner.')
 
+# Дефолтная версия — auto_report=False (модель отчитывается через
+# send); версия для auto_report=True собирается отдельно
+SYSTEM_PROMPT_ADMIN = (_ADMIN_CHAT_HEAD + _ADMIN_DELIVERY_REPORT
+                       + _ADMIN_TOOLS_TAIL)
+SYSTEM_PROMPT_ADMIN_AUTO_REPORT = (_ADMIN_CHAT_HEAD
+                                   + _ADMIN_DELIVERY_AUTO
+                                   + _ADMIN_TOOLS_TAIL)
+
 SYSTEM_PROMPT_USER = (
     'You are a Telegram bot assistant: reply in the chat briefly and '
     'politely, in the language the user writes in.\n'
@@ -299,16 +325,23 @@ SYSTEM_PROMPT_USER = (
     'not yours — say so honestly.')
 
 
-def system_prompt(role, prompts=None):
+def system_prompt(role, prompts=None, auto_report=False):
     """Системный промпт роли ('admin'/'user'): override из конфига или
     дефолт. Чужая роль — как у пользователя (без инструментов,
-    безопаснее). Пустой или из одних пробелов override — дефолт."""
+    безопаснее). Пустой или из одних пробелов override — дефолт.
+
+    auto_report (п66) — только админская версия: абзац доставки
+    зависит от harness.auto_report (False дефолт — модель отчитывается
+    через send; True — демон доставляет финальный текст)."""
     override = (prompts or {}).get(role)
     if isinstance(override, str):
         override = override.strip() or None
     if override:
         return override
-    return SYSTEM_PROMPT_ADMIN if role == 'admin' else SYSTEM_PROMPT_USER
+    if role == 'admin':
+        return (SYSTEM_PROMPT_ADMIN_AUTO_REPORT if auto_report
+                else SYSTEM_PROMPT_ADMIN)
+    return SYSTEM_PROMPT_USER
 
 
 def build_messages(history, system_text):
@@ -953,12 +986,14 @@ class Harness:
 
     def __init__(self, client, sessions=None, executor=None,
                  max_iters=25, prompts=None, tool_schemas=None,
-                 budget=None, context_tokens=100000, compact_keep=8000):
+                 budget=None, context_tokens=100000, compact_keep=8000,
+                 auto_report=False):
         self.client = client          # LLMClient или FakeLLM (тесты)
         self.sessions = sessions if sessions is not None else SessionStore()
         self.executor = executor      # fn(name, arguments) -> результат
         self.max_iters = max_iters    # максимум раундов вызовов инструментов
         self.prompts = prompts        # override системных промптов (конфиг)
+        self.auto_report = auto_report  # п66: режим доставки финала
         self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
         self.budget = budget          # TokenBudget или None (без потолка)
         # Окно контекста модели; потолок компактификации = окно минус
@@ -997,22 +1032,26 @@ class Harness:
             n = self.sessions.delete(chat_id)
             answer = (WIPE_TEXT_DONE.format(n=n) if n
                       else WIPE_TEXT_EMPTY)
+            # system: текст сгенерирован демоном (модель не вызывалась
+            # и не отправит его через send) — п66: доставка всегда
             return {'text': answer, 'iterations': 0,
                     'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
                               'total_tokens': 0},
-                    'limited': False}
+                    'limited': False, 'system': True}
         bkey = str(author_id if author_id is not None else chat_id)
         if (self.budget is not None and not is_admin
                 and not self.budget.allowed(bkey)):
+            # system: то же — квитанция потолка достижима только
+            # через демона (п66: доставка всегда)
             return {'text': BUDGET_TEXT, 'iterations': 0,
                     'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
                               'total_tokens': 0},
-                    'limited': True}
+                    'limited': True, 'system': True}
         session = self.sessions.get(chat_id)
         history = session.history
         mark = len(history)
         role = 'admin' if is_admin else 'user'
-        sys_text = system_prompt(role, self.prompts)
+        sys_text = system_prompt(role, self.prompts, self.auto_report)
         tools = None
         if is_admin and self.executor and self.tool_schemas:
             tools = self.tool_schemas

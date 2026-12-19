@@ -74,7 +74,7 @@ def make(harness_on=True):
     # проверяются по отдельным ходам (склейка — test_harness_merge.py)
     cfg_data = {'token': 'x', 'admins': ['777'],
                 'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
-                            'merge_window': 0,
+                            'merge_window': 0, 'auto_report': True,
                             'session_path': str(
                                 TMP / f'harness.{_sessions_n[0]}.session')}}
     if not harness_on:

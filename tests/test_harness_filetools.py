@@ -333,7 +333,7 @@ def tool(name, arguments):
 def make_daemon():
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
                 'harness': {'enabled': True, 'model': 'm',
-                            'workdir': WD}}
+                            'workdir': WD, 'auto_report': True}}
     p = TMP / 'cfg.json'
     p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
     cfg = Config(p)

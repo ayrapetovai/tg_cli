@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
 from tg_cli.config import Config
-from tg_cli.harness import SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER
+from tg_cli.harness import (SYSTEM_PROMPT_ADMIN_AUTO_REPORT,
+                            SYSTEM_PROMPT_USER)
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_route_unit'
 if TMP.exists():
@@ -49,15 +50,17 @@ STRANGER_ID = '999'
 CHAT = '100'   # в очереди демона chat_id — строка (cid_s)
 
 
-def make_daemon(harness_on=True):
+def make_daemon(harness_on=True, auto_report=True):
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID]}
     if harness_on:
         # merge_window 0: склейка п64 выключена — тесты проверяют
         # маршрутизацию и порядок по отдельным сообщениям (склейка —
-        # test_harness_merge.py)
+        # test_harness_merge.py); auto_report True — доставка ответа
+        # ожидается (дефолт п66 false — выкл-вариант в секции 9)
         cfg_data['harness'] = {'enabled': True, 'api_key': 'k',
-                               'model': 'm', 'merge_window': 0}
-    p = TMP / f'cfg_{harness_on}.json'
+                               'model': 'm', 'merge_window': 0,
+                               'auto_report': auto_report}
+    p = TMP / f'cfg_{harness_on}_{auto_report}.json'
     p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
     cfg = Config(p)
     api = FakeAPI()
@@ -140,8 +143,10 @@ d._process_updates([upd(1, ADMIN_ID, 'привет')])
 check('админ: ответ дошёл', wait_for(lambda: api.sent) and
       api.sent == [(CHAT, 'ответ админу')])
 check('админ: inbox-аудит продолжается', len(d.inbox) == 1)
+# make_daemon по умолчанию auto_report=True — вариант доставки демоном
 check('админ: системный промпт админской версии',
-      llm.calls[0]['messages'][0]['content'] == SYSTEM_PROMPT_ADMIN)
+      llm.calls[0]['messages'][0]['content']
+      == SYSTEM_PROMPT_ADMIN_AUTO_REPORT)
 check('админ: «печатает…» поднималось', CHAT in api.actions)
 
 # 3. Не-админ из белого списка: роль пользователя
@@ -216,6 +221,39 @@ time.sleep(0.3)
 check('медиа: LLM не дёргался', llm.calls == [])
 check('медиа: inbox-запись есть', len(d.inbox) == 1)
 check('медиа: ничего не отправлено', api.sent == [])
+
+# 9. п66: auto_report — переключатель автодоставки финала (решение
+# владельца 2026-12-19: дефолт False — демон итог не доставляет,
+# модель отчитывается через send; True — прежнее поведение)
+d, api = make_daemon(auto_report=False)
+llm = FakeLLM([text_resp('итог')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(10, ADMIN_ID, 'вопрос')])
+check('auto_report выкл: ход случился',
+      wait_for(lambda: len(llm.calls) == 1))
+time.sleep(0.3)
+check('auto_report выкл: финальный текст не доставлен', api.sent == [])
+check('auto_report выкл: промпт говорит «итог через send»',
+      'NOT delivered to the chat'
+      in llm.calls[0]['messages'][0]['content'])
+# ошибка модели доставляется всегда — системное уведомление
+llm = FakeLLM([LLMError('провайдер лёг')])
+d.harness.client = llm
+d._process_updates([upd(11, ADMIN_ID, 'вопрос')])
+check('auto_report выкл: ошибка модели доставлена',
+      wait_for(lambda: len(api.sent) == 1)
+      and api.sent[0][1] == agentd.HARNESS_ERROR_TEXT)
+# auto_report вкл — прежняя доставка демоном + промпт п40
+d, api = make_daemon(auto_report=True)
+llm = FakeLLM([text_resp('ок')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(12, ADMIN_ID, 'вопрос')])
+check('auto_report вкл: финал доставлен (прежнее поведение)',
+      wait_for(lambda: len(api.sent) == 1)
+      and 'delivered automatically'
+      in llm.calls[0]['messages'][0]['content'])
 
 # Итог
 print()

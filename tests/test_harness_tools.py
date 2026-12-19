@@ -97,7 +97,8 @@ _n_dirs = [0]
 
 def make_daemon():
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
-                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
+                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+                            'auto_report': True}}
     _n_dirs[0] += 1
     d_dir = TMP / f'd{_n_dirs[0]}'
     d_dir.mkdir(exist_ok=True)

@@ -95,7 +95,8 @@ _cfg_n = 0
 def make_daemon(api, merge_window=None):
     global _cfg_n
     _cfg_n += 1
-    harness = {'enabled': True, 'api_key': 'k', 'model': 'm'}
+    harness = {'enabled': True, 'api_key': 'k', 'model': 'm',
+               'auto_report': True}   # п66: доставка ожидается в e2e
     if merge_window is not None:
         harness['merge_window'] = merge_window
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID], 'harness': harness}

@@ -955,7 +955,7 @@ def _mk18(harness_obj):
     d._harness_chat = None
     d.lock = threading.Lock()      # журнал исходящих (п43)
     d.sent_log = []
-    d.cfg = SN18(send_md=False)
+    d.cfg = SN18(send_md=False, harness_auto_report=True)
     d.api = _Api18()
     d.harness = harness_obj
     threading.Thread(target=d._harness_loop, daemon=True).start()

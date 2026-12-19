@@ -106,6 +106,17 @@ check('корректная секция: ключ/модель/endpoint чит�
       (c.harness_api_key, c.harness_model, c.harness_base_url)
       == ('sk-x', 'test-model', 'http://127.0.0.1:9/v1'))
 
+# 4a. auto_report (п66, решение владельца 2026-12-19): дефолт False —
+# демон итог не доставляет; True — прежняя доставка демоном
+c = cfg_with({'harness': {'enabled': True, 'model': 'm'}})
+check('auto_report: дефолт false (п66)', c.harness_auto_report is False)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'auto_report': True}})
+check('auto_report: true (п66)', c.harness_auto_report is True)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'auto_report': False}})
+check('auto_report: false (п66)', c.harness_auto_report is False)
+
 # 4b. Неизвестные ключи — не фатально: старт не блокируется,
 #     предупреждение пишется в лог (фикс LLM 2026-12-18, доработано)
 class _Capture(logging.Handler):
