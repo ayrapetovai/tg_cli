@@ -30,14 +30,23 @@ def cli(*args):
 # демон пишет старт в лог
 rc, out = cli('agent', 'serve', '--detach', '--open')
 print('serve:', rc, out.strip()[:120])
-time.sleep(1)
 log = tmp / 'client.log'
+# п60: появление лога — опросом, не сном (serve --detach уже дождался
+# ответа демона: первая запись в лог сделана)
+deadline = time.time() + 5
+while time.time() < deadline and not log.exists():
+    time.sleep(0.1)
 print('log exists:', log.exists())
 rc, out = cli('agent', 'status')
 print('status:', rc, out.strip()[:100])
 rc, out = cli('agent', 'stop')
 print('stop:', rc, out.strip()[:100])
-time.sleep(1)
+# п60: ротация (maxBytes=104 байт) срабатывает на записях сразу после
+# старта — ждём client.log.1 опросом, не сном
+rot1 = tmp / 'client.log.1'
+deadline = time.time() + 3
+while time.time() < deadline and not rot1.exists():
+    time.sleep(0.1)
 
 files = sorted(p.name for p in tmp.iterdir())
 print('files:', files)

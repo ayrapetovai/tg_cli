@@ -245,7 +245,8 @@ if sys.platform == 'win32':
         'time.sleep(120)\n', encoding='utf-8')
     try:
         execute('shell', {'command': f'python "{spawner}" "{pidfile}"',
-                          'timeout': 3}, WD)
+                          'timeout': 2}, WD)   # п60: 3→2 с (спавнер
+        # пишет pidfile за ~0.5 с; под параллельным прогоном запас есть)
         check('shell: таймаут с потомком — ошибка', False)
     except ToolError as e:
         parent_pid, child_pid = pidfile.read_text().split()
@@ -274,7 +275,7 @@ if sys.platform == 'win32':
     t0 = time.time()
     try:
         execute('shell', {'command': f'python "{spawner2}" "{pidfile2}"',
-                          'timeout': 3}, WD)
+                          'timeout': 2}, WD)   # п60: 3→2 с (см. выше)
         check('shell: осиротевший держатель — ошибка, не зависание', False)
     except ToolError as e:
         check('shell: осиротевший держатель — ошибка, не зависание',
@@ -316,7 +317,14 @@ if sys.platform == 'win32':
     r = execute('shell', {'command': 'echo Привет мир'}, WD)
     check('п44: echo кириллица — читаемо (builtin, OEM CP)',
           'Привет мир' in r)
-    r = execute('shell', {'command': 'chcp'}, WD)
+    # п60: под параллельным прогоном консоль ребёнка иногда приходит
+    # с CP 65001 (гонка аллокации консолей под нагрузкой; замерено:
+    # соседние дети того же воркера видят 866), а chcp при CP 65001
+    # печатает по-английски ('Active code page') — проба краснела.
+    # Принудительно ставим OEM-страницу перед пробой: вывод
+    # детерминированно русский cp866 — смысл пробы (декод ANSI-CP
+    # читаем) сохранён и укреплён
+    r = execute('shell', {'command': 'chcp 866 >nul & chcp'}, WD)
     check('п44: chcp — название страницы читаемо (exe, ANSI CP)',
           'страница' in r)
     r = execute('shell', {'command':

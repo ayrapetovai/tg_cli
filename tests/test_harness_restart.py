@@ -528,19 +528,23 @@ try:
 except CommandError:
     check('дедлайн bind: бюджет 0 — ошибка сразу',
           len(_FakeSock.made) == 1)
-# бюджет 1.5 с, шаг 1 с (реальные сны): попытки t=0, t≈1, t≈2 —
-# после третьей ошибки t≥1.5 — ошибка
+# бюджет 0.2 с, шаг запатчен в 0.05 с (п60: без реальных секунд —
+# быстрый тест): попытки каждые 0.05 с, пока время не превысит бюджет —
+# ошибка после дедлайна, а не бесконечные повторы
 _FakeSock.made = []
+real_step = agentd.BIND_RETRY_STEP
+agentd.BIND_RETRY_STEP = 0.05
 t0 = time.time()
 try:
     agentd.server_socket(SimpleNamespace(agent_port=12346),
-                         bind_retry=1.5)
+                         bind_retry=0.2)
     check('дедлайн bind: бюджет выдержан — ошибка', False)
 except CommandError:
     check('дедлайн bind: бюджет выдержан — ошибка',
-          len(_FakeSock.made) == 3 and 1.8 <= time.time() - t0 < 8.0)
+          4 <= len(_FakeSock.made) <= 8 and time.time() - t0 < 2.0)
 finally:
     agentd.socket = real_sock_mod
+    agentd.BIND_RETRY_STEP = real_step
 
 # 17.5 Константы повторов: бюджет покрывает TIME_WAIT этой машины
 #      (подтверждено ≥1 мин), шаг — секунды

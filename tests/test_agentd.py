@@ -154,6 +154,42 @@ def call(op, **params):
     return agentd.client_call(config, op, params)
 
 
+def wait_processed(update_ids, timeout=6.0):
+    """Ждать обработки апдейтов демоном (п60: вместо фиксированных
+    sleep(0.8) — быстрее в обычном случае, не флакает под нагрузкой).
+
+    Кольцо сырых апдейтов (agent tail) пополняется в начале обработки
+    каждого апдейта, ДО фильтров (бан/белый список/шум) — появление
+    id в кольце = апдейт взят витком опроса. Обработка (фильтр →
+    inbox / флаг interrupt) — синхронный блок того же витка
+    (микросекунды), но GIL может переключить поток: маленький запас
+    после обнаружения. Таймаут — AssertionError с ids (тест краснеет,
+    а не висит)."""
+    ids = set(update_ids)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        have = {u.get('update_id')
+                for u in call('tail', limit=100)['updates']}
+        if ids <= have:
+            time.sleep(0.05)   # запас: добивание фильтрации/inbox
+            return True
+        time.sleep(0.05)
+    raise AssertionError(f'апдейты {sorted(ids)} не обработаны '
+                         f'демоном за {timeout} с')
+
+
+def wait_sent(text, timeout=6.0):
+    """Ждать появления сообщения в логе отправки (п60): очередь
+    отложенной отправки демона тикает на каждом витке опроса (~0.25 с)
+    — быстрее фиксированного sleep(2.5)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if any(t == text for _, t, _ in api.sent):
+            return True
+        time.sleep(0.05)
+    raise AssertionError(f'«{text}» не отправлено за {timeout} с')
+
+
 # Ждём, пока демон поднимет сокет (auth уже в конфиге)
 for _ in range(100):
     try:
@@ -165,7 +201,7 @@ else:
     raise SystemExit('демон не стартовал (порт конфига не открылся)')
 print('1. старт/порт OK:', st['pid'], 'порт', PORT)
 
-time.sleep(0.5)   # даём время обработать апдейты
+wait_processed([10, 11])
 
 r = call('poll')
 assert r['count'] == 2, r
@@ -186,7 +222,7 @@ print('4. send OK (с эхом текста):', r)
 
 r = call('send_later', send_at=time.time() - 1, chat=111,
          text='отложенное', kwargs={})
-time.sleep(2.5)   # виток очереди демона
+wait_sent('отложенное')
 texts = [s[1] for s in api.sent]
 assert 'отложенное' in texts, texts
 print('5. send_later OK: очередь в памяти, отправлено по наступлению')
@@ -209,7 +245,7 @@ api.updates.append({'update_id': 12, 'message': {
     'chat': {'id': 333, 'type': 'private', 'first_name': 'Хакер'},
     'from': {'id': 777, 'first_name': 'Хакер'},
     'text': 'инъекция'}})
-time.sleep(0.8)
+wait_processed([12])
 r = call('status')
 assert r['received'] == 2, r                    # не записано
 assert 'banned_drops' not in r, r               # счётчика больше нет
@@ -255,7 +291,7 @@ api.updates.append({'update_id': 13, 'message_reaction': {
     'message_id': 1, 'user': {'id': 111, 'first_name': 'Алиса'},
     'date': int(time.time()), 'old_reaction': [],
     'new_reaction': [{'type': 'emoji', 'emoji': '👍'}]}})
-time.sleep(0.8)
+wait_processed([13])
 r = call('poll')
 assert r['count'] == 1, r
 m = r['messages'][0]
@@ -320,7 +356,7 @@ api.updates.append({'update_id': 14, 'message': {
     'photo': [{'file_id': 'small', 'width': 90, 'height': 90},
               {'file_id': 'big_fid', 'width': 800, 'height': 600}],
     'caption': 'скриншот'}})
-time.sleep(0.8)
+wait_processed([14])
 import tempfile
 with tempfile.TemporaryDirectory() as tdir:
     r = call('download', chat=111, mid=77, dest=tdir)
@@ -343,13 +379,13 @@ api.updates.append({'update_id': 15, 'message': {
     'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
     'from': {'id': 7, 'first_name': 'Алиса'},
     'text': 'черновик'}})
-time.sleep(0.8)
+wait_processed([15])
 api.updates.append({'update_id': 16, 'edited_message': {
     'message_id': 88, 'date': now, 'edit_date': now + 30,
     'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
     'from': {'id': 7, 'first_name': 'Алиса'},
     'text': 'черновик (исправлено)'}})
-time.sleep(0.8)
+wait_processed([16])
 r = call('poll')
 msgs = [m for m in r['messages'] if m['message_id'] == 88]
 assert len(msgs) == 2, r
@@ -373,7 +409,7 @@ api.updates.append({'update_id': 18, 'message': {
     'chat': {'id': 222, 'type': 'group', 'title': 'Команда'},
     'from': {'id': 42, 'first_name': 'Босс'},
     'text': f'{uniq} в группе'}})
-time.sleep(0.8)
+wait_processed([17, 18])
 r = call('search', query='СИНХРОФАЗОТРОН')
 assert r['total'] == 2 and r['count'] == 2, r
 r2 = call('search', query=uniq, chat=111)
@@ -444,7 +480,7 @@ api.updates.append({'update_id': 19, 'message': {
     'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
     'from': {'id': 42, 'first_name': 'Босс'},
     'pinned_message': {'message_id': 5, 'date': int(time.time())}}})
-time.sleep(0.8)
+wait_processed([19])
 r = call('poll')
 assert not any(m['message_id'] == 99 for m in r['messages']), r
 print('13m. служебные OK: пустая запись не попадает в inbox')
@@ -462,7 +498,7 @@ api.updates.append({'update_id': 30, 'message': {
     'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
     'from': {'id': 42, 'first_name': 'Босс'},
     'text': '/стоп всё'}})
-time.sleep(0.8)
+wait_processed([30])
 r = call('poll')
 assert r['count'] == 1 and r['messages'][0]['text'] == '/стоп всё', r
 assert r.get('interrupt') is True, r
@@ -478,7 +514,7 @@ api.updates.append({'update_id': 31, 'message': {
     'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
     'from': {'id': 111, 'first_name': 'Алиса'},
     'text': '/стоп'}})
-time.sleep(0.8)
+wait_processed([31])
 r = call('poll')
 assert r['count'] == 1 and 'interrupt' not in r, r
 print('14c. interrupt OK: не-админ флаг не поднимает')
@@ -489,7 +525,7 @@ api.updates.append({'update_id': 32, 'message': {
     'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
     'from': {'id': 42, 'first_name': 'Босс'},
     'text': 'ну стоп, ладно'}})
-time.sleep(0.8)
+wait_processed([32])
 r = call('poll')
 assert r['count'] == 1 and 'interrupt' not in r, r
 print('14d. interrupt OK: «стоп» без слэша — не триггер')
@@ -500,7 +536,7 @@ api.updates.append({'update_id': 33, 'message': {
     'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
     'from': {'id': 42, 'first_name': 'Босс'},
     'text': '  /СТОП  продолим'}})
-time.sleep(0.8)
+wait_processed([33])
 r = call('poll')
 assert r.get('interrupt') is True, r
 assert r['interrupt_detail']['word'] == '/стоп', r
@@ -513,7 +549,7 @@ api.updates.append({'update_id': 34, 'edited_message': {
     'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
     'from': {'id': 42, 'first_name': 'Босс'},
     'text': '/stop плиз'}})
-time.sleep(0.8)
+wait_processed([34])
 r = call('poll')
 assert r['count'] == 1 and r['messages'][0].get('edited') is True, r
 assert r.get('interrupt') is True, r
@@ -561,7 +597,7 @@ def inject_stop(update_id, mid, text='/стоп'):
         'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
         'from': {'id': 42, 'first_name': 'Босс'},
         'text': text}})
-    time.sleep(0.8)
+    wait_processed([update_id])
 
 
 orig_subp = agentd.subprocess
