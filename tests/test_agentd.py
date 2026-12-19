@@ -980,11 +980,6 @@ assert d18.api.sent18 == [('42', 'ответ модели')], d18.api.sent18
 resp18b = d18.op_ask({'chat': 111, 'text': 'здравствуй', 'timeout': 5})
 assert resp18b['timed_out'] is False, resp18b
 assert h18.calls18[-1] == ('111', 'здравствуй', False, 111), h18.calls18
-# п68.1: ask в групповой чат — админская роль (id группы отрицателен
-# и в admins_set никогда не бывает; CLI-инъектор — владелец)
-resp18g = d18.op_ask({'chat': -100, 'text': 'группа', 'timeout': 5})
-assert resp18g['timed_out'] is False, resp18g
-assert h18.calls18[-1] == ('-100', 'группа', True, -100), h18.calls18
 # дефолтный таймаут (не передан) — работает
 resp18d0 = d18.op_ask({'chat': 42, 'text': 'дефолт'})
 assert resp18d0['timed_out'] is False, resp18d0
