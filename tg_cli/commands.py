@@ -1602,6 +1602,77 @@ def _agent_sent(ctx, args, ui):
                 'messages': resp.get('messages', [])})
 
 
+def _agent_history(ctx, args, ui):
+    """agent chat-history [запрос...] [--chat ID] [--author имя|ID]
+    [--since TS] [--until TS] [--limit N]: чтение истории чата
+    (персистентный аудит chat_history.db — переживает рестарт
+    демона и /wipe; входящие после фильтров + ответы бота).
+
+    Запрос — все аргументы вне ключей, соединяются пробелом (как
+    agent search); без аргументов — хвост последних записей.
+    --chat — фильтр по чату; --author — имя автора или ID;
+    --since/--until — unix-время; --limit — 1..200 (по умолчанию
+    50). Чтение через демона (harness должен быть включён).
+    Квитанция: {count, total, messages:[{date, chat_id,
+    message_id, author, author_id, out, origin, deleted_at, text}]}
+    — новые сверху; text — полный текст."""
+    parts, chat, author = [], None, None
+    since, until, limit = None, None, 50
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '--chat':
+            if i + 1 >= len(args):
+                raise CommandError('--chat: нужен ID чата')
+            i += 1
+            try:
+                chat = int(args[i])
+            except ValueError:
+                raise CommandError(
+                    f'--chat: целый номер: {args[i]!r}') from None
+        elif a == '--author':
+            if i + 1 >= len(args):
+                raise CommandError('--author: нужно имя автора или ID')
+            i += 1
+            author = args[i]
+        elif a in ('--since', '--until'):
+            if i + 1 >= len(args):
+                raise CommandError(f'{a}: нужно unix-время (число)')
+            i += 1
+            try:
+                v = float(args[i])
+            except ValueError:
+                raise CommandError(
+                    f'{a}: unix-время (число): {args[i]!r}') from None
+            if a == '--since':
+                since = v
+            else:
+                until = v
+        elif a == '--limit':
+            if i + 1 >= len(args):
+                raise CommandError('--limit: нужно число записей')
+            i += 1
+            try:
+                limit = int(args[i])
+            except ValueError:
+                raise CommandError(
+                    f'--limit: целый номер: {args[i]!r}') from None
+            if limit < 1:
+                raise CommandError('--limit: положительное целое число')
+        elif a.startswith('-'):
+            raise CommandError(f'Неизвестный ключ: {a} (см. help agent)')
+        else:
+            parts.append(a)
+        i += 1
+    query = ' '.join(parts).strip() or None
+    from . import agentd
+    resp = agentd.client_call(ctx.config, 'history',
+                              {'query': query, 'chat': chat,
+                               'author': author, 'since': since,
+                               'until': until, 'limit': limit})
+    _agent_out(resp)
+
+
 def _agent_batch(ctx, args, ui):
     """agent batch <json> — пачка операций демона одним вызовом.
 
@@ -2435,6 +2506,11 @@ def _agent_msg_op(ctx, op, args, ui):
           'sent [N] [--chat ID] [--origin путь] — хвост журнала '
           'исходящих демона (что и куда отправлял; диагностика '
           'доставки, п43); '
+          'chat-history [запрос...] [--chat ID] [--author имя|ID] '
+          '[--since TS] [--until TS] [--limit N] — чтение истории '
+          'чата (персистентный аудит chat_history.db: входящие после '
+          'фильтров + ответы бота; переживает рестарт демона и /wipe; '
+          'чтение через демона); '
           'batch <json> — пачка операций одним вызовом (JSON-массив, '
           'у каждой операции своя квитанция, ошибки не фатальны); '
           'doctor — снимок здоровья одним вызовом (демон, токен, '
@@ -2470,6 +2546,9 @@ def cmd_agent(ctx, args, ui):
                 'agent export <chat_id> <путь> [--format md|json] | '
                 'agent chats | agent status | agent tail [N] | '
                 'agent sent [N] [--chat ID] [--origin путь] | '
+                'agent chat-history [запрос...] [--chat ID] '
+                '[--author имя|ID] [--since TS] [--until TS] '
+                '[--limit N] | '
                 'agent forward|copy <куда> <откуда> <message_id> | '
                 'agent download <chat_id> <message_id> [папка] | '
                 'agent search <запрос> [--chat ID] [--author ID] '
@@ -2526,6 +2605,8 @@ def cmd_agent(ctx, args, ui):
             _agent_search(ctx, rest, ui)
         elif sub == 'sent':
             _agent_sent(ctx, rest, ui)
+        elif sub == 'chat-history':
+            _agent_history(ctx, rest, ui)
         elif sub == 'batch':
             _agent_batch(ctx, rest, ui)
         elif sub == 'doctor':
@@ -2545,8 +2626,8 @@ def cmd_agent(ctx, args, ui):
                 'skip, send-photo, send-file, send-voice, send-sticker, '
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
-                'download, search, sent, batch, doctor, pin, unpin, '
-                'pinned, stop, restart')
+                'download, search, sent, chat-history, batch, doctor, '
+                'pin, unpin, pinned, stop, restart')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

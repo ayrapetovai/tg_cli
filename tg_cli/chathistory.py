@@ -160,11 +160,44 @@ class ChatHistoryStore:
 
     # ---- поиск -----------------------------------------------------------------
 
+    def _search_where(self, query, chat, author, since, until):
+        """WHERE + аргументы для search и count — единая семантика
+        фильтров. author — имя автора ИЛИ author_id (решение
+        владельца 2026-12-20; имя — регистр не важен). Мусор
+        since/until — тихий игнор (ясный отказ — на вызывающем)."""
+        where = []
+        args = []
+        if query:
+            q = str(query)
+            if q:
+                where.append("nolower(record) LIKE '%' || nolower(?) || '%'")
+                args.append(q)
+        if chat is not None and str(chat) != '':
+            where.append('chat_id = ?')
+            args.append(str(chat))
+        if author is not None and str(author).strip() != '':
+            v = str(author).strip()
+            where.append('(nolower(author) = nolower(?) OR author_id = ?)')
+            args.extend([v, v])
+        if since is not None:
+            try:
+                where.append('date >= ?')
+                args.append(float(since))
+            except (TypeError, ValueError):
+                pass
+        if until is not None:
+            try:
+                where.append('date <= ?')
+                args.append(float(until))
+            except (TypeError, ValueError):
+                pass
+        return where, args
+
     def search(self, query=None, chat=None, author=None, since=None,
                until=None, limit=50):
         """Поиск по истории: query — подстрока в record (регистр не
         важен, кириллица через casefold); chat/author — фильтры
-        (регистр не важен для author); since/until — unix-время
+        (author — имя автора или ID); since/until — unix-время
         (date >= since, date <= until); limit — потолок выдачи
         (1..SEARCH_LIMIT_CAP, newest first). Возврат: список
         кортежей (date, chat_id, message_id, author, deleted_at,
@@ -178,31 +211,7 @@ class ChatHistoryStore:
         except (TypeError, ValueError):
             limit = 50
         limit = max(1, min(limit, SEARCH_LIMIT_CAP))
-        where = []
-        args = []
-        if query:
-            q = str(query)
-            if q:
-                where.append("nolower(record) LIKE '%' || nolower(?) || '%'")
-                args.append(q)
-        if chat is not None and str(chat) != '':
-            where.append('chat_id = ?')
-            args.append(str(chat))
-        if author is not None and str(author).strip() != '':
-            where.append('nolower(author) = nolower(?)')
-            args.append(str(author).strip())
-        if since is not None:
-            try:
-                where.append('date >= ?')
-                args.append(float(since))
-            except (TypeError, ValueError):
-                pass
-        if until is not None:
-            try:
-                where.append('date <= ?')
-                args.append(float(until))
-            except (TypeError, ValueError):
-                pass
+        where, args = self._search_where(query, chat, author, since, until)
         sql = ('SELECT date, chat_id, message_id, author, deleted_at, '
                'record FROM chat_history')
         if where:
@@ -219,6 +228,28 @@ class ChatHistoryStore:
         except (sqlite3.Error, OSError) as e:
             _log.warning('chat_history: поиск не удался: %s', e)
             return []
+
+    def count(self, query=None, chat=None, author=None, since=None,
+              until=None):
+        """Всего записей, подходящих под фильтры (total квитанции
+        CLI/диагностики): тот же WHERE, что у search. Файла/
+        таблицы нет — 0; ошибка — warning: 0 (конвейер жив)."""
+        if not self._path or not os.path.exists(self._path):
+            return 0
+        where, args = self._search_where(query, chat, author, since, until)
+        sql = 'SELECT COUNT(*) FROM chat_history'
+        if where:
+            sql += ' WHERE ' + ' AND '.join(where)
+        try:
+            conn = self._connect()
+            try:
+                conn.create_function('nolower', 1, _casefold)
+                return conn.execute(sql, args).fetchone()[0]
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('chat_history: счётчик не сработал: %s', e)
+            return 0
 
     # ---- схема -----------------------------------------------------------------
 

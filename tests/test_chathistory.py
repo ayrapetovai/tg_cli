@@ -547,6 +547,87 @@ out = d10._harness_tool('chat_history', {'query': 'привет из тула'})
 check('исх.: метка удаления — и для исходящих',
       n == 1 and '[удалено:' in out)
 
+# ---- CLI agent chat-history (план HARNESS.md, 2026-12-20) ---------------------
+
+# 27. Стор: автор — имя ИЛИ ID (решение владельца 2026-12-20);
+#      count — total квитанции (тот же WHERE, что у search)
+p = TMP / 'authid.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+st.record(rec(1, 'от Тимура', name='Тимур'))
+st.record(rec(2, 'от Артема', name='Артем', author='888'))
+r = st.search(author='тимур')
+check('author: имя (регистр не важен)', len(r) == 1 and r[0][2] == 1)
+r = st.search(author='888')
+check('author: ID находит', len(r) == 1 and r[0][2] == 2)
+r = st.search(author='Тимур')
+check('author: имя — точное совпадение', len(r) == 1)
+check('count: без фильтров — все записи', st.count() == 2)
+check('count: с фильтром', st.count(author='888') == 1)
+check('count: нет совпадений — 0', st.count(query='нет_такого') == 0)
+check('count: файла нет — 0',
+      ChatHistoryStore(TMP / 'no_such_file.db').count() == 0)
+
+# 28. op_history: чтение для CLI (квитанция, фильтры, гейт)
+cfg11 = make_cfg('d11')
+d11 = agentd.AgentDaemon(SimpleNamespace(config=cfg11, api=FakeAPI()),
+                         None, 'allow')
+d11._process_updates([upd(1, 'первое входящее')])
+d11._log_sent(100, {'message_id': 2, 'date': 1700000002},
+              'ответ бота', 'answer')
+resp = d11.op_history({})
+check('op_history: квитанция count/total/messages',
+      resp['count'] == 2 and resp['total'] == 2
+      and len(resp['messages']) == 2)
+check('op_history: новые сверху',
+      resp['messages'][0]['message_id'] == 2
+      and resp['messages'][0]['out'] is True)
+m = resp['messages'][1]
+check('op_history: входящее (out False, автор, чат)',
+      m['out'] is False and m['author'] == 'Юзер'
+      and m['chat_id'] == '100' and m['message_id'] == 1)
+check('op_history: поля квитанции полные',
+      sorted(m.keys()) == ['author', 'author_id', 'chat_id',
+                           'date', 'deleted_at', 'message_id', 'origin',
+                           'out', 'text'])
+resp = d11.op_history({'query': 'ответ'})
+check('op_history: query-фильтр + total',
+      resp['count'] == 1 and resp['total'] == 1)
+resp = d11.op_history({'chat': 200})
+check('op_history: chat-фильтр — нет совпадений',
+      resp['count'] == 0 and resp['messages'] == [] and resp['total'] == 0)
+resp = d11.op_history({'author': 'ТестБот'})
+check('op_history: author — имя бота (исходящие)', resp['count'] == 1)
+resp = d11.op_history({'author': '42'})
+check('op_history: author — ID бота', resp['count'] == 1)
+resp = d11.op_history({'limit': 1})
+check('op_history: limit — count < total',
+      resp['count'] == 1 and resp['total'] == 2)
+try:
+    d11.op_history({'limit': 'мусор'})
+    check('op_history: мусор limit — отказ', False)
+except agentd.CommandError:
+    check('op_history: мусор limit — отказ', True)
+try:
+    d11.op_history({'since': 'мусор'})
+    check('op_history: мусор since — отказ', False)
+except agentd.CommandError:
+    check('op_history: мусор since — отказ', True)
+try:
+    d4.op_history({})
+    check('op_history: харнес выключен — отказ', False)
+except agentd.CommandError:
+    check('op_history: харнес выключен — отказ', True)
+# deleted_at в квитанции; текст — фолбэк на транскрипт
+d11._chathistory.mark_deleted('100', 1, when=1700000600)
+resp = d11.op_history({'query': 'первое входящее'})
+check('op_history: deleted_at в квитанции',
+      resp['messages'][0]['deleted_at'] == 1700000600)
+d11._chathistory.record(rec(3, text=None, media='voice',
+                            transcript='текст голосового'))
+resp = d11.op_history({'query': 'голосового'})
+check('op_history: text — фолбэк на транскрипт',
+      resp['count'] == 1 and resp['messages'][0]['text'] == 'текст голосового')
+
 # Итог
 print()
 if FAILED:

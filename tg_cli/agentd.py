@@ -282,7 +282,8 @@ HARNESS_TOOL_SCHEMAS = [
                     'description': 'id чата для фильтрации; если '
                                    'пропущен — поиск по всем чатам'},
            'author': {'type': 'string',
-                      'description': 'фильтр по имени автора'},
+                     'description': 'фильтр по автору: имя (регистр '
+                                    'не важен) или ID'},
            'since': {'type': 'integer',
                      'description': 'unix-время: не раньше'},
            'until': {'type': 'integer',
@@ -467,7 +468,7 @@ BATCH_OPS = frozenset({
     'status', 'tail', 'download', 'search', 'send', 'send_later',
     'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
     'react', 'flag', 'allow_stranger', 'strangers', 'chats',
-    'export_records', 'sent', 'pin', 'unpin', 'pinned'})
+    'export_records', 'sent', 'pin', 'unpin', 'pinned', 'history'})
 
 # Типы апдейтов, которые демон просит у Telegram явно: сообщения
 # (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
@@ -3325,6 +3326,56 @@ class AgentDaemon:
         tail = log[-limit:]
         return {'count': len(tail), 'messages': list(reversed(tail))}
 
+    def op_history(self, req):
+        """История чата (персистентный аудит chat_history.db) —
+        чтение для CLI (agent chat-history). В отличие от тула
+        chat_history (форматированная строка для LLM), квитанция —
+        структура: {count, total, messages} — новые сверху; total —
+        всего совпадений под фильтрами (диагностика: «count ==
+        limit» иначе неоднозначно). Поля записи: date, chat_id,
+        message_id, author, author_id, out (исходящее ли — Telegram
+        не отдаёт боту его собственные сообщения, их пишет демон),
+        origin (путь отправки), deleted_at, text — ПОЛНЫЙ текст
+        (аудит; кап 1000 — только выдача тула), фолбэк на
+        транскрипт голосовых. Харнес выключен — честная ошибка."""
+        if self._chathistory is None:
+            raise CommandError('история чата не запущена '
+                               '(harness.enabled=false)')
+        query = req.get('query')
+        query = str(query) if query is not None else None
+        author = req.get('author')
+        author = str(author) if author is not None else None
+        since = self._chathistory_arg_time(req, 'since', prefix='history')
+        until = self._chathistory_arg_time(req, 'until', prefix='history')
+        try:
+            limit = int(req.get('limit') or 50)
+        except (TypeError, ValueError):
+            raise CommandError(
+                'history: limit — целое число') from None
+        limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
+        rows = self._chathistory.search(
+            query=query, chat=req.get('chat'), author=author,
+            since=since, until=until, limit=limit)
+        total = self._chathistory.count(
+            query=query, chat=req.get('chat'), author=author,
+            since=since, until=until)
+        messages = []
+        for date, cid, mid, auth, deleted_at, raw in rows:
+            try:
+                rec = json.loads(raw)
+            except (ValueError, TypeError):
+                rec = {}
+            messages.append({
+                'date': date, 'chat_id': cid, 'message_id': mid,
+                'author': auth, 'author_id': rec.get('author_id'),
+                'out': bool(rec.get('out')),
+                'origin': rec.get('origin'),
+                'deleted_at': deleted_at,
+                'text': str(rec.get('text') or rec.get('transcript')
+                            or '')})
+        return {'count': len(messages), 'total': total,
+                'messages': messages}
+
     def op_sessions(self, req):
         """Сессии харнеса: у каких чатов есть диалог (число сообщений
         истории). Харнес выключен — честная ошибка."""
@@ -3368,7 +3419,8 @@ class AgentDaemon:
 
         Аргументы: query — подстрока в сообщениях (регистр не важен,
         включая кириллицу); chat — фильтр по чату (id); author —
-        фильтр по имени автора (регистр не важен); since/until —
+        фильтр по автору: имя (регистр не важен) или ID (решение
+        владельца 2026-12-20); since/until —
         unix-время (date >= since, date <= until); limit — потолок
         выдачи (1..200, по умолчанию 50). Выдача — построчно: дата,
         чат, автор, message_id, текст (кап CHATHISTORY_TEXT_CAP
@@ -3398,9 +3450,9 @@ class AgentDaemon:
                                         author, limit)
 
     @staticmethod
-    def _chathistory_arg_time(req, key):
+    def _chathistory_arg_time(req, key, prefix='chat_history'):
         """Числовой аргумент (unix-время) или None; мусор —
-        CommandError (модели ясный отказ, а не тихий игнор)."""
+        CommandError (модели/CLI ясный отказ, а не тихий игнор)."""
         v = req.get(key)
         if v is None:
             return None
@@ -3408,7 +3460,7 @@ class AgentDaemon:
             return float(v)
         except (TypeError, ValueError):
             raise CommandError(
-                f'chat_history: {key} — unix-время (число)') from None
+                f'{prefix}: {key} — unix-время (число)') from None
 
     def _format_chathistory(self, rows, query, chat, author, limit):
         """Результаты поиска → текст построчно (для модели). Заголовок:

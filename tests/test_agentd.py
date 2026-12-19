@@ -1520,6 +1520,68 @@ print('22. п65 OK: маркеры пересылки (forward_origin user/chat/
       'forward_author/forward_date в записи; текст не тронут; '
       'export_records видит')
 
+# 23. CLI agent chat-history (план HARNESS.md «CLI: agent
+# chat-history», решение владельца 2026-12-20): ошибки парсинга —
+# до client_call; параметры и квитанция — проброс
+from tg_cli.commands import _agent_history as _cli_hist23
+
+
+def run_cli23(args):
+    buf = _io18.StringIO()
+    try:
+        with _ctx18.redirect_stdout(buf):
+            _cli_hist23(SN18(config=None), args, None)
+        return True, json.loads(buf.getvalue())
+    except CE18 as e:
+        return False, str(e)
+
+
+for args23, frag23 in (
+        (['--chat'], 'нужен ID'),
+        (['--chat', 'abc'], 'целый номер'),
+        (['--limit'], 'нужно число'),
+        (['--limit', '0'], 'положительное'),
+        (['--limit', 'abc'], 'целый номер'),
+        (['--author'], 'нужно имя'),
+        (['--since'], 'unix-время'),
+        (['--since', 'abc'], 'unix-время'),
+        (['--until'], 'unix-время'),
+        (['--foo'], 'Неизвестный ключ'),
+):
+    ok23, msg23 = run_cli23(args23)
+    assert not ok23 and frag23 in msg23, (args23, ok23, msg23)
+
+calls23 = []
+_orig_call23 = agentd.client_call
+
+
+def _fake_call23(cfg, op, params=None, timeout=15.0):
+    calls23.append((op, params))
+    return {'count': 1, 'total': 5,
+            'messages': [{'message_id': 2, 'out': True}]}
+
+
+agentd.client_call = _fake_call23
+try:
+    ok23, out23 = run_cli23(['найди', 'это', '--chat', '42',
+                             '--author', 'Тимур', '--since', '100',
+                             '--limit', '7'])
+    ok23b, _ = run_cli23([])
+finally:
+    agentd.client_call = _orig_call23
+assert ok23 and out23 == {'count': 1, 'total': 5,
+                          'messages': [{'message_id': 2,
+                                        'out': True}]}, out23
+assert ok23b, ok23b
+assert calls23 == [('history', {'query': 'найди это', 'chat': 42,
+                                'author': 'Тимур', 'since': 100.0,
+                                'until': None, 'limit': 7}),
+                   ('history', {'query': None, 'chat': None,
+                                'author': None, 'since': None,
+                                'until': None, 'limit': 50})], calls23
+print('23. CLI agent chat-history OK: ошибки парсинга — до '
+      'client_call, параметры и квитанция — проброс')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'
