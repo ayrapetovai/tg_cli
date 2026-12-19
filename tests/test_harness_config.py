@@ -13,6 +13,11 @@
   * prompts: override, обрезка пробелов, пустая строка — None;
   * п72: плейсхолдеры шаблона <...> — отказ старта (harness-поля при
     enabled=true, токен — всегда); find_placeholders/token_*_error;
+  * MCP (план поддержки, фаза 1): структура harness.mcp — отказ
+    старта при мусоре (mcp/имя/command/env/cwd/disabled);
+    disabled-сервер не проверяется; неизвестные ключи сервера —
+    предупреждение в лог, старт не блокируется; mcp_call_timeout —
+    coerce (мусор/отрицательное — дефолт, 0 — без потолка);
   * встраивание: AgentDaemon.__init__ падает при enabled без модели
     и проходит при корректной секции (ключ не обязателен);
   * save/load: секция переживает round-trip;
@@ -74,6 +79,8 @@ check('нет файла: числа по умолчанию',
       (c.harness_context_tokens, c.harness_compact_keep,
        c.harness_token_cap_per_day, c.harness_max_iters)
       == (100000, 8000, 500000, 25))
+check('нет файла: mcp по умолчанию', c.harness_mcp == {}
+      and c.harness_mcp_call_timeout == 60)
 
 # 2. Конфиг есть, секции harness нет — дефолты, ошибок нет
 c = cfg_with({'token': 'x', 'admins': ['1']})
@@ -193,6 +200,80 @@ check('token_placeholder_error: заполнен — None',
       token_placeholder_error('123:abc') is None)
 check('token_placeholder_error: нет токена — None',
       token_placeholder_error(None) is None)
+
+# 4e. MCP (план поддержки, фаза 1): структура harness.mcp — отказ
+#     старта при мусоре; disabled-сервер не проверяется; неизвестные
+#     ключи сервера — предупреждение в лог, старт не блокируется
+ok_srv = {'command': ['python', '-m', 'fake_mcp']}
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': ok_srv}}})
+check('mcp корректная секция: валидация молчит',
+      harness_config_error(c.data.get('harness')) is None)
+check('mcp корректная секция: читается через свойство',
+      c.harness_mcp == {'srv': ok_srv})
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': 'мусор'}})
+err = harness_config_error(c.data.get('harness'))
+check('mcp не dict: ошибка', err is not None and 'mcp' in err)
+check('mcp мусор: свойство — пустой map', c.harness_mcp == {})
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'': ok_srv}}})
+err = harness_config_error(c.data.get('harness'))
+check('mcp пустое имя сервера: ошибка', err is not None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': 'мусор'}}})
+err = harness_config_error(c.data.get('harness'))
+check('mcp сервер не dict: ошибка', err is not None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': {'command': []}}}})
+err = harness_config_error(c.data.get('harness'))
+check('mcp command пустой массив: ошибка', err is not None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': {'command': 'python'}}}})
+err = harness_config_error(c.data.get('harness'))
+check('mcp command не массив: ошибка', err is not None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': {'command': ['ok', '']}}}})
+err = harness_config_error(c.data.get('harness'))
+check('mcp command пустая строка: ошибка', err is not None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': {'command': ['x'],
+                                          'env': {'K': 1}}}}})
+err = harness_config_error(c.data.get('harness'))
+check('mcp env не map строк: ошибка', err is not None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': {'command': ['x'], 'cwd': 5}}}})
+err = harness_config_error(c.data.get('harness'))
+check('mcp cwd не строка: ошибка', err is not None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': {'command': ['x'],
+                                          'disabled': 'да'}}}})
+err = harness_config_error(c.data.get('harness'))
+check('mcp disabled не bool: ошибка', err is not None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': {'command': [],
+                                          'disabled': True}}}})
+check('mcp disabled-сервер с битым command: ошибок нет',
+      harness_config_error(c.data.get('harness')) is None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp': {'srv': {'command': ['x'],
+                                          'unknown_key': 1}}}})
+check('mcp неизвестный ключ сервера: старт не блокируется',
+      harness_config_error(c.data.get('harness')) is None)
+c = cfg_with({'harness': {'enabled': False, 'mcp': 'мусор'}})
+check('enabled=false: мусорный mcp игнорируется',
+      harness_config_error(c.data.get('harness')) is None)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp_call_timeout': 'мусор'}})
+check('mcp_call_timeout мусор: дефолт 60',
+      c.harness_mcp_call_timeout == 60)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp_call_timeout': 0}})
+check('mcp_call_timeout 0: без потолка', c.harness_mcp_call_timeout == 0)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'mcp_call_timeout': -5}})
+check('mcp_call_timeout отрицательный: дефолт',
+      c.harness_mcp_call_timeout == 60)
 
 # 5. enabled=false при пустой остальной секции — ошибок нет
 c = cfg_with({'harness': {'enabled': False}})
