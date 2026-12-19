@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tg_cli.harness import (CHECKPOINT_MARK, LLMError, NUDGE, Harness,
                             SUMMARY_FRAME_PRIMARY, SUMMARY_FRAME_UPDATE,
-                            TokenBudget, _clip)
+                            TokenBudget, _clip, _shrink_transcript)
 
 FAILED = []
 TOTAL = 0
@@ -585,6 +585,46 @@ h.maybe_compact(sess, force=True)
 check('модель: без summary_client — суммаризация у клиента сессии',
       len(session_llm.calls) == 1
       and sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+
+# 17. Ревью-фиксы: мусор compact_buffer и пустые обмены транскрипта
+# 17a. Отрицательный буфер — мусор: потолок не выходит за окно
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
+            compact_buffer=-5000)
+check('buffer: отрицательный — мусор, дефолт', h._ceiling() == 84000)
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
+            compact_buffer='-20%')
+check('buffer: отрицательный процент — мусор, дефолт', h._ceiling() == 84000)
+
+# 17b. Нечисловой мусор (nan/inf) — дефолт без падения
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
+            compact_buffer='nan')
+check('buffer: nan — мусор, дефолт (без падения)', h._ceiling() == 84000)
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
+            compact_buffer='inf')
+check('buffer: inf — мусор, дефолт (без падения)', h._ceiling() == 84000)
+h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
+            compact_buffer=float('nan'))
+check('buffer: nan числом — мусор, дефолт (без падения)',
+      h._ceiling() == 84000)
+
+# 17c. Пустые обмены не завышают счётчик «пропущено»
+tr = _shrink_transcript([msg('user', ''), msg('assistant', ''),
+                        msg('user', 'у' * 3000),
+                        msg('assistant', 'а' * 3000)], 100000)
+check('транскрипт: пустой обмен не в счётчике пропущенных',
+      tr is not None and 'omitted' not in tr[0]['content'])
+check('транскрипт: только пустые обмены — None',
+      _shrink_transcript([msg('user', ''), msg('assistant', '')],
+                         100000) is None)
+
+# 17d. Сжатие: пропущен считаются только непустые обмены
+tight = [msg('user', 'у' * 3000), msg('assistant', 'а' * 3000),
+         msg('user', ''), msg('assistant', ''),
+         msg('user', 'у' * 30)]
+tr = _shrink_transcript(tight, 100)
+check('транскрипт: пометка — только реально пропущенные',
+      tr is not None and '1 older exchanges omitted' in tr[0]['content']
+      and '2 older exchanges omitted' not in tr[0]['content'])
 
 # Итог
 print()

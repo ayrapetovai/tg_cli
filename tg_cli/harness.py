@@ -1076,20 +1076,26 @@ def _shrink_transcript(msgs, room):
                   for t in (_render_level(m, lv) for m in ex) if t)
         for lv in range(_TRANSCRIPT_LEVELS)]
         for ex in exchanges]
+    # Пустые уже на уровне 0 обмены отбрасываются (opencode:
+    # .filter((renders) => renders[0])) — в счётчик пропущенных и в
+    # длину пометки не попадают
+    renders = [r for r in renders if r[0]]
+    if not renders:
+        return None
 
     def size(text):
         return _est_tokens(text) + 1 if text else 0
 
     # Место под самую длинную возможную пометку — до выбора содержимого
-    note_max = _est_tokens(f'[{len(exchanges)} older exchanges omitted]') + 1
+    note_max = _est_tokens(f'[{len(renders)} older exchanges omitted]') + 1
     budget = room - note_max
     if budget <= 0:
         return None
-    levels = [0] * len(exchanges)
+    levels = [0] * len(renders)
     total = sum(size(r[0]) for r in renders)
-    newest = len(exchanges) - 1
+    newest = len(renders) - 1
     for lv in range(1, _TRANSCRIPT_LEVELS):
-        for i in range(len(exchanges)):
+        for i in range(len(renders)):
             if total <= budget:
                 break
             if i == newest and not renders[i][lv]:
@@ -1101,7 +1107,7 @@ def _shrink_transcript(msgs, room):
     omitted = sum(1 for i, lv in enumerate(levels) if not renders[i][lv])
     note = f'[{omitted} older exchanges omitted]\n\n' if omitted else ''
     text = note + '\n\n'.join(
-        t for t in (renders[i][levels[i]] for i in range(len(exchanges)))
+        t for t in (renders[i][levels[i]] for i in range(len(renders)))
         if t)
     return [{'role': 'user', 'content': text}]
 
@@ -1429,19 +1435,21 @@ class Harness:
     def _buffer_tokens(self, value, window):
         """compact_buffer → токены (opencode calculateCeiling): строка
         «20%» (или «20») — процент окна; число — токены. None — мусор/
-        не задан."""
+        не задан: отрицательное и нечисловое ('nan'/'inf') — тоже
+        мусор (потолок не должен выходить за окно)."""
         if value is None:
             return None
-        if isinstance(value, str):
-            s = value.strip().rstrip('%').strip()
-            try:
-                pct = float(s)
-            except ValueError:
+        try:
+            if isinstance(value, str):
+                tokens = round(window * float(value.strip().rstrip('%')) / 100)
+            elif (isinstance(value, (int, float))
+                    and not isinstance(value, bool)):
+                tokens = int(value)
+            else:
                 return None
-            return round(window * pct / 100)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return int(value)
-        return None
+        except (ValueError, OverflowError):
+            return None
+        return tokens if tokens >= 0 else None
 
     def _ceiling(self):
         """Потолок компактификации: окно минус буфер — как calculateCeiling
