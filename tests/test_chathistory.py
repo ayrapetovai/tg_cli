@@ -634,6 +634,52 @@ resp = d11.op_history({'query': 'голосового'})
 check('op_history: text — фолбэк на транскрипт',
       resp['count'] == 1 and resp['messages'][0]['text'] == 'текст голосового')
 
+# 29. reply_to исходящих: ответ-цитата виден в записи истории
+#      (решение владельца 2026-12-20 — «это не порядок»); без
+#      цитаты поля нет (семантика как у входящих: reply_to есть
+#      только при ответе)
+cfg12 = make_cfg('d12')
+
+
+class FakeAPIMedia(FakeAPI):
+    def send_photo(self, chat, src, caption=None, reply_id=None,
+                   silent=None):
+        return {'message_id': 9, 'date': 1700001000}
+
+
+d12 = agentd.AgentDaemon(SimpleNamespace(config=cfg12, api=FakeAPIMedia()),
+                         None, 'allow')
+d12._log_sent(100, {'message_id': 10, 'date': 1700000900}, 'цитата',
+              'send', reply_to=1037)
+rs = rows(TMP / 'd12' / 'chat_history.db')
+check('исх.: reply_to — в записи истории',
+      json.loads(rs[0][3]).get('reply_to') == 1037)
+d12._log_sent(100, {'message_id': 11, 'date': 1700000901}, 'обычное',
+              'send')
+rs = rows(TMP / 'd12' / 'chat_history.db')
+check('исх.: без reply_to — поля нет (не None)',
+      'reply_to' not in json.loads(rs[1][3]))
+# полный путь тула send: reply_to плоско (схема тула)
+d12._harness_tool('send', {'chat': 200, 'text': 'цитата из тула',
+                           'reply_to': 1049})
+rs = rows(TMP / 'd12' / 'chat_history.db')
+check('исх.: тулз send + reply_to — номер в записи',
+      json.loads(rs[2][3]).get('reply_to') == 1049)
+# медиа: send_media с reply_to
+d12.op_send_media({'kind': 'photo', 'chat': 200, 'source': 'x.jpg',
+                   'caption': 'фото', 'reply_to': 1050})
+rs = rows(TMP / 'd12' / 'chat_history.db')
+check('исх.: медиа + reply_to — номер в записи',
+      json.loads(rs[3][3]).get('reply_to') == 1050)
+# отложенная: send_later c kwargs reply_to → очередь → тик
+d12.op_send_later({'send_at': 0, 'chat': 300, 'text': 'отложенная',
+                   'kwargs': {'reply_to': 55}})
+d12._queue_tick()
+rs = rows(TMP / 'd12' / 'chat_history.db')
+check('исх.: отложенная + reply_to — номер в записи',
+      json.loads(rs[4][3]).get('reply_to') == 55
+      and json.loads(rs[4][3]).get('text') == 'отложенная')
+
 # Итог
 print()
 if FAILED:

@@ -1796,7 +1796,8 @@ class AgentDaemon:
                 msg = self.api.send_message(rec['chat'], rec['text'],
                                             **rec.get('kwargs', {}))
                 done.add(id(rec))
-                self._log_sent(rec['chat'], msg, rec['text'], 'queue')
+                self._log_sent(rec['chat'], msg, rec['text'], 'queue',
+                               (rec.get('kwargs') or {}).get('reply_to'))
             except TelegramError:
                 rec['tries'] = rec.get('tries', 0) + 1
                 if rec['tries'] >= 3:
@@ -1854,12 +1855,18 @@ class AgentDaemon:
         with self.lock:
             self.sent_lines = len(self.inbox)
 
-    def _log_sent(self, chat, msg, text, origin):
+    def _log_sent(self, chat, msg, text, origin, reply_to=None):
         """Журнал исходящих (п43): запись при каждой УСПЕШНОЙ
         отправке; deque — старые записи вытесняются. origin — путь
         отправки (SENT_ORIGINS): по нему видно, КАК ушло сообщение.
         Текст усечён SENT_TEXT_CAP с пометкой многоточия (как у
         REPLY_TEXT_LIMIT — видно, что хвост обрезан).
+
+        reply_to — номер цитируемого сообщения (отправка с ответ-
+        цитатой); уходит в запись истории (решение владельца
+        2026-12-20: исходящая запись обязана содержать цитату —
+        иначе модель не видит своих ответов цитатой). RAM-кольцо
+        (журнал отправлений) не меняется.
 
         Дополнительно — персистентная история чата (фаза 3, решение
         владельца 2026-12-19): исходящие НЕ приходят в getUpdates
@@ -1882,13 +1889,19 @@ class AgentDaemon:
         # паттерн shutdown() (_mcp); у реального демона атрибут
         # всегда есть (__init__)
         if getattr(self, '_chathistory', None) is not None:
-            self._chathistory_record_out(chat, msg, full, origin)
+            self._chathistory_record_out(chat, msg, full, origin,
+                                         reply_to)
 
-    def _chathistory_record_out(self, chat, msg, text, origin):
+    def _chathistory_record_out(self, chat, msg, text, origin,
+                                reply_to=None):
         """Исходящее сообщение → история чата (фаза 3). Запись —
         форма входящей (record() не меняется): автор — бот, маркер
         out: true, origin — путь отправки. Правка (origin='edit') —
         с меткой edited, как входящие правки (_agent_msg).
+        reply_to — номер цитируемого сообщения (отправка с ответ-
+        цитатой, решение владельца 2026-12-20): в записи поле
+        reply_to; без цитаты поля нет (не None — как у входящих,
+        где reply_to есть только при ответе).
         ID — строки (согласованность с входящими: _id_str и
         convention «ID — строки» 2026-12-19): chat от вызывающего
         может прийти числом, bot_id — число из getMe.
@@ -1911,6 +1924,8 @@ class AgentDaemon:
              'origin': origin}
         if origin == 'edit':
             d['edited'] = True
+        if reply_to is not None:
+            d['reply_to'] = reply_to
         self._chathistory.record(d)
 
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
@@ -3004,7 +3019,8 @@ class AgentDaemon:
         msg = self.api.send_message(
             chat, self._md_text(req['text'], need_md), **kwargs)
         self._mark_sent()
-        self._log_sent(chat, msg, req['text'], 'send')
+        self._log_sent(chat, msg, req['text'], 'send',
+                       kwargs.get('reply_to'))
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date'),
@@ -3149,7 +3165,8 @@ class AgentDaemon:
         else:
             raise CommandError(f'неизвестный тип медиа: {kind!r}')
         self._mark_sent()
-        self._log_sent(chat, msg, caption or f'[{kind}]', 'media')
+        self._log_sent(chat, msg, caption or f'[{kind}]', 'media',
+                       reply_id)
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date')}
