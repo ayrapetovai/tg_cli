@@ -143,8 +143,10 @@ check('цикл: схема инструментов админа верная',
       == agentd.HARNESS_TOOL_SCHEMAS)
 
 # 2. Ошибка op не роняет цикл
+# п68: send без chat больше не ошибка (дефолт — текущий чат хода);
+# ошибка — session_history без chat (CommandError)
 d, api = make_daemon()
-llm = FakeLLM([tool('send', {'text': 'без чата'}), txt('понял, ошибки')])
+llm = FakeLLM([tool('session_history', {}), txt('понял, ошибки')])
 d.harness.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(2, ADMIN_ID)])

@@ -150,9 +150,11 @@ def _tool(name, desc, props, required=()):
 
 HARNESS_TOOL_SCHEMAS = [
     _tool('send', 'Отправить текстовое сообщение в чат',
-          {'chat': {'type': 'integer', 'description': 'id чата'},
+          {'chat': {'type': 'integer',
+                    'description': 'id чата; если пропущен — текущий '
+                                   'чат хода'},
            'text': {'type': 'string'}},
-          ('chat', 'text')),
+          ('text',)),
     _tool('send_media', 'Отправить медиа: фото/документ/голосое/стикер',
           {'kind': {'type': 'string',
                     'enum': ['photo', 'document', 'voice', 'sticker']},
@@ -692,6 +694,9 @@ def _agent_msg(u):
         'chat_id': chat.get('id'),
         'chat': (chat.get('title') or chat.get('first_name')
                  or chat.get('username')),
+        # п68: тип чата (private/group/supergroup/...) — гейт
+        # адресации в группах и ориентация модели
+        'chat_type': chat.get('type'),
         'message_id': m.get('message_id'),
         'date': m.get('date'),
         'author': author,
@@ -1116,6 +1121,10 @@ class AgentDaemon:
         # (reply_to): админ присылает картинку в одном сообщении, а
         # «сохрани на диск» отвечает на него отдельным.
         self._harness_msg = None
+        # Имена бота для гейта адресации в группах (п68): кешируются
+        # при первом групповом сообщении (getMe); None — ещё не
+        # получены (сбой — повторная попытка на следующем сообщении)
+        self._bot_names_cache = None
         if self.cfg.harness_enabled:
             # Файл сессий: harness.session_path из конфига или дефолт
             # рядом с конфигом (относительный путь разрешается от
@@ -1347,7 +1356,14 @@ class AgentDaemon:
             # inbox — аудит, харнес — ответ. Выключен — harness None,
             # поведение демона как раньше
             if self.harness is not None:
-                self._harness_q.put((cid_s, d))
+                if self._group_addressed(d):
+                    self._harness_q.put((cid_s, d))
+                else:
+                    # п68: групповое сообщение не адресовано боту — ход
+                    # не запускается (запись inbox остаётся — аудит)
+                    self.log.info('harness: чат=%s сообщение=%s не '
+                                  'адресовано боту — пропуск',
+                                  cid_s, d.get('message_id'))
         return new
 
     def _room(self, line_b):
@@ -1683,6 +1699,15 @@ class AgentDaemon:
         if op not in HARNESS_TOOL_NAMES:
             raise CommandError(f'инструмент модели недоступен: {op}')
         req = arguments if isinstance(arguments, dict) else {}
+        if op == 'send' and 'chat' not in req:
+            # п68: нет chat — текущий чат хода (страховка: модель
+            # знает текущий чат из контекста и может не указывать id)
+            cur = getattr(self, '_harness_chat', None)
+            if cur is None:
+                raise CommandError('send: нет chat и нет контекста '
+                                   'текущего чата')
+            req = dict(req)
+            req['chat'] = cur
         if op in harness_tools.TOOL_NAMES:
             if op == 'cd':
                 # п56: смена рабочей директории — только админ
@@ -1875,6 +1900,55 @@ class AgentDaemon:
                                f'({len(data) // mib} МБ — потолок '
                                f'{HARNESS_VISION_MAX_BYTES // mib} МБ)')
         return data
+
+    def _bot_names(self):
+        """Имена бота для гейта адресации в группах (п68): getMe при
+        первом вызове, результат кешируется (username + first_name,
+        нижний регистр, с @ и без). Сбой сети/токена — None: гейт на
+        это сообщение выключен (прежнее поведение), повторная попытка
+        на следующем групповом сообщении."""
+        if self._bot_names_cache is not None:
+            return self._bot_names_cache
+        try:
+            me = self.api.get_me() or {}
+        except Exception as e:
+            self.log.warning('harness: getMe не удался — гейт адресации '
+                             'в группах выключен: %s', e)
+            return None
+        names = set()
+        for key in ('username', 'first_name'):
+            n = str(me.get(key) or '').strip().lower()
+            if n:
+                names.add(n)
+                names.add('@' + n)
+        self._bot_names_cache = frozenset(names)
+        return self._bot_names_cache
+
+    def _group_addressed(self, d):
+        """Групповой чат — харнес только на сообщения, адресованные
+        боту: текст начинается с имени бота (п68, решение владельца
+        2026-12-19). Личный чат — всегда True (гейт не применяется).
+        Флаг group_address_only=false или сбой getMe — прежнее
+        поведение (True). Имя — токен: после префикса не должен идти
+        символ имени («@botпроверка» — не адресация, это другой
+        username)."""
+        if d.get('chat_type') not in ('group', 'supergroup'):
+            return True
+        if not self.cfg.harness_group_address_only:
+            return True
+        names = self._bot_names()
+        if not names:
+            return True
+        text = str(d.get('text') or '').strip().lower()
+        if not text:
+            return False
+        for n in names:
+            if text.startswith(n):
+                rest = text[len(n):]
+                if not rest or rest[0] not in (
+                        'abcdefghijklmnopqrstuvwxyz0123456789_+-'):
+                    return True
+        return False
 
     def _harness_loop(self):
         """Worker: очередь → окно объединения (п64) → LLM → ответ в чат.
@@ -2147,7 +2221,8 @@ class AgentDaemon:
         try:
             r = self.harness.handle(cid, text, is_admin=bool(d.get('admin')),
                                     author_id=d.get('author_id'),
-                                    images=images or None)
+                                    images=images or None,
+                                    chat_title=d.get('chat'))
             answer = r.get('text') or ''
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)

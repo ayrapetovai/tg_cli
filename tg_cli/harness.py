@@ -352,6 +352,22 @@ def build_messages(history, system_text):
     return [{'role': 'system', 'content': system_text}] + list(history)
 
 
+def _chat_context(sys_text, chat_id, chat_title=None):
+    """Текущий чат хода (п68, инцидент 2026-12-19: ответ из групповой
+    сессии ушёл в личку — модель не знала, в каком чате работает).
+    Блок добавляется к системному промпту ПОСЛЕ override (harness.
+    prompts) — это рантайм-контекст демона, а не текст промпта:
+    модель видит id чата хода и отправляет ответы туда (chat у send
+    необязателен — без него доставка в этот чат)."""
+    title = f' (title: {chat_title})' if chat_title else ''
+    return (sys_text +
+            '\n\n# Current chat\n'
+            f'- This turn comes from the chat with id {chat_id}{title}. '
+            'Deliver your replies there: the chat parameter of the send '
+            'tool is optional — without it the message goes to this '
+            'chat; you may also pass the id explicitly.')
+
+
 def _with_images(msgs, img_msg, images):
     """Копия запроса с картинками (п58): содержимое пользовательского
     сообщения хода заменяется частями OpenAI (текст + image_url
@@ -1006,7 +1022,7 @@ class Harness:
                               'total_tokens': 0}
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
-               images=None):
+               images=None, chat_title=None):
         """Обработать одно сообщение до конца. Возврат:
         {'text': ответ, 'iterations': раундов, 'usage': {токены},
          'limited': попалась на потолок или нет}.
@@ -1026,7 +1042,11 @@ class Harness:
         статусе). Команды чата (WIPE_COMMANDS: /wipe, /стереть —
         стирание сессии, решение владельца 2026-12-18) перехватываются
         ДО бюджет-гейта: команда токены не тратит и в историю не
-        попадает — модель её не видит."""
+        попадает — модель её не видит.
+
+        chat_title (п68) — заголовок чата хода: добавляется в контекст
+        системного промпта админа (модель видит, в какой чат
+        работает; личка/ask — без заголовка, просто id)."""
         cmd = text.strip()
         if cmd in WIPE_COMMANDS:
             n = self.sessions.delete(chat_id)
@@ -1052,6 +1072,11 @@ class Harness:
         mark = len(history)
         role = 'admin' if is_admin else 'user'
         sys_text = system_prompt(role, self.prompts, self.auto_report)
+        if is_admin:
+            # п68: контекст текущего чата — модель знает, в какой чат
+            # отправлять ответ (инцидент 2026-12-19: ответ из групповой
+            # сессии ушёл в личку). User-роль — без инструментов, не нужен
+            sys_text = _chat_context(sys_text, chat_id, chat_title)
         tools = None
         if is_admin and self.executor and self.tool_schemas:
             tools = self.tool_schemas

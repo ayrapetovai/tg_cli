@@ -935,7 +935,8 @@ class _Harness18:
         self.answer18 = answer
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
-               images=None):     # п58: картинки (ask — только текст)
+               images=None, chat_title=None):   # п58: картинки; п68:
+        # контекст чата (ask — только текст, без заголовка)
         self.calls18.append((chat_id, text, is_admin, author_id))
         if self.delay18:
             time.sleep(self.delay18)

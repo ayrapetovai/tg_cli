@@ -87,11 +87,11 @@ def make(harness_on=True):
                               None, 'open'), api
 
 
-def upd(uid, text='привет'):
+def upd(uid, text='привет', author='777'):
     return {'update_id': uid, 'message': {
         'message_id': uid, 'date': 1700000000 + uid,
         'chat': {'id': 100, 'type': 'private', 'first_name': 'Юзер'},
-        'from': {'id': 777, 'first_name': 'Юзер'}, 'text': text}}
+        'from': {'id': author, 'first_name': 'Юзер'}, 'text': text}}
 
 
 def wait_for(pred, timeout=5.0):
@@ -160,14 +160,16 @@ class ScriptLLM:
 d.harness.client = ScriptLLM()
 # Оценка запроса ЦЕЛИКОМ (sys + схемы + история): маленький override
 # промпта и пустые схемы — арифметика предсказуема. Потолок 23 при
-# окне 26: оценка 23 после 2-го хода — компактификация суммаризацией
+# окне 26: оценка 23 после 2-го хода — компактификация суммаризацией.
+# Ходы — не-админа (888): п68-блок контекста чата добавляется только
+# админскому промпту — арифметика оценок прежняя
 d.harness.prompts = {'admin': 'S', 'user': 'S'}
 d.harness.tool_schemas = []
 d.harness.context_tokens = 26
 d.harness.compact_keep = 10
 threading.Thread(target=d._harness_loop, daemon=True).start()
-d._process_updates([upd(2, 'у' * 30)])
-d._process_updates([upd(3, 'а' * 30)])
+d._process_updates([upd(2, 'у' * 30, author='888')])
+d._process_updates([upd(3, 'а' * 30, author='888')])
 check('служебные: обработка дошла', wait_for(lambda: len(api.sent) >= 2))
 h = d.op_status({})['harness']
 check('служебные: суммаризация учтена отдельно',

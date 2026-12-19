@@ -108,6 +108,11 @@ HARNESS_DEFAULTS = {
                                 # (прежнее поведение); False (дефолт):
                                 # демон итог не доставляет — модель
                                 # отчитывается через send
+    'group_address_only': True,  # п68: в групповых чатах харнес
+                                # запускается только на сообщения,
+                                # адресованные боту (текст начинается
+                                # с имени бота); False — прежнее
+                                # поведение (ход на каждое сообщение)
     # Веб-инструменты (п48 PROPOSALS.md): webfetch / websearch
     'websearch_provider': 'tavily',  # провайдер поиска (реестр
                                     # harness_tools._WEBSEARCH_PROVIDERS;
@@ -614,6 +619,13 @@ class Config:
         доставляет, модель отчитывается через send; True — прежняя
         доставка финального текста демоном)."""
         return bool(self.harness.get('auto_report', False))
+
+    @property
+    def harness_group_address_only(self):
+        """Адресация в группах п68 (bool; дефолт True — ход только на
+        сообщения, начинающиеся с имени бота; False — прежнее
+        поведение: ход на каждое сообщение группы)."""
+        return bool(self.harness.get('group_address_only', True))
 
     @property
     def harness_edit_diff(self):

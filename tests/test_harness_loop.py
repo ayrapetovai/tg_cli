@@ -223,11 +223,12 @@ check('usage: сумма по раундам',
                      'total_tokens': 20})
 
 # 8. Системный промпт по роли: админ — своя версия
+# п68: к промпту добавляется блок текущего чата — проверка startswith
 llm = FakeLLM([text_resp('да')])
 h = Harness(llm)
 h.handle(8, 'привет', is_admin=True)
 check('роль админа: системный промпт админской версии',
-      llm.calls[0]['messages'][0]['content'] == SYSTEM_PROMPT_ADMIN)
+      llm.calls[0]['messages'][0]['content'].startswith(SYSTEM_PROMPT_ADMIN))
 
 # 9. Пустой SessionStore и переиспользование сессии между сообщениями
 store = SessionStore()

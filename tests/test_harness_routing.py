@@ -144,9 +144,10 @@ check('админ: ответ дошёл', wait_for(lambda: api.sent) and
       api.sent == [(CHAT, 'ответ админу')])
 check('админ: inbox-аудит продолжается', len(d.inbox) == 1)
 # make_daemon по умолчанию auto_report=True — вариант доставки демоном
+# п68: к промпту добавляется блок текущего чата — проверка startswith
 check('админ: системный промпт админской версии',
       llm.calls[0]['messages'][0]['content']
-      == SYSTEM_PROMPT_ADMIN_AUTO_REPORT)
+      .startswith(SYSTEM_PROMPT_ADMIN_AUTO_REPORT))
 check('админ: «печатает…» поднималось', CHAT in api.actions)
 
 # 3. Не-админ из белого списка: роль пользователя
