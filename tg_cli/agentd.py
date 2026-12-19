@@ -192,9 +192,9 @@ HARNESS_TOOL_SCHEMAS = [
           {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'},
            'emoji': {'type': 'string'}},
           ('chat', 'mid', 'emoji')),
-    _tool('pin', 'Закрепить сообщение в чате (нужны права администратора '
-                 '"закрепление сообщений"; в личке с ботом Telegram '
-                 'закрепление не принимает)',
+    _tool('pin', 'Закрепить сообщение в чате: в личке — без прав; в '
+                 'группе нужны права администратора "закрепление '
+                 'сообщений"',
           {'chat': {'type': 'integer',
                     'description': 'id чата; если пропущен — текущий '
                                    'чат хода'},
@@ -2760,9 +2760,11 @@ class AgentDaemon:
         Bot-режим: pinChatMessage (с silent). User-режим: Telethon
         pin_message (реализация есть; в этой среде Telethon не
         установлен — на живом не проверялась; silent не передаётся).
-        В личке с ботом Telegram закрепление не принимает — ошибка
-        API пройдёт наверх честно; в группах нужен админ с правом
-        закрепления. Квитанция: {ok, chat_id, message_id}.
+        Личка: закрепление работает без прав (проверено живьём
+        2026-12-19); группа/supergroup: нужны права админа
+        «закрепление сообщений» (can_pin_messages) — без них Telegram
+        отвечает «not enough rights». Квитанция: {ok, chat_id,
+        message_id}.
         """
         chat, mid = req.get('chat'), req.get('mid')
         if chat is None or mid is None:
@@ -2776,8 +2778,9 @@ class AgentDaemon:
 
     def op_unpin(self, req):
         """Открепить: mid — конкретное сообщение, all — все
-        (unpinAllChatMessages — только bot-режим). В личке Telegram
-        тоже отказывает. Квитанция: {ok, chat_id, message_id} или
+        (unpinAllChatMessages — только bot-режим). Личка: работает
+        без прав (проверено живьём 2026-12-19); группа — как у pin.
+        Квитанция: {ok, chat_id, message_id} или
         {ok, chat_id, all}."""
         chat = req.get('chat')
         if chat is None:

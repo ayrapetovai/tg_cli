@@ -2030,8 +2030,9 @@ def _agent_pin(ctx, args, ui, mode):
     закреплённое (getChat.pinned_message; Bot API полного списка не
     отдаёт). User-режим — через Telethon (реализация есть; в этой
     среде Telethon не установлен, на живом не проверялась; --all и
-    pinned только bot-режим). В личке с ботом Telegram закрепление
-    не принимает — ошибка API пройдёт наверх. Квитанция: {ok,
+    pinned только bot-режим). Личка: работает без прав (проверено
+    живьём 2026-12-19); группа: нужны права «закрепление сообщений».
+    Квитанция: {ok,
     chat_id, message_id}; при --all: {ok, chat_id, all}; pinned:
     {ok, chat_id, pinned|null}."""
     if mode == 'pinned':

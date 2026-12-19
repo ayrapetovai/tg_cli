@@ -220,8 +220,8 @@ class TelegramApi:
                          disable_notification=bool(silent) or None)
 
     def pin_chat_message(self, chat_id, message_id, silent=False):
-        # в личке с ботом Telegram закрепление не принимает —
-        # ошибка API пройдёт наверх честно
+        # личка: закрепление без прав (проверено живьём 2026-12-19);
+        # группа/supergroup: нужны права «закрепление сообщений»
         return self.call('pinChatMessage', chat_id=chat_id,
                          message_id=message_id,
                          disable_notification=bool(silent) or None)
