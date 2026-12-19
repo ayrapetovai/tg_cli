@@ -604,6 +604,41 @@ def _agent_reaction(u):
     }
 
 
+def _forward_author(m):
+    """Автор оригинала пересланного сообщения (п65): имя или ID
+    строкой, иначе None.
+
+    Маркеры Bot API: forward_origin (type 'user' — sender_user,
+    'chat' — sender_chat, 'hidden_user' — отправитель не
+    раскрывается), устаревшие forward_from (пользователь) /
+    forward_from_chat (чат) и forward_sender_name (анонимный автор
+    канала). Имени нет — ID строкой; автора нет вовсе — None.
+    """
+    fo = m.get('forward_origin')
+    if isinstance(fo, dict):
+        t = fo.get('type')
+        if t == 'user':
+            s = fo.get('sender_user') or {}
+            return (_sender_name(s)
+                    or (str(s['id']) if s.get('id') is not None
+                        else None))
+        if t == 'chat':
+            c = fo.get('sender_chat') or {}
+            return (c.get('title') or c.get('first_name')
+                    or c.get('username'))
+        return None                      # hidden_user / неизвестный тип
+    s = m.get('forward_from')
+    if isinstance(s, dict):
+        return (_sender_name(s)
+                or (str(s['id']) if s.get('id') is not None else None))
+    c = m.get('forward_from_chat')
+    if isinstance(c, dict):
+        return (c.get('title') or c.get('first_name')
+                or c.get('username'))
+    name = m.get('forward_sender_name')
+    return str(name) if name else None
+
+
 def _agent_msg(u):
     """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
 
@@ -612,6 +647,8 @@ def _agent_msg(u):
     у документов — имя файла. Ответ: reply_to — номер цитируемого
     сообщения, reply_text — его текстовый фрагмент либо имя файла/
     метка типа (п63; bot-режим; user-режим — только номер).
+    Пересылка: forwarded/forward_author/forward_date — факт
+    пересылки и источник оригинала (п65; bot-режим).
     Нажатие кнопки — запись type=callback;
     реакция на сообщение — запись type=reaction. Правка
     (edited_message) — та же запись с метками edited/edit_date.
@@ -669,6 +706,20 @@ def _agent_msg(u):
         # сообщения (тот же message_id); поле есть только у правок
         d['edited'] = True
         d['edit_date'] = m.get('edit_date')
+    # Пересылка (п65, решение владельца 2026-12-19 — только пункт 1):
+    # факт пересылки и источник — в полях записи (inbox →
+    # export_records); текст пересланного сообщения НЕ трогаем —
+    # подачу для модели не меняем
+    if (m.get('forward_origin') or m.get('forward_from')
+            or m.get('forward_from_chat')
+            or m.get('forward_sender_name')
+            or m.get('forward_date') is not None):
+        d['forwarded'] = True
+        fa = _forward_author(m)
+        if fa is not None:
+            d['forward_author'] = fa
+        if m.get('forward_date') is not None:
+            d['forward_date'] = m['forward_date']
     return d
 
 

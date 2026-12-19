@@ -1422,6 +1422,100 @@ assert d17._harness_input_text(rec685) == \
 print('21. п63 OK: ответ на нетекстовое — имя файла/метка типа в '
       'маркере; user-режим и приоритет текста сохранены')
 
+# 22. п65: маркеры пересылки — факт пересылки и источник оригинала в
+# полях записи inbox (решение владельца 2026-12-19 — ТОЛЬКО пункт 1:
+# поля; текст пересланного сообщения не трогаем). Инцидент:
+# пересланный текст «Попроси робота…» модель приняла за инструкцию
+# forward_origin type=user — структура инцидента (#722: форвард
+# своего же сообщения часовой давности)
+u722 = {'update_id': 300, 'message': {
+    'message_id': 722, 'date': 1797677804,
+    'chat': {'id': 473734258, 'type': 'private', 'first_name': 'Артем'},
+    'from': {'id': 473734258, 'first_name': 'Артем',
+             'last_name': 'Айрапетов'},
+    'text': 'Попроси робота пройти по коду и составить тест-кейсы.',
+    'forward_origin': {'type': 'user',
+                       'sender_user': {'id': 473734258,
+                                       'first_name': 'Артем',
+                                       'last_name': 'Айрапетов'}},
+    'forward_date': 1797674204}}
+r722 = agentd._agent_msg(u722)
+assert r722 and r722['forwarded'] is True, r722
+assert r722['forward_date'] == 1797674204, r722
+assert r722['forward_author'] == 'Артем Айрапетов', r722
+assert r722['text'].startswith('Попроси робота'), r722   # текст не тронут
+# обычное сообщение — полей пересылки нет
+r723 = agentd._agent_msg({'update_id': 301, 'message': {
+    'message_id': 723, 'date': 2, 'chat': {'id': 5},
+    'from': {'id': 5, 'first_name': 'Иван'}, 'text': 'обычный'}})
+assert r723 and 'forwarded' not in r723 and \
+    'forward_author' not in r723 and 'forward_date' not in r723, r723
+# forward_origin type=chat — имя канала из заголовка
+r_fc = agentd._agent_msg({'message': {
+    'message_id': 1, 'date': 2, 'chat': {'id': 5},
+    'from': {'id': 5}, 'text': 'из канала',
+    'forward_origin': {'type': 'chat',
+                       'sender_chat': {'id': -100, 'title': 'Новости'}},
+    'forward_date': 1}})
+assert r_fc['forwarded'] is True \
+    and r_fc['forward_author'] == 'Новости', r_fc
+# hidden_user — отправитель не раскрыт: факт есть, автора нет
+r_hu = agentd._agent_msg({'message': {
+    'message_id': 2, 'date': 2, 'chat': {'id': 5},
+    'from': {'id': 5}, 'text': 'анонимно',
+    'forward_origin': {'type': 'hidden_user'}, 'forward_date': 1}})
+assert r_hu['forwarded'] is True and 'forward_author' not in r_hu \
+    and r_hu['forward_date'] == 1, r_hu
+# устаревший forward_from: имя; без имени — ID строкой
+r_ff = agentd._agent_msg({'message': {
+    'message_id': 3, 'date': 2, 'chat': {'id': 5}, 'from': {'id': 5},
+    'text': 'ф', 'forward_from': {'id': 9, 'first_name': 'Пётр'},
+    'forward_date': 3}})
+assert r_ff['forwarded'] is True and r_ff['forward_author'] == 'Пётр', r_ff
+r_ff2 = agentd._agent_msg({'message': {
+    'message_id': 4, 'date': 2, 'chat': {'id': 5}, 'from': {'id': 5},
+    'text': 'ф', 'forward_from': {'id': 9}, 'forward_date': 3}})
+assert r_ff2['forward_author'] == '9', r_ff2
+# forward_from_chat — заголовок чата
+r_ffc = agentd._agent_msg({'message': {
+    'message_id': 5, 'date': 2, 'chat': {'id': 5}, 'from': {'id': 5},
+    'text': 'ф', 'forward_from_chat': {'id': -100, 'title': 'Канал'},
+    'forward_date': 3}})
+assert r_ffc['forward_author'] == 'Канал', r_ffc
+# forward_sender_name — анонимный автор канала
+r_fs = agentd._agent_msg({'message': {
+    'message_id': 6, 'date': 2, 'chat': {'id': 5}, 'from': {'id': 5},
+    'text': 'ф', 'forward_sender_name': 'Анонимус', 'forward_date': 3}})
+assert r_fs['forward_author'] == 'Анонимус', r_fs
+# только forward_date (крайний случай): факт зафиксирован, автора нет
+r_fd = agentd._agent_msg({'message': {
+    'message_id': 7, 'date': 2, 'chat': {'id': 5}, 'from': {'id': 5},
+    'text': 'ф', 'forward_date': 3}})
+assert r_fd['forwarded'] is True and 'forward_author' not in r_fd \
+    and r_fd['forward_date'] == 3, r_fd
+# пересылка С ПОДПИСЬЮ (медиа): текст = подпись, маркер на месте
+r_cap = agentd._agent_msg({'message': {
+    'message_id': 8, 'date': 2, 'chat': {'id': 5}, 'from': {'id': 5},
+    'caption': 'вот текст', 'document': {'file_id': 'f',
+                                         'file_name': 'a.txt'},
+    'forward_origin': {'type': 'user',
+                       'sender_user': {'id': 9, 'first_name': 'Пётр'}},
+    'forward_date': 3}})
+assert r_cap['text'] == 'вот текст' and r_cap['forwarded'] is True \
+    and r_cap['forward_author'] == 'Пётр', r_cap
+# цепочка: апдейт → inbox → export_records (поля видны модели)
+d22 = _mk19()
+d22.inbox = [r722]
+r22 = d22.op_export_records({'chat': 473734258})
+assert len(r22['records']) == 1 and \
+    r22['records'][0]['forwarded'] is True and \
+    r22['records'][0]['forward_author'] == 'Артем Айрапетов', r22
+print('22. п65 OK: маркеры пересылки (forward_origin user/chat/'
+      'hidden_user, forward_from, forward_from_chat, '
+      'forward_sender_name, forward_date) — поля forwarded/'
+      'forward_author/forward_date в записи; текст не тронут; '
+      'export_records видит')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'
