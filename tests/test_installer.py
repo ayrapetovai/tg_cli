@@ -90,6 +90,30 @@ assert rc == 0 and not dry1.exists() and 'dry-run' in out, out
 print('2. install OK: копирование шаблона, чужой конфиг не перезаписан,'
       ' dry-run чист')
 
+# 2b. п72: отчёт о плейсхолдерах — свежая установка (все 4 поля
+#     шаблона) и заполненный конфиг (отчёта нет)
+ph_dir = TMP / 'cfg_ph'
+rc, out = quiet(installer.do_install, ph_dir, installer.REPO_DIR,
+                dry_run=False)
+assert rc == 0, out
+assert 'плейсхолдеры в конфиге' in out, out
+for field in ('token', 'harness.base_url', 'harness.api_key',
+              'harness.model'):
+    assert field in out, out
+full_dir = TMP / 'cfg_full'
+full_dir.mkdir()
+(full_dir / 'config.json').write_text(json.dumps(
+    {'token': '123:abc', 'harness': {'enabled': True,
+                                     'base_url': 'http://x/v1',
+                                     'api_key': None, 'model': 'm'}},
+    ensure_ascii=False), encoding='utf-8')
+rc, out = quiet(installer.do_install, full_dir, installer.REPO_DIR,
+                dry_run=False)
+assert rc == 0, out
+assert 'плейсхолдеры в конфиге' not in out, out
+print('2b. п72 OK: отчёт о плейсхолдерах (шаблон — все 4 поля;'
+      ' заполненный конфиг — отчёта нет)')
+
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'
 u_dir.mkdir()

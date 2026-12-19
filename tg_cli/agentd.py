@@ -37,7 +37,7 @@ from . import file_snapshots, harness_tools, scheduler as scheduler_mod
 from .api import TelegramError
 from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir, md_to_html)
-from .config import harness_config_error
+from .config import harness_config_error, token_placeholder_error
 from .harness import (Harness, LLMClient, LLMError, SessionStore,
                       TokenBudget, WebSearchBudget)
 from .logging_setup import get_logger as _get_log
@@ -1059,6 +1059,13 @@ class AgentDaemon:
     def __init__(self, ctx, filt_allow, mode, offset=0):
         self.ctx = ctx
         self.cfg = ctx.config
+        # Плейсхолдер токена в конфиге — отказ старта с понятной
+        # причиной (п72): иначе непонятный 401 от getMe на первом
+        # опросе
+        t_err = token_placeholder_error(self.cfg.token)
+        if t_err:
+            _get_log().error('демон: %s', t_err)
+            raise CommandError(t_err)
         # Валидация харнес-конфига (HARNESS.md «Конфиг»): enabled=true
         # без ключа/модели — отказ стартовать: ошибка сразу на старте,
         # а не на первом сообщении. Detached-дочка: причина уходит в

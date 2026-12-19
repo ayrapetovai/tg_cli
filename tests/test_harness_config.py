@@ -11,6 +11,8 @@
   * частичная секция — пропущенные ключи берут дефолты через свойства;
   * числа: мусор/отрицательные — дефолт, token_cap_per_day=0 — выключен;
   * prompts: override, обрезка пробелов, пустая строка — None;
+  * п72: плейсхолдеры шаблона <...> — отказ старта (harness-поля при
+    enabled=true, токен — всегда); find_placeholders/token_*_error;
   * встраивание: AgentDaemon.__init__ падает при enabled без модели
     и проходит при корректной секции (ключ не обязателен);
   * save/load: секция переживает round-trip;
@@ -31,7 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
 from tg_cli.commands import CommandError
-from tg_cli.config import HARNESS_DEFAULTS, Config, harness_config_error
+from tg_cli.config import (HARNESS_DEFAULTS, Config, find_placeholders,
+                           harness_config_error, token_placeholder_error)
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_harness_unit'
 if TMP.exists():
@@ -148,6 +151,48 @@ err = harness_config_error({'enabled': True, 'model': 'm',
 check('известные ключи (workdir/context_tokens): тихо', err is None)
 err = harness_config_error({'enabled': False, 'мусор': 1})
 check('enabled=false: неизвестные ключи игнорируются', err is None)
+
+# 4c. п72: плейсхолдеры шаблона в harness при enabled=true — отказ
+#     старта: незаполненный <...> уронил бы вызов модели в рантайме
+c = cfg_with({'harness': {'enabled': True, 'model': '<имя модели>'}})
+err = harness_config_error(c.data.get('harness'))
+check('плейсхолдер model: ошибка', err is not None
+      and 'model' in err and 'плейсхолдер' in err)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'base_url': '<LLM API URL>'}})
+err = harness_config_error(c.data.get('harness'))
+check('плейсхолдер base_url: ошибка', err is not None
+      and 'base_url' in err and 'плейсхолдер' in err)
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
+                          'api_key': '<LLM API KEY>'}})
+err = harness_config_error(c.data.get('harness'))
+check('плейсхолдер api_key: ошибка', err is not None
+      and 'api_key' in err and 'плейсхолдер' in err)
+c = cfg_with({'harness': {'enabled': False, 'model': '<имя модели>',
+                          'base_url': '<LLM API URL>'}})
+check('enabled=false: плейсхолдеры игнорируются',
+      harness_config_error(c.data.get('harness')) is None)
+
+# 4d. п72: find_placeholders и token_placeholder_error
+c = cfg_with({'token': '<Telegram bot API KEY>',
+              'harness': {'base_url': '<LLM API URL>',
+                          'api_key': '<LLM API KEY>',
+                          'model': '<имя модели>'}})
+check('find_placeholders: все 4 поля шаблона',
+      find_placeholders(c.data) == ['token', 'harness.base_url',
+                                    'harness.api_key', 'harness.model'])
+c = cfg_with({'token': '123:abc', 'harness': {'model': 'm'}})
+check('find_placeholders: заполнено — пустой список',
+      find_placeholders(c.data) == [])
+c = cfg_with({'token': 'sk-<x>', 'harness': {'model': 'a<b'}})
+check('find_placeholders: <...> внутри значения — не плейсхолдер',
+      find_placeholders(c.data) == [])
+check('token_placeholder_error: плейсхолдер — ошибка',
+      token_placeholder_error('<Telegram bot API KEY>') is not None)
+check('token_placeholder_error: заполнен — None',
+      token_placeholder_error('123:abc') is None)
+check('token_placeholder_error: нет токена — None',
+      token_placeholder_error(None) is None)
 
 # 5. enabled=false при пустой остальной секции — ошибок нет
 c = cfg_with({'harness': {'enabled': False}})
@@ -272,6 +317,31 @@ try:
     check('демон: без секции harness — старт проходит (CLI-режим)', True)
 except Exception:
     check('демон: без секции harness — старт проходит (CLI-режим)', False)
+
+# 12b. п72: плейсхолдер токена — отказ старта с понятной причиной
+#      (иначе непонятный 401 от getMe на первом опросе)
+ph_tok = cfg_with({'token': '<Telegram bot API KEY>'})
+try:
+    agentd.AgentDaemon(_Ctx(ph_tok), None, 'open')
+    check('демон: плейсхолдер токена — отказ старта', False)
+except CommandError as e:
+    check('демон: плейсхолдер токена — отказ старта',
+          'плейсхолдер' in str(e))
+ph_h = cfg_with({'token': 'x',
+                 'harness': {'enabled': True, 'model': '<имя модели>'}})
+try:
+    agentd.AgentDaemon(_Ctx(ph_h), None, 'open')
+    check('демон: плейсхолдер model в harness — отказ старта', False)
+except CommandError as e:
+    check('демон: плейсхолдер model в harness — отказ старта',
+          'model' in str(e) and 'плейсхолдер' in str(e))
+ph_off = cfg_with({'token': 'x', 'harness': {'enabled': False,
+                                             'model': '<имя модели>'}})
+try:
+    agentd.AgentDaemon(_Ctx(ph_off), None, 'open')
+    check('демон: плейсхолдер при enabled=false — старт проходит', True)
+except Exception:
+    check('демон: плейсхолдер при enabled=false — старт проходит', False)
 
 # 13. save/load: секция переживает round-trip
 c = cfg_with({'token': 'x'})

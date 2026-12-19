@@ -7,6 +7,7 @@
 import copy
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -143,6 +144,47 @@ def _harness_enabled(h):
     return bool(v)
 
 
+# Плейсхолдеры шаблона config.template.json (п72): значения в угловых
+# скобках <...> — заполнить ДО запуска. Проверяются только поля-
+# плейсхолдеры шаблона (token, harness.base_url, harness.api_key,
+# harness.model): легитимные значения могут содержать <...> внутри.
+PLACEHOLDER_RE = re.compile(r'^<[^<>]+>$')
+PLACEHOLDER_FIELDS = (
+    ('token',),
+    ('harness', 'base_url'),
+    ('harness', 'api_key'),
+    ('harness', 'model'),
+)
+
+
+def is_placeholder(value):
+    """Значение — плейсхолдер шаблона: строка вида <...> ('<имя модели>')."""
+    return isinstance(value, str) and bool(PLACEHOLDER_RE.match(value.strip()))
+
+
+def find_placeholders(data):
+    """Поиск плейсхолдеров шаблона в конфиге: ['token',
+    'harness.base_url'] — точечные пути полей со значением <...>."""
+    out = []
+    for path in PLACEHOLDER_FIELDS:
+        node = data
+        for part in path:
+            node = node.get(part) if isinstance(node, dict) else None
+        if is_placeholder(node):
+            out.append('.'.join(path))
+    return out
+
+
+def token_placeholder_error(token):
+    """Токен — плейсхолдер шаблона: понятная причина отказа старта
+    (п72); иначе на первом же опросе — непонятный 401 от getMe."""
+    if is_placeholder(token):
+        return (f'токен бота — плейсхолдер шаблона ({token!r}): '
+                f'заполни конфиг (token) или переменную окружения '
+                f'{ENV_TOKEN}')
+    return None
+
+
 def harness_config_error(harness_section):
     """Валидация секции harness (HARNESS.md «Конфиг»): None — ошибок нет;
     строка — причина отказа стартовать.
@@ -163,6 +205,13 @@ def harness_config_error(harness_section):
         return None
     if not _harness_enabled(harness_section):
         return None
+    # Плейсхолдеры шаблона в harness-полях — отказ старта (п72):
+    # незаполненный <...> уронил бы вызов модели в рантайме
+    for key in ('base_url', 'api_key', 'model'):
+        v = harness_section.get(key)
+        if is_placeholder(v):
+            return (f'enabled=true, но harness.{key} — плейсхолдер '
+                    f'шаблона ({v!r}): заполни конфиг')
     if not (str(harness_section.get('model') or '').strip()):
         return 'enabled=true, но не задана harness.model'
 

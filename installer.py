@@ -48,7 +48,7 @@ if str(REPO_DIR) not in sys.path:
 
 from tg_cli import __version__, agentd, security  # noqa: E402
 from tg_cli.commands import CommandError  # noqa: E402
-from tg_cli.config import DEFAULT_PATH, Config  # noqa: E402
+from tg_cli.config import DEFAULT_PATH, Config, find_placeholders  # noqa: E402
 
 TEMPLATE_NAME = 'config.template.json'
 DEFAULT_CONFIG_DIR = DEFAULT_PATH.parent
@@ -168,13 +168,29 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
             print(f'  [FAIL] не удалось создать конфиг: {e}')
             return 1
         print(f'  [ok] конфиг создан из шаблона: {cfg_path}')
+    # Плейсхолдеры в конфиге (п72): что заполнить перед запуском —
+    # проверяем и свеже скопированный, и уже существующий конфиг
+    found = []
+    if cfg_path.is_file():
+        try:
+            found = find_placeholders(
+                json.loads(cfg_path.read_text(encoding='utf-8-sig')))
+        except (OSError, ValueError):
+            found = []
+        if found:
+            print(f'  [!!] плейсхолдеры в конфиге: {", ".join(found)}'
+                  ' — заполни перед запуском')
     # Права: best-effort отчёт (полноценный аудит — на старте клиента)
     if config_dir.is_dir():
         for prob in security.check_permissions(config_dir):
             print(f'  [!!] права: {prob}')
     print('  далее:')
-    print('    1. заполни плейсхолдеры в config.json: <Telegram bot API KEY>,'
-          ' <LLM API URL>, <LLM API KEY>, <имя модели>')
+    if found:
+        print('    1. заполни плейсхолдеры в config.json: '
+              + ', '.join(found))
+    else:
+        print('    1. заполни config.json: token; секция harness '
+              '(base_url, api_key, model) при enabled: true')
     print('    2. запусти демона: python main.py agent serve --detach'
           ' --allow ID')
     return 0
