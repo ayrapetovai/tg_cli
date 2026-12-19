@@ -39,18 +39,34 @@ cfg_path.write_text(json.dumps({'token': 'X', 'admins': ['42'],
 config = Config(str(cfg_path))
 
 
+class _NotifyList(list):
+    """Список, будящий Condition при append (п61): тест добавил апдейт
+    — ждущий get_updates демона просыпается сразу; FakeApi записал в лог
+    отправки — wait_sent просыпается сразу. Без опроса и снов."""
+
+    def __init__(self, cond, items=()):
+        super().__init__(items)
+        self._cond = cond
+
+    def append(self, x):
+        super().append(x)
+        with self._cond:
+            self._cond.notify_all()
+
+
 class FakeApi:
     """Фейковый API: два апдейта на старте, отправка — в лог."""
 
     def __init__(self):
-        self.sent = []
+        self.cond = threading.Condition()   # п61: одна Condition на всё
+        self.sent = _NotifyList(self.cond)
         self.actions = []
         self.pinned = []
         self.unpinned = []
         self.unpinned_all = []
         self._photo_mids = set()
         now = int(time.time())
-        self.updates = [
+        self.updates = _NotifyList(self.cond, [
             {'update_id': 10, 'message': {
                 'message_id': 1, 'date': now,
                 'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
@@ -61,15 +77,28 @@ class FakeApi:
                 'chat': {'id': 222, 'type': 'private', 'first_name': 'Босс'},
                 'from': {'id': 42, 'first_name': 'Босс'},
                 'text': 'команда админа'}},
-        ]
+        ])
 
     def get_updates(self, offset=None, timeout=0, limit=100,
                     socket_timeout=None, allowed_updates=None):
-        if self.updates:
-            ups, self.updates = self.updates, []
-            return ups
-        time.sleep(0.2)          # имитация long-poll
-        return []
+        # п61: вместо sleep(0.2) — одно Condition-ожидание на виток:
+        # при append апдейта _NotifyList будит нас сразу; по таймауту
+        # (0.2 с) возвращаем [] — как старый long-poll. Циклом while
+        # делать нельзя: при пустых апдейтах демон застрял бы здесь
+        # навсегда и витки (очередь отправки и пр.) не крутились бы
+        with self.cond:
+            if not self.updates:
+                self.cond.wait(0.2)
+            if not self.updates:
+                return []
+            ups, self.updates = self.updates, _NotifyList(self.cond)
+        return ups
+
+    def wake(self):
+        """Разбудить опрос демона (п61): после изменений, невидимых
+        через список updates (запись send_later в очереди)."""
+        with self.cond:
+            self.cond.notify_all()
 
     def send_message(self, chat_id, text, reply_to=None, silent=False,
                      **extra):
@@ -145,7 +174,42 @@ ctx._api = FakeApi()
 api = ctx.api
 
 config.ensure_agent_auth()
+
+# п61: событийная синхронизация вместо опросов/снов:
+# - хук server_socket: notifies о подъёме сокета демона;
+# - обёртка _process_updates (атрибут экземпляра — run() резолвит его
+#   при вызове): notify ПОСЛЕ полного завершения (кольцо сырых +
+#   фильтры + inbox) — запасу wait_processed 0.05 с «на добивание»
+#   больше не нужно: к моменту пробуждения всё уже записано
+started = {}
+sock_cond = threading.Condition()
+_orig_server_socket = agentd.server_socket
+
+
+def _server_socket_hook(config_, *a, **kw):
+    s = _orig_server_socket(config_, *a, **kw)
+    with sock_cond:
+        started['ok'] = True
+        sock_cond.notify_all()
+    return s
+
+
+agentd.server_socket = _server_socket_hook
+
 daemon = agentd.AgentDaemon(ctx, None, 'open', None)
+proc_cond = threading.Condition()
+_orig_process = daemon._process_updates
+
+
+def _process_hook(ups):
+    r = _orig_process(ups)
+    with proc_cond:
+        proc_cond.notify_all()
+    return r
+
+
+daemon._process_updates = _process_hook
+
 t = threading.Thread(target=daemon.run, daemon=True)
 t.start()
 
@@ -155,50 +219,61 @@ def call(op, **params):
 
 
 def wait_processed(update_ids, timeout=6.0):
-    """Ждать обработки апдейтов демоном (п60: вместо фиксированных
-    sleep(0.8) — быстрее в обычном случае, не флакает под нагрузкой).
+    """Ждать обработки апдейтов демоном (п61: событийно, без опроса).
 
-    Кольцо сырых апдейтов (agent tail) пополняется в начале обработки
-    каждого апдейта, ДО фильтров (бан/белый список/шум) — появление
-    id в кольце = апдейт взят витком опроса. Обработка (фильтр →
-    inbox / флаг interrupt) — синхронный блок того же витка
-    (микросекунды), но GIL может переключить поток: маленький запас
-    после обнаружения. Таймаут — AssertionError с ids (тест краснеет,
-    а не висит)."""
+    daemon._process_updates обёрнут (п61): после полного завершения
+    (кольцо сырых + фильтры + inbox) будит proc_cond — пробуждение
+    означает «всё записано», запас не нужен. Потолок ожидания 0.25 с
+    — страховка от теоретически пропущенного notify. Таймаут —
+    AssertionError с ids (тест краснеет, а не висит)."""
     ids = set(update_ids)
     deadline = time.time() + timeout
-    while time.time() < deadline:
+    while True:
         have = {u.get('update_id')
                 for u in call('tail', limit=100)['updates']}
         if ids <= have:
-            time.sleep(0.05)   # запас: добивание фильтрации/inbox
             return True
-        time.sleep(0.05)
-    raise AssertionError(f'апдейты {sorted(ids)} не обработаны '
-                         f'демоном за {timeout} с')
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            raise AssertionError(f'апдейты {sorted(ids)} не обработаны '
+                                 f'демоном за {timeout} с')
+        with proc_cond:
+            proc_cond.wait(min(remaining, 0.25))
 
 
 def wait_sent(text, timeout=6.0):
-    """Ждать появления сообщения в логе отправки (п60): очередь
-    отложенной отправки демона тикает на каждом витке опроса (~0.25 с)
-    — быстрее фиксированного sleep(2.5)."""
+    """Ждать появления сообщения в логе отправки (п61: событийно —
+    FakeApi.send_message дописывает _NotifyList и будит api.cond;
+    проверка и ожидание под одной блокировкой — потерянный notify
+    невозможен; потолок 0.25 с — страховка)."""
     deadline = time.time() + timeout
-    while time.time() < deadline:
-        if any(t == text for _, t, _ in api.sent):
-            return True
-        time.sleep(0.05)
-    raise AssertionError(f'«{text}» не отправлено за {timeout} с')
+    with api.cond:
+        while not any(t == text for _, t, _ in api.sent):
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise AssertionError(f'«{text}» не отправлено '
+                                     f'за {timeout} с')
+            api.cond.wait(min(remaining, 0.25))
+    return True
 
 
-# Ждём, пока демон поднимет сокет (auth уже в конфиге)
+# Ждём, пока демон поднимет сокет (auth уже в конфиге; п61: событие от
+# хука server_socket, а не опрос; ретрай статуса ниже — страховка на
+# микросекундное окно до старта accept-потока)
+with sock_cond:
+    ready = sock_cond.wait_for(lambda: started.get('ok', False),
+                               timeout=10)
+agentd.server_socket = _orig_server_socket   # демон вызов уже прошёл
+if not ready:
+    raise SystemExit('демон не стартовал (порт конфига не открылся)')
 for _ in range(100):
     try:
         st = call('status')
         break
     except agentd.SessionNotRunning:
-        time.sleep(0.1)
+        time.sleep(0.05)
 else:
-    raise SystemExit('демон не стартовал (порт конфига не открылся)')
+    raise SystemExit('демон не стартовал (порт открыт, но не отвечает)')
 print('1. старт/порт OK:', st['pid'], 'порт', PORT)
 
 wait_processed([10, 11])
@@ -222,6 +297,8 @@ print('4. send OK (с эхом текста):', r)
 
 r = call('send_later', send_at=time.time() - 1, chat=111,
          text='отложенное', kwargs={})
+api.wake()   # п61: сразу разбудить опрос демона — очередь не видна
+             # через список updates, виток не придётся ждать до 0.2 с
 wait_sent('отложенное')
 texts = [s[1] for s in api.sent]
 assert 'отложенное' in texts, texts
@@ -736,13 +813,19 @@ t.join(timeout=15)
 assert not t.is_alive(), 'демон не остановился'
 print('14. stop OK: демон завершился')
 
-# Живость после остановки: порт отказал → SessionNotRunning
-time.sleep(0.3)
-try:
-    call('status')
-    raise SystemExit('после остановки порт должен отказывать')
-except agentd.SessionNotRunning:
-    print('15. SessionNotRunning OK: живость по подключению работает')
+# Живость после остановки: порт отказал → SessionNotRunning (п61:
+# после t.join сокет уже закрыт — отказ немедленный; ретрай 0.05 с —
+# страховка, безусловного сна нет)
+_deadline = time.time() + 2
+while True:
+    try:
+        call('status')
+    except agentd.SessionNotRunning:
+        break
+    if time.time() >= _deadline:
+        raise SystemExit('после остановки порт должен отказывать')
+    time.sleep(0.05)
+print('15. SessionNotRunning OK: живость по подключению работает')
 
 # 16. UI: cmd.exe не плодим НИКОГДА (фикс окна при перезапуске
 # демона: os.system('') в detached-демоне давал cmd.exe с новой
