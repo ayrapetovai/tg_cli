@@ -1375,6 +1375,52 @@ assert ok20b and out20b['count'] == 1 and 'chat' not in out20b, (ok20b,
 print('20. Семантика wait/search (п45) OK: строковый chat в search, '
       'пробуждение + все непрочитанные, квитанции без мёртвого поля')
 
+# 21. п63: маркер ответа самодокументирующийся — фрагмент/имя файла/
+# метка типа цитируемого сообщения (инцидент 2026-12-19: ответ на
+# png-документ давал «[ответ на #682]» без имени — модель ответила
+# не на тот файл)
+# текст/подпись в приоритете над меткой типа
+assert agentd._reply_fragment({'text': 'привет'}) == 'привет'
+assert agentd._reply_fragment(
+    {'caption': 'подпись', 'document': {'file_name': 'a.png'}}) == 'подпись'
+# документ — имя файла; без имени — просто «документ»
+assert agentd._reply_fragment(
+    {'document': {'file_name': 'image_2026-12-19_03-20-21.png'}}) == \
+    'документ: image_2026-12-19_03-20-21.png'
+assert agentd._reply_fragment({'document': {}}) == 'документ'
+# фото/голосовое/стикер — метки типа
+assert agentd._reply_fragment({'photo': [{'file_id': 'x'}]}) == 'изображение'
+assert agentd._reply_fragment({'voice': {}}) == 'голосовое сообщение'
+assert agentd._reply_fragment({'video_note': {}}) == 'голосовое сообщение'
+assert agentd._reply_fragment({'animation': {}}) == 'анимация'
+assert agentd._reply_fragment({'sticker': {}}) == 'стикер'
+# неизвестный тип / user-режим (только номер) / пусто — None: маркер
+# остаётся «[ответ на #ID]», неверная метка хуже отсутствия
+assert agentd._reply_fragment({'message_id': 5}) is None
+assert agentd._reply_fragment({}) is None
+assert agentd._reply_fragment(None) is None
+# длинное имя — усечение по REPLY_TEXT_LIMIT
+long63 = agentd._reply_fragment({'document': {'file_name': 'ы' * 300}})
+assert long63.startswith('документ: ') and long63.endswith('…') \
+    and len(long63) == agentd.REPLY_TEXT_LIMIT + 1, (len(long63),)
+# цепочка: апдейт → запись inbox → текст для харнеса (ответ на документ)
+u685 = {'message': {
+    'message_id': 685, 'date': 2, 'chat': {'id': 473734258},
+    'from': {'id': 473734258, 'first_name': 'Артем'},
+    'text': 'Куда ты сохранил этот файл?',
+    'reply_to_message': {
+        'message_id': 682,
+        'document': {'file_id': 'f',
+                     'file_name': 'image_2026-12-19_03-20-21.png'}}}}
+rec685 = agentd._agent_msg(u685)
+assert rec685 and rec685['reply_text'] == \
+    'документ: image_2026-12-19_03-20-21.png', rec685
+assert d17._harness_input_text(rec685) == \
+    '[ответ на #682: «документ: image_2026-12-19_03-20-21.png»] ' \
+    'Куда ты сохранил этот файл?'
+print('21. п63 OK: ответ на нетекстовое — имя файла/метка типа в '
+      'маркере; user-режим и приоритет текста сохранены')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'

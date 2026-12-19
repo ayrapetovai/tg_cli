@@ -466,15 +466,51 @@ RESTART_PORT_MARGIN = 30.0
 
 # ---- конвертация апдейтов → записи inbox (из commands.py, 2026-12-17) ------
 
-def _reply_fragment(rt):
-    """Фрагмент текста цитируемого сообщения (None — текста нет).
+# п63: метки типа нетекстового цитируемого сообщения — маркер ответа
+# самодокументирующийся («документ: photo.png» вместо голого
+# «[ответ на #682]»); ключи — как в _agent_msg (Bot API
+# reply_to_message)
+_REPLY_TYPE_LABELS = (
+    ('video_note', 'голосовое сообщение'),
+    ('voice', 'голосовое сообщение'),
+    ('audio', 'аудио'),
+    ('animation', 'анимация'),
+    ('video', 'видео'),
+    ('sticker', 'стикер'),
+    ('contact', 'контакт'),
+    ('location', 'геопозиция'),
+)
 
-    Цитируемое сообщение (Bot API reply_to_message) приходит вместе с
-    апдейтом: текст или подпись. В user-режиме текста нет — только номер
-    (см. message_to_dict).
-    """
+
+def _reply_label(rt):
+    """Метка типа цитируемого сообщения без текста/подписи (п63).
+    None — тип не опознан: в user-режиме в reply_to_message только
+    номер (user_api), тогда маркер остаётся «[ответ на #ID]» — лучше
+    ничего, чем неверная метка."""
+    rt = rt or {}
+    doc = rt.get('document')
+    if isinstance(doc, dict):
+        name = str(doc.get('file_name') or '').strip()
+        return f'документ: {name}' if name else 'документ'
+    photo = rt.get('photo')
+    if isinstance(photo, list) and photo:
+        return 'изображение'
+    for key, label in _REPLY_TYPE_LABELS:
+        if isinstance(rt.get(key), dict):
+            return label
+    return None
+
+
+def _reply_fragment(rt):
+    """Фрагмент цитируемого сообщения для маркера ответа: текст или
+    подпись, а если их нет — имя файла/метка типа (п63; инцидент
+    2026-12-19: ответ на png-документ давал непрозрачный «[ответ на
+    #682]» — модель ответила не на тот файл). None — цитата пуста или
+    тип не опознан (user-режим: только номер)."""
     rt = rt or {}
     frag = (rt.get('text') or rt.get('caption') or '').strip()
+    if not frag:
+        frag = _reply_label(rt) or ''
     if not frag:
         return None
     if len(frag) > REPLY_TEXT_LIMIT:
@@ -568,8 +604,9 @@ def _agent_msg(u):
     Свои сообщения (out=True — эхо в user-режиме) отсеиваются: агенту
     нужны входящие. Медиа: photo — file_id самого большого размера,
     у документов — имя файла. Ответ: reply_to — номер цитируемого
-    сообщения, reply_text — его текстовый фрагмент (bot-режим;
-    user-режим — только номер). Нажатие кнопки — запись type=callback;
+    сообщения, reply_text — его текстовый фрагмент либо имя файла/
+    метка типа (п63; bot-режим; user-режим — только номер).
+    Нажатие кнопки — запись type=callback;
     реакция на сообщение — запись type=reaction. Правка
     (edited_message) — та же запись с метками edited/edit_date.
     Служебные сообщения без контента (закрепление, состав) не
