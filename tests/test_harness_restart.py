@@ -13,7 +13,10 @@ wait -> daemon); фикс 2026-12-18 — флаг RESTART_WAIT потребля�
 из environ (не течёт в shell-дети) и потолок дренажа больше
 дефолтного таймаута shell; п46 — координация потолков (значение
 флага = дренаж + запас, конфиг harness.restart_drain_timeout),
-информативный отказ при повторном restart.
+информативный отказ при повторном restart; п59 — гонка TIME_WAIT на
+порту перезапуска (повторы bind у server_socket, отказ сразу при
+живом слушателе) и traceback сбоя запуска в client.log (тихая смерть
+detached-дочки).
 
 Запуск: python test_harness_restart.py (cwd не важен).
 """
@@ -381,6 +384,214 @@ ctx16 = SimpleNamespace(config=Config(str(p16c)), api=FakeApi(),
 d16 = agentd.AgentDaemon(ctx16, None, 'allow')
 check('п46: демон берёт потолок дренажа из конфига',
       d16._drain_timeout == 42.0)
+
+# 17. п59: гонка TIME_WAIT на порту перезапуска (инцидент 2026-12-19) —
+#     замена после restart умирала тихо: bind не проходил (остаток
+#     TIME_WAIT старого демона), а её stderr — /dev/null. server_socket:
+#     живой слушатель — отказ сразу (прежняя семантика); остаток
+#     TIME_WAIT — повторы bind до дедлайна; сбой запуска — traceback
+#     в client.log.
+
+# 17.1 Живой слушатель: CommandError сразу, без повторов (быстро)
+port17 = free_port()
+holder17 = socket.socket()
+holder17.bind(('127.0.0.1', port17))
+holder17.listen(8)
+t0 = time.time()
+try:
+    agentd.server_socket(SimpleNamespace(agent_port=port17),
+                         bind_retry=3.0)
+    check('server_socket: живой слушатель — ошибка', False)
+except CommandError as e:
+    check('server_socket: живой слушатель — ошибка «порт занят»',
+          'порт' in str(e) and 'занят' in str(e))
+check('server_socket: живой слушатель — отказ без ожидания',
+      time.time() - t0 < 2.0)
+holder17.close()
+
+# 17.2 Порт занят сокетом без listen (bound, не слушает): connect
+#      отказывает (слушателя нет), bind не проходит — как остаток
+#      TIME_WAIT. Освобождаем порт через 0.3 с — server_socket должен
+#      дождаться (повтор через шаг 1 с) и забиндиться
+port17b = free_port()
+holder17b = socket.socket()
+holder17b.bind(('127.0.0.1', port17b))
+
+
+def _release17():
+    time.sleep(0.3)
+    holder17b.close()
+
+
+threading.Thread(target=_release17, daemon=True).start()
+result17 = {}
+
+
+def _serve17():
+    try:
+        result17['sock'] = agentd.server_socket(
+            SimpleNamespace(agent_port=port17b), bind_retry=10.0)
+    except Exception as e:
+        result17['err'] = e
+
+
+th17 = threading.Thread(target=_serve17)
+th17.start()
+th17.join(timeout=15.0)
+check('server_socket: TIME_WAIT-остаток — bind через повтор',
+      'sock' in result17)
+if 'sock' in result17:
+    srv17 = result17['sock']
+    cli17 = socket.create_connection(('127.0.0.1', port17b), timeout=2.0)
+    cli17.close()
+    srv17.close()
+    check('server_socket: повторный сокет слушает и принимает', True)
+else:
+    print('   ошибка:', result17.get('err'))
+    check('server_socket: повторный сокет слушает и принимает', False)
+
+# 17.3 Механизм повторов (фейковый сокет-модуль): bind не проходит
+#      N раз — server_socket повторяет (шаг), на повторах ставит
+#      SO_REUSEADDR; connect-проба отказала (слушателя нет)
+class _FakeSock:
+    made = []
+    fail_times = 0
+
+    def __init__(self, *a):
+        self.reuse = False
+        self.listening = False
+        _FakeSock.made.append(self)
+
+    def setsockopt(self, level, opt, val):
+        if opt == socket.SO_REUSEADDR:
+            self.reuse = True
+
+    def bind(self, addr):
+        if _FakeSock.fail_times > 0:
+            _FakeSock.fail_times -= 1
+            raise OSError(10048, 'address already in use')
+
+    def listen(self, n):
+        self.listening = True
+
+    def close(self):
+        pass
+
+
+class _FakeSocketMod:
+    AF_INET = socket.AF_INET
+    SOCK_STREAM = socket.SOCK_STREAM
+    SOL_SOCKET = socket.SOL_SOCKET
+    SO_REUSEADDR = socket.SO_REUSEADDR
+    socket = _FakeSock
+
+    @staticmethod
+    def create_connection(addr, timeout=None):
+        raise ConnectionRefusedError(10061, 'refused')
+
+
+real_sock_mod = agentd.socket
+real_sleep = time.sleep
+sleeps17 = []
+_FakeSock.made = []
+_FakeSock.fail_times = 2
+agentd.socket = _FakeSocketMod
+time.sleep = lambda s: sleeps17.append(s)
+try:
+    s17 = agentd.server_socket(SimpleNamespace(agent_port=12345),
+                               bind_retry=30.0)
+    check('повторы bind: прошёл после 2 отказов',
+          len(_FakeSock.made) == 3 and s17.listening)
+    check('повторы bind: SO_REUSEADDR только на повторах',
+          not _FakeSock.made[0].reuse
+          and _FakeSock.made[1].reuse and _FakeSock.made[2].reuse)
+    check('повторы bind: шаг между попытками',
+          sleeps17 == [agentd.BIND_RETRY_STEP] * 2)
+except Exception as e:
+    print('   ', e)
+    check('повторы bind: прошёл после 2 отказов', False)
+    check('повторы bind: SO_REUSEADDR только на повторах', False)
+    check('повторы bind: шаг между попытками', False)
+finally:
+    agentd.socket = real_sock_mod
+    time.sleep = real_sleep
+
+# 17.4 Дедлайн: слушателя нет, bind не проходит вечно — ошибка после
+#      дедлайна (бюджет), а не бесконечные повторы
+_FakeSock.made = []
+_FakeSock.fail_times = 10 ** 6
+agentd.socket = _FakeSocketMod
+try:
+    agentd.server_socket(SimpleNamespace(agent_port=12346),
+                         bind_retry=0.0)
+    check('дедлайн bind: бюджет 0 — ошибка сразу', False)
+except CommandError:
+    check('дедлайн bind: бюджет 0 — ошибка сразу',
+          len(_FakeSock.made) == 1)
+# бюджет 1.5 с, шаг 1 с (реальные сны): попытки t=0, t≈1, t≈2 —
+# после третьей ошибки t≥1.5 — ошибка
+_FakeSock.made = []
+t0 = time.time()
+try:
+    agentd.server_socket(SimpleNamespace(agent_port=12346),
+                         bind_retry=1.5)
+    check('дедлайн bind: бюджет выдержан — ошибка', False)
+except CommandError:
+    check('дедлайн bind: бюджет выдержан — ошибка',
+          len(_FakeSock.made) == 3 and 1.8 <= time.time() - t0 < 8.0)
+finally:
+    agentd.socket = real_sock_mod
+
+# 17.5 Константы повторов: бюджет покрывает TIME_WAIT этой машины
+#      (подтверждено ≥1 мин), шаг — секунды
+check('константы повторов bind',
+      agentd.BIND_RETRY_SEC >= 30.0 and 0 < agentd.BIND_RETRY_STEP <= 2.0)
+
+# 17.6 Сбой запуска до главного цикла — traceback в client.log: у
+#      detached-дочки stdio — /dev/null, без записи в лог сбой старта
+#      тих (перезапуск «съедал» демона — инцидент 2026-12-19)
+import logging
+
+cap17 = []
+
+
+class _Capture17(logging.Handler):
+    def emit(self, record):
+        cap17.append(record)
+
+
+log17 = logging.getLogger('tg_cli')
+h17 = _Capture17()
+log17.addHandler(h17)
+real_daemon_cls17 = agentd.AgentDaemon
+
+
+class _BoomDaemon:
+    def __init__(self, *a, **kw):
+        pass
+
+    def run(self):
+        raise OSError(10048, 'имитация: bind не прошёл (TIME_WAIT)')
+
+
+agentd.AgentDaemon = _BoomDaemon
+(TMP / 'cfg17.json').write_text(json.dumps(
+    {'token': 'x', 'agent_port': free_port()}), encoding='utf-8')
+ctx17 = SimpleNamespace(config=Config(str(TMP / 'cfg17.json')),
+                        api=FakeApi(), exit_code=0)
+raised17 = False
+try:
+    commands_mod._agent_serve(ctx17, ['--open'], None)
+except OSError:
+    raised17 = True
+finally:
+    agentd.AgentDaemon = real_daemon_cls17
+    log17.removeHandler(h17)
+check('сбой запуска: исключение продублировано наверх', raised17)
+check('сбой запуска: traceback в client.log',
+      any(r.levelno >= logging.ERROR
+          and 'сбой запуска' in r.getMessage()
+          and r.exc_info is not None for r in cap17))
 
 # Итог
 print()

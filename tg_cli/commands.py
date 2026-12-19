@@ -1407,7 +1407,16 @@ def _agent_serve(ctx, args, ui):
             _get_log().warning('перезапуск: порт %s не освободился за '
                                '%g с — пробуем bind',
                                ctx.config.agent_port, port_wait)
-    agentd.AgentDaemon(ctx, filt_allow, mode).run()
+    try:
+        agentd.AgentDaemon(ctx, filt_allow, mode).run()
+    except Exception:
+        # Сбой до главного цикла: у detached-дочки (и замены после
+        # restart) stdio — /dev/null, traceback иначе теряется —
+        # перезапуск «съедал» демона тихо (инцидент 2026-12-19: bind
+        # не прошёл из-за TIME_WAIT, замена умерла без следа). Пишем
+        # traceback в client.log, исключение — как раньше.
+        _get_log().exception('демон: сбой запуска')
+        raise
 
 
 def _agent_status(ctx, args, ui):

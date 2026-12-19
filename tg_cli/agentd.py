@@ -672,22 +672,70 @@ class SessionNotRunning(CommandError):
     """Агент-сессия не запущена: сокет отказал (порт никем не занят)."""
 
 
-def server_socket(config):
+# Гонка перезапуска демона (инцидент 2026-12-19): wait_port_free видит
+# отказ соединения (старый демон мёртв), но на порту ещё висят TIME_WAIT
+# сокеты от его прошлых ответов — демон закрывает соединение после
+# ответа (активная сторона закрытия со стороны демона → TIME_WAIT на
+# порту). Windows отказывает bind (WSAEADDRINUSE), пока TIME_WAIT не
+# истечёт (на этой машине подтверждено ≥1 мин) — замена после restart
+# умирала на bind тихо (её stdio — /dev/null). Бюджет и шаг повторов
+# bind; на повторах — SO_REUSEADDR (Windows даёт забиндиться поверх
+# TIME_WAIT сразу; от угона порта у живого слушателя страхует
+# connect-проба: слушатель есть — отказ сразу, прежняя семантика).
+BIND_RETRY_SEC = 60.0
+BIND_RETRY_STEP = 1.0
+
+
+def _port_listening(port, timeout=1.0):
+    """Есть ли на порту живой слушатель (connect-проба).
+
+    TIME_WAIT на connect не отвечает — отказ означает, что порт свободен
+    для bind (остался только TIME_WAIT); успех — живой слушатель (старый
+    демон / сессия этого конфига): повторять bind бессмысленно,
+    отказываем сразу. Странная ошибка (фаервол роняет SYN — connect
+    висит до таймаута) — False: пусть bind сам решает (как у
+    wait_port_free)."""
+    try:
+        c = socket.create_connection(('127.0.0.1', port), timeout)
+    except OSError:
+        return False
+    c.close()
+    return True
+
+
+def server_socket(config, bind_retry=BIND_RETRY_SEC):
     """Слушающий сокет демона: TCP 127.0.0.1:agent_port (конфиг).
 
     Только loopback — внешних подключений нет; каждый запрос несёт
     auth-токен из конфига. Порт занят — CommandError (сессия этого
     конфига уже работает или порт держит другая программа).
-    """
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.bind(('127.0.0.1', config.agent_port))
-    except OSError:
-        s.close()
-        raise CommandError(
-            f'порт {config.agent_port} занят — сессия уже запущена '
-            '(проверь: agent status) либо порт держит другая программа '
-            '(смени agent_port в конфиге)') from None
+
+    Повторы bind (гонка перезапуска, инцидент 2026-12-19): bind не
+    прошёл — connect-проба: живой слушатель есть → «порт занят» сразу
+    (прежняя семантика); слушателя нет (отказ — остаток только
+    TIME_WAIT) → повторяем bind до дедлайна bind_retry секунд (шаг
+    BIND_RETRY_STEP), повторы — с SO_REUSEADDR. Конечная ошибка —
+    прежняя."""
+    err = (f'порт {config.agent_port} занят — сессия уже запущена '
+           '(проверь: agent status) либо порт держит другая программа '
+           '(смени agent_port в конфиге)')
+    deadline = time.time() + bind_retry
+    reuse = False
+    while True:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if reuse:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(('127.0.0.1', config.agent_port))
+            break
+        except OSError:
+            s.close()
+            if _port_listening(config.agent_port):
+                raise CommandError(err) from None
+            if time.time() >= deadline:
+                raise CommandError(err) from None
+            reuse = True
+            time.sleep(BIND_RETRY_STEP)
     s.listen(8)
     return s
 
