@@ -1141,7 +1141,8 @@ class AgentDaemon:
                     retention_days=self.cfg.harness_session_retention_days),
                 max_iters=self.cfg.harness_max_iters,
                 prompts=self.cfg.harness_prompts,
-                auto_report=self.cfg.harness_auto_report,
+                auto_report_admin=self.cfg.harness_auto_report_admin,
+                auto_report_user=self.cfg.harness_auto_report_user,
                 budget=TokenBudget(self.cfg.harness_token_cap_per_day),
                 context_tokens=self.cfg.harness_context_tokens,
                 compact_keep=self.cfg.harness_compact_keep,
@@ -2228,7 +2229,7 @@ class AgentDaemon:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)
             answer = HARNESS_ERROR_TEXT
             err = True    # п66: сбой модели — системное уведомление,
-                          # доставляется всегда (даже при auto_report=False)
+                          # доставляется всегда (даже при автоотчёте выкл)
         finally:
             done.set()
             self._harness_media = []   # п58.2: байты не держим после хода
@@ -2247,11 +2248,15 @@ class AgentDaemon:
             slot['done'].set()
         if not answer:
             return
-        # п66: автоотчёт гейтит ответ МОДЕЛИ; системные ответы
-        # (сбой модели, квитанция /wipe, потолок токенов) доставляются
-        # всегда — модель их не видела и через send не отправит
-        if (err or (r or {}).get('system')
-                or self.cfg.harness_auto_report):
+        # п69: автоотчёт гейтит ответ МОДЕЛИ по роли хода — админские
+        # чаты по auto_report_admin, user-чаты по auto_report_user
+        # (у user-роли нет send, иначе её ответ терялся); системные
+        # ответы (сбой модели, квитанция /wipe, потолок токенов)
+        # доставляются всегда — модель их не видела и не отправит
+        is_admin_turn = bool(d.get('admin'))
+        auto = (self.cfg.harness_auto_report_admin if is_admin_turn
+                else self.cfg.harness_auto_report_user)
+        if err or (r or {}).get('system') or auto:
             self._send_answer(cid, answer)
             mark = ''
         else:

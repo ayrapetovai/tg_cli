@@ -180,10 +180,10 @@ def make_daemon(api):
     _cfg_n += 1
     # merge_window 0: склейка п64 выключена — этот файл проверяет
     # маршрутизацию/картинки по отдельным сообщениям (склейка —
-    # test_harness_merge.py); auto_report True — доставка ожидается
+    # test_harness_merge.py); auto_report_admin True — доставка ожидается
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
                 'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
-                            'merge_window': 0, 'auto_report': True}}
+                            'merge_window': 0, 'auto_report_admin': True}}
     # отдельный каталог на демон: файл сессий harness.session лежит
     # рядом с конфигом (в каталоге-родителе) — общий файл между
     # демонами тащил бы историю прошлых проверок в контекст

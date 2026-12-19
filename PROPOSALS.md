@@ -2095,4 +2095,17 @@ harness.prompts — это рантайм-контекст, не текст пр
 agentd — фейковый handle принял chat_title. Итог: 2×33/33 run_all
 зелёные. Живой демон: нужен рестарт.
 
-Версия: 1.48.75.
+### 69. Автоотчёт по роли: auto_report_admin / auto_report_user (реализовано 2026-12-19)
+
+Проблема (живой инцидент 2026-12-19, чат 716828753): с п66 единственный флаг harness.auto_report (дефолт false) гейтит доставку для ВСЕХ ролей. У не-админского автора user-роль без инструментов (send нет): модель генерит ответ, демон его не авто-доставляет (флаг false), модель сама отправить не может — ответ остаётся в сессии, в Telegram не доходит. Пользователь из белого списка остаётся без ответа.
+
+Решение (владелец 2026-12-19): разделение на два параметра — harness.auto_report_admin (чаты с админами, дефолт **false** — модель отчитывается через send) и harness.auto_report_user (чаты с пользователями, дефолт **true** — демон доставляет итог; у user-роли send нет, иначе ответ терялся). Старый ключ auto_report игнорируется (deprecated; живого конфига он не касался).
+
+Реализация:
+- config.py: HARNESS_DEFAULTS — два ключа; свойства harness_auto_report_admin / harness_auto_report_user.
+- config.template.json: шаблон обновлён (installer сверяет набор ключей с дефолтами).
+- harness.py: Harness(auto_report_admin=False, auto_report_user=True); system_prompt(role, prompts, auto_report_admin) — флаг влияет только на админский вариант промпта (user-версия от флага не зависит).
+- agentd.py: _harness_answer — ветка доставки по роли хода (admin-флаг записи): админский ход → auto_report_admin, user-ход → auto_report_user; системные ответы (сбой модели, квитанция /wipe, потолок токенов) доставляются всегда.
+- Тесты: config (дефолты обоих флагов), prompts (выбор варианта по auto_report_admin; user-роль — флаг не влияет), routing секция 9 (админ выкл/вкл/ошибка) + секция 9c — регресс п69: user-ход (не-админский автор) доставляется дефолтом auto_report_user=true, роль без инструментов; wipe/limits — флаг на user-стороне (авторы там не-админы); merge/vision/tools/status/filetools/group/agentd — auto_report → auto_report_admin (авторы — админы). Итог: 33/33 run_all зелёные. Живой демон: нужен рестарт.
+
+Версия: 1.48.76.

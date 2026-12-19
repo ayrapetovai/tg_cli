@@ -218,10 +218,9 @@ _ADMIN_CHAT_HEAD = (
 )
 
 # Абзац доставки (п66, решение владельца 2026-12-19) — зависит от
-# harness.auto_report: True — демон доставляет финальный текст в чат
-# (прежнее поведение, правила п40); False (дефолт) — демон итог не
-# доставляет, модель отчитывается через send (единый канал, без
-# дублей).
+# harness.auto_report_admin: True — демон доставляет финальный текст в
+# чат (прежнее поведение, правила п40); False (дефолт) — демон итог не
+# доставляет, модель отчитывается через send (единый канал, без дублей).
 _ADMIN_DELIVERY_AUTO = (
     'The final result is delivered automatically: end the turn '
     'with your final text (the response without tool calls) — it '
@@ -307,8 +306,8 @@ _ADMIN_TOOLS_TAIL = (
     '- do not delete chats or data outside the conversation without '
     'a direct request from the owner.')
 
-# Дефолтная версия — auto_report=False (модель отчитывается через
-# send); версия для auto_report=True собирается отдельно
+# Дефолтная версия — auto_report_admin=False (модель отчитывается через
+# send); версия для auto_report_admin=True собирается отдельно
 SYSTEM_PROMPT_ADMIN = (_ADMIN_CHAT_HEAD + _ADMIN_DELIVERY_REPORT
                        + _ADMIN_TOOLS_TAIL)
 SYSTEM_PROMPT_ADMIN_AUTO_REPORT = (_ADMIN_CHAT_HEAD
@@ -325,21 +324,22 @@ SYSTEM_PROMPT_USER = (
     'not yours — say so honestly.')
 
 
-def system_prompt(role, prompts=None, auto_report=False):
+def system_prompt(role, prompts=None, auto_report_admin=False):
     """Системный промпт роли ('admin'/'user'): override из конфига или
     дефолт. Чужая роль — как у пользователя (без инструментов,
     безопаснее). Пустой или из одних пробелов override — дефолт.
 
-    auto_report (п66) — только админская версия: абзац доставки
-    зависит от harness.auto_report (False дефолт — модель отчитывается
-    через send; True — демон доставляет финальный текст)."""
+    auto_report_admin (п69) — только админская версия: абзац доставки
+    зависит от harness.auto_report_admin (False дефолт — модель
+    отчитывается через send; True — демон доставляет финальный текст).
+    User-версия от флага не зависит (у роли нет send)."""
     override = (prompts or {}).get(role)
     if isinstance(override, str):
         override = override.strip() or None
     if override:
         return override
     if role == 'admin':
-        return (SYSTEM_PROMPT_ADMIN_AUTO_REPORT if auto_report
+        return (SYSTEM_PROMPT_ADMIN_AUTO_REPORT if auto_report_admin
                 else SYSTEM_PROMPT_ADMIN)
     return SYSTEM_PROMPT_USER
 
@@ -1003,13 +1003,14 @@ class Harness:
     def __init__(self, client, sessions=None, executor=None,
                  max_iters=25, prompts=None, tool_schemas=None,
                  budget=None, context_tokens=100000, compact_keep=8000,
-                 auto_report=False):
+                 auto_report_admin=False, auto_report_user=True):
         self.client = client          # LLMClient или FakeLLM (тесты)
         self.sessions = sessions if sessions is not None else SessionStore()
         self.executor = executor      # fn(name, arguments) -> результат
         self.max_iters = max_iters    # максимум раундов вызовов инструментов
         self.prompts = prompts        # override системных промптов (конфиг)
-        self.auto_report = auto_report  # п66: режим доставки финала
+        self.auto_report_admin = auto_report_admin  # п69: доставка админ-финала
+        self.auto_report_user = auto_report_user    # п69: доставка user-финала
         self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
         self.budget = budget          # TokenBudget или None (без потолка)
         # Окно контекста модели; потолок компактификации = окно минус
@@ -1071,7 +1072,7 @@ class Harness:
         history = session.history
         mark = len(history)
         role = 'admin' if is_admin else 'user'
-        sys_text = system_prompt(role, self.prompts, self.auto_report)
+        sys_text = system_prompt(role, self.prompts, self.auto_report_admin)
         if is_admin:
             # п68: контекст текущего чата — модель знает, в какой чат
             # отправлять ответ (инцидент 2026-12-19: ответ из групповой

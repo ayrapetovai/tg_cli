@@ -51,14 +51,14 @@ check('админ-промпт: анонс — через send, текст tool-
       'не уходит (решение владельца 2026-12-18)',
       'via the send tool' in SYSTEM_PROMPT_ADMIN
       and 'not delivered to the chat' in SYSTEM_PROMPT_ADMIN)
-check('админ-промпт: дефолт (auto_report=False) — итог через send, '
-      'автодоставки нет (п66, решение владельца 2026-12-19)',
+check('админ-промпт: дефолт (auto_report_admin=False) — итог через '
+      'send, автодоставки нет (п66/п69, решение владельца 2026-12-19)',
       'NOT delivered to the chat' in SYSTEM_PROMPT_ADMIN
       and 'send the final result through the send tool' in
       SYSTEM_PROMPT_ADMIN
       and 'delivered automatically' not in SYSTEM_PROMPT_ADMIN
       and 'it would arrive twice' not in SYSTEM_PROMPT_ADMIN)
-check('админ-промпт: auto_report=True — итог доставляется '
+check('админ-промпт: auto_report_admin=True — итог доставляется '
       'автоматически, через send не дублируется (правила п40)',
       'delivered automatically' in SYSTEM_PROMPT_ADMIN_AUTO_REPORT
       and 'final text (the response without tool calls)' in
@@ -96,11 +96,13 @@ check('роль admin — админская версия',
       system_prompt('admin') == SYSTEM_PROMPT_ADMIN)
 check('роль user — пользовательская версия',
       system_prompt('user') == SYSTEM_PROMPT_USER)
-check('admin auto_report=True — вариант доставки демоном (п66)',
-      system_prompt('admin', auto_report=True)
+check('admin auto_report_admin=True — вариант доставки демоном (п69)',
+      system_prompt('admin', auto_report_admin=True)
       == SYSTEM_PROMPT_ADMIN_AUTO_REPORT)
-check('admin auto_report=False — дефолтный вариант (п66)',
-      system_prompt('admin', auto_report=False) == SYSTEM_PROMPT_ADMIN)
+check('admin auto_report_admin=False — дефолтный вариант (п69)',
+      system_prompt('admin', auto_report_admin=False) == SYSTEM_PROMPT_ADMIN)
+check('user-роль: auto_report_admin не влияет (п69 — у user нет send)',
+      system_prompt('user', auto_report_admin=True) == SYSTEM_PROMPT_USER)
 check('чужая роль — версия пользователя (безопаснее)',
       system_prompt('робот') == SYSTEM_PROMPT_USER
       and system_prompt(None) == SYSTEM_PROMPT_USER)

@@ -103,11 +103,14 @@ HARNESS_DEFAULTS = {
                                 # пришедшие в этот интервал, сливаются
                                 # в один ход; 0 — выключено (каждое
                                 # сообщение — отдельный ход)
-    'auto_report': False,       # п66: автоотчёт финала — True: демон
-                                # доставляет финальный текст в чат
-                                # (прежнее поведение); False (дефолт):
-                                # демон итог не доставляет — модель
+    'auto_report_admin': False,  # п69: автоотчёт финала в админских
+                                # чатах — True: демон доставляет финальный
+                                # текст в чат; False (дефолт): модель
                                 # отчитывается через send
+    'auto_report_user': True,   # п69: автоотчёт финала в user-чатах
+                                # (не-админы) — True (дефолт): демон
+                                # доставляет итог (у user-роли нет send,
+                                # иначе ответ терялся); False: не доставляет
     'group_address_only': True,  # п68: в групповых чатах харнес
                                 # запускается только на сообщения,
                                 # адресованные боту (текст начинается
@@ -614,11 +617,18 @@ class Config:
         return self._harness_float('merge_window')
 
     @property
-    def harness_auto_report(self):
-        """Автоотчёт финала п66 (bool; дефолт False — демон итог не
-        доставляет, модель отчитывается через send; True — прежняя
-        доставка финального текста демоном)."""
-        return bool(self.harness.get('auto_report', False))
+    def harness_auto_report_admin(self):
+        """Автоотчёт финала п69 для админских чатов (bool; дефолт False
+        — демон итог не доставляет, модель отчитывается через send;
+        True — доставка финального текста демоном)."""
+        return bool(self.harness.get('auto_report_admin', False))
+
+    @property
+    def harness_auto_report_user(self):
+        """Автоотчёт финала п69 для user-чатов (bool; дефолт True —
+        демон доставляет итог: у user-роли нет send, иначе ответ
+        терялся; False — демон итог не доставляет)."""
+        return bool(self.harness.get('auto_report_user', True))
 
     @property
     def harness_group_address_only(self):

@@ -106,16 +106,20 @@ check('корректная секция: ключ/модель/endpoint чит�
       (c.harness_api_key, c.harness_model, c.harness_base_url)
       == ('sk-x', 'test-model', 'http://127.0.0.1:9/v1'))
 
-# 4a. auto_report (п66, решение владельца 2026-12-19): дефолт False —
-# демон итог не доставляет; True — прежняя доставка демоном
+# 4a. auto_report_admin / auto_report_user (п69, решение владельца
+# 2026-12-19): дефолты admin=False (модель отчитывается через send),
+# user=True (демон доставляет: у user-роли нет send)
 c = cfg_with({'harness': {'enabled': True, 'model': 'm'}})
-check('auto_report: дефолт false (п66)', c.harness_auto_report is False)
+check('auto_report_admin: дефолт false (п69)',
+      c.harness_auto_report_admin is False)
+check('auto_report_user: дефолт true (п69)',
+      c.harness_auto_report_user is True)
 c = cfg_with({'harness': {'enabled': True, 'model': 'm',
-                          'auto_report': True}})
-check('auto_report: true (п66)', c.harness_auto_report is True)
+                          'auto_report_admin': True}})
+check('auto_report_admin: true (п69)', c.harness_auto_report_admin is True)
 c = cfg_with({'harness': {'enabled': True, 'model': 'm',
-                          'auto_report': False}})
-check('auto_report: false (п66)', c.harness_auto_report is False)
+                          'auto_report_user': False}})
+check('auto_report_user: false (п69)', c.harness_auto_report_user is False)
 
 # 4b. Неизвестные ключи — не фатально: старт не блокируется,
 #     предупреждение пишется в лог (фикс LLM 2026-12-18, доработано)
