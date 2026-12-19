@@ -52,8 +52,11 @@ CHAT = '100'   # в очереди демона chat_id — строка (cid_s)
 def make_daemon(harness_on=True):
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID]}
     if harness_on:
+        # merge_window 0: склейка п64 выключена — тесты проверяют
+        # маршрутизацию и порядок по отдельным сообщениям (склейка —
+        # test_harness_merge.py)
         cfg_data['harness'] = {'enabled': True, 'api_key': 'k',
-                               'model': 'm'}
+                               'model': 'm', 'merge_window': 0}
     p = TMP / f'cfg_{harness_on}.json'
     p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
     cfg = Config(p)

@@ -951,6 +951,7 @@ def _mk18(harness_obj):
     d.stop_event = threading.Event()
     d._harness_q = queue18.Queue()
     d._harness_busy = False
+    d._merge_window = 0.0    # п64: склейка выключена (голый демон без __init__)
     d._harness_chat = None
     d.lock = threading.Lock()      # журнал исходящих (п43)
     d.sent_log = []

@@ -70,8 +70,11 @@ def make(harness_on=True):
     # каждому демону свой файл сессий: дефолт лежит рядом с конфигом,
     # при одном TMP секции делили бы общую историю
     _sessions_n[0] += 1
+    # merge_window 0: склейка п64 выключена — счётчики статуса
+    # проверяются по отдельным ходам (склейка — test_harness_merge.py)
     cfg_data = {'token': 'x', 'admins': ['777'],
                 'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+                            'merge_window': 0,
                             'session_path': str(
                                 TMP / f'harness.{_sessions_n[0]}.session')}}
     if not harness_on:

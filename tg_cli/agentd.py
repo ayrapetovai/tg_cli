@@ -102,6 +102,12 @@ HARNESS_VISION_MIME = {'.png': 'image/png', '.jpg': 'image/jpeg',
                        '.jpeg': 'image/jpeg', '.webp': 'image/webp',
                        '.gif': 'image/gif'}
 
+# п64: окно объединения сообщений — жёсткие потолки ожидания (независимо
+# от конфига harness.merge_window): непрерывный поток сообщений не
+# задерживает ход вечно
+HARNESS_MERGE_MAX = 10        # максимум сообщений в одном слитном ходе
+HARNESS_MERGE_HARD_CAP = 5.0  # потолок ожидания окна, сек
+
 # Харнес: честный ответ в чат, когда модель недоступна (подробности —
 # в client.log; в чат не светим детали провайдера)
 HARNESS_ERROR_TEXT = ('Временно не могу ответить: модель недоступна. '
@@ -994,6 +1000,8 @@ class AgentDaemon:
         # свойства); дочка перезапуска ждёт порт на этот потолок + запас
         self._drain_timeout = float(self.cfg.harness_restart_drain_timeout)
         self._harness_busy = False  # worker отвечает прямо сейчас
+        # п64: окно объединения сообщений (сек; 0 — выключено)
+        self._merge_window = float(self.cfg.harness_merge_window)
         self.inbox = []             # принятые сообщения (list, порядок)
         self.cursor = 0             # позиция прочитанного (двигают poll/wait)
         self.sent_lines = 0         # метка ответа (send/skip)
@@ -1817,9 +1825,11 @@ class AgentDaemon:
         return data
 
     def _harness_loop(self):
-        """Worker: очередь → LLM → ответ в чат. Обработка
-        последовательная: порядок сообщений чата важен. Любой сбой
-        внутри _harness_answer логируется и не убивает worker."""
+        """Worker: очередь → окно объединения (п64) → LLM → ответ в чат.
+        Обработка последовательная: порядок сообщений чата важен;
+        сообщения того же чата/автора, пришедшие близкими, сливаются в
+        один ход (_merge_burst). Любой сбой внутри _harness_answer
+        логируется и не убивает worker."""
         while not self.stop_event.is_set():
             try:
                 item = self._harness_q.get(timeout=0.5)
@@ -1829,14 +1839,83 @@ class AgentDaemon:
                 break
             cid, d = item
             # busy — для дренажа перезапуска (оп restart): старый демон
-            # не останавливается, пока ответ не доехал в чат
+            # не останавливается, пока ответ не доехал в чат (ожидание
+            # окна объединения — тоже busy: рестарт не уходит посреди
+            # пачки)
             self._harness_busy = True
             try:
-                self._harness_answer(cid, d)
+                self._harness_answer(cid, self._merge_burst(cid, d))
             except Exception as e:
                 self.log.error('harness: сбой обработки чата=%s: %s', cid, e)
             finally:
                 self._harness_busy = False
+
+    def _merge_burst(self, cid, d):
+        """Окно объединения сообщений (п64): сообщения того же чата и
+        автора, пришедшие в течение harness.merge_window после первого,
+        сливаются в один ход.
+
+        Зачем ожидание, а не группировка на приёме: long-polling
+        Bot API возвращается на ПЕРВОМ апдейте, поэтому пачка («сохрани
+        этот файл» + картинка в одну секунду) попадает в РАЗНЫЕ батчи
+        опроса; простаивающий воркер хватает первое сообщение раньше,
+        чем второе ляжет в очередь. Индикатор «печатает…» в фазе
+        ожидания НЕ поднимается (_harness_typing стартует в
+        _harness_answer — когда ход реально начался; решение
+        владельца 2026-12-19). Чужие чаты не ждут: их записи
+        возвращаются в очередь (порядок внутри чата сохранён — он
+        важен; перекрёстный порядок чатов не важен: сессии
+        независимы)."""
+        win = self._merge_window
+        if win <= 0:
+            return d
+        deadline = time.time() + min(win, HARNESS_MERGE_HARD_CAP)
+        sources = [d]
+        held = []
+        while (len(sources) < HARNESS_MERGE_MAX
+               and not self.stop_event.is_set()):
+            remain = deadline - time.time()
+            if remain <= 0:
+                break
+            try:
+                nxt = self._harness_q.get(timeout=min(remain, 0.5))
+            except queue.Empty:
+                continue
+            if nxt is None:            # сигнал остановки — не теряем
+                self._harness_q.put(nxt)
+                break
+            ncid, nd = nxt
+            if (ncid == cid
+                    and nd.get('author_id') == d.get('author_id')):
+                sources.append(nd)
+            else:
+                held.append(nxt)
+        for h in held:
+            self._harness_q.put(h)
+        if len(sources) == 1:
+            return d
+        self.log.info('harness: слитно чат=%s сообщений=%s',
+                      cid, len(sources))
+        return self._merge_records(sources)
+
+    @staticmethod
+    def _merge_records(sources):
+        """Склейка пачки в одну запись хода (п64).
+
+        Текст и картинки берутся из ВСЕХ сообщений (_harness_input_text
+        и _harness_images работают по sources — порядок прихода
+        сохранён). Осевой — последнее сообщение: message_id/reply_to/
+        медиа-поля указывают на самое свежее (save_media «текущее
+        сообщение» п58.2-п58.3 и контекст ответа — про него).
+        ask_slot — у каждого ask-сообщения свой: собираем в ask_slots
+        (ответ уйдёт всем CLI-клиентам пачки)."""
+        merged = dict(sources[-1])
+        merged.pop('ask_slot', None)
+        slots = [s['ask_slot'] for s in sources if s.get('ask_slot')]
+        if slots:
+            merged['ask_slots'] = slots
+        merged['sources'] = sources
+        return merged
 
     def _send_answer(self, cid, text):
         """Доставка ответа харнеса в чат с ретраями (сетевые сбои Telegram
@@ -1877,6 +1956,9 @@ class AgentDaemon:
     def _harness_images(self, cid, d):
         """Картинка сообщения → (images, notes) для харнеса (п58).
 
+        Слитный ход п64 (sources): картинка каждого сообщения пачки —
+        сбой/пропуск одного не мешает другим.
+
         images: [{'name', 'mime', 'url'}] — url data-URL base64;
         notes: честные пометки о пропуске/сбое (нет file_id, потолок
         размера, ошибка скачивания) — текст уходит модели, ответ
@@ -1901,50 +1983,51 @@ class AgentDaemon:
         на диск ничего не пишется — privacy п58.1 сохраняется).
         """
         self._harness_media = []   # п58.2: байты только текущего хода
-        info = _agent_image_info(d)
-        if info is None:
-            return [], []
-        name, ext = info
         images, notes = [], []
-        try:
-            if hasattr(self.api, 'download_message'):   # user-режим
-                data = self.api.fetch_message(d['chat_id'],
-                                              d['message_id'])
-            elif d.get('file_id'):                      # bot: file_id
-                data = self.api.fetch_file(d['file_id'])
-            else:
-                data = None
-            if data is None:
-                notes.append(f'изображение {name}: нет file_id — '
-                             'модели не отправлено')
-                return images, notes
-            size = len(data)
-            if size > HARNESS_VISION_MAX_BYTES:
-                mib = 1024 * 1024
-                notes.append(f'изображение {name}: {size // mib} МБ — '
-                             f'потолок {HARNESS_VISION_MAX_BYTES // mib} '
-                             'МБ, модели не отправлено')
-                self.log.warning('harness: изображение пропущено '
-                                 'чат=%s сообщение=%s: размер %s байт',
-                                 cid, d.get('message_id'), size)
-                return images, notes
-            mime = HARNESS_VISION_MIME.get(ext, 'image/jpeg')
-            images.append({'name': name, 'mime': mime,
-                           'url': 'data:%s;base64,%s' % (
-                               mime,
-                               base64.b64encode(data).decode('ascii'))})
-            self._harness_media.append(
-                {'name': name, 'mime': mime, 'data': data,
-                 'message_id': d.get('message_id')})   # п58.2: save_media
-            self.log.info('harness: изображение чат=%s сообщение=%s '
-                          'имя=%s mime=%s байт=%s',
-                          cid, d.get('message_id'), name, mime, size)
-        except Exception as e:   # noqa: BLE001 — сбой скачивания сессию не рвёт
-            notes.append(f'изображение {name}: не удалось скачать '
-                         f'({type(e).__name__}: {e})')
-            self.log.warning('harness: изображение пропущено чат=%s '
-                             'сообщение=%s: %s',
-                             cid, d.get('message_id'), e)
+        for s in (d.get('sources') or [d]):
+            info = _agent_image_info(s)
+            if info is None:
+                continue
+            name, ext = info
+            try:
+                if hasattr(self.api, 'download_message'):   # user-режим
+                    data = self.api.fetch_message(s['chat_id'],
+                                                  s['message_id'])
+                elif s.get('file_id'):                      # bot: file_id
+                    data = self.api.fetch_file(s['file_id'])
+                else:
+                    data = None
+                if data is None:
+                    notes.append(f'изображение {name}: нет file_id — '
+                                 'модели не отправлено')
+                    continue
+                size = len(data)
+                if size > HARNESS_VISION_MAX_BYTES:
+                    mib = 1024 * 1024
+                    notes.append(f'изображение {name}: {size // mib} МБ — '
+                                 f'потолок {HARNESS_VISION_MAX_BYTES // mib} '
+                                 'МБ, модели не отправлено')
+                    self.log.warning('harness: изображение пропущено '
+                                     'чат=%s сообщение=%s: размер %s байт',
+                                     cid, s.get('message_id'), size)
+                    continue
+                mime = HARNESS_VISION_MIME.get(ext, 'image/jpeg')
+                images.append({'name': name, 'mime': mime,
+                               'url': 'data:%s;base64,%s' % (
+                                   mime,
+                                   base64.b64encode(data).decode('ascii'))})
+                self._harness_media.append(
+                    {'name': name, 'mime': mime, 'data': data,
+                     'message_id': s.get('message_id')})   # п58.2: save_media
+                self.log.info('harness: изображение чат=%s сообщение=%s '
+                              'имя=%s mime=%s байт=%s',
+                              cid, s.get('message_id'), name, mime, size)
+            except Exception as e:   # noqa: BLE001 — сбой скачивания сессию не рвёт
+                notes.append(f'изображение {name}: не удалось скачать '
+                             f'({type(e).__name__}: {e})')
+                self.log.warning('harness: изображение пропущено чат=%s '
+                                 'сообщение=%s: %s',
+                                 cid, s.get('message_id'), e)
         return images, notes
 
     def _harness_input_text(self, d):
@@ -1952,7 +2035,13 @@ class AgentDaemon:
         текст; если админ ответил на сообщение — префикс с номером и
         цитатой (reply_to/reply_text есть в записи inbox), чтобы модель
         видела, на что указал админ. Медиа без текста — '' (молча
-        пропускаем)."""
+        пропускаем). Слитный ход п64 (sources): текст каждого сообщения
+        — своей строкой в порядке прихода (маркеры/расшифровки — как
+        у одиночного)."""
+        srcs = d.get('sources')
+        if srcs:
+            parts = [self._harness_input_text(s) for s in srcs]
+            return '\n'.join(p for p in parts if p)
         text = (d.get('transcript') or d.get('text') or '').strip()
         if not text:
             return ''
@@ -1974,7 +2063,8 @@ class AgentDaemon:
         частями запроса модели; пометки о пропуске/сбое (потолок
         размера, скачивание) — честный текст для модели. Медиа без
         текста, кроме картинок, — не на что отвечать (молча
-        пропускаем, как раньше).
+        пропускаем, как раньше). Слитный ход п64 (sources): текст и
+        картинки всех сообщений пачки — один ход модели.
         """
         text = self._harness_input_text(d)
         images, notes = self._harness_images(cid, d)
@@ -1990,13 +2080,17 @@ class AgentDaemon:
         self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
         self._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
         self._harness_msg = d       # п58.3: reply_to для save_media
-        self.log.info('harness: запрос чат=%s сообщение=%s админ=%s',
-                      cid, d.get('message_id'), bool(d.get('admin')))
+        n_src = len(d.get('sources') or ())
+        self.log.info('harness: запрос чат=%s сообщение=%s админ=%s%s',
+                      cid, d.get('message_id'), bool(d.get('admin')),
+                      f' слитно={n_src}' if n_src else '')
         done = threading.Event()
         threading.Thread(target=self._harness_typing, args=(cid, done),
                          daemon=True).start()
         r = None
-        ask_slot = d.get('ask_slot')
+        # п64: ask-слот у каждого сообщения пачки свой — ответ уйдёт всем
+        ask_slots = (d.get('ask_slots')
+                     or ([d['ask_slot']] if d.get('ask_slot') else []))
         try:
             r = self.harness.handle(cid, text, is_admin=bool(d.get('admin')),
                                     author_id=d.get('author_id'),
@@ -2009,18 +2103,18 @@ class AgentDaemon:
             done.set()
             self._harness_media = []   # п58.2: байты не держим после хода
             self._harness_msg = None   # п58.3: запись хода тоже
-        if ask_slot is not None:
+        for slot in ask_slots:
             # ask (п42): результат уходит сокет-клиенту (CLI). done.set()
             # ДО _send_answer — CLI не блокируется ретраями доставки в
             # чат; ход при этом обычный (вариант А: ответ доедет и в
             # чат). Ветка LLMError: CLI получает ту же ошибку, что чат.
             # Аномальные сбои (не LLMError) слот не заполняют — CLI
             # получит timed_out (безопасно by design, п42).
-            ask_slot['result'] = {
+            slot['result'] = {
                 'text': answer,
                 'iterations': (r or {}).get('iterations'),
                 'usage': (r or {}).get('usage')}
-            ask_slot['done'].set()
+            slot['done'].set()
         if not answer:
             return
         self._send_answer(cid, answer)

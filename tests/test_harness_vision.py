@@ -178,8 +178,12 @@ check('инфо: video — не картинка',
 def make_daemon(api):
     global _cfg_n
     _cfg_n += 1
+    # merge_window 0: склейка п64 выключена — этот файл проверяет
+    # маршрутизацию/картинки по отдельным сообщениям (склейка —
+    # test_harness_merge.py)
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
-                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
+                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+                            'merge_window': 0}}
     # отдельный каталог на демон: файл сессий harness.session лежит
     # рядом с конфигом (в каталоге-родителе) — общий файл между
     # демонами тащил бы историю прошлых проверок в контекст
