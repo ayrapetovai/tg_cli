@@ -516,6 +516,10 @@ class McpManager:
                 st['status'] = 'stopped'
         for client in clients:
             client.stop()
+            # аудит-запись: какой сервер погашен при дренаже/рестарте
+            # (иначе останов молчал — проверка живого цикла по логам
+            # невозможна; команда владельца 2026-12-19)
+            self._log.info('mcp %s: остановлен', client.name)
         self._sync()
 
     def wait_grace(self):

@@ -10,7 +10,8 @@ disabled не воскрешает, одновременная запись дв
 вызов лежащего сервера — честная ошибка модели; капитуляция после
 N попыток; реконнект после смерти сервера; grace хода (медленный
 сервер не блокирует сессию); остановка при дренаже (супервайзеры
-не восстают); интеграция: ход с медленным сервером проходит,
+не восстают, в логе запись «остановлен»); интеграция: ход с
+медленным сервером проходит,
 agent status содержит mcp-блок.
 
 Фейковый MCP-сервер — скрипт JSON-RPC по stdio (режимы: ok, slow —
@@ -18,6 +19,7 @@ handshake 3 с). Сети нет, живой ~/.tg_cli не трогаётся.
 Запуск: python test_mcp_resilience.py (cwd не важен).
 """
 import json
+import logging
 import shutil
 import sys
 import tempfile
@@ -32,6 +34,7 @@ from tg_cli import agentd
 from tg_cli import mcp as mcp_mod
 from tg_cli.commands import CommandError
 from tg_cli.config import Config
+from tg_cli.logging_setup import get_logger
 from tg_cli.mcp import McpManager
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_mcp_resilience'
@@ -262,7 +265,9 @@ check('grace: подключённый сервер — без ожидания'
 mgr.stop_all()
 
 
-# 7. Остановка при дренаже: супервайзеры не восстают
+# 7. Остановка при дренаже: супервайзеры не восстают; в логе —
+# запись «остановлен» на каждый погашенный сервер (аудит живого
+# цикла: по логам видно, что сервер остановлен при рестарте)
 sink = []
 mgr = McpManager({'fake': {'command': [sys.executable, str(FAKE)]}},
                  sink=sink)
@@ -270,13 +275,34 @@ mgr.start_all()
 ok = wait_for(lambda: mgr.tool_count == 2, timeout=10)
 client = (mgr.resolve('mcp__fake__echo') or (None, None, None))[1]
 alive_before = ok and client is not None and client.alive
+records = []
+
+
+class _Cap(logging.Handler):
+    def emit(self, record):
+        records.append(record.getMessage())
+
+
+cap = _Cap()
+log = get_logger()
+# уровень как у живого демона (setup_logging ставит INFO; в тестовом
+# процессе логгер не настраивался — effective WARNING, info бы
+# отбрасывался до handler'ов)
+old_level = log.level
+log.setLevel(logging.INFO)
+log.addHandler(cap)
 mgr.stop_all()
+log.removeHandler(cap)
+log.setLevel(old_level)
 mgr.stop_all()   # идемпотентность
 time.sleep(0.7)  # опрос живости (0.5 с) + backoff — не восстать ли
 check('дренаж: сервер и супервайзеры остановлены',
       alive_before and not client.alive and not mgr._threads
       and mgr.tool_count == 0
       and mgr.status().get('fake', {}).get('status') == 'stopped')
+check('дренаж: в логе запись «остановлен» (одна на сервер)',
+      [m for m in records if 'остановлен' in m]
+      == ['mcp fake: остановлен'])
 
 
 # 8. Интеграция: ход с медленным сервером проходит; статус — mcp-блок
