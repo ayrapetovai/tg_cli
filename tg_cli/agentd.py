@@ -1886,6 +1886,9 @@ class AgentDaemon:
         форма входящей (record() не меняется): автор — бот, маркер
         out: true, origin — путь отправки. Правка (origin='edit') —
         с меткой edited, как входящие правки (_agent_msg).
+        ID — строки (согласованность с входящими: _id_str и
+        convention «ID — строки» 2026-12-19): chat от вызывающего
+        может прийти числом, bot_id — число из getMe.
         Гейт (_chathistory is not None) — на вызывающем."""
         msg = msg if isinstance(msg, dict) else {}
         try:
@@ -1895,9 +1898,9 @@ class AgentDaemon:
         if date <= 0:
             date = time.time()
         bot_id, bot_name = self._bot_identity()
-        d = {'chat_id': chat,
+        d = {'chat_id': str(chat) if chat is not None else None,
              'message_id': msg.get('message_id'),
-             'author_id': bot_id,
+             'author_id': str(bot_id) if bot_id is not None else None,
              'author': bot_name,
              'date': date,
              'text': text,

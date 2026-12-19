@@ -481,6 +481,9 @@ check('исх.: запись есть (1)', len(rs) == 1)
 data = json.loads(rs[0][3])
 check('исх.: маркер out + origin',
       data.get('out') is True and data.get('origin') == 'answer')
+check('исх.: ID в record JSON — строки (chat числом от вызывающего, '
+      'author_id из getMe — число)',
+      data.get('chat_id') == '100' and data.get('author_id') == '42')
 check('исх.: автор — бот (getMe)',
       data.get('author') == 'ТестБот' and str(data.get('author_id')) == '42')
 check('исх.: колонки (chat/mid/date)',
