@@ -146,9 +146,10 @@ MAX_LINE_LENGTH = 2000
 EDIT_DIFF_CONTEXT = 3
 
 # Имена файловых инструментов (как у opencode) + снимки/откат (п35:
-# страховка write/edit для файлов вне git-репозитория)
+# страховка write/edit для файлов вне git-репозитория) + cd (п56:
+# смена рабочей директории сессии)
 TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep', 'shell',
-                        'snapshots', 'revert'})
+                        'snapshots', 'revert', 'cd'})
 
 # Веб-инструменты (п48 PROPOSALS.md, по образцу opencode webfetch/
 # websearch): отдельные имена — не файловые (в TOOL_NAMES не входят);
@@ -1211,6 +1212,24 @@ def web_execute(name, arguments, provider=None, api_key=None,
     raise ToolError(f'неизвестный веб-инструмент: {name!r}')
 
 
+def cd_workdir(arguments, workdir, chat_id=None):
+    """cd (п56): смена рабочей директории сессии. Аргумент path —
+    новый workdir (относительный разрешается от текущего, абсолютный —
+    как есть); папка должна существовать. Квитанция: {ok, workdir}.
+    Вызывается из agentd._harness_tool, который подставляет новый
+    workdir в сессию и возвращает результат модели."""
+    args = arguments if isinstance(arguments, dict) else {}
+    path = args.get('path')
+    if path in (None, ''):
+        raise ToolError('path: путь не задан')
+    new_wd = _resolve(path, workdir)
+    if not os.path.isdir(new_wd):
+        raise ToolError(f'каталог не существует: {new_wd}')
+    log = get_logger()
+    log.info('harness cd: чат=%s workdir %s -> %s', chat_id, workdir, new_wd)
+    return json.dumps({'ok': True, 'workdir': new_wd}, ensure_ascii=False)
+
+
 def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
             read_line_limit=0, store=None, diff_context=None,
             diff_enabled=True):
@@ -1224,12 +1243,14 @@ def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
           'glob': glob_files, 'grep': grep_files,
           'shell': shell_run, 'snapshots': snapshots_list,
-          'revert': revert_file}.get(key)
+          'revert': revert_file, 'cd': cd_workdir}.get(key)
     if fn is None:
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
     if key == 'shell':
         return fn(arguments, workdir, chat_id=chat_id, shell_exe=shell_exe)
     args = arguments if isinstance(arguments, dict) else {}
+    if key == 'cd':
+        return fn(args, workdir, chat_id=chat_id)
     if key == 'read':
         return fn(args, workdir, line_limit=read_line_limit)
     if key == 'edit':

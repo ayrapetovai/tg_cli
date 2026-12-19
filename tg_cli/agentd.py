@@ -111,7 +111,7 @@ HARNESS_TOOL_NAMES = frozenset({
     'export_records', 'sent', 'chats', 'status', 'restart', 'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
     'read', 'write', 'edit', 'glob', 'grep', 'shell',
-    'snapshots', 'revert', 'webfetch', 'websearch'})
+    'snapshots', 'revert', 'cd', 'webfetch', 'websearch'})
 
 # Имя инструмента → имя оп демона (edit_message — это оп edit)
 HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
@@ -308,6 +308,19 @@ HARNESS_TOOL_SCHEMAS = [
            'snapshot': {'type': 'string',
                         'description': 'id снимка (без — последний)'}},
           ('path',)),
+    # cd (п56): смена рабочей директории сессии — только админ
+    _tool('cd', 'Сменить рабочую директорию харнеса: относительные '
+                'пути всех инструментов (read/write/edit/glob/grep/'
+                'shell) и cwd shell-команд резолвятся от неё. '
+                'Доступен только администратору. Выход за пределы '
+                'папки разрешён (абсолютные пути и ..). Смена '
+                'живёт в сессии; при перезапуске демона '
+                'возвращается к конфигу (harness.workdir).',
+           {'path': {'type': 'string',
+                     'description': 'новый рабочий каталог '
+                                    '(относительный — от текущего, '
+                                    'абсолютный — как есть)'}},
+           ('path',)),
     # Веб-инструменты (п48 PROPOSALS.md): по образцу opencode
     # webfetch/websearch; поиск работает без API-ключа (keyless-
     # режим Tavily)
@@ -849,6 +862,11 @@ class AgentDaemon:
         self.sent_log = deque(maxlen=SENT_LOG_CAP)  # исходящие (п43)
         self.interrupt = False      # флаг прерывания (стоп-слово админа)
         self.interrupt_info = None  # подробности последнего прерывания
+        # Рабочая директория харнеса (п56): сессия может её менять
+        # инструментом cd (только админ); дефолт — из конфига
+        # (harness.workdir), смена живёт в памяти, при рестарте
+        # возвращается к конфигу.
+        self._harness_workdir = self.cfg.harness_workdir
         self.queue = []             # очередь отложенной отправки
         self.tk = {'last_fire': 0.0, 'since': None}
         self.started = time.time()
@@ -1428,8 +1446,22 @@ class AgentDaemon:
             raise CommandError(f'инструмент модели недоступен: {op}')
         req = arguments if isinstance(arguments, dict) else {}
         if op in harness_tools.TOOL_NAMES:
+            if op == 'cd':
+                # п56: смена рабочей директории — только админ
+                # (решение владельца 2026-12-18). Админ-ход
+                # гарантирован: неадмин получает промпт без
+                # инструментов (harness.handle), но проверяем явно.
+                if not getattr(self, '_harness_is_admin', False):
+                    raise CommandError(
+                        'cd доступен только администратору')
+                new_wd = harness_tools.cd_workdir(req, self._harness_workdir,
+                                                  chat_id=getattr(
+                                                      self, '_harness_chat',
+                                                      None))
+                self._harness_workdir = json.loads(new_wd)['workdir']
+                return new_wd
             return harness_tools.execute(
-                op, arguments, self.cfg.harness_workdir,
+                op, arguments, self._harness_workdir,
                 chat_id=getattr(self, '_harness_chat', None),
                 shell_exe=self.cfg.harness_shell,
                 read_line_limit=self.cfg.harness_read_line_limit,
@@ -1547,6 +1579,7 @@ class AgentDaemon:
         if not text:
             return
         self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
+        self._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
         self.log.info('harness: запрос чат=%s сообщение=%s админ=%s',
                       cid, d.get('message_id'), bool(d.get('admin')))
         done = threading.Event()
