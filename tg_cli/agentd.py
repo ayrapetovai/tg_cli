@@ -313,7 +313,9 @@ HARNESS_TOOL_SCHEMAS = [
                      'description': 'query как регулярное выражение '
                                     '(Python re, регистр не важен); '
                                     'в выдаче помечается, какое поле '
-                                    'сматчилось; битый паттерн — ошибка'}},
+                                    'сматчилось; битый паттерн — '
+                                    'ошибка; слишком сложный '
+                                    'паттерн — тайм-аут'}},
           ()),
     _tool('chat_stats', 'Агрегаты истории чата (chat_history.db): '
                         'GROUP BY автор или день — число записей, '
@@ -3588,7 +3590,8 @@ class AgentDaemon:
         сообщения, на который был ответ; media — тип медиа или
         'any'; before_id — курсор пагинации (id < before_id);
         regex — query как регулярное выражение (регистр не важен,
-        битый паттерн — CommandError).
+        битый паттерн — CommandError; слишком сложный паттерн —
+        тайм-аут → CommandError, ReDoS-страховка).
         Харнес выключен — честная ошибка."""
         if self._chathistory is None:
             raise CommandError('история чата не запущена '
@@ -3617,14 +3620,23 @@ class AgentDaemon:
             raise CommandError(
                 'history: limit — целое число') from None
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
-        rows = self._chathistory.search(
-            query=query, chat=req.get('chat'), author=author,
-            since=since, until=until, limit=limit, reply_to=reply_to,
-            media=media, before_id=before_id, regex=regex)
-        total = self._chathistory.count(
-            query=query, chat=req.get('chat'), author=author,
-            since=since, until=until, reply_to=reply_to, media=media,
-            before_id=before_id, regex=regex)
+        try:
+            rows = self._chathistory.search(
+                query=query, chat=req.get('chat'), author=author,
+                since=since, until=until, limit=limit, reply_to=reply_to,
+                media=media, before_id=before_id, regex=regex)
+            total = self._chathistory.count(
+                query=query, chat=req.get('chat'), author=author,
+                since=since, until=until, reply_to=reply_to,
+                media=media, before_id=before_id, regex=regex)
+        except chathistory.RegexTimeout:
+            # ReDoS-страховка: модель/CLI видят тайм-аут, а не пустую
+            # выдачу (решение владельца 2026-12-20)
+            raise CommandError(
+                f'history: regex — тайм-аут '
+                f'({chathistory.REGEX_TIMEOUT_SEC:g} с): паттерн '
+                'слишком сложный — упрости его или сузь фильтры '
+                '(chat/since/until)') from None
         messages = []
         for date, cid, mid, auth, deleted_at, raw, rid in rows:
             try:
@@ -3704,7 +3716,8 @@ class AgentDaemon:
         выдаче упёрся в limit — футер с курсором следующей
         страницы); regex — query как регулярное выражение (регистр
         не важен; в выдаче помечается, какое поле сматчилось; битый
-        паттерн — CommandError). Выдача — построчно: дата, чат,
+        паттерн — CommandError; слишком сложный паттерн — тайм-аут
+        → CommandError, ReDoS-страховка). Выдача — построчно: дата, чат,
         автор, message_id, текст (кап CHATHISTORY_TEXT_CAP
         символов); удалённым сообщениям — метка «[удалено: время]»
         (запись физически НЕ удалена); исходящим (ответы бота —
@@ -3735,10 +3748,19 @@ class AgentDaemon:
             raise CommandError(
                 'chat_history: limit — целое число') from None
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
-        rows = self._chathistory.search(
-            query=query, chat=req.get('chat'), author=author,
-            since=since, until=until, limit=limit, reply_to=reply_to,
-            media=media, before_id=before_id, regex=regex)
+        try:
+            rows = self._chathistory.search(
+                query=query, chat=req.get('chat'), author=author,
+                since=since, until=until, limit=limit, reply_to=reply_to,
+                media=media, before_id=before_id, regex=regex)
+        except chathistory.RegexTimeout:
+            # ReDoS-страховка: модель видит тайм-аут, а не пустую
+            # выдачу (решение владельца 2026-12-20)
+            raise CommandError(
+                f'chat_history: regex — тайм-аут '
+                f'({chathistory.REGEX_TIMEOUT_SEC:g} с): паттерн '
+                'слишком сложный — упрости его или сузь фильтры '
+                '(chat/since/until)') from None
         return self._format_chathistory(rows, query, req.get('chat'),
                                         author, limit,
                                         reply_to=reply_to, media=media,

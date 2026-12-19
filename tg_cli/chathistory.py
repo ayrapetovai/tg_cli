@@ -31,6 +31,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 
 from . import security
@@ -64,6 +65,47 @@ REGEX_FIELDS = ('text', 'transcript', 'reply_text', 'author')
 # потолок записей — паттерн приходит от админа/модели)
 _REGEX_CACHE = {}
 _REGEX_CACHE_CAP = 64
+
+# ReDoS-страховка (решение владельца 2026-12-20): adversarial
+# паттерн вида (a+)+$ катстрофически бэктректится — поиск по истории
+# с regex выполняется в отдельном daemon-потоке; по таймауту —
+# честная ошибка RegexTimeout (модель/CLI видят, что сработал
+# тайм-аут, а не пустую выдачу). Зависший поток дочитает паттерн
+# сам (daemon — выход процесса не блокирует).
+REGEX_TIMEOUT_SEC = 10.0
+
+
+class RegexTimeout(RuntimeError):
+    """Таймаут regex-поиска (ReDoS-страховка): честная ошибка, а не
+    пустой результат — вызывающий (опы) превращает её в ясный
+    отказ с объяснением для модели."""
+
+
+def _regex_guarded(fn):
+    """Выполнить fn в daemon-потоке с таймаутом REGEX_TIMEOUT_SEC
+    (страховка от катстрофического бэктрекинга в UDF regex_match).
+    Таймаут — RegexTimeout наружу; исключение fn — наружу; результат
+    fn — наружу. Поток после таймаута не убивается (потоки Python
+    неубиваемы) — дочитает паттерн и умрёт сам."""
+    box = {}
+
+    def run():
+        try:
+            box['result'] = fn()
+        except Exception as e:      # наружу как есть (честно)
+            box['error'] = e
+
+    t = threading.Thread(target=run, daemon=True,
+                         name='chathistory-regex')
+    t.start()
+    t.join(REGEX_TIMEOUT_SEC)
+    if t.is_alive():
+        raise RegexTimeout(
+            f'regex: поиск занят больше {REGEX_TIMEOUT_SEC:g} с — '
+            'паттерн слишком сложный')
+    if 'error' in box:
+        raise box['error']
+    return box.get('result')
 
 
 def _regex_compile(pattern):
@@ -299,8 +341,9 @@ class ChatHistoryStore:
         вызывающий), id — внутренний (курсор для before_id;
         раскрывается в квитанции CLI и футере тула). Пусто — файла/
         таблицы нет или совпадений нет. Ошибка — warning: пустой
-        список (конвейер жив); битый regex-паттерн — re.error наружу
-        (честная ошибка)."""
+        список (конвейер жив); битый regex-паттерн — re.error наружу,
+        таймаут regex-поиска — RegexTimeout (честные ошибки, не
+        пустая выдача)."""
         if not self._path or not os.path.exists(self._path):
             return []
         try:
@@ -323,25 +366,35 @@ class ChatHistoryStore:
             sql += ' WHERE ' + ' AND '.join(where)
         sql += ' ORDER BY id DESC LIMIT ?'
         args.append(limit)
-        try:
-            conn = self._connect()
+
+        def _rows():
             try:
-                conn.create_function('nolower', 1, _casefold)
-                if regex:
-                    conn.create_function('regex_match', 2, _regex_match)
-                return conn.execute(sql, args).fetchall()
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('chat_history: поиск не удался: %s', e)
-            return []
+                conn = self._connect()
+                try:
+                    conn.create_function('nolower', 1, _casefold)
+                    if regex:
+                        conn.create_function('regex_match', 2,
+                                             _regex_match)
+                    return conn.execute(sql, args).fetchall()
+                finally:
+                    conn.close()
+            except (sqlite3.Error, OSError) as e:
+                _log.warning('chat_history: поиск не удался: %s', e)
+                return []
+
+        if regex and query:
+            # ReDoS-страховка: таймаут — RegexTimeout наружу (честная
+            # ошибка, а не пустая выдача)
+            return _regex_guarded(_rows)
+        return _rows()
 
     def count(self, query=None, chat=None, author=None, since=None,
               until=None, reply_to=None, media=None, before_id=None,
               regex=False):
         """Всего записей, подходящих под фильтры (total квитанции
         CLI/диагностики): тот же WHERE, что у search. Файла/
-        таблицы нет — 0; ошибка — warning: 0 (конвейер жив)."""
+        таблицы нет — 0; ошибка — warning: 0 (конвейер жив);
+        таймаут regex-поиска — RegexTimeout наружу."""
         if not self._path or not os.path.exists(self._path):
             return 0
         if regex and query:
@@ -353,18 +406,26 @@ class ChatHistoryStore:
         sql = 'SELECT COUNT(*) FROM chat_history'
         if where:
             sql += ' WHERE ' + ' AND '.join(where)
-        try:
-            conn = self._connect()
+
+        def _total():
             try:
-                conn.create_function('nolower', 1, _casefold)
-                if regex:
-                    conn.create_function('regex_match', 2, _regex_match)
-                return conn.execute(sql, args).fetchone()[0]
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('chat_history: счётчик не сработал: %s', e)
-            return 0
+                conn = self._connect()
+                try:
+                    conn.create_function('nolower', 1, _casefold)
+                    if regex:
+                        conn.create_function('regex_match', 2,
+                                             _regex_match)
+                    return conn.execute(sql, args).fetchone()[0]
+                finally:
+                    conn.close()
+            except (sqlite3.Error, OSError) as e:
+                _log.warning('chat_history: счётчик не сработал: %s', e)
+                return 0
+
+        if regex and query:
+            # ReDoS-страховка: таймаут — RegexTimeout наружу
+            return _regex_guarded(_total)
+        return _total()
 
     def stats(self, group_by='author', chat=None, since=None,
               until=None, limit=50):

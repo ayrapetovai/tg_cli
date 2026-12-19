@@ -998,6 +998,49 @@ try:
 except agentd.CommandError:
     check('тулз chat_stats: харнес выключен — отказ', True)
 
+# 41. ReDoS-страховка (решение владельца 2026-12-20): adversarial
+#      паттерн ((a+)+$-класс) катстрофически бэктректится — поиск
+#      в daemon-потоке с таймаутом; RegexTimeout — честная ошибка
+#      (не пустая выдача); опы превращают её в CommandError с
+#      объяснением (модель видит тайм-аут, а не пустоту)
+from tg_cli import chathistory as ch41
+
+_orig_to41 = ch41.REGEX_TIMEOUT_SEC
+ch41.REGEX_TIMEOUT_SEC = 0.3
+p = TMP / 'redos.db'
+st = ChatHistoryStore(p, per_chat_limit=100)
+st.record(rec(1, 'обычный текст'))
+# адверсарий для (a+)+b: строка БЕЗ хвостового b — экспоненциальный
+# бэктрекинг (с хвостовым b паттерн матчится мгновенно)
+st.record(rec(2, 'a' * 22 + '!'))
+try:
+    st.search(query='(a+)+b', regex=True)
+    check('ReDoS: search — RegexTimeout (честная ошибка)', False)
+except ch41.RegexTimeout:
+    check('ReDoS: search — RegexTimeout (честная ошибка)', True)
+try:
+    st.count(query='(a+)+b', regex=True)
+    check('ReDoS: count — RegexTimeout', False)
+except ch41.RegexTimeout:
+    check('ReDoS: count — RegexTimeout', True)
+check('ReDoS: обычный паттерн — не таймаутится',
+      len(st.search(query='обычный', regex=True)) == 1)
+# опы: тайм-аут → CommandError с объяснением (для модели)
+d16._process_updates([upd(4, 'a' * 22 + '!')])
+try:
+    d16.op_history({'query': '(a+)+b', 'regex': True})
+    check('ReDoS: op_history — CommandError (тайм-аут)', False)
+except agentd.CommandError as e:
+    check('ReDoS: op_history — CommandError (тайм-аут)',
+          'тайм-аут' in str(e))
+try:
+    d16.op_chat_history({'query': '(a+)+b', 'regex': True})
+    check('ReDoS: op_chat_history — CommandError (тайм-аут)', False)
+except agentd.CommandError as e:
+    check('ReDoS: op_chat_history — CommandError (тайм-аут)',
+          'тайм-аут' in str(e))
+ch41.REGEX_TIMEOUT_SEC = _orig_to41
+
 # Итог
 print()
 if FAILED:
