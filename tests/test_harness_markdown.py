@@ -207,6 +207,32 @@ try:
     check('send: блок кода — разметка внутри литералом',
           api.sent[0][1] == '<pre>code **block**</pre>')
 
+    # 12. п67: язык в ```блоке``` — class для подсветки Telegram
+    api, d = make_daemon()
+    d.op_send({'chat': '100',
+               'text': '```python\nif __name__ == "__main__":\n'
+                       '    print(1)\n```'})
+    check('п67: язык — class language-python, код под защитой '
+          '(__main__ не жирный)',
+          api.sent[0][1] == '<pre><code class="language-python">'
+                            'if __name__ == "__main__":\n'
+                            '    print(1)</code></pre>')
+    api, d = make_daemon()
+    d.op_send({'chat': '100', 'text': '```\ncode\n```'})
+    check('п67: без строки языка — обычный <pre> (как прежде)',
+          api.sent[0][1] == '<pre>code</pre>')
+    api, d = make_daemon()
+    d.op_send({'chat': '100', 'text': '```\npython\n```'})
+    check('п67: одна строка в блоке — язык не определён',
+          api.sent[0][1] == '<pre>python</pre>')
+    api, d = make_daemon()
+    d.op_send({'chat': '100',
+               'text': '```python\nif a < b and c > d:\n    pass\n```'})
+    check('п67: экранирование внутри блока с языком',
+          api.sent[0][1] == '<pre><code class="language-python">'
+                            'if a &lt; b and c &gt; d:\n'
+                            '    pass</code></pre>')
+
 finally:
     time.sleep = _real_sleep
 
