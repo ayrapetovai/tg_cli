@@ -122,7 +122,8 @@ SCHED_TEXT_MARK = '[по расписанию] '
 # остаётся «edit» — сокет-протокол не трогаем; имя «edit» занято
 # файловым инструментом).
 HARNESS_TOOL_NAMES = frozenset({
-    'send', 'send_media', 'edit_message', 'delete', 'react', 'forward',
+    'send', 'send_media', 'save_media', 'edit_message', 'delete',
+    'react', 'forward',
     'export_records', 'sent', 'chats', 'status', 'restart', 'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
     'read', 'write', 'edit', 'glob', 'grep', 'shell',
@@ -155,6 +156,16 @@ HARNESS_TOOL_SCHEMAS = [
            'caption': {'type': 'string'},
            'reply_to': {'type': 'integer'}},
           ('kind', 'chat', 'source')),
+    _tool('save_media', 'Сохранить картинку ТЕКУЩЕГО сообщения на диск '
+          '(байты в памяти хода; write — только текст)',
+          {'path': {'type': 'string',
+                    'description': 'куда сохранить: абсолютный путь или '
+                                   'относительно рабочей директории'},
+           'name': {'type': 'string',
+                    'description': 'имя картинки из метки «[приложено '
+                                   'изображение: ...]» — если картинок '
+                                   'несколько'}},
+          ('path',)),
     _tool('edit_message', 'Править своё отправленное сообщение',
           {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'},
            'text': {'type': 'string'}},
@@ -930,6 +941,12 @@ class AgentDaemon:
         # переживает рестарт (фазы 14–15, дополнение 4 HARNESS.md).
         self.harness = None
         self._harness_q = None
+        # Картинки текущего хода (п58.2): [{'name', 'mime', 'data',
+        # 'message_id'}] — байты в памяти для save_media; на диск
+        # автоматически ничего не пишется (п58.1), запись — только по
+        # явному вызову модели. Сброс — в начале каждого хода
+        # (_harness_images) и после хода (_harness_answer).
+        self._harness_media = []
         if self.cfg.harness_enabled:
             # Файл сессий: harness.session_path из конфига или дефолт
             # рядом с конфигом (относительный путь разрешается от
@@ -1539,11 +1556,74 @@ class AgentDaemon:
                 api_key=self.cfg.harness_websearch_api_key,
                 fetch_max_chars=self.cfg.harness_webfetch_max_chars,
                 chat_id=getattr(self, '_harness_chat', None))
+        if op == 'save_media':
+            # п58.2: картинка текущего сообщения → файл на диске
+            # (ветка демона, не harness_tools: нужны байты хода)
+            return self._harness_save_media(req)
         fn = getattr(self, 'op_' + HARNESS_TOOL_OP_ALIAS.get(op, op),
                      None)
         if fn is None or not callable(fn):
             raise CommandError(f'неизвестный инструмент: {op}')
         return fn(req)
+
+    def _harness_save_media(self, req):
+        """save_media (п58.2): картинка ТЕКУЩЕГО сообщения → файл на
+        диске. Инцидент владельца 2026-12-19: модель видела картинку
+        (vision, п58), но «сохрани на диск» не смогла — байты живут
+        только в памяти хода (п58.1), пути к файлу нет, write — текст.
+
+        байты — self._harness_media (наполняется в _harness_images:
+        потолок HARNESS_VISION_MAX_BYTES уже применён при скачивании,
+        здесь повторять не нужно); выбор — по name из метки вложения
+        (несколько картинок без name — ошибка со списком имён);
+        путь — _resolve (абсолютный или от workdir сессии),
+        родительские каталоги создаются, прежняя версия — снимок
+        (семантика write). Только админ (явная проверка, как у cd —
+        неадмин и так получает промпт без инструментов). Ошибки —
+        CommandError: харнес превратит в строку для модели, цикл не
+        падает; аудит — client.log."""
+        if not getattr(self, '_harness_is_admin', False):
+            raise CommandError('save_media доступен только '
+                               'администратору')
+        media = getattr(self, '_harness_media', None) or []
+        if not media:
+            raise CommandError('нет изображений в текущем сообщении — '
+                               'сохранять нечего')
+        name = str(req.get('name') or '').strip()
+        if name:
+            picked = [m for m in media if m['name'] == name]
+            if not picked:
+                raise CommandError(f'нет изображения «{name}» — доступны: '
+                                   + ', '.join(m['name'] for m in media))
+        elif len(media) > 1:
+            raise CommandError('в сообщении несколько изображений — '
+                               'укажи name: '
+                               + ', '.join(m['name'] for m in media))
+        else:
+            picked = media[:1]
+        m = picked[0]
+        abs_path = harness_tools._resolve(req.get('path'),
+                                          self._harness_cwd())
+        existed = os.path.exists(abs_path)
+        snap_id = None
+        if existed:
+            snap_id = self.snapshots.snapshot(abs_path)
+        try:
+            parent = os.path.dirname(abs_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(abs_path, 'wb') as f:
+                f.write(m['data'])
+        except OSError as e:
+            raise CommandError(f'не удалось записать файл: {e}') from e
+        self.log.info('harness save_media: чат=%s сообщение=%s путь=%s '
+                      'байт=%s%s',
+                      getattr(self, '_harness_chat', None),
+                      m.get('message_id'), abs_path, len(m['data']),
+                      f' (snapshot {snap_id})' if snap_id else '')
+        word = 'Wrote' if existed else 'Created'
+        tail = f' (snapshot {snap_id})' if snap_id else ''
+        return f'{word} file successfully: {abs_path}{tail}'
 
     def _harness_loop(self):
         """Worker: очередь → LLM → ответ в чат. Обработка
@@ -1622,7 +1702,14 @@ class AgentDaemon:
         раздувает payload и повторяется каждый раунд хода);
         mime — по расширению записи (photo — JPEG от Telegram,
         документ — расширение file_name).
+
+        п58.2: байты успешно скачанных картинок копятся в
+        self._harness_media (сброс в начале каждого хода) — для
+        инструмента save_media: модель может записать картинку
+        текущего сообщения на диск по явному запросу (автоматически
+        на диск ничего не пишется — privacy п58.1 сохраняется).
         """
+        self._harness_media = []   # п58.2: байты только текущего хода
         info = _agent_image_info(d)
         if info is None:
             return [], []
@@ -1655,6 +1742,9 @@ class AgentDaemon:
                            'url': 'data:%s;base64,%s' % (
                                mime,
                                base64.b64encode(data).decode('ascii'))})
+            self._harness_media.append(
+                {'name': name, 'mime': mime, 'data': data,
+                 'message_id': d.get('message_id')})   # п58.2: save_media
             self.log.info('harness: изображение чат=%s сообщение=%s '
                           'имя=%s mime=%s байт=%s',
                           cid, d.get('message_id'), name, mime, size)
@@ -1725,6 +1815,7 @@ class AgentDaemon:
             answer = HARNESS_ERROR_TEXT
         finally:
             done.set()
+            self._harness_media = []   # п58.2: байты не держим после хода
         if ask_slot is not None:
             # ask (п42): результат уходит сокет-клиенту (CLI). done.set()
             # ДО _send_answer — CLI не блокируется ретраями доставки в

@@ -16,10 +16,16 @@ fetch_message; дисковые download_file/download_message не вызыва
 Юнит fetch_file: успех/HTTP-ошибка/сеть стабом urlopen (паттерн
 test_harness_web), демо-моки без сети и диска.
 
+save_media (п58.2): картинка хода → файл на диске — относительный
+путь от workdir и абсолютный, выбор по name (несколько картинок),
+перезапись со снимком, не-админ — отказ, нет медиа — ошибка,
+e2e через тул-цикл (модель вызывает save_media в ходу).
+
 Запуск: python test_harness_vision.py (cwd не важен).
 """
 import base64
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -443,6 +449,99 @@ check('MockApi.fetch_file: демо-байты (сеть/диск не трог�
       isinstance(MockApi().fetch_file('x'), bytes))
 check('MockUserApi.fetch_message: демо-байты (сеть не трогается)',
       isinstance(MockUserApi().fetch_message(1, 2), bytes))
+
+# ---- save_media (п58.2): картинка хода → файл на диске ----------------------
+
+
+def media_entry(name='pic.png', data=None, mid=20):
+    return {'name': name, 'mime': 'image/png',
+            'data': PNG if data is None else data, 'message_id': mid}
+
+
+api = FakeAPI()
+d = make_daemon(api)
+d._harness_chat = CHAT
+d._harness_is_admin = True
+wd = TMP / 'wd_save'
+wd.mkdir(exist_ok=True)
+d.harness.sessions.get(CHAT).workdir = str(wd)
+d._harness_media = [media_entry()]
+
+# 13. Запись: относительный путь от workdir, байты верны
+res = d._harness_tool('save_media', {'path': 'sub/pic.png'})
+check('save_media: файл создан (родительские каталоги, байты)',
+      (wd / 'sub' / 'pic.png').read_bytes() == PNG)
+check('save_media: ответ — путь к файлу',
+      os.path.realpath(str(wd / 'sub' / 'pic.png')) in res)
+
+# 14. Нет медиа в ходе — ошибка (харнес превратит в строку, цикл жив)
+d._harness_media = []
+try:
+    d._harness_tool('save_media', {'path': 'x.png'})
+    check('save_media: без медиа — ошибка', False)
+except Exception as e:
+    check('save_media: без медиа — ошибка', 'нет изображений' in str(e))
+
+# 15. Не-админ — отказ (явная проверка, как у cd)
+d._harness_is_admin = False
+d._harness_media = [media_entry()]
+try:
+    d._harness_tool('save_media', {'path': 'x.png'})
+    check('save_media: не-админ — отказ', False)
+except Exception as e:
+    check('save_media: не-админ — отказ', 'администратор' in str(e))
+d._harness_is_admin = True
+
+# 16. Перезапись — снимок прежней версии (семантика write)
+(wd / 'old.png').write_bytes(b'OLD')
+res2 = d._harness_tool('save_media', {'path': 'old.png'})
+check('save_media: перезапись — снимок прежней версии',
+      'snapshot' in res2 and (wd / 'old.png').read_bytes() == PNG)
+
+# 17. Несколько картинок: без name — ошибка со списком; по name — выбор
+d._harness_media = [media_entry('a.png'),
+                    media_entry('b.jpg', data=b'JPGDATA')]
+try:
+    d._harness_tool('save_media', {'path': 'multi.png'})
+    check('save_media: несколько картинок без name — ошибка', False)
+except Exception as e:
+    check('save_media: несколько без name — ошибка со списком имён',
+          'a.png' in str(e) and 'b.jpg' in str(e))
+d._harness_tool('save_media', {'path': 'multi.png', 'name': 'b.jpg'})
+check('save_media: выбор по name',
+      (wd / 'multi.png').read_bytes() == b'JPGDATA')
+try:
+    d._harness_tool('save_media', {'path': 'x.png', 'name': 'c.png'})
+    check('save_media: неизвестный name — ошибка', False)
+except Exception as e:
+    check('save_media: неизвестный name — ошибка со списком',
+          'доступны' in str(e))
+
+# 18. Абсолютный путь — работает
+d._harness_media = [media_entry()]
+abs_p = TMP / 'abs_save.png'
+d._harness_tool('save_media', {'path': str(abs_p)})
+check('save_media: абсолютный путь', abs_p.read_bytes() == PNG)
+d._harness_media = []
+
+# 19. e2e: картинка в ходе → модель вызывает save_media → файл на диске
+api = FakeAPI()
+d = make_daemon(api)
+wd2 = TMP / 'wd_e2e'
+wd2.mkdir(exist_ok=True)
+d.harness.sessions.get(CHAT).workdir = str(wd2)
+llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'save_media',
+                           'arguments': {'path': 'e2e.png'}}]),
+               text_resp('сохранил')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd_doc(21, 'pic.png', 'сохрани на диск')])
+ok = wait_for(lambda: api.sent)
+check('save_media e2e: ответ дошёл', ok)
+check('save_media e2e: файл на диске с байтами картинки',
+      (wd2 / 'e2e.png').read_bytes() == PNG)
+check('save_media e2e: байты хода очищены после хода',
+      d._harness_media == [])
 
 # Итог
 print()
