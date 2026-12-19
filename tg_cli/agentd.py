@@ -2255,10 +2255,12 @@ class AgentDaemon:
         return False
 
     def _harness_loop(self):
-        """Worker: очередь → окно объединения (п64) → LLM → ответ в чат.
-        Обработка последовательная: порядок сообщений чата важен;
-        сообщения того же чата/автора, пришедшие близкими, сливаются в
-        один ход (_merge_burst). Любой сбой внутри _harness_answer
+        """Worker: очередь → окно объединения (п64) → ход с steering
+        (_harness_turn: сообщения, пришедшие во время хода, — в
+        steer-inbox чата, HARNESS.md «Steering»). Обработка
+        последовательная: порядок сообщений чата важен; сообщения
+        того же чата/автора, пришедшие близкими, сливаются в один
+        ход (_merge_burst). Любой сбой внутри _harness_answer
         логируется и не убивает worker."""
         while not self.stop_event.is_set():
             try:
@@ -2337,7 +2339,11 @@ class AgentDaemon:
 
     def _steer_put_front(self, cid, records):
         """Записи обратно в голову steer-inbox (откат хода —
-        LLMError; опencode: «Resume steering input...»)."""
+        LLMError; опencode: «Resume steering input...»). Пустой
+        список — no-op (не создаём пустой deque: restore вызывается
+        и когда box пуст — LLMError до первой границы шага)."""
+        if not records:
+            return
         with self.lock:
             dq = self._harness_steer.setdefault(cid, deque())
             for r in reversed(records):
@@ -2352,16 +2358,32 @@ class AgentDaemon:
         становится НЕМЕДЛЕННЫМ новым ходом (аналог doorbell opencode:
         pending между ходами запускает следующий drain). Цикл
         завершается: каждый ход потребляет inbox на границах;
-        новые сообщения во время остаточного хода — снова steer."""
+        новые сообщения во время остаточного хода — снова steer.
+        Аномальный крах хода (не LLMError): остаток не обрабатывается
+        и не возвращается в очередь (петля падений) — warning в лог;
+        сами сообщения переживают в истории чата (аудит)."""
         while True:
             with self.lock:
                 self._harness_turn_chat = cid
+            crashed = False
             try:
                 self._harness_answer(cid, d)
+            except Exception:
+                # аномальный сбой хода (LLMError _harness_answer гасит
+                # сам — сюда не доходит): остаток не переживёт падение
+                crashed = True
+                raise
             finally:
                 with self.lock:
                     self._harness_turn_chat = None
                     leftover = self._harness_steer.pop(cid, None)
+                if crashed and leftover:
+                    # обратно в очередь НЕ кладём: падение детерминиро-
+                    # вано — остаток зациклил бы воркер; фиксируем
+                    # честно (сообщение в истории чата — аудит)
+                    self.log.warning('harness: steering чат=%s остаток=%s '
+                                     '— ход упал, остаток не обработан',
+                                     cid, len(leftover))
             if not leftover:
                 return
             self.log.info('harness: steering чат=%s остаток=%s — '

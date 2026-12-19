@@ -1690,6 +1690,126 @@ assert d25._harness_turn_chat is None, 'флаг снят после хода'
 print('25. Steering OK: маршрутизация (текст — inbox, медиа/команды — '
       'очередь), остаток → новый ход, take/put_front')
 
+# 26. Steering end-to-end: настоящий _harness_answer + Harness (секция
+#      25 — уровень механизмов; здесь полный путь демона: inbox →
+#      граница шага → история → LLM; LLMError → restore → остаток)
+from tg_cli.harness import Harness as H26, LLMError as LE26
+
+
+class _Client26:
+    """FakeLLM-стиль + хук on_call(n): симуляция «сообщение пришло
+    во время вызова» (n — номер вызова, 1-based)."""
+
+    def __init__(self, script, on_call=None):
+        self.script = list(script)
+        self.calls26 = []
+        self.on_call26 = on_call
+
+    def complete(self, messages, tools=None):
+        self.calls26.append([dict(m) for m in messages])
+        if self.on_call26 is not None:
+            self.on_call26(len(self.calls26))
+        item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _mk26(harness_obj):
+    """Голый демон (без worker-потока — _harness_turn вызывается
+    синхронно из теста): как _mk18 + harness_steer в конфиге."""
+    d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    d.log = logging.getLogger('test26')
+    d.admins_set = {'42'}
+    d.stop_event = threading.Event()
+    d._harness_q = queue18.Queue()
+    d._harness_busy = False
+    d._merge_window = 0.0
+    d._harness_turn_chat = None
+    d._harness_steer = {}
+    d._harness_chat = None
+    d.lock = threading.Lock()
+    d.sent_log = []
+    d.cfg = SN18(send_md=False, harness_auto_report_admin=True,
+                 harness_auto_report_user=True, harness_steer=True)
+    d.api = _Api18()
+    d.harness = harness_obj
+    return d
+
+
+def _inject26(d, cid, rec):
+    """«Сообщение пришло во время хода» — напрямую в inbox (тест
+    однопоточен; typing-поток inbox не трогает)."""
+    with d.lock:
+        d._harness_steer.setdefault(cid, coll19.deque()).append(rec)
+
+
+# 26a. успех: steer пришёл во время первого вызова LLM (модель позвала
+# тул); на границе второй итерации drain внедрил его — второй вызов
+# видит; остаток пуст, ход завершён
+inj26 = {'message_id': 55, 'text': 'а ещё вот это', 'admin': True}
+
+
+def _hook26a(n):
+    if n == 1:
+        _inject26(d26a, '100', inj26)
+
+
+llm26a = _Client26([{'text': None,
+                     'tool_calls': [{'id': 'c', 'name': 'f',
+                                     'arguments': {}}],
+                     'usage': {}},
+                    {'text': 'учёл', 'tool_calls': [], 'usage': {}}],
+                   on_call=_hook26a)
+d26a = _mk26(H26(llm26a, max_iters=5))
+d26a._harness_turn('100', {'message_id': 54, 'text': 'основное',
+                           'admin': True, 'author_id': '42'})
+assert len(llm26a.calls26) == 2, llm26a.calls26
+assert 'а ещё вот это' not in str(llm26a.calls26[0]), 'первый вызов не видел'
+assert 'а ещё вот это' in str(llm26a.calls26[1]), 'второй вызов должен видеть'
+assert d26a._harness_steer == {}, 'inbox потреблён'
+assert d26a._harness_turn_chat is None, 'флаг снят'
+hist26a = d26a.harness.sessions.get('100').history
+assert any(m['role'] == 'user' and m['content'] == 'а ещё вот это'
+           for m in hist26a), hist26a
+sent26a = [t for _, t in d26a.api.sent18]
+assert 'учёл' in sent26a[-1], sent26a   # автоотчёт админ-хода доехал
+# steer_restore при успехе не вызывался: inbox пуст, мусора нет
+assert all(dq for dq in d26a._harness_steer.values()), 'пустых deque нет'
+
+# 26b. LLMError: steer внедрён на границе 2-й итерации, 2-й вызов упал
+# — откат истории вернул его в inbox (restore), остаток стал новым
+# ходом: третий вызов видит steer-сообщение, ответ доехал
+llm26b = _Client26([{'text': None,
+                     'tool_calls': [{'id': 'c', 'name': 'f',
+                                     'arguments': {}}],
+                     'usage': {}},
+                    LE26('провайдер лёг'),
+                    {'text': 'остаток обработан', 'tool_calls': [],
+                     'usage': {}}],
+                   on_call=lambda n: _inject26(d26b, '100', inj26)
+                   if n == 1 else None)
+d26b = _mk26(H26(llm26b, max_iters=5))
+d26b._harness_turn('100', {'message_id': 54, 'text': 'основное',
+                           'admin': True, 'author_id': '42'})
+assert len(llm26b.calls26) == 3, llm26b.calls26
+assert 'а ещё вот это' in str(llm26b.calls26[2]), 'остаточный ход видел'
+assert d26b._harness_steer == {} and d26b._harness_turn_chat is None
+sent26b = [t for _, t in d26b.api.sent18]
+assert any(agentd.HARNESS_ERROR_TEXT in t for t in sent26b), sent26b
+assert 'остаток обработан' in sent26b[-1], sent26b
+# пустой restore (LLMError до первой границы — box пуст) не плодит
+# мусора: демон с пустым steer-прогоном
+llm26c = _Client26([LE26('провайдер лёг')])
+d26c = _mk26(H26(llm26c, max_iters=5))
+d26c._harness_turn('100', {'message_id': 56, 'text': 'основное',
+                           'admin': True, 'author_id': '42'})
+assert d26c._harness_steer == {}, 'пустой restore не создал deque'
+sent26c = [t for _, t in d26c.api.sent18]
+assert any(agentd.HARNESS_ERROR_TEXT in t for t in sent26c), sent26c
+print('26. Steering e2e OK: граница шага видит steer (настоящий ход), '
+      'LLMError → restore → остаточный ход, пустой restore без мусора')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'
