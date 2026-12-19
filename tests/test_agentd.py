@@ -1582,6 +1582,43 @@ assert calls23 == [('history', {'query': 'найди это', 'chat': 42,
 print('23. CLI agent chat-history OK: ошибки парсинга — до '
       'client_call, параметры и квитанция — проброс')
 
+# 24. send: reply_to — плоский параметр схемы тула (модель) ИЛИ внутри
+# kwargs (CLI --reply-to); доезжает до API sendMessage; схема
+# экспортирует параметр. Причина (переписка админа 2026-12-20): схема
+# send не содержала reply_to — модель не могла ответить цитатой
+class _Api24:
+    def __init__(self):
+        self.calls24 = []
+
+    def send_message(self, chat_id, text, reply_to=None, silent=False,
+                     **extra):
+        self.calls24.append((chat_id, text, reply_to, extra))
+        return {'message_id': 1, 'date': 1000, 'text': text}
+
+
+d24 = _mk19()
+d24.api = _Api24()
+# плоский параметр (путь харнес-тула)
+d24.op_send({'chat': 42, 'text': 'цитата', 'reply_to': 1037})
+assert d24.api.calls24[-1] == (42, 'цитата', 1037, {}), d24.api.calls24
+# без reply_to — API получает None (как до фикса)
+d24.op_send({'chat': 42, 'text': 'обычное'})
+assert d24.api.calls24[-1] == (42, 'обычное', None, {}), d24.api.calls24
+# путь CLI: reply_to внутри kwargs — проброс как есть
+d24.op_send({'chat': 42, 'text': 'cli', 'kwargs': {'reply_to': 5}})
+assert d24.api.calls24[-1] == (42, 'cli', 5, {}), d24.api.calls24
+# слияние с markdown: reply_to и parse_mode не конфликтуют
+d24.cfg = SN18(send_md=True)
+d24.op_send({'chat': 42, 'text': '**жирный**', 'reply_to': 7})
+assert d24.api.calls24[-1][2] == 7 and \
+    d24.api.calls24[-1][3] == {'parse_mode': 'HTML'}, d24.api.calls24[-1]
+# схема: send экспортирует reply_to (модель видит параметр)
+_s24 = next(s for s in agentd.HARNESS_TOOL_SCHEMAS
+            if s['function']['name'] == 'send')
+assert 'reply_to' in _s24['function']['parameters']['properties'], _s24
+print('24. send reply_to OK: плоский параметр и kwargs — до API; '
+      'слияние с markdown; схема экспортирует параметр')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'

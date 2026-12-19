@@ -156,7 +156,10 @@ HARNESS_TOOL_SCHEMAS = [
           {'chat': {'type': 'integer',
                     'description': 'id чата; если пропущен — текущий '
                                    'чат хода'},
-           'text': {'type': 'string'}},
+           'text': {'type': 'string'},
+           'reply_to': {'type': 'integer',
+                        'description': 'номер сообщения, на которое '
+                                       'отвечать (цитата)'}},
           ('text',)),
     _tool('send_media', 'Отправить медиа: фото/документ/голосое/стикер',
           {'kind': {'type': 'string',
@@ -2990,7 +2993,14 @@ class AgentDaemon:
 
     def op_send(self, req):
         chat = req['chat']
-        kwargs, need_md = self._md_kwargs(req.get('kwargs') or {})
+        # reply_to: плоский параметр схемы тула (модель шлёт плоско)
+        # ИЛИ внутри kwargs (CLI --reply-to кладёт туда); API
+        # sendMessage его поддерживает (прецедент send_media)
+        kwargs = dict(req.get('kwargs') or {})
+        reply_to = req.get('reply_to')
+        if reply_to is not None:
+            kwargs['reply_to'] = reply_to
+        kwargs, need_md = self._md_kwargs(kwargs)
         msg = self.api.send_message(
             chat, self._md_text(req['text'], need_md), **kwargs)
         self._mark_sent()
