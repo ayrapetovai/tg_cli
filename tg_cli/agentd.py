@@ -1357,13 +1357,14 @@ class AgentDaemon:
             # (нажатия его кнопок отвечаем — «крутилку» гасим)
             if aid_s is not None and aid_s in self.banned:
                 continue
-            # Белый список: filt_allow — чат ИЛИ автор в списке. Админы
-            # и временно разрешённые незнакомцы проходят всегда —
-            # поэтому админ не может попасть в список незнакомцев
-            # (запись ниже до админов не доходит)
+            # Белый список: filt_allow — ТОЛЬКО АВТОРЫ (решение
+            # владельца 2026-12-19: чат-записи двери не открывают,
+            # каждый автор добавляется лично; раньше сверяли «чат ИЛИ
+            # автор»). Админы и временно разрешённые незнакомцы
+            # проходят всегда — поэтому админ не может попасть в
+            # список незнакомцев (запись ниже до админов не доходит)
             if self.filt_allow is not None:
-                if not ((cid_s is not None and cid_s in self.filt_allow)
-                        or (aid_s is not None and aid_s in self.filt_allow)
+                if not ((aid_s is not None and aid_s in self.filt_allow)
                         or (aid_s is not None and aid_s in self.admins_set)
                         or (aid_s is not None
                             and aid_s in self.stranger_ok)):
