@@ -126,7 +126,7 @@ HARNESS_TOOL_NAMES = frozenset({
     'react', 'forward',
     'export_records', 'sent', 'chats', 'status', 'restart', 'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
-    'read', 'write', 'edit', 'glob', 'grep', 'shell',
+    'read', 'write', 'edit', 'glob', 'grep', 'shell', 'view_image',
     'snapshots', 'revert', 'cd', 'webfetch', 'websearch'})
 
 # Имя инструмента → имя оп демона (edit_message — это оп edit)
@@ -241,6 +241,20 @@ HARNESS_TOOL_SCHEMAS = [
                                     'чтению (по умолчанию и потолок: '
                                     '2000)'}},
           ('path',)),
+    # view_image (п62 PROPOSALS.md): файл-картинка с диска — глаза
+    # модели (картинка видна в ходу частями запроса; read — только текст)
+    _tool('view_image', 'Показать себе изображение с диска: '
+                        'png/jpeg/gif/webp (mime — по сигнатуре байт, '
+                        'потолок 10 МБ). Картинка видна модели в '
+                        'течение хода (части запроса); в истории '
+                        'остаётся только метка. Когда нужно '
+                        'посмотреть файл-картинку на диске (например, '
+                        'сохранённую save_media) — этот инструмент.',
+           {'path': {'type': 'string',
+                     'description': 'путь к файлу-изображению '
+                                    '(абсолютный или относительно '
+                                    'рабочей директории)'}},
+           ('path',)),
     _tool('write', 'Создать или перезаписать файл (пропущенные '
                    'родительские каталоги создаются автоматически). Для '
                    'частичных правок существующего файла — edit.',

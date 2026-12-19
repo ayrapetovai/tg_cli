@@ -44,10 +44,10 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tg_cli import agentd
+from tg_cli import agentd, harness_tools
 from tg_cli.api import API_BASE, MockApi, TelegramApi, TelegramError
 from tg_cli.config import Config
-from tg_cli.harness import Harness, SessionStore
+from tg_cli.harness import SYSTEM_PROMPT_ADMIN, Harness, SessionStore
 from tg_cli.user_api import MockUserApi
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_vision_unit'
@@ -651,6 +651,177 @@ d._harness_tool('save_media', {'path': 'user_reply.png'})
 check('save_media user-режим: ответ — fetch_message вызван',
       api.msg_fetches == [(CHAT, 641)]
       and (wd5 / 'user_reply.png').read_bytes() == PNG)
+
+# ---- view_image (п62): файл-картинка с диска → глаза модели -------------------
+
+wd_vi = TMP / 'wd_view'
+wd_vi.mkdir(exist_ok=True)
+(wd_vi / 'pic.png').write_bytes(PNG)
+(wd_vi / 'notes.txt').write_bytes('обычный текстовый файл'.encode('utf-8'))
+(wd_vi / 'fake.png').write_bytes('не картинка вовсе, просто байты'
+                                 .encode('utf-8'))
+(wd_vi / 'pic.webp').write_bytes(b'RIFF\x00\x00\x00\x00WEBPVP8 ')
+(wd_vi / 'pic.gif').write_bytes(b'GIF89a' + b'\x00' * 16)
+
+# 24. Юнит: путь → dict {'image', 'text'}; data-URL, mime по сигнатуре
+res = harness_tools.view_image_file({'path': 'pic.png'}, str(wd_vi))
+img = res.get('image') or {}
+check('view_image: dict {"image", "text"}',
+      isinstance(img, dict) and bool(res.get('text')))
+check('view_image: png data-URL и mime',
+      img.get('mime') == 'image/png'
+      and img.get('url') == 'data:image/png;base64,'
+      + base64.b64encode(PNG).decode('ascii'))
+check('view_image: name — basename', img.get('name') == 'pic.png')
+
+# 25. Абсолютный путь работает
+res_abs = harness_tools.view_image_file(
+    {'path': str(wd_vi / 'pic.png')}, str(TMP))
+check('view_image: абсолютный путь',
+      res_abs['image']['url'].startswith('data:image/png;base64,'))
+
+# 26. Сигнатура важнее расширения: фальшивый .png — ошибка; webp/gif — mime
+try:
+    harness_tools.view_image_file({'path': 'fake.png'}, str(wd_vi))
+    check('view_image: фальшивый png (не картинка) — ошибка', False)
+except harness_tools.ToolError as e:
+    check('view_image: фальшивый png (не картинка) — ошибка',
+          'не поддерживаемое изображение' in str(e))
+check('view_image: webp — image/webp',
+      harness_tools.view_image_file({'path': 'pic.webp'},
+                                    str(wd_vi))['image']['mime']
+      == 'image/webp')
+check('view_image: gif — image/gif',
+      harness_tools.view_image_file({'path': 'pic.gif'},
+                                    str(wd_vi))['image']['mime']
+      == 'image/gif')
+
+# 27. Ошибки: не найден, без пути, потолок
+try:
+    harness_tools.view_image_file({'path': 'no_such.png'}, str(wd_vi))
+    check('view_image: файл не найден — ошибка', False)
+except harness_tools.ToolError as e:
+    check('view_image: файл не найден — ошибка', 'не найден' in str(e))
+try:
+    harness_tools.view_image_file({}, str(wd_vi))
+    check('view_image: без пути — ошибка', False)
+except harness_tools.ToolError as e:
+    check('view_image: без пути — ошибка', 'path' in str(e))
+old_cap = harness_tools.VIEW_IMAGE_MAX_BYTES
+harness_tools.VIEW_IMAGE_MAX_BYTES = 8
+try:
+    harness_tools.view_image_file({'path': 'pic.png'}, str(wd_vi))
+    check('view_image: сверх потолка — ошибка', False)
+except harness_tools.ToolError as e:
+    check('view_image: сверх потолка — ошибка', 'потолк' in str(e))
+finally:
+    harness_tools.VIEW_IMAGE_MAX_BYTES = old_cap
+
+# 28. Диспетч: имя в TOOL_NAMES, execute работает
+check('view_image: в TOOL_NAMES',
+      'view_image' in harness_tools.TOOL_NAMES)
+check('view_image: диспетч через execute',
+      isinstance(harness_tools.execute('view_image',
+                                       {'path': 'pic.png'},
+                                       str(wd_vi)), dict))
+
+# 29. Ядро: цикл подставляет картинку user-сообщением с частями;
+# история — только текст (base64 не персистится)
+llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'view_image',
+                           'arguments': {'path': 'pic.png'}}]),
+               text_resp('вижу, там кот')])
+h = Harness(llm,
+            executor=lambda n, a: harness_tools.execute(n, a, str(wd_vi)),
+            max_iters=5)
+r = h.handle(30, 'посмотри фото')
+check('view_image ядро: ответ дошёл', r['text'] == 'вижу, там кот')
+c2 = llm.calls[1]['messages']
+check('view_image ядро: второй вызов видит картинку '
+      '(user-сообщение с частями)',
+      c2[-1].get('role') == 'user'
+      and isinstance(c2[-1].get('content'), list)
+      and any(p.get('type') == 'image_url' for p in c2[-1]['content']))
+check('view_image ядро: метка в частях',
+      'pic.png' in str(c2[-1]['content'][0]))
+hist = h.sessions.get(30).history
+check('view_image ядро: история только текстом (без base64)',
+      'base64' not in json.dumps(hist, ensure_ascii=False)
+      and any(m['role'] == 'tool'
+              and 'Показал' in str(m.get('content'))
+              for m in hist))
+
+# 30. Несколько картинок за раунд + видимы на последующих раундах
+llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'view_image',
+                           'arguments': {'path': 'pic.png'}},
+                          {'id': 'c2', 'name': 'view_image',
+                           'arguments': {'path': 'pic.webp'}}]),
+               tool_resp([{'id': 'c3', 'name': 'glob',
+                           'arguments': {'pattern': '*'}}]),
+               text_resp('вижу обе')])
+h = Harness(llm,
+            executor=lambda n, a: harness_tools.execute(n, a, str(wd_vi)),
+            max_iters=5)
+h.handle(31, 'посмотри две')
+check('view_image: несколько картинок — обе в частях',
+      sum(1 for p in llm.calls[1]['messages'][-1]['content']
+          if p.get('type') == 'image_url') == 2)
+check('view_image: картинка видна и на следующем раунде',
+      any(p.get('type') == 'image_url'
+          for p in llm.calls[2]['messages'][-1]['content']
+          if isinstance(p, dict)))
+
+# 31. Ошибка инструмента: строка модели, картинок в запросе нет
+llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'view_image',
+                           'arguments': {'path': 'notes.txt'}}]),
+               text_resp('это не картинка')])
+h = Harness(llm,
+            executor=lambda n, a: harness_tools.execute(n, a, str(wd_vi)),
+            max_iters=5)
+h.handle(32, 'посмотри')
+hist = h.sessions.get(32).history
+check('view_image ошибка: строка модели',
+      any(m['role'] == 'tool'
+          and 'не поддерживаемое изображение' in str(m.get('content'))
+          for m in hist))
+check('view_image ошибка: в следующем вызове картинок нет',
+      not any(isinstance(m.get('content'), list)
+              and any(p.get('type') == 'image_url'
+                      for p in m['content'] if isinstance(p, dict))
+              for m in llm.calls[1]['messages']))
+
+# 32. e2e демон: админ-ход, модель вызывает view_image — картинка
+# частями запроса; история без base64
+api = FakeAPI()
+d = make_daemon(api)
+wd_vi2 = TMP / 'wd_vi_e2e'
+wd_vi2.mkdir(exist_ok=True)
+(wd_vi2 / 'photo.jpg').write_bytes(PNG)   # магия png — mime png
+d.harness.sessions.get(CHAT).workdir = str(wd_vi2)
+llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'view_image',
+                           'arguments': {'path': 'photo.jpg'}}]),
+               text_resp('на фото кот')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd(40, {}, 'посмотри фото на диске')])
+ok = wait_for(lambda: api.sent)
+check('view_image e2e: ответ дошёл', ok)
+check('view_image e2e: картинка частями запроса',
+      llm.calls[1]['messages'][-1].get('role') == 'user'
+      and any(p.get('type') == 'image_url'
+              for p in llm.calls[1]['messages'][-1]['content']
+              if isinstance(p, dict)))
+check('view_image e2e: история без base64',
+      'base64' not in json.dumps(
+          d.harness.sessions.get(CHAT).history, ensure_ascii=False))
+
+# 33. Регистрация: белый список, схема, промпт админа
+check('view_image: в HARNESS_TOOL_NAMES',
+      'view_image' in agentd.HARNESS_TOOL_NAMES)
+check('view_image: схема в HARNESS_TOOL_SCHEMAS',
+      'view_image' in {s['function']['name']
+                       for s in agentd.HARNESS_TOOL_SCHEMAS})
+check('view_image: упомянут в промпте админа',
+      'view_image' in SYSTEM_PROMPT_ADMIN)
 
 # Итог
 print()

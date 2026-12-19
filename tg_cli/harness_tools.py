@@ -25,6 +25,7 @@ KILL_ON_JOB_CLOSE); вывод сверх
 русские (единый конвейер «Ошибка инструмента»). Shell-операции
 пишутся в журнал client.log (аудит).
 """
+import base64
 import difflib
 import fnmatch
 import json
@@ -149,7 +150,7 @@ EDIT_DIFF_CONTEXT = 3
 # страховка write/edit для файлов вне git-репозитория) + cd (п56:
 # смена рабочей директории сессии)
 TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep', 'shell',
-                        'snapshots', 'revert', 'cd'})
+                        'snapshots', 'revert', 'cd', 'view_image'})
 
 # Веб-инструменты (п48 PROPOSALS.md, по образцу opencode webfetch/
 # websearch): отдельные имена — не файловые (в TOOL_NAMES не входят);
@@ -214,6 +215,65 @@ def _read_text(abs_path):
         raise ToolError('файл не является текстом (бинарный)') from e
     except OSError as e:
         raise ToolError(f'не удалось прочитать файл: {e}') from e
+
+
+# view_image (п62 PROPOSALS.md): файл-картинка с диска → глаза модели.
+# Картинка видна в течение хода частями запроса (как картинка чата
+# п58); результат — dict {'image', 'text'}: цикл (_loop) вытаскивает
+# картинку и подставляет её image_url-частями, в историю попадает
+# только текстовая метка. Потолок — как у картинки чата
+# (data-URL раздувает payload и повторяется каждый раунд хода).
+VIEW_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+
+# MIME по сигнатуре байт — надёжнее расширения (photo.jpg может
+# оказаться png); webp — контейнер RIFF с меткой WEBP
+_VIEW_MAGIC = (
+    (b'\x89PNG\r\n\x1a\n', 'image/png'),
+    (b'\xff\xd8\xff', 'image/jpeg'),
+    (b'GIF87a', 'image/gif'),
+    (b'GIF89a', 'image/gif'),
+)
+
+
+def _sniff_mime(data):
+    """MIME по первым байтам файла; не картинка — None."""
+    for magic, mime in _VIEW_MAGIC:
+        if data.startswith(magic):
+            return mime
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'image/webp'
+    return None
+
+
+def view_image_file(arguments, workdir):
+    """Путь → картинка как dict {'image': {'name', 'mime', 'url'},
+    'text'}. Не картинка / слишком большой / файла нет — ToolError
+    (харнес превратит в строку для модели). Читает не более потолок+1
+    байта — огромный файл в память не тянем ради отказа."""
+    raw = str((arguments or {}).get('path') or '').strip()
+    p = _resolve(raw, workdir)
+    if not os.path.isfile(p):
+        raise ToolError(f'файл не найден: {raw}')
+    try:
+        with open(p, 'rb') as f:
+            data = f.read(VIEW_IMAGE_MAX_BYTES + 1)
+    except OSError as e:
+        raise ToolError(f'не удалось прочитать файл: {e}') from e
+    if len(data) > VIEW_IMAGE_MAX_BYTES:
+        mib = VIEW_IMAGE_MAX_BYTES // (1024 * 1024)
+        raise ToolError(f'{raw}: файл больше потолка {mib} МБ — не '
+                        'показать')
+    mime = _sniff_mime(data)
+    if mime is None:
+        raise ToolError(f'{raw}: не поддерживаемое изображение '
+                        '(png/jpeg/gif/webp — по сигнатуре байт)')
+    name = os.path.basename(p)
+    return {'image': {'name': name, 'mime': mime,
+                      'url': 'data:%s;base64,%s' % (
+                          mime, base64.b64encode(data).decode('ascii'))},
+            'text': (f'Показал себе изображение {name} ({mime}, '
+                     f'{len(data)} байт) — картинка в сообщении '
+                     'пользователя ниже результата инструмента.')}
 
 
 def _clip_line(line, line_limit):
@@ -1243,7 +1303,8 @@ def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
           'glob': glob_files, 'grep': grep_files,
           'shell': shell_run, 'snapshots': snapshots_list,
-          'revert': revert_file, 'cd': cd_workdir}.get(key)
+          'revert': revert_file, 'cd': cd_workdir,
+          'view_image': view_image_file}.get(key)
     if fn is None:
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
     if key == 'shell':

@@ -236,6 +236,11 @@ SYSTEM_PROMPT_ADMIN = (
     'message_id (numbers — via export_records; the image is '
     're-downloaded when needed). The write tool is text-only; same '
     'path rules; overwrite saves a snapshot of the previous version.\n'
+    '- view_image: look at an image file on disk (png/jpeg/gif/webp, '
+    '10 MB cap, mime by byte signature) — the image is attached to '
+    'the request as parts and stays visible for the rest of the '
+    'turn; the history keeps only a marker. Use it when the question '
+    'is about an image file on disk (read is text-only).\n'
     '- snapshots/revert: write and edit save a snapshot of the '
     'previous file version; revert restores a file from a snapshot '
     '(insurance for files outside git repositories).\n'
@@ -336,6 +341,23 @@ def _with_images(msgs, img_msg, images):
             m['content'] = parts
         out.append(m)
     return out
+
+
+def _with_tool_images(msgs, tool_imgs):
+    """Картинки view_image хода (п62) — пользовательское сообщение с
+    image-частями в конце запроса: API OpenAI — tool-сообщения только
+    текстовые, картинка идёт частями user-сообщения. В историю НЕ
+    сохраняется — видна модели в течение хода (те же правила, что у
+    картинки чата п58); компактификация историю подменила — картинки
+    всё равно подставятся (список живёт в цикле, не в истории)."""
+    parts = []
+    for im in tool_imgs:
+        parts.append({'type': 'text',
+                      'text': '[view_image: %s] — изображение с диска'
+                              % im.get('name')})
+        parts.append({'type': 'image_url',
+                      'image_url': {'url': im.get('url')}})
+    return list(msgs) + [{'role': 'user', 'content': parts}]
 
 
 # ---- сессии и ядро цикла (фаза 4) --------------------------------------------
@@ -1040,6 +1062,7 @@ class Harness:
         iterations = 0
         wrap_at = max(1, self.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
+        tool_imgs = []   # п62: картинки view_image — видимы в ходу
         try:
             while True:
                 # авто-триггер (opencode): перед каждой отправкой — бюджет
@@ -1053,6 +1076,11 @@ class Harness:
                     # остаётся текстом; компактификация подменила
                     # историю — msg не найдётся, ход пойдёт текстом)
                     msgs = _with_images(msgs, img_msg, images)
+                if tool_imgs:
+                    # п62: картинки view_image — user-сообщение с
+                    # image-частями в конце запроса (видны каждый
+                    # раунд хода; в историю не попадают)
+                    msgs = _with_tool_images(msgs, tool_imgs)
                 resp = self.client.complete(msgs, tools=tools)
                 _sum_usage(usage, resp.get('usage'))
                 calls = resp.get('tool_calls') or []
@@ -1072,9 +1100,21 @@ class Harness:
                                         'content': resp.get('text'),
                                         'tool_calls': calls})
                 for call in calls:
+                    result = self._run_tool(call)
+                    if isinstance(result, dict) and isinstance(
+                            result.get('image'), dict):
+                        # п62 view_image: картинка — в ход (видна на
+                        # следующих раундах), в историю — текстовая
+                        # метка результата
+                        tool_imgs.append(result['image'])
+                        content = str(result.get('text')
+                                      or ('Изображение показано: '
+                                          f'{result["image"].get("name")}'))
+                    else:
+                        content = _tool_content(result)
                     session.history.append({'role': 'tool',
                                             'tool_call_id': call.get('id'),
-                                            'content': self._run_tool(call)})
+                                            'content': content})
                 if iterations == wrap_at:
                     # доводка: остаток виден модели заранее (один раз)
                     wrap_note = WRAP_UP_NOTE.format(
@@ -1095,12 +1135,14 @@ class Harness:
 
     def _run_tool(self, call):
         """Один вызов инструмента; любая ошибка — строкой модели
-        (цикл не роняем: демон жив)."""
+        (цикл не роняем: демон жив). Результат — как есть: строка или
+        dict (п62 view_image: {'image', 'text'} — картинку вытаскивает
+        цикл _loop)."""
         if self.executor is None:
             return 'Инструмент недоступен'
         try:
-            return _tool_content(self.executor(call.get('name'),
-                                               call.get('arguments')))
+            return self.executor(call.get('name'),
+                                 call.get('arguments'))
         except Exception as e:
             return f'Ошибка инструмента: {e}'
 
