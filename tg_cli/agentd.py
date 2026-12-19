@@ -2291,10 +2291,13 @@ class AgentDaemon:
             mark = ''
         else:
             mark = ' доставка=выкл'
-        self.log.info('harness: ответ чат=%s длина=%s итераций=%s токенов=%s%s',
+        # п71: токены — нетто (вал минус кэш-чтения), кэш отдельно
+        u = (r or {}).get('usage') or {}
+        cached = u.get('cached_tokens') or 0
+        net = max(0, (u.get('total_tokens') or 0) - cached)
+        self.log.info('harness: ответ чат=%s длина=%s итераций=%s токенов=%s (кэш=%s)%s',
                       cid, len(answer), (r or {}).get('iterations'),
-                      ((r or {}).get('usage') or {}).get('total_tokens'),
-                      mark)
+                      net, cached, mark)
 
     def _harness_typing(self, cid, done, cap=None):
         """Поддержание «печатает…» на всё время жизни хода (решение
@@ -2399,15 +2402,21 @@ class AgentDaemon:
                 det['flag'] = self.interrupt   # ещё не потреблён poll/wait
                 out['interrupt'] = det
             if self.harness is not None:
-                # Состояние харнеса: модель, сессии, токены за день
-                # (пользовательские + служебный расход суммаризации)
+                # Состояние харнеса: модель, сессии, токены за день.
+                # п71: пользовательские и служебные — нетто (вал минус
+                # кэш-чтения); кэш-чтения — отдельными полями
+                # (cached_today / service_cached)
+                svc = self.harness.service_usage
+                svc_cached = svc.get('cached_tokens') or 0
                 out['harness'] = {
                     'enabled': True,
                     'model': self.cfg.harness_model,
                     'sessions': len(self.harness.sessions.chats()),
                     'tokens_today': self.harness.budget.total_today(),
-                    'service_tokens': self.harness.service_usage[
-                        'total_tokens'],
+                    'cached_today': self.harness.budget.cached_today(),
+                    'service_tokens': max(
+                        0, (svc.get('total_tokens') or 0) - svc_cached),
+                    'service_cached': svc_cached,
                 }
         return out
 

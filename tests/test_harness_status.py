@@ -111,7 +111,8 @@ h = st.get('harness') or {}
 check('статус: модель из конфига', h.get('model') == 'm')
 check('статус: до обработки — нули',
       h.get('sessions') == 0 and h.get('tokens_today') == 0
-      and h.get('service_tokens') == 0)
+      and h.get('service_tokens') == 0
+      and h.get('cached_today') == 0 and h.get('service_cached') == 0)
 
 # 2. После сообщения: сессия и токены растут
 resp = {'text': 'ок', 'tool_calls': [],
@@ -131,6 +132,16 @@ b.add('a', 10)
 b.add('b', 5)
 b.add('a', 3)
 check('total_today: сумма по пользователям', b.total_today() == 18)
+
+# 3b. п71: статус — нетто и кэш-чтения раздельно
+b = TokenBudget(0)
+b.add('a', 40, 30)          # нетто 10, кэш 30
+b.add('b', 5)               # нетто 5, кэша нет
+d2, _ = make()
+d2.harness.budget = b
+h = d2.op_status({})['harness']
+check('п71: tokens_today — нетто', h['tokens_today'] == 15)
+check('п71: cached_today — кэш-чтения', h['cached_today'] == 30)
 
 # 4. Выключен — поля нет
 d_off, _ = make(harness_on=False)
@@ -173,7 +184,8 @@ d._process_updates([upd(3, 'а' * 30, author='888')])
 check('служебные: обработка дошла', wait_for(lambda: len(api.sent) >= 2))
 h = d.op_status({})['harness']
 check('служебные: суммаризация учтена отдельно',
-      h['service_tokens'] == 500 and h['tokens_today'] == 20)
+      h['service_tokens'] == 500 and h['tokens_today'] == 20
+      and h.get('service_cached') == 0)
 
 # Итог
 print()

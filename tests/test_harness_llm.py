@@ -60,7 +60,7 @@ check('текст: text нормализован', r['text'] == 'привет')
 check('текст: tool_calls пуст', r['tool_calls'] == [])
 check('текст: usage разобран',
       r['usage'] == {'prompt_tokens': 10, 'completion_tokens': 5,
-                     'total_tokens': 15})
+                     'total_tokens': 15, 'cached_tokens': 0})
 
 # 1b. tool_calls: валидный JSON-строка аргументов -> dict
 c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
@@ -127,7 +127,49 @@ c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
      'usage': {'prompt_tokens': 'много', 'total_tokens': None}}))
 r = c.complete([])
 check('usage-мусор: нули', r['usage']['prompt_tokens'] == 0
-      and r['usage']['total_tokens'] == 0)
+      and r['usage']['total_tokens'] == 0
+      and r['usage']['cached_tokens'] == 0)
+
+# 1g-б. Кэш-чтения промпта (п71): формат нашего сервера
+# (prompt_tokens_details.cached_tokens), фолбэк на верхний уровень,
+# отсутствие — ноль, зажим не больше prompt_tokens
+c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+    {'choices': [{'message': {'content': 'x'}}],
+     'usage': {'prompt_tokens': 100, 'completion_tokens': 5,
+               'total_tokens': 105,
+               'prompt_tokens_details': {'cached_tokens': 90}}}))
+r = c.complete([])
+check('кэш: prompt_tokens_details разобран',
+      r['usage']['cached_tokens'] == 90)
+c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+    {'choices': [{'message': {'content': 'x'}}],
+     'usage': {'prompt_tokens': 50, 'completion_tokens': 2,
+               'total_tokens': 52, 'cached_tokens': 40}}))
+r = c.complete([])
+check('кэш: фолбэк на верхний уровень',
+      r['usage']['cached_tokens'] == 40)
+c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+    {'choices': [{'message': {'content': 'x'}}],
+     'usage': {'prompt_tokens': 30, 'completion_tokens': 3,
+               'total_tokens': 33}}))
+r = c.complete([])
+check('кэш: нет поля — ноль', r['usage']['cached_tokens'] == 0)
+c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+    {'choices': [{'message': {'content': 'x'}}],
+     'usage': {'prompt_tokens': 20, 'completion_tokens': 1,
+               'total_tokens': 21,
+               'prompt_tokens_details': {'cached_tokens': 999}}}))
+r = c.complete([])
+check('кэш: зажим не больше prompt_tokens',
+      r['usage']['cached_tokens'] == 20)
+c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+    {'choices': [{'message': {'content': 'x'}}],
+     'usage': {'prompt_tokens': 20, 'completion_tokens': 1,
+               'total_tokens': 21,
+               'prompt_tokens_details': 'мусор'}}))
+r = c.complete([])
+check('кэш: мусор в details — ноль',
+      r['usage']['cached_tokens'] == 0)
 
 # 1h. Транспорт бросает не-LLMError — обёртка в LLMError (демон жив)
 c = LLMClient('http://x/v1', 'k', 'm',

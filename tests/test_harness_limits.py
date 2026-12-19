@@ -6,7 +6,8 @@
 админ под потолок не подпадает (решение владельца 2026-12-18) —
 вызов есть, расход учитается; сброс при смене даты; мусор/отрицательные
 в счётчик; история сессии при лимите не засоряется; на уровне демона —
-лимит доезжает ответом в чат, админ — обычный ответ.
+лимит доезжает ответом в чат, админ — обычный ответ. п71: потолок
+считается по нетто (total − кэш-чтения), кэш — отдельный счётчик.
 
 Запуск: python test_harness_limits.py (cwd не важен).
 """
@@ -227,6 +228,47 @@ while time.time() - t0 < 5 and not api2.sent:
     time.sleep(0.05)
 check('п69 auto_report_user выкл: квитанция потолка доставлена (системная)',
       len(api2.sent) == 1 and api2.sent[0][1] == BUDGET_TEXT)
+
+# 10. п71: потолок считается по нетто — кэш-чтения в расход не входят
+day4 = FakeDay()
+budget = TokenBudget(10, day_fn=day4)
+llm4 = FakeLLM({'text': 'ок', 'tool_calls': [],
+                'usage': {'prompt_tokens': 13, 'completion_tokens': 2,
+                          'total_tokens': 15, 'cached_tokens': 10}})
+h4 = Harness(llm4, budget=budget)
+r = h4.handle(70, 'кэш', author_id='c1')
+check('нетто-потолок: кэш в расход не входит (15−10=5)',
+      budget.spent('c1') == 5)
+check('нетто-потолок: кэш учтён отдельно', budget.cached_today() == 10)
+check('нетто-потолок: total_today — нетто', budget.total_today() == 5)
+r = h4.handle(70, 'второе', author_id='c1')
+check('нетто-потолок: второй вызов — место под потолком ещё есть',
+      not r['limited'])
+check('нетто-потолок: ровно 10 — потолок достигнут',
+      budget.spent('c1') == 10)
+r = h4.handle(70, 'третье', author_id='c1')
+check('нетто-потолок: третий вызов — потолок',
+      r['limited'] and r['text'] == BUDGET_TEXT)
+
+# 10b. Мусор в кэше и зажим
+b = TokenBudget(100, day_fn=FakeDay())
+b.add('k', 20, 15)
+check('нетто: add — нетто 5, кэш 15',
+      b.spent('k') == 5 and b.cached_today() == 15)
+b.add('k', 5, 8)
+check('нетто: кэш больше расхода — зажат расходом',
+      b.spent('k') == 5 and b.cached_today() == 20)
+b.add('k', 10, 'abc')
+check('нетто: кэш-мусор — ноль',
+      b.spent('k') == 15 and b.cached_today() == 20)
+
+# 10c. Смена даты сбрасывает и кэш-счётчик
+day5 = FakeDay()
+b = TokenBudget(100, day_fn=day5)
+b.add('k', 20, 15)
+day5.day = '2026-12-20'
+check('нетто: смена даты сбросила счётчик и кэш',
+      b.spent('k') == 0 and b.cached_today() == 0)
 
 # Итог
 print()

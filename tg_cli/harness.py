@@ -104,6 +104,21 @@ def _usage_int(v):
         return 0
 
 
+def _cached_tokens(usage):
+    """Кэш-чтения промпта (п71): usage.prompt_tokens_details.
+    cached_tokens — формат нашего сервера (проба 2026-12-19:
+    prompt_tokens включает кэш, cached_tokens — его доля); фолбэк —
+    верхний уровень cached_tokens (другие провайдеры). Мусор — ноль."""
+    if not isinstance(usage, dict):
+        return 0
+    det = usage.get('prompt_tokens_details')
+    if isinstance(det, dict):
+        v = _usage_int(det.get('cached_tokens'))
+        if v > 0:
+            return v
+    return _usage_int(usage.get('cached_tokens'))
+
+
 class LLMClient:
     """Клиент OpenAI-совместимого API: chat.completions + инструменты."""
 
@@ -123,7 +138,8 @@ class LLMClient:
 
         {'text': строка|None,
          'tool_calls': [{'id', 'name', 'arguments'}],
-         'usage': {'prompt_tokens', 'completion_tokens', 'total_tokens'}}
+         'usage': {'prompt_tokens', 'completion_tokens', 'total_tokens',
+                   'cached_tokens'}}
 
         text — текст ответа (None, если модель вызвала инструменты);
         arguments — разобранный dict (кривой JSON — исходная строка).
@@ -181,11 +197,17 @@ class LLMClient:
         total = _usage_int(usage.get('total_tokens'))
         if not total:
             total = prompt + completion    # провайдер не прислал — считаем
+        # п71: кэш-чтения промпта — часть prompt_tokens, не больше её
+        cached = _cached_tokens(usage)
+        if prompt:
+            cached = min(cached, prompt)
+        cached = max(0, cached)
         return {'text': text,
                 'tool_calls': tool_calls,
                 'usage': {'prompt_tokens': prompt,
                           'completion_tokens': completion,
-                          'total_tokens': total}}
+                          'total_tokens': total,
+                          'cached_tokens': cached}}
 
 
 # ---- системные промпты (фаза 3; переписаны 2026-12-18) ----------------------
@@ -697,6 +719,13 @@ class TokenBudget:
     На админа потолок не действует (решение владельца 2026-12-18):
     проверка — в Harness.handle; расход админа всё равно учитывается
     (наблюдаемость).
+
+    Учёт кэша (п71, решение владельца 2026-12-19): провайдер может
+    считать часть prompt-токенов чтениями из кэша (usage.
+    prompt_tokens_details.cached_tokens). Потолок считает НЕТТО — всё,
+    что не является кэш-чтением (total_tokens − cached_tokens); кэш-
+    чтения идут отдельным дневным счётчиком (cached_today) для
+    наблюдаемости. spent/total_today — нетто.
     """
 
     def __init__(self, cap_per_day, day_fn=None):
@@ -704,22 +733,30 @@ class TokenBudget:
         self._day_fn = day_fn or _today
         self._day = None
         self._used = {}
+        self._cached = {}
 
     def _roll(self):
         today = self._day_fn()
         if self._day != today:
             self._day = today
             self._used.clear()
+            self._cached.clear()
 
     def spent(self, key):
-        """Сколько токенов пользователь израсходовал сегодня."""
+        """Сколько токенов (нетто) пользователь израсходовал сегодня."""
         self._roll()
         return self._used.get(str(key), 0)
 
     def total_today(self):
-        """Суммарный расход всех пользователей за сегодня (agent status)."""
+        """Нетто-суммарный расход всех пользователей за сегодня
+        (agent status)."""
         self._roll()
         return sum(self._used.values())
+
+    def cached_today(self):
+        """Суммарные кэш-чтения промпта за сегодня (agent status)."""
+        self._roll()
+        return sum(self._cached.values())
 
     def allowed(self, key):
         """Можно ли вызывать модель (есть ли место под потолком)."""
@@ -728,15 +765,24 @@ class TokenBudget:
         self._roll()
         return self._used.get(str(key), 0) < self.cap
 
-    def add(self, key, tokens):
-        """Прибавить расход (отрицательное/мусор — ноль)."""
+    def add(self, key, tokens, cached=0):
+        """Прибавить расход: нетто (tokens − cached) — в счётчик
+        потолка, кэш-чтения — отдельным. Отрицательное/мусор — ноль;
+        кэш не больше расхода (кэш ⊆ prompt ⊆ total)."""
         self._roll()
         k = str(key)
         try:
             n = int(tokens or 0)
         except (TypeError, ValueError):
             n = 0
-        self._used[k] = self._used.get(k, 0) + max(0, n)
+        try:
+            c = int(cached or 0)
+        except (TypeError, ValueError):
+            c = 0
+        n = max(0, n)
+        c = min(max(0, c), n)
+        self._used[k] = self._used.get(k, 0) + (n - c)
+        self._cached[k] = self._cached.get(k, 0) + c
 
 
 class WebSearchBudget:
@@ -1018,9 +1064,10 @@ class Harness:
         self.context_tokens = context_tokens
         self.compact_keep = compact_keep       # хвост после компактификации
         # Служебный расход (суммаризация): отдельный учёт — в дневной
-        # потолок пользователя НЕ входит (решение из HARNESS.md)
+        # потолок пользователя НЕ входит (решение из HARNESS.md);
+        # п71: тот же сплит нетто/кэш, что у tokens_today/cached_today
         self.service_usage = {'prompt_tokens': 0, 'completion_tokens': 0,
-                              'total_tokens': 0}
+                              'total_tokens': 0, 'cached_tokens': 0}
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
                images=None, chat_title=None):
@@ -1057,7 +1104,7 @@ class Harness:
             # и не отправит его через send) — п66: доставка всегда
             return {'text': answer, 'iterations': 0,
                     'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
-                              'total_tokens': 0},
+                              'total_tokens': 0, 'cached_tokens': 0},
                     'limited': False, 'system': True}
         bkey = str(author_id if author_id is not None else chat_id)
         if (self.budget is not None and not is_admin
@@ -1066,7 +1113,7 @@ class Harness:
             # через демона (п66: доставка всегда)
             return {'text': BUDGET_TEXT, 'iterations': 0,
                     'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
-                              'total_tokens': 0},
+                              'total_tokens': 0, 'cached_tokens': 0},
                     'limited': True, 'system': True}
         session = self.sessions.get(chat_id)
         history = session.history
@@ -1084,7 +1131,7 @@ class Harness:
         user_msg = {'role': 'user', 'content': text}
         history.append(user_msg)
         usage = {'prompt_tokens': 0, 'completion_tokens': 0,
-                 'total_tokens': 0}
+                 'total_tokens': 0, 'cached_tokens': 0}
         try:
             try:
                 answer, iterations = self._loop(session, sys_text, tools,
@@ -1112,7 +1159,9 @@ class Harness:
                                        tools=tools, force=True)
                 raise
             if self.budget is not None:
-                self.budget.add(bkey, usage['total_tokens'])
+                # п71: потолок считает нетто (total − кэш-чтения)
+                self.budget.add(bkey, usage['total_tokens'],
+                                usage['cached_tokens'])
             self.maybe_compact(session, sys_text=sys_text, tools=tools)
             return {'text': answer, 'iterations': iterations,
                     'usage': usage, 'limited': False}

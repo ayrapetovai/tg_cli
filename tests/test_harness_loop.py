@@ -125,7 +125,7 @@ check('цикл с инструментом: админу схемы инстр�
       llm.calls[0]['tools'] == schemas)
 check('цикл с инструментом: usage накоплен',
       r['usage'] == {'prompt_tokens': 5, 'completion_tokens': 2,
-                     'total_tokens': 7})
+                     'total_tokens': 7, 'cached_tokens': 0})
 
 # 4. Лимит итераций: честный ответ, не тишина
 llm = FakeLLM([tool_resp([{'id': 'x', 'name': 'loop', 'arguments': {}}])])
@@ -210,17 +210,17 @@ except LLMError:
 check('LLMError: сессия откатана к состоянию до вызова',
       h.sessions.get(5).history == [])
 
-# 7. Накопление usage по раундам
+# 7. Накопление usage по раундам (п71: кэш-чтения копятся тоже)
 llm = FakeLLM([tool_resp([{'id': 'c', 'name': 'f', 'arguments': {}}],
                          {'prompt_tokens': 10, 'completion_tokens': 5,
-                          'total_tokens': 15}),
+                          'total_tokens': 15, 'cached_tokens': 8}),
                text_resp('fin', {'prompt_tokens': 3, 'completion_tokens': 2,
-                                 'total_tokens': 5})])
+                                 'total_tokens': 5, 'cached_tokens': 2})])
 h = Harness(llm, executor=executor, max_iters=5)
 r = h.handle(6, 'sum', is_admin=True)
 check('usage: сумма по раундам',
       r['usage'] == {'prompt_tokens': 13, 'completion_tokens': 7,
-                     'total_tokens': 20})
+                     'total_tokens': 20, 'cached_tokens': 10})
 
 # 8. Системный промпт по роли: админ — своя версия
 # п68: к промпту добавляется блок текущего чата — проверка startswith
