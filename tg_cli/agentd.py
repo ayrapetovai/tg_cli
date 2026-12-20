@@ -166,6 +166,20 @@ def _tool(name, desc, props, required=()):
                                         'required': list(required)}}}
 
 
+def _account_prop(extra=''):
+    """Свойство «account» для тулз-отправителей (send/send_media/
+    forward): явный выбор аккаунта-отправителя вместо авто-
+    маршрутизации демоном (§5.2 rev, решение владельца 2026-12-20)."""
+    return {'type': 'string',
+            'enum': ['auto', 'bot', 'user'],
+            'description': ('от чьего имени отправить: auto — демон '
+                            'выбирает сам (бот первый, при его ошибке '
+                            '403/400 — аккаунт владельца); bot — только '
+                            'бот (ошибка финальна, без фолбэка); user — '
+                            'только аккаунт владельца. По умолчанию '
+                            'auto' + extra)}
+
+
 HARNESS_TOOL_SCHEMAS = [
     _tool('send', 'Отправить текстовое сообщение в чат',
           {'chat': {'type': 'integer',
@@ -174,7 +188,8 @@ HARNESS_TOOL_SCHEMAS = [
            'text': {'type': 'string'},
            'reply_to': {'type': 'integer',
                         'description': 'номер сообщения, на которое '
-                                       'отвечать (цитата)'}},
+                                       'отвечать (цитата)'},
+           'account': _account_prop()},
           ('text',)),
     _tool('send_media', 'Отправить медиа: фото/документ/голосое/стикер',
           {'kind': {'type': 'string',
@@ -183,7 +198,8 @@ HARNESS_TOOL_SCHEMAS = [
            'source': {'type': 'string',
                       'description': 'путь к файлу на компьютере'},
            'caption': {'type': 'string'},
-           'reply_to': {'type': 'integer'}},
+           'reply_to': {'type': 'integer'},
+           'account': _account_prop()},
           ('kind', 'chat', 'source')),
     _tool('save_media', 'Сохранить картинку на диск: из текущего '
           'сообщения, из сообщения-цели ответа или по message_id '
@@ -250,7 +266,8 @@ HARNESS_TOOL_SCHEMAS = [
           {'to': {'type': 'integer', 'description': 'куда'},
            'from': {'type': 'integer', 'description': 'откуда'},
            'mid': {'type': 'integer'},
-           'mode': {'type': 'string', 'enum': ['forward', 'copy']}},
+           'mode': {'type': 'string', 'enum': ['forward', 'copy']},
+           'account': _account_prop(' (для mode=copy — только bot)')},
           ('to', 'from', 'mid')),
     _tool('export_records', 'Выгрузить все записи чата из inbox',
           {'chat': {'type': 'integer'}}, ('chat',)),
@@ -3556,13 +3573,41 @@ class AgentDaemon:
             return api
         return None
 
-    def _bot_else_user(self, tool, bot_call, user_call, chat=None):
+    @staticmethod
+    def _account_pref(req, tool):
+        """Параметр «account» тула → 'bot'|'user'|None (None — auto,
+        авто-маршрутизация демоном). Неверное значение — CommandError
+        (§5.2 rev, решение владельца 2026-12-20)."""
+        pref = req.get('account')
+        if pref is None:
+            return None
+        pref = str(pref).strip().lower()
+        if pref in ('', 'auto'):
+            return None
+        if pref in ('bot', 'user'):
+            return pref
+        raise CommandError(f'{tool}: account должен быть "auto", "bot" '
+                           f'или "user" (получено {pref!r})')
+
+    def _bot_else_user(self, tool, bot_call, user_call, chat=None,
+                       account_pref=None):
         """Бот-первым + фолбэк на аккаунт владельца. Возврат:
         (результат, account: 'bot'|'user').
 
         bot_call() — вызов Bot API; user_call(uapi) — вызов UserApi.
-        Фолбэк только по _bot_cannot; user-клиент не подключён —
-        исходная ошибка бота. Аудит — client.log."""
+        account_pref (§5.2 rev): 'user' — только аккаунт (не подключён
+        — честная ошибка); 'bot' — только бот (ошибка финальна, без
+        фолбэка); None/'auto' — бот первый, фолбэк по _bot_cannot.
+        Аудит — client.log."""
+        if account_pref == 'user':
+            uapi = self._route_user_api()
+            if uapi is None:
+                raise CommandError(
+                    f'{tool}: только от аккаунта владельца; user-клиент '
+                    'не подключён (agent status → user_login)')
+            return user_call(uapi), 'user'
+        if account_pref == 'bot':
+            return bot_call(), 'bot'
         try:
             return bot_call(), 'bot'
         except TelegramError as e:
@@ -3584,6 +3629,7 @@ class AgentDaemon:
 
     def op_send(self, req):
         chat = req['chat']
+        account_pref = self._account_pref(req, 'send')
         # reply_to: плоский параметр схемы тула (модель шлёт плоско)
         # ИЛИ внутри kwargs (CLI --reply-to кладёт туда); API
         # sendMessage его поддерживает (прецедент send_media)
@@ -3593,6 +3639,10 @@ class AgentDaemon:
             kwargs['reply_to'] = reply_to
         kwargs, need_md = self._md_kwargs(kwargs)
         text = self._md_text(req['text'], need_md)
+        if account_pref == 'bot' and self._user_peer(chat):
+            raise CommandError(
+                'send: получатель @username/+телефон — так бот не '
+                'адресует; нужен аккаунт владельца (account="user")')
         if self._user_peer(chat):
             # @username/+телефон — Bot API так не адресует: аккаунт
             uapi = self._route_user_api()
@@ -3610,7 +3660,7 @@ class AgentDaemon:
                 # UserApi: parse_mode 'HTML' маппится, лишние kwargs
                 # (reply_markup и пр.) поглощаются — без кнопок
                 lambda u: u.send_message(chat, text, **kwargs),
-                chat=chat)
+                chat=chat, account_pref=account_pref)
         self._mark_sent()
         self._log_sent(chat, msg, req['text'], 'send',
                        kwargs.get('reply_to'), account=account)
@@ -3642,6 +3692,15 @@ class AgentDaemon:
         if to is None or frm is None or mid is None:
             raise CommandError('forward: нужны to (куда), from (откуда), '
                                'mid (номер сообщения)')
+        account_pref = self._account_pref(req, 'forward')
+        if account_pref == 'bot' and self._user_peer(to):
+            raise CommandError(
+                'forward: получатель @username/+телефон — так бот не '
+                'адресует; нужен аккаунт владельца (account="user")')
+        if mode == 'copy' and account_pref == 'user':
+            raise CommandError(
+                'forward copy: copyMessage — метод Bot API; у аккаунта '
+                'владельца аналога нет — mode=forward или account=bot')
         if self._user_peer(to):
             if mode == 'copy':
                 raise CommandError(
@@ -3666,7 +3725,8 @@ class AgentDaemon:
                 return u.forward_message(frm, to, mid)
 
             resp, account = self._bot_else_user('forward', bot_call,
-                                                user_call, chat=to)
+                                                user_call, chat=to,
+                                                account_pref=account_pref)
         resp = resp if isinstance(resp, dict) else {}
         self._log_sent(to, resp, f'({mode} {frm}:{mid})', 'forward',
                        account=account)
@@ -3781,6 +3841,7 @@ class AgentDaemon:
         # остался бы plain (как и было); честнее не заявлять разметку
         if kind not in ('photo', 'document', 'voice', 'sticker'):
             raise CommandError(f'неизвестный тип медиа: {kind!r}')
+        account_pref = self._account_pref(req, 'send_media')
 
         def bot_call():
             if kind == 'photo':
@@ -3803,6 +3864,10 @@ class AgentDaemon:
                 return u.send_voice(chat, src, caption, reply_id, silent)
             return u.send_sticker(chat, src, reply_id, silent)
 
+        if account_pref == 'bot' and self._user_peer(chat):
+            raise CommandError(
+                'send_media: получатель @username/+телефон — так бот не '
+                'адресует; нужен аккаунт владельца (account="user")')
         if self._user_peer(chat):
             # @username/+телефон — Bot API так не адресует: аккаунт
             uapi = self._route_user_api()
@@ -3814,7 +3879,8 @@ class AgentDaemon:
             msg, account = user_call(uapi), 'user'
         else:
             msg, account = self._bot_else_user(
-                'send_media', bot_call, user_call, chat=chat)
+                'send_media', bot_call, user_call, chat=chat,
+                account_pref=account_pref)
         self._mark_sent()
         self._log_sent(chat, msg, caption or f'[{kind}]', 'media',
                        reply_id, media=kind, account=account)

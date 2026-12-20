@@ -559,6 +559,90 @@ check('MockUserApi.get_dialogs: демо-диалоги',
       and m.get_dialogs(limit=1)[0]['unread'] == 2)
 
 
+# 11. параметр account тулз-отправителей (v1.48.120) -------------------------------
+
+_schemas = {t['function']['name']: t['function']['parameters']['properties']
+            for t in agentd.HARNESS_TOOL_SCHEMAS}
+check('схема: account есть у send/send_media/forward',
+      all('account' in _schemas.get(n, {})
+          for n in ('send', 'send_media', 'forward')))
+check('схема: account — enum auto/bot/user',
+      _schemas['send']['account']['enum'] == ['auto', 'bot', 'user'])
+
+d = make_daemon(user=FakeUser(), user_state='connected')
+r = d.op_send({'chat': 42, 'text': 'привет', 'account': 'bot'})
+check('send account=bot: бот, account=bot',
+      d.api.calls[-1][0] == 'send_message' and r['account'] == 'bot'
+      and not d.user_api.calls)
+d.api.exc_queue = [TelegramError('Forbidden', 403)]
+n_user = len(d.user_api.calls)
+try:
+    d.op_send({'chat': 42, 'text': 'привет', 'account': 'bot'})
+    check('send account=bot: 403 — ошибка наверх, БЕЗ фолбэка', False)
+except TelegramError:
+    check('send account=bot: 403 — ошибка наверх, БЕЗ фолбэка',
+          len(d.user_api.calls) == n_user)
+d.api.exc_queue = []
+
+d2 = make_daemon(user=FakeUser(), user_state='connected')
+r = d2.op_send({'chat': 42, 'text': 'привет', 'account': 'user'})
+check('send account=user: аккаунт сразу (бот не дёргался)',
+      not d2.api.calls
+      and d2.user_api.calls[0] == ('send_message', 42, 'привет')
+      and r['account'] == 'user')
+
+d3 = make_daemon(user=None, user_state='disabled')
+try:
+    d3.op_send({'chat': 42, 'text': 'привет', 'account': 'user'})
+    check('send account=user без клиента — честная ошибка', False)
+except agentd.CommandError as e:
+    check('send account=user без клиента — честная ошибка',
+          'не подключён' in str(e))
+
+d4 = make_daemon(user=FakeUser(), user_state='connected')
+try:
+    d4.op_send({'chat': '@someone', 'text': 'привет', 'account': 'bot'})
+    check('send account=bot + @username — ошибка', False)
+except agentd.CommandError as e:
+    check('send account=bot + @username — ошибка', '@username' in str(e))
+
+d5 = make_daemon(user=FakeUser(), user_state='connected')
+r = d5.op_send({'chat': 42, 'text': 'привет', 'account': 'auto'})
+check('send account=auto: как раньше (бот первый)', r['account'] == 'bot')
+d5.api.exc_queue = [TelegramError('Forbidden', 403)]
+r = d5.op_send({'chat': 42, 'text': 'привет'})
+check('send без account: фолбэк на аккаунт (auto по умолчанию)',
+      r['account'] == 'user')
+
+d6 = make_daemon(user=FakeUser(), user_state='connected')
+try:
+    d6.op_send({'chat': 42, 'text': 'привет', 'account': 'сервер'})
+    check('send account=неверное значение — ошибка', False)
+except agentd.CommandError as e:
+    check('send account=неверное значение — ошибка', 'account' in str(e))
+
+d7 = make_daemon(user=FakeUser(), user_state='connected')
+r = d7.op_send_media({'kind': 'photo', 'chat': 42, 'source': '/tmp/a.jpg',
+                      'account': 'user'})
+check('send_media account=user: аккаунт (бот не дёргался)',
+      not d7.api.calls and r['account'] == 'user'
+      and d7.user_api.calls[-1][0] == 'send_photo')
+
+d8 = make_daemon(user=FakeUser(), user_state='connected')
+r = d8.op_forward({'mode': 'forward', 'to': 43, 'from': 42, 'mid': 5,
+                   'account': 'user'})
+check('forward account=user: аккаунт (бот не дёргался)',
+      not d8.api.calls and r['account'] == 'user'
+      and d8.user_api.calls[-1] == ('forward_message', 42, 43, 5))
+try:
+    d8.op_forward({'mode': 'copy', 'to': 43, 'from': 42, 'mid': 5,
+                   'account': 'user'})
+    check('forward copy + account=user — ошибка (copy только бот)', False)
+except agentd.CommandError as e:
+    check('forward copy + account=user — ошибка (copy только бот)',
+          'copyMessage' in str(e))
+
+
 # --- итог ------------------------------------------------------------------------
 
 print(f'\nвсего: {TOTAL}, провалов: {len(FAILED)}')
