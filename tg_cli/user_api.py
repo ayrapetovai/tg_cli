@@ -552,6 +552,38 @@ class UserApi:
         return self._tl_call(_gather, timeout=self.timeout * 4,
                              retry_on_flood=True)
 
+    def get_contacts(self, limit=0):
+        """Адресная книга аккаунта (срез «контакты», одобрение
+        владельца 2026-12-20).
+
+        Готового метода списка у Telethon нет — прямой вызов
+        contacts.GetContactsRequest (hash 0 — полная книга; так же
+        делает сам Telethon в _get_entity_from_string).
+
+        Запись: {id, first_name, last_name, username, phone}. limit —
+        потолок (<=0 — без потолка); FloodWait отрабатывается как на
+        отправке.
+        """
+        limit = int(limit or 0)
+        self._throttle()
+        _, _, functions, _, _ = _telethon()
+
+        async def _gather():
+            res = await self._client(
+                functions.contacts.GetContactsRequest(0))
+            users = list(getattr(res, 'users', None) or [])
+            if limit > 0:
+                users = users[:limit]
+            return [{'id': int(u.id),
+                     'first_name': u.first_name or '',
+                     'last_name': u.last_name or '',
+                     'username': u.username or '',
+                     'phone': str(getattr(u, 'phone', None) or '')}
+                    for u in users]
+
+        return self._tl_call(_gather, timeout=self.timeout * 4,
+                             retry_on_flood=True)
+
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
         entity = self._entity(chat_id)
         self._throttle()
@@ -978,6 +1010,15 @@ class MockUserApi:
              'username': 'demo_friend', 'unread': 2},
             {'id': -1009876543210, 'title': 'Демо-канал',
              'type': 'supergroup', 'username': '', 'unread': 0},
+        ]
+        return demo[:limit] if limit and limit > 0 else demo
+
+    def get_contacts(self, limit=0):
+        demo = [
+            {'id': 333333333, 'first_name': 'Демо-друг', 'last_name': '',
+             'username': 'demo_friend', 'phone': ''},
+            {'id': 444444444, 'first_name': 'Аноним', 'last_name': '',
+             'username': '', 'phone': ''},
         ]
         return demo[:limit] if limit and limit > 0 else demo
 

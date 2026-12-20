@@ -79,6 +79,80 @@ SENT_ORIGINS = frozenset({'send', 'media', 'answer', 'schedule',
 # модель просит список, а не всю историю аккаунта)
 CHATS_DIALOGS_CAP = 50
 
+# Адресная книга аккаунта — тул contacts (срез «контакты», решение
+# владельца 2026-12-20): гибрид — кеш в демоне с TTL + fresh=true
+# (живой вызов Telegram); поиск по релевантности (_rank_contacts).
+CONTACTS_CACHE_TTL = 600.0        # возраст кеша, сек (10 минут)
+CONTACTS_LIMIT_DEFAULT = 20       # потолок выдачи по умолчанию
+CONTACTS_LIMIT_CAP = 200          # жёсткий потолок limit
+
+
+def _contact_norm(s):
+    """Нормализация для поиска по контактам: нижний регистр, схлоп
+    пробелов (имена/username — строки)."""
+    return ' '.join(str(s or '').lower().split())
+
+
+def _rank_contacts(contacts, query, limit):
+    """Поиск по релевантности в адресной книге (срез «контакты»,
+    решение владельца 2026-12-20). Детерминированный скоринг, только
+    stdlib — воспроизводимость и тестируемость.
+
+    На каждый токен запроса — лучший балл по полям контакта: полное
+    имя или username совпал — 100; имя/фамилия совпал — 90; префикс
+    — 70; подстрока — 50; телефон содержит токен (>=3 зн.) — 80; id
+    совпал — 60. Балл контакта — сумма по токенам. Бонусы: весь
+    запрос внутри полного имени — +100; цифры запроса равны телефону
+    (>=4 зн.) — +120.
+
+    Сортировка: балл по убыванию, затем более короткое полное имя,
+    затем алфавит. Возврат: top-limit копий с полем score.
+    """
+    q = _contact_norm(query)
+    if not q:
+        return []
+    tokens = q.split()
+    q_digits = ''.join(ch for ch in q if ch.isdigit())
+    scored = []
+    for c in contacts or []:
+        first = _contact_norm(c.get('first_name'))
+        last = _contact_norm(c.get('last_name'))
+        uname = _contact_norm(c.get('username')).lstrip('@')
+        full = f'{first} {last}'.strip()
+        phone = ''.join(ch for ch in str(c.get('phone') or '')
+                        if ch.isdigit())
+        cid = str(c.get('id') or '')
+        score = 0
+        for t in tokens:
+            best = 0
+            if t == full or t == uname:
+                best = 100
+            elif t == first or t == last:
+                best = 90
+            elif first.startswith(t) or last.startswith(t) \
+                    or uname.startswith(t):
+                best = 70
+            elif t in first or t in last or t in uname:
+                best = 50
+            if len(t) >= 3 and phone and t in phone:
+                best = max(best, 80)
+            if cid and t == cid:
+                best = max(best, 60)
+            score += best
+        if q in full:
+            score += 100
+        if len(q_digits) >= 4 and phone and q_digits == phone:
+            score += 120
+        if score > 0:
+            scored.append((score, full, c))
+    scored.sort(key=lambda e: (-e[0], len(e[1]), e[1]))
+    out = []
+    for score, _full, c in scored[:max(1, int(limit or 0))]:
+        item = dict(c)
+        item['score'] = score
+        out.append(item)
+    return out
+
 # Пакетный режим (agent batch): потолок операций в пачке и белый
 # список быстрых операций. Блокирующие (poll/wait/stop) и вложенный
 # batch запрещены — пачка не должна вешать соединение.
@@ -147,7 +221,8 @@ SCHED_TEXT_MARK = '[по расписанию] '
 HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'save_media', 'edit_message', 'delete',
     'react', 'pin', 'unpin', 'pinned', 'forward',
-    'export_records', 'sent', 'chats', 'status', 'restart', 'flag',
+    'export_records', 'sent', 'chats', 'contacts', 'status', 'restart',
+    'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
     'chat_history', 'chat_stats',
     'read', 'write', 'edit', 'glob', 'grep', 'shell', 'view_image',
@@ -285,6 +360,23 @@ HARNESS_TOOL_SCHEMAS = [
     _tool('chats', 'Список чатов бота с непрочитанными; при '
                    'подключённом аккаунте — плюс его диалоги (поле '
                    'dialogs)', {}),
+    _tool('contacts', 'Адресная книга аккаунта владельца (MTProto '
+                      'contacts.GetContacts): поиск по релевантности '
+                      '(query — имя, username или телефон) или список '
+                      '(limit). Кеш с TTL — fresh: true форсирует '
+                      'живой запрос к Telegram',
+          {'query': {'type': 'string',
+                     'description': 'поисковый запрос (имя/username/'
+                                    'телефон); результаты сортируются '
+                                    'по релевантности'},
+           'fresh': {'type': 'boolean',
+                     'description': 'обойти кеш — живой запрос к '
+                                    'Telegram (по умолчанию: кеш с '
+                                    'TTL)'},
+           'limit': {'type': 'integer',
+                     'description': 'потолок числа результатов '
+                                    '(по умолчанию 20)'}},
+          {}),
     _tool('status', 'Статус демона: pid, счётчики, очередь, баны', {}),
     _tool('restart', 'Перезапустить демона: подтверждение придёт сразу; '
                      'демон остановится после завершения текущего ответа '
@@ -4078,6 +4170,59 @@ class AgentDaemon:
                 # часть остаётся честной, dialogs опускаем
                 self.log.warning('chats: диалоги аккаунта не получены',
                                  exc_info=True)
+        return out
+
+    def op_contacts(self, req):
+        """Адресная книга аккаунта владельца (срез «контакты»,
+        одобрение владельца 2026-12-20): UserApi.get_contacts (MTProto
+        contacts.GetContacts) — гибрид: кеш в демоне с TTL
+        (CONTACTS_CACHE_TTL) + fresh=true (живой вызов), поиск по
+        релевантности (_rank_contacts).
+
+        fresh=true или кеш протух — живой запрос к Telegram (кеш
+        обновляется); иначе — кеш (сеть не трогается). query — поиск
+        по релевантности. Только админ (персональные данные третьих
+        лиц — явный страж, как у cd/save_media). Аккаунт не
+        подключён — честная ошибка; сбой живого вызова — наверх
+        (устаревший кеш при ошибке не отдаём)."""
+        if not getattr(self, '_harness_is_admin', False):
+            raise CommandError('contacts доступен только '
+                               'администратору')
+        uapi = self._route_user_api()
+        if uapi is None:
+            raise CommandError(
+                'contacts: только аккаунт владельца; user-клиент не '
+                'подключён (agent status → user_login)')
+        fresh = bool(req.get('fresh'))
+        now = time.time()
+        cache = getattr(self, '_contacts_cache', None)
+        if (not fresh and cache is not None
+                and now - cache['at'] < CONTACTS_CACHE_TTL):
+            items = cache['items']
+            cached = True
+            age = now - cache['at']
+        else:
+            items = uapi.get_contacts()
+            self._contacts_cache = {'at': time.time(), 'items': items}
+            cached = False
+            age = 0.0
+        try:
+            limit = (int(req['limit']) if req.get('limit') is not None
+                     else CONTACTS_LIMIT_DEFAULT)
+        except (TypeError, ValueError):
+            raise CommandError(
+                'contacts: limit должен быть целым числом') from None
+        limit = max(1, min(limit, CONTACTS_LIMIT_CAP))
+        query = str(req.get('query') or '').strip()
+        out = {'total': len(items), 'cached': cached,
+               'cache_age_sec': int(age), 'limit': limit}
+        if query:
+            hits = _rank_contacts(items, query, limit)
+            out['query'] = query
+            out['matched'] = len(hits)
+            out['items'] = hits
+        else:
+            out['items'] = items[:limit]
         return out
 
     def op_export_records(self, req):
