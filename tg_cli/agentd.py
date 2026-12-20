@@ -44,6 +44,7 @@ from .harness import (Harness, LLMClient, LLMError, SessionStore,
                       TokenBudget, WebSearchBudget)
 from .logging_setup import get_logger as _get_log
 from .mcp import MCP_TOOL_PREFIX, McpManager
+from .user_api import UserApi
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
 # полный текст сообщения может быть длинным (до 4096), для контекста
@@ -90,6 +91,15 @@ RESUME_RETRY_DELAY = 0.5
 # из-за одного таймаута нельзя (инцидент 2026-12-18: WinError 10060).
 HARNESS_SEND_RETRIES = 3
 HARNESS_SEND_RETRY_DELAY = 5
+
+# Dual-режим демона (USER_ASISTANCE.md §9, v1.48.116): подключение
+# user-клиента при старте. Сбой соединения — повтор через
+# USER_LOGIN_RETRY_SEC (лог — только смена состояния); 'awaiting_login'
+# повтором не лечится — нужен логин через CLI при остановленном демоне.
+USER_LOGIN_RETRY_SEC = 60.0
+# Дренаж очереди user-апдейтов: live-апдейты user-чатов не зеркалируются
+# (решение 5.1: тулзы читают по запросу); дренаж не даёт очереди расти
+USER_UPDATES_DRAIN_SEC = 10.0
 
 # Vision харнеса (п58, решение владельца 2026-12-19): картинка
 # сообщения уходит модели частями OpenAI (image_url, data-URL
@@ -1257,6 +1267,33 @@ class AgentDaemon:
         w = self._throttle_warning()
         if w:
             self.log.warning('%s', w)
+        # Dual-режим (USER_ASISTANCE.md §9, решение владельца
+        # 2026-12-20): user_login_enabled — демон стартует с постоянным
+        # user-клиентом (Telethon) в дополнение к боту. Валидация как у
+        # харнеса: enabled без api_id/api_hash — отказ старта; сессии
+        # нет/невалидна — деградация (bot-only + маркер статуса), старт
+        # не отказываем. Подключение — в фоне (run → _user_login_start):
+        # сеть не блокирует запуск бота.
+        self.user_api = None
+        # disabled|connecting|connected|awaiting_login|error
+        self._user_state = 'disabled'
+        self._user_info = None      # {'id', 'first_name', 'username'}
+        self._user_error = None     # текст последней ошибки (состояние error)
+        self._user_drained = 0      # вычерпано user-апдейтов (дренаж, §5.1)
+        self._user_thread = None
+        if self.cfg.user_login_enabled:
+            if not (self.cfg.user_api_id and self.cfg.user_api_hash):
+                err = ('user_login_enabled задан, но нет api_id/api_hash: '
+                       'сохрани реквизиты — user api <api_id> <api_hash> '
+                       '(my.telegram.org)')
+                self.log.error('демон: user login — %s', err)
+                raise CommandError(f'user login: {err}')
+            if getattr(self.ctx, 'demo', False):
+                # Демо: офлайн-симуляция — user-клиент не поднимаем
+                self.log.info('демон: user login — демо-режим, '
+                              'user-клиент не поднимается')
+            else:
+                self._user_state = 'connecting'
         # Состояние в памяти (под lock)
         self.lock = threading.RLock()
         self.cond = threading.Condition(self.lock)
@@ -1455,6 +1492,12 @@ class AgentDaemon:
             threading.Thread(target=self._harness_loop, daemon=True).start()
             self.log.info('harness: включён модель=%s лимит_итераций=%s',
                           self.cfg.harness_model, self.cfg.harness_max_iters)
+        if self._user_state == 'connecting':
+            # Dual-режим (USER_ASISTANCE.md §9): user-клиент в фоне —
+            # сеть не блокирует запуск бота
+            self._user_thread = threading.Thread(
+                target=self._user_login_start, daemon=True)
+            self._user_thread.start()
         receipt = {'ok': True, 'serving': True, 'pid': os.getpid(),
                    'mode': self.mode,
                    'detached': detached(), 'port': self.cfg.agent_port}
@@ -1520,6 +1563,16 @@ class AgentDaemon:
         mcp = getattr(self, '_mcp', None)
         if mcp is not None:
             mcp.stop_all()
+        # Dual-режим (USER_ASISTANCE.md §9): закрыть user-клиент — сессия
+        # персистится, session-файл освобождён (инвариант одного
+        # владельца: CLI user login/logout — при остановленном демоне)
+        uapi = getattr(self, 'user_api', None)
+        if uapi is not None:
+            try:
+                uapi.close()
+            except Exception:
+                pass    # остановка не должна падать
+            self.log.info('демон: user-клиент закрыт')
         try:
             if self._server is not None:
                 self._server.close()
@@ -1542,6 +1595,115 @@ class AgentDaemon:
         return ('user-режим включён, но анти-flood не задан (0/0) — '
                 'отправка на машинной скорости, риск ограничений '
                 'аккаунта. Задай паузу: user throttle 3 10')
+
+    # ---- dual-режим: user-клиент (USER_ASISTANCE.md §9) ------------------------
+
+    def _user_flood_notify(self, text):
+        """Анти-flood UserApi → client.log. Секреты сюда не попадают:
+        текст про паузы, не про код/пароль логина (они живут только в
+        терминале CLI user login — §9.1)."""
+        self.log.warning('демон: user анти-flood: %s', text)
+
+    def _user_login_attempt(self):
+        """Одна попытка подключения user-клиента; ставит состояние.
+
+        connected — сессия валидна (dual-режим); awaiting_login — сессии
+        нет/невалидна (bot-only; логин — CLI user login при остановленном
+        демоне, §9.1: клиент закрываем — освобождаем session-файл);
+        error — сбой подключения (сеть/Telethon; повтор — _user_login_start).
+        """
+        api = None
+        try:
+            api = UserApi(str(Path(self.cfg.path).parent / 'user.session'),
+                          self.cfg.user_api_id, self.cfg.user_api_hash,
+                          notify=self._user_flood_notify)
+            api.throttle_min, api.throttle_max = self.cfg.throttle
+            authorized = api.connect()
+        except Exception as e:
+            if api is not None:
+                try:
+                    api.close()
+                except Exception:
+                    pass
+            with self.lock:
+                msg = f'{type(e).__name__}: {e}'
+                if self._user_error != msg:
+                    self.log.warning('демон: user-клиент — сбой подключения: '
+                                     '%s', msg)
+                self._user_state = 'error'
+                self._user_error = msg
+            return 'error'
+        me = api.get_me_quiet() if authorized else None
+        with self.lock:
+            if authorized:
+                self.user_api = api
+                self._user_info = ({'id': me['id'],
+                                    'first_name': me.get('first_name', ''),
+                                    'username': me.get('username', '')}
+                                   if me else None)
+                self._user_state = 'connected'
+                self._user_error = None
+                self.log.info('демон: user-клиент подключён (id=%s) — '
+                              'dual-режим',
+                              (self._user_info or {}).get('id', '?'))
+                return 'connected'
+            # Сессия пуста/невалидна: закрываем клиент (освобождаем
+            # session-файл — инвариант одного владельца, §9.1) и живём
+            # bot-only с маркером в статусе
+            try:
+                api.close()
+            except Exception:
+                pass
+            self._user_state = 'awaiting_login'
+            self._user_info = None
+            self.log.info('демон: user_login_enabled задан, но сессия '
+                          'отсутствует/невалидна — bot-only; логин: '
+                          'agent stop → user login <телефон> → agent start')
+            return 'awaiting_login'
+
+    def _user_login_start(self):
+        """Фоновый поток старта: попытка + повтор при ошибке соединения."""
+        while not self.stop_event.is_set():
+            state = self._user_login_attempt()
+            if state != 'error':
+                break
+            # Повтор через паузу (только error; awaiting_login — действие
+            # владельца: логин через CLI при остановленном демоне)
+            self.stop_event.wait(USER_LOGIN_RETRY_SEC)
+        with self.lock:
+            connected = self._user_state == 'connected'
+        if connected:
+            threading.Thread(target=self._user_drain_loop,
+                             daemon=True).start()
+
+    def _user_drain_once(self):
+        """Один виток дренажа очереди user-апдейтов (число вычерпанного).
+
+        Дренаж — не потеря: live-апдейты в dual-режиме никуда не
+        зеркалируются (решение 5.1 — тулзы читают по запросу); история
+        доступна через API, пропущенное за простой догоняет state sync.
+        """
+        api = self.user_api
+        if api is None:
+            return 0
+        try:
+            n = api.drain_queue()
+        except Exception:
+            return 0
+        if n:
+            with self.lock:
+                self._user_drained += n
+        return n
+
+    def _user_drain_loop(self):
+        """Периодический дренаж очереди user-апдейтов (см. _user_drain_once)."""
+        while not self.stop_event.is_set():
+            if self.stop_event.wait(USER_UPDATES_DRAIN_SEC):
+                break
+            n = self._user_drain_once()
+            if n:
+                self.log.debug('демон: user-очередь вычерпана (%s апдейтов, '
+                               'дренаж — dual-режим)', n)
 
     def _fail(self, err):
         """Сбой опроса/обработки: не роняем сессию, backoff и повтор."""
@@ -2974,6 +3136,19 @@ class AgentDaemon:
                         max_pct = u['pct']
                 out['harness']['contexts'] = contexts
                 out['harness']['context_max_pct'] = max_pct
+            if self.cfg.user_login_enabled:
+                # Dual-режим (USER_ASISTANCE.md §9): состояние user-клиента.
+                # awaiting_login — сессии нет/невалидна (логин: agent stop →
+                # user login → agent start); error — сбой подключения
+                # (повтор каждые USER_LOGIN_RETRY_SEC). Телефон сюда не
+                # попадает — только id/имя
+                ul = {'enabled': True, 'state': self._user_state}
+                if self._user_error:
+                    ul['error'] = self._user_error
+                if self._user_info:
+                    ul['user'] = self._user_info
+                ul['drained'] = self._user_drained
+                out['user_login'] = ul
             mcp = getattr(self, '_mcp', None)
             if mcp is not None:
                 # MCP-блок (HARNESS.md «MCP: план поддержки», фаза 4):

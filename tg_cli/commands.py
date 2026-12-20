@@ -128,6 +128,29 @@ def _new_user_api(ctx, notify=None):
     return api
 
 
+def _user_session_busy_error(ctx):
+    """Инвариант одного владельца user.session (USER_ASISTANCE.md §9.1).
+
+    Демон с user_login_enabled открывает/создаёт session-файл (Telethon
+    пишет схему при инициализации) — логин/логаут из CLI гнался бы с ним.
+    Демон не запущен (или запущен без user-логина) — файл свободен.
+    Возвращает текст отказа или None.
+    """
+    if not ctx.config.user_login_enabled:
+        return None
+    from . import agentd
+    try:
+        agentd.client_call(ctx.config, 'status', timeout=5.0)
+    except agentd.SessionNotRunning:
+        return None
+    except Exception:
+        # Демон не отвечает (таймаут/протокол) — считаем файл свободным:
+        # странный сбой не должен блокировать легальный логин
+        return None
+    return ('демон работает с user_login_enabled — он владелец user.session: '
+            'останови демона (agent stop), выполни команду, затем agent start')
+
+
 # ---- вспомогательные функции -------------------------------------------------
 def _int_arg(args, pos, name, default=None):
     if pos >= len(args):
@@ -423,6 +446,11 @@ def cmd_user(ctx, args, ui):
             ctx.set_backend('user')
             ui.success('Демо: user-режим «вошёл» (Демо-Пользователь, офлайн)')
             return
+        # USER_ASISTANCE.md §9.1: при живом демоне с user_login_enabled
+        # session-файл его — гонка недопустима
+        busy = _user_session_busy_error(ctx)
+        if busy:
+            raise CommandError(busy)
         if not ctx.config.user_api_id or not ctx.config.user_api_hash:
             raise CommandError(
                 'Сначала сохрани API-реквизиты: user api <api_id> <api_hash>\n'
@@ -462,6 +490,11 @@ def cmd_user(ctx, args, ui):
         return
 
     if sub == 'logout':
+        # USER_ASISTANCE.md §9.3: при живом демоне с user_login_enabled
+        # файл его — удаление из CLI было бы гонкой
+        busy = _user_session_busy_error(ctx)
+        if busy:
+            raise CommandError(busy)
         api = ctx._api
         if api is not None and hasattr(api, 'close'):
             api.close()
@@ -1435,8 +1468,10 @@ def _agent_status(ctx, args, ui):
     (жива, но перебирает сбои опроса), harness (состояние LLM-
     ассистента внутри демона: модель, сессии, токены за день,
     заполненность контекста по сессиям — contexts/context_max_pct —
-    если харнес включён) и mcp (статус MCP-серверов: {сервер: {status,
-    tools}} — блок непустой, когда серверы настроены).
+    если харнес включён), mcp (статус MCP-серверов: {сервер: {status,
+    tools}} — блок непустой, когда серверы настроены) и user_login
+    (dual-режим USER_ASISTANCE.md §9: состояние user-клиента —
+    connected/awaiting_login/error; блок при user_login_enabled).
     """
     if args:
         raise CommandError('У status нет аргументов (см. help agent)')
@@ -1452,7 +1487,7 @@ def _agent_status(ctx, args, ui):
     for k in ('mode', 'allow', 'admins', 'banned', 'hacks',
               'strangers', 'stranger_ok', 'fails',
               'last_error', 'dropped', 'queued', 'queued_failed',
-              'interrupt', 'harness', 'mcp'):
+              'interrupt', 'harness', 'mcp', 'user_login'):
         v = resp.get(k)
         if v:      # непустое — показываем
             out[k] = v

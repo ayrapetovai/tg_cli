@@ -1,0 +1,315 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты первичной аутентификации dual-режима (USER_ASISTANCE.md §9).
+
+Проверяет: конфиг-гейт user_login_enabled (дефолт/значение), отказ
+старта демона без api_id/api_hash, состояния user-клиента (connected /
+awaiting_login / error — fake UserApi), повтор при ошибке соединения,
+дренаж очереди (UserApi.drain_queue + счётчик демона), блок user_login
+в agent status, close user-клиента при остановке, демо-пропуск,
+CLI-гейт user login/logout при живом демоне (_user_session_busy_error).
+
+Запуск: python test_user_login.py (cwd не важен).
+"""
+import json
+import queue
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import agentd
+from tg_cli.commands import (CommandError, Context,
+                             _user_session_busy_error)
+from tg_cli.config import Config
+from tg_cli.user_api import UserApi
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_unit_user_login'
+if TMP.exists():
+    import shutil
+    shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(parents=True)
+
+cfg_path = TMP / 'config.json'
+cfg_path.write_text(json.dumps({'token': 'X', 'admins': ['42']}),
+                    encoding='utf-8')
+config = Config(str(cfg_path))
+ctx = Context(config)
+ctx._api = object()   # демон в этих тестах не опрашивает Telegram
+
+
+# ---- fake UserApi (управляемый: авторизация/сбой/закрытия) ------------------
+
+CONTROL = {'authorized': True, 'exc': None,
+           'me': {'id': 777, 'first_name': 'Тест', 'last_name': 'Тестов',
+                  'username': 'test_user', 'is_bot': False}}
+
+
+class FakeUserApi:
+    instances = []
+
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+        self.connected = False
+        self.closed = False
+        self._queue = queue.Queue()
+        FakeUserApi.instances.append(self)
+
+    def connect(self):
+        if CONTROL['exc'] is not None:
+            raise CONTROL['exc']
+        self.connected = True
+        return bool(CONTROL['authorized'])
+
+    def get_me_quiet(self):
+        if self.connected and CONTROL['authorized']:
+            return dict(CONTROL['me'])
+        return None
+
+    def close(self):
+        self.closed = True
+
+    def drain_queue(self):
+        n = 0
+        try:
+            while True:
+                self._queue.get_nowait()
+                n += 1
+        except queue.Empty:
+            pass
+        return n
+
+
+def make_daemon(user_login=True, api_id='123', api_hash='hash'):
+    config.data['user_login_enabled'] = user_login
+    config.data['user_api_id'] = api_id
+    config.data['user_api_hash'] = api_hash
+    return agentd.AgentDaemon(ctx, None, 'open')
+
+
+# 1. Конфиг-гейт ----------------------------------------------------------------
+
+cfg2_path = TMP / 'cfg2.json'
+cfg2_path.write_text(json.dumps({'token': 'X'}), encoding='utf-8')
+cfg2 = Config(str(cfg2_path))
+check('конфиг: user_login_enabled по умолчанию False',
+      cfg2.user_login_enabled is False)
+cfg2.data['user_login_enabled'] = True
+check('конфиг: свойство читает True', cfg2.user_login_enabled is True)
+
+# 2. Валидация старта демона ----------------------------------------------------
+
+try:
+    make_daemon(user_login=True, api_id=None)
+    check('демон: enabled без api_id/api_hash — отказ старта', False)
+except CommandError as e:
+    check('демон: enabled без api_id/api_hash — отказ старта',
+          'api_id' in str(e))
+
+d = make_daemon(user_login=True)
+check('демон: enabled — состояние connecting', d._user_state == 'connecting')
+check('демон: enabled — user_api не строится в __init__ (фон в run())',
+      d.user_api is None and d._user_thread is None)
+d = make_daemon(user_login=False)
+check('демон: выключен — состояние disabled', d._user_state == 'disabled')
+
+# 3. Попытка подключения: три состояния -----------------------------------------
+
+_orig_user_api = agentd.UserApi
+agentd.UserApi = FakeUserApi
+try:
+    CONTROL['exc'] = None
+    CONTROL['authorized'] = True
+    d = make_daemon(user_login=True)
+    state = d._user_login_attempt()
+    check('попытка: сессия валидна — connected',
+          state == 'connected' and d._user_state == 'connected')
+    check('попытка: connected — user_api удерживается', d.user_api is not None)
+    check('попытка: connected — id/имя в _user_info',
+          (d._user_info or {}).get('id') == 777
+          and d._user_info.get('first_name') == 'Тест')
+    fake = d.user_api
+    check('попытка: путь сессии — каталог конфига/user.session',
+          str(fake.args[0]).endswith(str(Path(config.path).parent
+                                         / 'user.session')))
+    check('попытка: реквизиты переданы', fake.args[1] == '123'
+          and fake.args[2] == 'hash')
+    check('попытка: throttle из конфига (дефолт 3/10)',
+          fake.throttle_min == 3.0 and fake.throttle_max == 10.0)
+    check('попытка: notify анти-flood задан',
+          fake.kwargs.get('notify') == d._user_flood_notify)
+
+    CONTROL['authorized'] = False
+    d = make_daemon(user_login=True)
+    state = d._user_login_attempt()
+    check('попытка: сессия невалидна — awaiting_login',
+          state == 'awaiting_login' and d._user_state == 'awaiting_login')
+    inst = FakeUserApi.instances[-1]
+    check('попытка: awaiting_login — клиент закрыт (файл освобождён)',
+          inst.closed)
+    check('попытка: awaiting_login — user_api не удерживается',
+          d.user_api is None and d._user_info is None)
+
+    CONTROL['exc'] = RuntimeError('нет сети')
+    d = make_daemon(user_login=True)
+    state = d._user_login_attempt()
+    check('попытка: сбой — error + текст',
+          state == 'error' and 'нет сети' in (d._user_error or ''))
+    inst = FakeUserApi.instances[-1]
+    check('попытка: сбой — клиент закрыт', inst.closed)
+
+    # 4. Повтор при ошибке соединения (_user_login_start) -----------------------
+    CONTROL['exc'] = RuntimeError('нет сети')
+    d = make_daemon(user_login=True)
+    _orig_retry = agentd.USER_LOGIN_RETRY_SEC
+    agentd.USER_LOGIN_RETRY_SEC = 0.01
+    try:
+        n0 = len(FakeUserApi.instances)
+        t = threading.Thread(target=d._user_login_start, daemon=True)
+        t.start()
+        time.sleep(0.3)
+        d.stop_event.set()
+        t.join(timeout=5)
+        check('старт: повтор при error (>=2 попыток за 0.3 с)',
+              len(FakeUserApi.instances) - n0 >= 2)
+        check('старт: состояние — error', d._user_state == 'error')
+    finally:
+        agentd.USER_LOGIN_RETRY_SEC = _orig_retry
+finally:
+    agentd.UserApi = _orig_user_api
+
+# 5. Дренаж очереди user-апдейтов ------------------------------------------------
+
+api = UserApi(str(TMP / 'sess.unit'), 1, 'hash')
+check('drain_queue: пустая очередь — 0', api.drain_queue() == 0)
+api._queue.put('a')
+api._queue.put('b')
+check('drain_queue: вычерпал всё', api.drain_queue() == 2)
+
+agentd.UserApi = FakeUserApi
+try:
+    CONTROL['exc'] = None
+    CONTROL['authorized'] = True
+    d = make_daemon(user_login=True)
+    d._user_login_attempt()
+    fake = d.user_api
+    fake._queue.put('x')
+    fake._queue.put('y')
+    fake._queue.put('z')
+    n = d._user_drain_once()
+    check('демон: дренаж — вернул число', n == 3)
+    check('демон: дренаж — счётчик накоплен', d._user_drained == 3)
+    check('демон: дренаж — очередь пуста', fake._queue.empty())
+    d.user_api = None
+    check('демон: дренаж без клиента — 0', d._user_drain_once() == 0)
+finally:
+    agentd.UserApi = _orig_user_api
+
+# 6. Блок user_login в agent status ----------------------------------------------
+
+agentd.UserApi = FakeUserApi
+try:
+    CONTROL['exc'] = None
+    CONTROL['authorized'] = True
+    d = make_daemon(user_login=True)
+    d._user_login_attempt()
+    st = d.op_status({}).get('user_login') or {}
+    check('статус: connected — блок есть, состояние верное',
+          st.get('state') == 'connected')
+    check('статус: user — id/имя (телефона нет)',
+          st.get('user', {}).get('id') == 777 and 'phone' not in json.dumps(st))
+    check('статус: drained присутствует', 'drained' in st)
+
+    CONTROL['authorized'] = False
+    d = make_daemon(user_login=True)
+    d._user_login_attempt()
+    st = d.op_status({}).get('user_login') or {}
+    check('статус: awaiting_login — состояние видно',
+          st.get('state') == 'awaiting_login')
+
+    CONTROL['exc'] = RuntimeError('нет сети')
+    d = make_daemon(user_login=True)
+    d._user_login_attempt()
+    st = d.op_status({}).get('user_login') or {}
+    check('статус: error — текст ошибки виден',
+          st.get('state') == 'error' and 'нет сети' in (st.get('error') or ''))
+
+    d = make_daemon(user_login=False)
+    check('статус: выключен — блока нет',
+          'user_login' not in d.op_status({}))
+finally:
+    agentd.UserApi = _orig_user_api
+
+# 7. Остановка демона закрывает user-клиент --------------------------------------
+
+agentd.UserApi = FakeUserApi
+try:
+    CONTROL['exc'] = None
+    CONTROL['authorized'] = True
+    d = make_daemon(user_login=True)
+    d._user_login_attempt()
+    fake = d.user_api
+    d.shutdown()
+    check('остановка: user-клиент закрыт', fake.closed)
+finally:
+    agentd.UserApi = _orig_user_api
+
+# 8. Демо: user-клиент не поднимается ---------------------------------------------
+
+ctx.demo = True
+try:
+    d = make_daemon(user_login=True)
+    check('демо: состояние disabled (клиент не поднимается)',
+          d._user_state == 'disabled')
+finally:
+    ctx.demo = False
+
+# 9. CLI-гейт: один владелец session-файла ----------------------------------------
+
+_orig_call = agentd.client_call
+config.data['user_login_enabled'] = False
+check('гейт: user_login выключен — файл свободен',
+      _user_session_busy_error(ctx) is None)
+config.data['user_login_enabled'] = True
+try:
+    def _dead_call(config_, op, params=None, timeout=15.0):
+        raise agentd.SessionNotRunning('нет')
+
+    def _live_call(config_, op, params=None, timeout=15.0):
+        return {'pid': 1}
+
+    agentd.client_call = _dead_call
+    check('гейт: демон не запущен — файл свободен',
+          _user_session_busy_error(ctx) is None)
+    agentd.client_call = _live_call
+    err = _user_session_busy_error(ctx)
+    check('гейт: демон жив с user_login — отказ с инструкцией',
+          bool(err) and 'agent stop' in err)
+finally:
+    agentd.client_call = _orig_call
+    config.data['user_login_enabled'] = False
+
+# --- итог ------------------------------------------------------------------------
+
+print(f'\nвсего: {TOTAL}, провалов: {len(FAILED)}')
+if FAILED:
+    for name in FAILED:
+        print(f'  - {name}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

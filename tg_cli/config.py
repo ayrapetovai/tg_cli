@@ -345,6 +345,10 @@ class Config:
                                       # отправка на машинной скорости главный
                                       # вектор ограничений аккаунта)
             'user_throttle_max': 10,  # анти-flood: макс. пауза (0 — выключено)
+            'user_login_enabled': False,  # dual-режим демона (USER_ASISTANCE.md
+                                          # §9): демон стартует с постоянным
+                                          # user-клиентом (Telethon) в
+                                          # дополнение к боту
             'msg_colors': True,      # текст сообщений: собеседник зелёный,
                                      # своё красным (команда colors)
             'tts_voice': None,       # голос Piper для синтеза речи (tts setup)
@@ -491,6 +495,12 @@ class Config:
         self.data['user_throttle_min'] = lo
         self.data['user_throttle_max'] = hi
         self.save()
+
+    @property
+    def user_login_enabled(self):
+        """Dual-режим демона (USER_ASISTANCE.md §9): поднимать ли
+        user-клиент (Telethon) вместе с ботом. Дефолт False."""
+        return bool(self.data.get('user_login_enabled'))
 
     # ---- лимиты историй -------------------------------------------------------
     @staticmethod

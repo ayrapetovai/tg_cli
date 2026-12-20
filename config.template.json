@@ -10,6 +10,7 @@
   "user_phone": null,
   "user_throttle_min": 0,
   "user_throttle_max": 0,
+  "user_login_enabled": false,
   "msg_colors": true,
   "tts_voice": null,
   "history_max_mb": 100,
