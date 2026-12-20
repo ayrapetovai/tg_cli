@@ -331,7 +331,10 @@ _ADMIN_TOOLS_TAIL = (
     '\n'
     '# Security rules\n'
     '- do not delete chats or data outside the conversation without '
-    'a direct request from the owner.')
+    'a direct request from the owner;\n'
+    '- before sending to a chat or person the owner named: if the '
+    'target is not certain (no exact id, ambiguous name), ask first '
+    '— never guess the recipient.')
 
 # Дефолтная версия — auto_report_admin=False (модель отчитывается через
 # send); версия для auto_report_admin=True собирается отдельно

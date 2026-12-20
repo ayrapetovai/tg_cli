@@ -39,6 +39,12 @@ check('админ-промпт: есть перечень инструменто
       '# Tools' in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: есть правила безопасности',
       '# Security rules' in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: перед отправкой в названный владельцем чат/человеку '
+      '— переспрос при неопределённой цели, не угадывать получателя '
+      '(решение владельца 2026-12-20)',
+      'never guess the recipient' in SYSTEM_PROMPT_ADMIN
+      and 'ask first' in SYSTEM_PROMPT_ADMIN
+      and 'never guess the recipient' in SYSTEM_PROMPT_ADMIN_AUTO_REPORT)
 check('админ-промпт: язык ответа — язык пользователя',
       'language the user writes' in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: анонс — нетривиальные задачи и продолжения, '
