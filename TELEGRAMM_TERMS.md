@@ -1,7 +1,7 @@
 # Условия использования Telegram API — справочная копия
 
-Источник: https://core.telegram.org/api/terms (получено 2026-12-20)
-Связанный документ: Security Guidelines — https://core.telegram.org/mtproto/security_guidelines
+Источник: https://core.telegram.org/api/terms (получено 2026-12-20);
+полный список страниц — в секции «Источники» в конце файла.
 Формат: оригинальный текст приведён дословно (смысл, модальность must/
 forbidden/allowed/prohibited и имена собственны сохранены); нормализованы
 только гиперссылки и типографика (кавычки, полужирное выделение).
@@ -112,3 +112,21 @@ using the Telegram API in violation of these terms.
 We reserve the right to expand these terms and guidelines as the need
 arises. We will inform client developers of such changes via an in-app
 notification to their accounts connected to the app in question.
+
+## Источники
+
+Первичный источник (эти условия):
+- Telegram API Terms of Service — https://core.telegram.org/api/terms
+  (страница получена 2026-12-20).
+
+Страницы Telegram, на которые ссылаются пункты условий (где берётся
+дополнительная информация):
+- вступление и 2.1 — Creating Your Telegram Application (получение
+  api_id): https://core.telegram.org/api/obtaining_api_id
+- 1.1 — Security Guidelines:
+  https://core.telegram.org/mtproto/security_guidelines
+- 1.5 — Terms of Service for Content Licensing and AI Scraping:
+  https://telegram.org/tos/content-licensing
+- 3.3 — channels: https://telegram.org/tour/channels
+- 3.3 — official sponsored messages:
+  https://core.telegram.org/api/sponsored-messages
