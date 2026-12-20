@@ -118,6 +118,10 @@ class McpClient:
         if sys.platform != 'win32':
             # группа процессов — killpg при добивании (паттерн shell)
             kwargs['start_new_session'] = True
+        # Сервер — console-app: detached-демону без CREATE_NO_WINDOW
+        # каждый спавн всплывало окно (тот же класс, что
+        # harness_tools._NO_WINDOW; на POSIX 0 — no-op)
+        kwargs['creationflags'] = harness_tools._NO_WINDOW
         try:
             self._proc = subprocess.Popen(
                 self.command, cwd=self.cwd, env=env,

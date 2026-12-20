@@ -2354,3 +2354,37 @@ HARNESS_TOOL_NAMES, описание cd), harness.py (промпт: тул + п�
 «одноразовый многострочный Python — через code; shell python -c —
 только однострочники»), тесты (tests/test_harness_code.py — 31
 проверка); доки: HARNESS.md, README.md; версия 1.48.126.
+
+## п75. Консольные окна при спавне детей-процессов (фикс; 2026-12-21; реализовано 2026-12-21, v1.48.127)
+
+Происхождение: живой тест тула code ботом (2026-12-21): владелец
+заметил, что при вызовах инструментов на компьютере открываются и
+закрываются окна. Ответ бота в чате («виноват только shell, code
+работает внутри процесса демона») был неправ — code тоже спавнит
+python.exe ребёнком.
+
+Причина: демон работает detached (своей консоли нет —
+DETACHED_PROCESS, agentd.spawn_detached), и console-app дети
+(cmd.exe — shell, python.exe — code, taskkill.exe — таймаут, MCP-
+серверы, icacls/whoami, pip install) без CREATE_NO_WINDOW получают
+новое видимое окно на время жизни (Win11: хост Windows Terminal —
+CASCADIA_HOSTING_WINDOW_CLASS; замер зонда: +2 окна на спавн без
+флага, +0 с флагом). Тот же класс бага ранее был починен только для
+вызовов opencode CLI в agentd (_NO_WINDOW).
+
+Фикс (одобрение владельца 2026-12-21, «делай всё»): паттерн
+_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0) (на POSIX 0 —
+no-op) во всех точках спавна:
+- harness_tools.py: shell_run (обе ветки), code_run, _kill_tree
+  (taskkill);
+- mcp.py: McpClient.start (спавн серверов);
+- security.py: whoami-фолбэк, icacls;
+- voice.py / tts.py: pip install движка.
+Архитектура детей-процессов не меняется (таймаут/tree-kill/изоляция
+сохранены; исполнение в процессе демона отклонено: таймаут невозможен,
+sys.exit убьёт демон, состояние загрязняется).
+
+Тесты: tests/test_no_window.py (новый файл, 11 проверок —
+creationflags доходит до всех точек спавна, monkeypatch-рекордеры
+subprocess.Popen/run/check_output/os.killpg); живой зонд: detached-
+спавн code_run/shell_run — 0 новых окон. Версия 1.48.127.

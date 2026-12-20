@@ -15,6 +15,11 @@ from pathlib import Path
 ENGINE_PIP = 'faster-whisper'
 DEFAULT_MODEL = 'small'
 
+# pip install — без консольного окна (Windows): демон detached,
+# console-app ребёнок без CREATE_NO_WINDOW всплывает окном на мгновение
+# (тот же класс, что harness_tools._NO_WINDOW). На POSIX 0 — no-op.
+_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
 
 class VoiceError(Exception):
     """Ошибка распознавания речи (понятное сообщение пользователю)."""
@@ -85,7 +90,7 @@ def setup(config, model=None, notify=None):
             notify(f'ставлю {ENGINE_PIP} (pip, один раз)...')
         r = subprocess.run(
             [sys.executable, '-m', 'pip', 'install', ENGINE_PIP],
-            capture_output=True, text=True)
+            capture_output=True, text=True, creationflags=_NO_WINDOW)
         if r.returncode != 0:
             tail = (r.stderr or r.stdout or '')[-300:]
             raise VoiceError(f'pip install {ENGINE_PIP} не удался: {tail}')

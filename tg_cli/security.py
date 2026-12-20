@@ -31,6 +31,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Запуск whoami/icacls без консольного окна (Windows): демон detached
+# (своей консоли нет), console-app ребёнок без CREATE_NO_WINDOW
+# всплывает окном на мгновение (тот же класс, что harness_tools.
+# _NO_WINDOW — фикс 2026-12-21). На POSIX getattr даёт 0 — no-op.
+_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
 # --- POSIX: какие биты Mode считаем «лишними» ---------------------------------
 DIR_MODE = 0o700    # только владелец: rwx
 FILE_MODE = 0o600   # только владелец: rw
@@ -182,7 +188,8 @@ def _current_user():
     if user:
         return f'{domain}\\{user}' if domain else user
     try:  # запасной путь: whoami
-        out = subprocess.check_output(['whoami'], stderr=subprocess.DEVNULL)
+        out = subprocess.check_output(['whoami'], stderr=subprocess.DEVNULL,
+                                      creationflags=_NO_WINDOW)
         return out.decode('mbcs', 'replace').strip()
     except Exception:
         return ''
@@ -191,7 +198,8 @@ def _current_user():
 def _run_icacls(args, required=True):
     """Запустить icacls; при required=False ошибки игнорируются."""
     try:
-        subprocess.run(args, check=True, capture_output=True)
+        subprocess.run(args, check=True, capture_output=True,
+                       creationflags=_NO_WINDOW)
     except subprocess.CalledProcessError as e:
         if not required:
             return False

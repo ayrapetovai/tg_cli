@@ -87,6 +87,16 @@ SHELL_KILL_GRACE = 10
 CODE_MAX_BYTES = 256 * 1024
 CODE_PREVIEW_CHARS = 500
 
+# Спавн детей без консольного окна (Windows): демон detached (своей
+# консоли нет — DETACHED_PROCESS), и console-app ребёнок (cmd.exe,
+# python.exe, taskkill.exe) без CREATE_NO_WINDOW получает новое
+# видимое окно на время жизни (Win11: хост Windows Terminal —
+# CASCADIA_HOSTING_WINDOW_CLASS; замер зонда 2026-12-21: +2 окна на
+# спавн без флага, +0 с флагом; заметил владелец в живом тесте).
+# Паттерн — как _NO_WINDOW в agentd.py (вызовы opencode CLI).
+# На POSIX getattr даёт 0 — no-op.
+_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
 # Убийство дерева процессов по таймауту (инцидент 2026-12-18: демон-
 # внук, переживший убитый cmd.exe, держал stdout-трубку —
 # subprocess.run висел вечно, воркер харнеса вставал). Два слоя:
@@ -828,7 +838,8 @@ def _kill_tree(proc):
     if sys.platform == 'win32':
         try:
             subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10,
+                           creationflags=_NO_WINDOW)
         except (OSError, subprocess.SubprocessError):
             pass
     else:
@@ -893,12 +904,14 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
                                     cwd=cwd, env=env,
                                     stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT,
-                                    start_new_session=True)
+                                    start_new_session=True,
+                                    creationflags=_NO_WINDOW)
         else:
             proc = subprocess.Popen(command, shell=True, cwd=cwd, env=env,
                                     stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT,
-                                    start_new_session=True)
+                                    start_new_session=True,
+                                    creationflags=_NO_WINDOW)
         if job is not None:
             _assign_to_job(job, proc.pid)
         try:
@@ -1011,7 +1024,8 @@ def code_run(arguments, workdir, chat_id=None):
                                 stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT,
-                                start_new_session=True)
+                                start_new_session=True,
+                                creationflags=_NO_WINDOW)
         if job is not None:
             _assign_to_job(job, proc.pid)
         try:
