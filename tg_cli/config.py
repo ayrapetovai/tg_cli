@@ -33,7 +33,10 @@ DEFAULT_RESUME_PROMPT = (
 # перекрываются конфигом под задачу.
 HARNESS_DEFAULTS = {
     'enabled': False,             # харнес выключен: inbox + внешний агент
-    'base_url': 'https://api.openai.com/v1',  # OpenAI-совместимый endpoint
+    'base_url': 'http://localhost/v1',  # OpenAI-совместимый endpoint
+                                        # (дефолт локальный — аудит п73:
+                                        # дефолт не должен уводить данные
+                                        # чатов на внешний endpoint)
     'api_key': None,              # ключ endpoint (опционален: локальный
                                   # endpoint может не требовать ключ)
     'model': None,                # имя модели (обязательно при enabled)
@@ -666,7 +669,9 @@ class Config:
 
     @property
     def harness_base_url(self):
-        """OpenAI-совместимый endpoint (строка; дефолт — api.openai.com)."""
+        """OpenAI-совместимый endpoint (строка; дефолт — localhost:
+        аудит п73, дефолт не выводит данные чатов на внешний
+        endpoint)."""
         s = str(self.harness.get('base_url') or '').strip()
         return s or HARNESS_DEFAULTS['base_url']
 

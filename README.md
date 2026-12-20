@@ -722,7 +722,7 @@ join-ятся пробелами): `send 123 привет как дела`.
   "send_md": true,
   "harness": {
     "enabled": false,
-    "base_url": "https://api.openai.com/v1",
+    "base_url": "http://localhost/v1",
     "api_key": null,
     "model": null,
     "context_tokens": 100000,

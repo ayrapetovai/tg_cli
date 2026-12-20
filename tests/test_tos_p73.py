@@ -13,6 +13,8 @@
   * 73.3: TelegramError.retry_after — парсится из 429-payload (_parse
     и _open/HTTPError); _fail уважает паузу. Ретрай _send_answer —
     test_harness_send_retry.py секция E.
+  * аудит п73: дефолт harness.base_url — локальный endpoint
+    (решение владельца 2026-12-20).
 
 Запуск: python test_tos_p73.py (cwd не важен).
 """
@@ -32,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
 from tg_cli.api import TelegramApi, TelegramError
-from tg_cli.config import Config
+from tg_cli.config import Config, HARNESS_DEFAULTS
 from tg_cli.user_api import message_to_dict
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_tos_p73'
@@ -250,6 +252,12 @@ with d9.lock:
 check('73.2: inbox (память) — оба сообщения, ttl виден',
       len(inbox) == 2
       and any(i.get('ttl') == 30 for i in inbox))
+
+# 9. Аудит п73 (решение владельца 2026-12-20): дефолт base_url —
+# локальный endpoint; дефолт не должен уводить данные чатов наружу
+check('п73: дефолт base_url — loopback (не внешний endpoint)',
+      HARNESS_DEFAULTS['base_url'].startswith(('http://localhost',
+                                               'http://127.0.0.1')))
 
 # Итог
 print()
