@@ -5,7 +5,8 @@
 инцидент WinError 10060), backoff-паузы между попытками, фолбэк в
 очередь отложенной отправки при исчерпании попыток (tries=2 — очереди
 остаётся одна попытка), семантика очереди (при tries=2 и сбое —
-метка error; при успехе — запись уходит).
+метка error; при успехе — запись уходит). 429: серверная пауза
+retry_after уважается в ретрае (п73.3, секция E).
 Запись очереди получает parse_mode=HTML (markdown-политика по
 умолчанию, коммит 2cbf024): текст конвертируется до отправки, в
 очередь встаёт уже сконвертированный (для plain «ответ» конвертация
@@ -46,17 +47,23 @@ def check(name, cond):
 
 
 class ScriptedAPI:
-    """send_message: первые self.fails вызовов бросают TelegramError."""
+    """send_message: первые self.fails вызовов бросают TelegramError.
 
-    def __init__(self, fails):
+    retry_after — серверная пауза 429 (п73.3): приставляется к ошибке.
+    """
+
+    def __init__(self, fails, retry_after=None):
         self.fails = fails
+        self.retry_after = retry_after
         self.calls = 0
         self.sent = []
 
     def send_message(self, chat, text, **kw):
         self.calls += 1
         if self.calls <= self.fails:
-            raise TelegramError(f'сетевой сбой {self.calls}')
+            err = TelegramError(f'сетевой сбой {self.calls}')
+            err.retry_after = self.retry_after
+            raise err
         self.sent.append((chat, text))
         return {'message_id': self.calls, 'text': text}
 
@@ -142,6 +149,23 @@ try:
     d._queue_tick()
     check('очередь: успех — запись удалена',
           d.queue == [] and api.sent == [('100', 'ответ')])
+
+    # E. 429: серверная пауза (п73.3) — ретрай уважает retry_after
+    slept.clear()
+    api = ScriptedAPI(fails=1, retry_after=7.0)
+    d = make_daemon(api)
+    ok = d._send_answer('100', 'ответ')
+    check('retry_after: доставлено после паузы', ok is True)
+    check('retry_after: пауза = retry_after (7 > дефолтных 5)',
+          slept == [7.0])
+
+    # E2. retry_after меньше backoff — остаётся backoff
+    slept.clear()
+    api = ScriptedAPI(fails=1, retry_after=2.0)
+    d = make_daemon(api)
+    ok = d._send_answer('100', 'ответ')
+    check('retry_after: меньше backoff — сохраняется backoff',
+          ok is True and slept == [agentd.HARNESS_SEND_RETRY_DELAY])
 finally:
     time.sleep = _real_sleep
 

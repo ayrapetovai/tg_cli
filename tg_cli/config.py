@@ -337,8 +337,11 @@ class Config:
             'user_api_id': None,    # api_id приложения (my.telegram.org)
             'user_api_hash': None,  # api_hash приложения
             'user_phone': None,     # телефон для user-режима
-            'user_throttle_min': 0,  # анти-flood: мин. пауза между отправками, сек
-            'user_throttle_max': 0,  # анти-flood: макс. пауза (0 — выключено)
+            'user_throttle_min': 3,   # анти-flood: мин. пауза между отправками,
+                                      # сек (дефолт 3–10: п73.1 аудит ToS —
+                                      # отправка на машинной скорости главный
+                                      # вектор ограничений аккаунта)
+            'user_throttle_max': 10,  # анти-flood: макс. пауза (0 — выключено)
             'msg_colors': True,      # текст сообщений: собеседник зелёный,
                                      # своё красным (команда colors)
             'tts_voice': None,       # голос Piper для синтеза речи (tts setup)

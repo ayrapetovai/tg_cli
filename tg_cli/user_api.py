@@ -164,6 +164,13 @@ def message_to_dict(m, chat=None):
             d['caption'] = text
     elif text:
         d['text'] = text
+    # Самоуничтожающийся таймер (ttl, Telethon Message.ttl_period):
+    # помечаем на источнике — chat_history такие сообщения не пишет
+    # (условия Telegram API 1.4, п73.2); для текущего хода сообщение
+    # остаётся видимым LLM (в памяти — не персист)
+    ttl = getattr(m, 'ttl_period', None)
+    if ttl:
+        d['ttl'] = int(ttl)
     return d
 
 

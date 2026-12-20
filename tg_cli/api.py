@@ -25,11 +25,26 @@ class TelegramError(Exception):
         self.description = str(description)
         self.error_code = error_code
         self.is_timeout = False  # сетевой таймаут (не ошибка API)
+        # 429 Too Many Requests: серверная пауза до повтора, сек
+        # (parameters.retry_after; п73.3 — ретраи её уважают)
+        self.retry_after = None
 
 
 def _guess_type(filename):
     ctype, _ = mimetypes.guess_type(str(filename))
     return ctype or 'application/octet-stream'
+
+
+def _retry_after(payload):
+    """429 Too Many Requests: серверная пауза parameters.retry_after
+    (сек, float) или None — нет/мусор (п73.3)."""
+    if not isinstance(payload, dict):
+        return None
+    params = payload.get('parameters')
+    ra = params.get('retry_after') if isinstance(params, dict) else None
+    if isinstance(ra, (int, float)) and ra > 0:
+        return float(ra)
+    return None
 
 
 class TelegramApi:
@@ -93,10 +108,13 @@ class TelegramApi:
             raw = e.read().decode('utf-8', 'replace')
             try:
                 payload = json.loads(raw)
-                raise TelegramError(payload.get('description', raw[:200]),
-                                    payload.get('error_code')) from None
             except (json.JSONDecodeError, ValueError):
                 raise TelegramError(f'HTTP {e.code}: {raw[:200]}') from None
+            err = TelegramError(payload.get('description', raw[:200]),
+                                payload.get('error_code'))
+            # 429: серверная пауза — ретраи её уважают (п73.3)
+            err.retry_after = _retry_after(payload)
+            raise err from None
         except urllib.error.URLError as e:
             err = TelegramError(f'Ошибка сети: {e.reason}')
             err.is_timeout = isinstance(getattr(e, 'reason', None), TimeoutError)
@@ -108,8 +126,12 @@ class TelegramApi:
 
     def _parse(self, payload):
         if not payload.get('ok'):
-            raise TelegramError(payload.get('description', 'Неизвестная ошибка'),
+            err = TelegramError(payload.get('description', 'Неизвестная ошибка'),
                                 payload.get('error_code'))
+            # 429 может прийти и с HTTP 200 (ok=false) — паузу тоже
+            # читаем (п73.3)
+            err.retry_after = _retry_after(payload)
+            raise err
         return payload.get('result')
 
     # ---- методы Bot API ------------------------------------------------------

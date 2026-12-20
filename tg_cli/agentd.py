@@ -901,6 +901,11 @@ def _agent_msg(u):
         'reply_to': rt.get('message_id'),
         'reply_text': _reply_fragment(rt),
     }
+    if m.get('ttl'):
+        # Самоуничтожающийся таймер (user-режим, п73.2): метка
+        # проходит в запись — chat_history её не персит (условия
+        # Telegram API 1.4); сообщение видно LLM для текущего хода
+        d['ttl'] = m['ttl']
     if u.get('edited_message'):
         # правка: помечаем, чтобы агент отличал исправление от нового
         # сообщения (тот же message_id); поле есть только у правок
@@ -1246,6 +1251,12 @@ class AgentDaemon:
         self.admins_set = set(self.admins)
         self.offset = offset
         self.log = _get_log()
+        # п73.1: user-режим без throttle — риск ограничений аккаунта:
+        # warning на старте (дефолт с v1.48.113 — 3/10; 0/0 — только
+        # явная настройка `user throttle off` или старый конфиг)
+        w = self._throttle_warning()
+        if w:
+            self.log.warning('%s', w)
         # Состояние в памяти (под lock)
         self.lock = threading.RLock()
         self.cond = threading.Condition(self.lock)
@@ -1517,6 +1528,21 @@ class AgentDaemon:
         self.log.info('демон: стоп received=%s dropped=%s strangers=%s',
                       self.received, self.dropped, len(self.strangers))
 
+    def _throttle_warning(self):
+        """п73.1: текст предупреждения, если user-режим включён, а
+        throttle выключен (0/0) — отправка на машинной скорости, риск
+        ограничений аккаунта. Иначе None (bot-режим или пауза задана).
+        ctx.backend в юнит-тестовых фикстурах может отсутствовать —
+        getattr (демон в проде строится из Context с backend)."""
+        if getattr(self.ctx, 'backend', None) != 'user':
+            return None
+        tmin, tmax = self.cfg.throttle
+        if tmin or tmax:
+            return None
+        return ('user-режим включён, но анти-flood не задан (0/0) — '
+                'отправка на машинной скорости, риск ограничений '
+                'аккаунта. Задай паузу: user throttle 3 10')
+
     def _fail(self, err):
         """Сбой опроса/обработки: не роняем сессию, backoff и повтор."""
         self.fails += 1
@@ -1525,6 +1551,11 @@ class AgentDaemon:
         self.log.error('демон: сбой #%s: %s', self.fails, self.last_error)
         delay = min(AGENT_BACKOFF_CAP,
                                 AGENT_BACKOFF_BASE * 2 ** (self.fails - 1))
+        # 429: серверная пауза (п73.3) — не жать; stop_event проверка
+        # в цикле ниже сохраняет отзывчивость к остановке
+        ra = getattr(err, 'retry_after', None)
+        if ra and ra > delay:
+            delay = ra
         slept = 0.0
         while slept < delay and not self.stop_event.is_set():
             step = min(0.5, delay - slept)
@@ -1631,8 +1662,11 @@ class AgentDaemon:
             # переживает рестарт демона и /wipe; пишется независимо
             # от ёмкости inbox. Ошибка записи — warning внутри
             # хранилища: конвейер жив. Гейт — harness_enabled (стор
-            # создаётся только при включённом харнесу; читатель — LLM)
-            if self._chathistory is not None:
+            # создаётся только при включённом харнесу; читатель — LLM).
+            # Исключение (п73.2, условия Telegram API 1.4): ttl-
+            # сообщения не персистим — локальная копия не должна
+            # переживать удаление на сервере (в памяти/ходе видны)
+            if self._chathistory is not None and not d.get('ttl'):
                 self._chathistory.record(d)
             if room:
                 with self.lock:
@@ -2569,6 +2603,10 @@ class AgentDaemon:
                 self.log.error('harness: не отправлен ответ чат=%s (попытка %s/%s): %s',
                                cid, attempt, HARNESS_SEND_RETRIES, e)
                 if attempt < HARNESS_SEND_RETRIES:
+                    # 429: серверная пауза (п73.3) — не жать, уважать её
+                    ra = getattr(e, 'retry_after', None)
+                    if ra and ra > delay:
+                        delay = ra
                     time.sleep(delay)
                     delay *= 2
         # Все попытки исчерпаны — страховка через очередь отложенной отправки
