@@ -1824,20 +1824,43 @@ class AgentDaemon:
     def _user_drain_once(self):
         """Один виток дренажа очереди user-апдейтов (число вычерпанного).
 
-        Дренаж — не потеря: live-апдейты в dual-режиме никуда не
-        зеркалируются (решение 5.1 — тулзы читают по запросу); история
-        доступна через API, пропущенное за простой догоняет state sync.
+        Входящие user-чатов зеркалятся в историю чата (решение
+        владельца 2026-12-20, отмена прежнего 5.1 «не зеркалируются»):
+        запись — сырой chat_id + маркер account:'user' (та же конвенция,
+        что у исходящих через аккаунт), чтобы модель видела ответы
+        собеседников в личках аккаунта. Зеркало — в персистентный стор
+        (chat_history), НЕ в inbox: контекст личными чатами не
+        засоряется, авто-ответов нет. Гейт — _chathistory (история
+        включена) и cfg.harness_mirror_user_chats. TTL не персистим
+        (условия API 1.4, п73.2); исходящие (out) и служебные _agent_msg
+        отсеивает. Пропущенное за простой догоняет state sync.
         """
         api = self.user_api
         if api is None:
             return 0
         try:
-            n = api.drain_queue()
+            items = api.drain_queue()
         except Exception:
             return 0
-        if n:
-            with self.lock:
-                self._user_drained += n
+        if not items:
+            return 0
+        n = len(items)
+        ch = getattr(self, '_chathistory', None)
+        if (ch is not None
+                and getattr(self.cfg, 'harness_mirror_user_chats', True)):
+            for u in items:
+                if not isinstance(u, dict):
+                    continue
+                try:
+                    d = _agent_msg(u)
+                except Exception:
+                    continue
+                if d is None or d.get('ttl'):
+                    continue
+                d['account'] = 'user'
+                ch.record(d)
+        with self.lock:
+            self._user_drained += n
         return n
 
     def _user_drain_loop(self):

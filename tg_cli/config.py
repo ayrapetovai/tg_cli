@@ -140,6 +140,11 @@ HARNESS_DEFAULTS = {
                                 # ход на границе шага (opencode);
                                 # False — прежнее поведение (сообщение
                                 # ждёт конца хода, следующий ход)
+    'mirror_user_chats': True,  # зеркало входящих user-чатов в историю
+                                # чата (решение владельца 2026-12-20,
+                                # отмена 5.1 «не зеркалируются»): сырой
+                                # chat_id + маркер account:'user'; False —
+                                # прежнее поведение (дренаж выбрасывает)
     'auto_report_admin': False,  # п69: автоотчёт финала в админских
                                 # чатах — True: демон доставляет финальный
                                 # текст в чат; False (дефолт): модель
@@ -802,6 +807,14 @@ class Config:
         внедряется в текущий ход на границе шага, как opencode;
         False — прежнее поведение: сообщение ждёт конца хода)."""
         return bool(self.harness.get('steer', True))
+
+    @property
+    def harness_mirror_user_chats(self):
+        """Зеркало входящих user-чатов в историю (bool; дефолт True —
+        решение владельца 2026-12-20, отмена 5.1 «не зеркалируются»:
+        входящие личек аккаунта пишутся в chat_history с маркером
+        account:'user'; False — дренаж выбрасывает апдейты как раньше)."""
+        return bool(self.harness.get('mirror_user_chats', True))
 
     @property
     def harness_auto_report_admin(self):

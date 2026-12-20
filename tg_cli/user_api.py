@@ -293,20 +293,21 @@ class UserApi:
         self._client = None
 
     def drain_queue(self):
-        """Вычерпать накопленные user-апдейты из очереди (число штук).
+        """Вычерпать накопленные user-апдейты из очереди (список штук).
 
-        Dual-режим демона (USER_ASISTANCE.md §5.1/9): живые апдейты
-        user-чатов никуда не зеркалируются (тулзы читают по запросу) —
-        дренаж не даёт неограниченной очереди расти в RAM.
+        Демон (USER_ASISTANCE.md §5.1, решение владельца 2026-12-20)
+        вычерпывает очередь и зеркалит входящие в историю чата
+        (персистентный стор, маркер account:'user'); список апдейтов
+        нужен вызывающему для зеркалирования. Дренаж не даёт очереди
+        расти в RAM.
         """
-        n = 0
+        out = []
         try:
             while True:
-                self._queue.get_nowait()
-                n += 1
+                out.append(self._queue.get_nowait())
         except queue.Empty:
             pass
-        return n
+        return out
 
     def _tl_call(self, coro_fn, timeout=None, retry_on_flood=False):
         """Выполнить корутину Telethon, перевести ошибки в UserApiError.

@@ -86,14 +86,13 @@ class FakeUserApi:
         self.closed = True
 
     def drain_queue(self):
-        n = 0
+        out = []
         try:
             while True:
-                self._queue.get_nowait()
-                n += 1
+                out.append(self._queue.get_nowait())
         except queue.Empty:
             pass
-        return n
+        return out
 
 
 def make_daemon(user_login=True, api_id='123', api_hash='hash'):
@@ -197,10 +196,10 @@ finally:
 # 5. Дренаж очереди user-апдейтов ------------------------------------------------
 
 api = UserApi(str(TMP / 'sess.unit'), 1, 'hash')
-check('drain_queue: пустая очередь — 0', api.drain_queue() == 0)
+check('drain_queue: пустая очередь — []', api.drain_queue() == [])
 api._queue.put('a')
 api._queue.put('b')
-check('drain_queue: вычерпал всё', api.drain_queue() == 2)
+check('drain_queue: вычерпал всё', len(api.drain_queue()) == 2)
 
 agentd.UserApi = FakeUserApi
 try:
