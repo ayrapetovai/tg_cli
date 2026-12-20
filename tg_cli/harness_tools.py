@@ -984,6 +984,16 @@ def code_run(arguments, workdir, chat_id=None):
         raise ToolError(f'code: размер превышает лимит '
                         f'({CODE_MAX_BYTES // 1024} KB): '
                         f'{len(code_bytes)} байт')
+    # Синтаксический пречек (п76): compile() до спавна процесса —
+    # синтаксическая ошибка сразу ToolError с номером строки, без
+    # запуска интерпретатора и траты таймаута. Runtime-ошибки (NameError
+    # от забытого import sys во вложенном коде, инцидент 2026-12-21)
+    # закрывает правило само-ревью в промпте.
+    try:
+        compile(code_bytes, '<code>', 'exec')
+    except SyntaxError as e:
+        raise ToolError(f'code: синтаксическая ошибка в строке '
+                        f'{e.lineno}: {e.msg}') from e
     cwd = os.path.realpath(str(workdir or os.getcwd()))
     if arguments.get('workdir') not in (None, ''):
         cwd = _resolve(arguments.get('workdir'), workdir)

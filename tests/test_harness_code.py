@@ -4,8 +4,9 @@
 
 Проверяет: вывод и код возврата (формат как у shell, 2A), объединение
 stderr, необработанное исключение, валидацию аргументов, лимит размера
-кода 256 KB (7B), суррогаты, таймаут (честная ошибка + убийство дерева
-процессов + grace), stdin внутри скрипта пуст — EOF (1A),
+кода 256 KB (7B), суррогаты, синтаксический пречек compile() до
+спавна (п76), таймаут (честная ошибка + убийство дерева процессов +
+grace), stdin внутри скрипта пуст — EOF (1A),
 интерпретатор sys.executable (3A), окружение TGCLI_CHAT_ID/
 PYTHONIOENCODING, кириллицу в выводе, workdir (резолв + доступ по всей
 системе), импорт локального модуля из cwd и отсутствие __pycache__
@@ -99,6 +100,34 @@ try:
     check('code: одиночный суррогат — ошибка', False)
 except ToolError as e:
     check('code: одиночный суррогат — ошибка', 'кодировка' in str(e))
+
+# 3b. Синтаксический пречек: compile() до спавна (п76, v1.48.128)
+try:
+    execute('code', {'code': 'def f(:\n    pass\n'}, WD)
+    check('code: синтаксическая ошибка — ошибка с номером строки',
+          False)
+except ToolError as e:
+    check('code: синтаксическая ошибка — ошибка с номером строки',
+          'синтаксическая ошибка' in str(e) and 'строке 1' in str(e))
+_bomb = {'called': False}
+_orig_popen = subprocess.Popen
+
+
+def _bomb_popen(*args, **kwargs):
+    _bomb['called'] = True
+    return _orig_popen(*args, **kwargs)
+
+
+subprocess.Popen = _bomb_popen
+try:
+    try:
+        execute('code', {'code': 'x === 1\n'}, WD)
+    except ToolError:
+        pass
+finally:
+    subprocess.Popen = _orig_popen
+check('code: синтаксическая ошибка — процесс не спавнится',
+      not _bomb['called'])
 
 # 4. Таймаут (убийство + grace, как у shell)
 t0 = time.time()
