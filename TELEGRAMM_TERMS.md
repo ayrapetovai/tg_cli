@@ -2,6 +2,9 @@
 
 Источник: https://core.telegram.org/api/terms (получено 2026-12-20)
 Связанный документ: Security Guidelines — https://core.telegram.org/mtproto/security_guidelines
+Формат: оригинальный текст приведён дословно (смысл, модальность must/
+forbidden/allowed/prohibited и имена собственны сохранены); нормализованы
+только гиперссылки и типографика (кавычки, полужирное выделение).
 
 ## Ключевое для tg-cli (аудит 2026-12-20)
 
@@ -107,5 +110,5 @@ and contact the app stores about the removal of your apps that are
 using the Telegram API in violation of these terms.
 
 We reserve the right to expand these terms and guidelines as the need
-arises. We will inform client developers of any changes via an in-app
+arises. We will inform client developers of such changes via an in-app
 notification to their accounts connected to the app in question.
