@@ -454,11 +454,19 @@ class UserApi:
                         'Включена двухэтапная аутентификация '
                         '(облачный пароль)') from None
                 password = prompt_password() or ''
+                if not password:
+                    raise UserApiError('Облачный пароль не введён') from None
                 try:
-                    self.run(self._client.sign_in(
-                        phone=phone, code=code, password=password,
-                        phone_code_hash=sent.phone_code_hash))
-                except tl_errors.SessionPasswordNeededError:
+                    # v1.48.117 (инцидент 2026-12-20): второй вызов —
+                    # ТОЛЬКО пароль. sign_in Telethon: ветка `elif code:`
+                    # игнорирует password — при code+password повторно
+                    # уходил SignInRequest с уже израсходованным кодом,
+                    # сервер отвечал SESSION_PASSWORD_NEEDED, и верный
+                    # пароль трактовался как «неверный». Документированный
+                    # flow: вызов с одним password → CheckPasswordRequest.
+                    self.run(self._client.sign_in(password=password))
+                except (tl_errors.SessionPasswordNeededError,
+                        tl_errors.PasswordHashInvalidError):
                     raise UserApiError('Неверный облачный пароль') from None
             except (tl_errors.PhoneCodeInvalidError,
                     tl_errors.PhoneCodeExpiredError):

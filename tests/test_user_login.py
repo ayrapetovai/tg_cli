@@ -24,7 +24,7 @@ from tg_cli import agentd
 from tg_cli.commands import (CommandError, Context,
                              _user_session_busy_error)
 from tg_cli.config import Config
-from tg_cli.user_api import UserApi
+from tg_cli.user_api import UserApi, UserApiError
 
 FAILED = []
 TOTAL = 0
@@ -304,6 +304,116 @@ try:
 finally:
     agentd.client_call = _orig_call
     config.data['user_login_enabled'] = False
+
+# 10. UserApi.login: форма 2FA-вызова (v1.48.117 — инцидент 2026-12-20) ----------
+# Баг: повторный sign_in передавал code+password вместе — ветка
+# `elif code:` у Telethon игнорирует пароль: повторно уходил
+# SignInRequest с уже израсходованным кодом, сервер отвечал
+# SESSION_PASSWORD_NEEDED — верный пароль трактовался как «неверный».
+# Фикс: второй вызов — только password (CheckPasswordRequest).
+
+from telethon import errors as _tl_errors_mod
+
+
+class _FakeUserObj:
+    id = 555
+    first_name = 'Юзер'
+    last_name = ''
+    username = 'tester'
+    bot = False
+
+
+class _FakeSentCode:
+    phone_code_hash = 'hash123'
+    type = 'app'
+
+
+class _FakeClientForLogin:
+    """Фейк-клиент логина: записывает аргументы sign_in; первый вызов
+    (с кодом) — SessionPasswordNeededError (сервер просит пароль)."""
+
+    def __init__(self, wrong_password=False):
+        self.calls = []
+        self.signed_in = False
+        self.wrong_password = wrong_password
+
+    async def get_me(self):
+        return _FakeUserObj() if self.signed_in else None
+
+    async def send_code_request(self, phone):
+        self.calls.append(('send_code_request', phone))
+        return _FakeSentCode()
+
+    async def sign_in(self, phone=None, code=None, password=None,
+                      phone_code_hash=None):
+        self.calls.append(('sign_in', phone, code, password,
+                           phone_code_hash))
+        if code is not None:
+            raise _tl_errors_mod.SessionPasswordNeededError(request=None)
+        if self.wrong_password:
+            raise _tl_errors_mod.SessionPasswordNeededError(request=None)
+        self.signed_in = True
+        return _FakeUserObj()
+
+    async def disconnect(self):
+        pass
+
+
+def _mk_login_api(fake):
+    api = UserApi(str(TMP / 'sess.login'), 1, 'hash')
+    api.connect = lambda: True      # без реальной сети
+    api._client = fake
+    return api
+
+
+fake = _FakeClientForLogin()
+api = _mk_login_api(fake)
+try:
+    me = api.login('+79001234567', prompt_code=lambda sent: '49521',
+                   prompt_password=lambda: 'секрет-пароль')
+    check('login: возвращает пользователя', (me or {}).get('id') == 555)
+except Exception as e:
+    check('login: возвращает пользователя', False)
+    print(f'     {type(e).__name__}: {e}')
+finally:
+    api.close()
+sign_ins = [c for c in fake.calls if c[0] == 'sign_in']
+check('login: первый sign_in — с кодом',
+      len(sign_ins) >= 1 and sign_ins[0][2] == '49521')
+check('login: второй sign_in — ТОЛЬКО пароль (без code) — фикс v1.48.117',
+      len(sign_ins) == 2 and sign_ins[1][1] is None
+      and sign_ins[1][2] is None and sign_ins[1][3] == 'секрет-пароль')
+
+fake2 = _FakeClientForLogin()
+api2 = _mk_login_api(fake2)
+try:
+    api2.login('+79001234567', prompt_code=lambda sent: '49521',
+               prompt_password=lambda: '')
+    check('login: пустой пароль — понятная ошибка', False)
+except UserApiError as e:
+    check('login: пустой пароль — понятная ошибка', 'не введён' in str(e))
+    check('login: пустой пароль — второй sign_in не делался',
+          len([c for c in fake2.calls if c[0] == 'sign_in']) == 1)
+except Exception as e:
+    check('login: пустой пароль — понятная ошибка', False)
+    print(f'     {type(e).__name__}: {e}')
+finally:
+    api2.close()
+
+fake3 = _FakeClientForLogin(wrong_password=True)
+api3 = _mk_login_api(fake3)
+try:
+    api3.login('+79001234567', prompt_code=lambda sent: '49521',
+               prompt_password=lambda: 'неверный')
+    check('login: неверный пароль — «Неверный облачный пароль»', False)
+except UserApiError as e:
+    check('login: неверный пароль — «Неверный облачный пароль»',
+          'Неверный облачный пароль' in str(e))
+except Exception as e:
+    check('login: неверный пароль — «Неверный облачный пароль»', False)
+    print(f'     {type(e).__name__}: {e}')
+finally:
+    api3.close()
 
 # --- итог ------------------------------------------------------------------------
 
