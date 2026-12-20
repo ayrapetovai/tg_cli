@@ -12,7 +12,9 @@ UserApi.drain_queue возвращает список апдейтов, AgentDae
 пропускаются без падения; счётчик дренажа; «голые» апдейты
 (event.chat=None — Telethon без доп. массивов сущностей): fallback
 chat_id из peer (личка/супергруппа/канал/базовая группа) и end-to-end
-зеркало голого апдейта (решение владельца 2026-12-20).
+зеркало голого апдейта; имена для «голых» апдейтов: сессия (entities) →
+кэш (bootstrap + пополнение из событий), автор/чат зеркала — имена
+(решение владельца 2026-12-20).
 
 Запуск: python test_user_mirror.py (cwd не важен).
 """
@@ -298,6 +300,126 @@ check('e2e голого апдейта: запись с сырым chat_id и м
       and rec25.get('account') == 'user'
       and rec25.get('author') == '716828753'
       and rec25.get('text') == 'голый входящий')
+
+
+# 14. Имена для «голых» апдейтов: сессия (entities) → кэш → словарь -------
+# Файл сессии хранит полные сущности с именами (таблица entities
+# Telethon); ключи — marked peer id, совпадающие с chat_id/sender_id
+# апдейтов. _load_entity_names читает его один раз, _remember_names
+# пополняет из контейнерных событий; _bare_chat_dict/message_to_dict
+# подмешивают имя (решение владельца 2026-12-20).
+
+import os as _os
+import shutil as _shutil
+import sqlite3 as _sqlite3
+import tempfile as _tempfile
+
+from tg_cli.user_api import _load_entity_names
+
+_tmpdir = _tempfile.mkdtemp(prefix='tgcli_names_')
+_sess = _os.path.join(_tmpdir, 'names.session')
+_conn = _sqlite3.connect(_sess)
+_conn.execute('CREATE TABLE entities (id integer primary key,'
+              ' hash integer, username text, phone integer,'
+              ' name text, date integer)')
+_conn.executemany('INSERT INTO entities VALUES (?,?,?,?,?,?)', [
+    (716828753, 1, 'elqelinho', None, 'Принц Кель', 1700000000),
+    (-1001464748383, 2, None, None, 'ergohaven community', 1700000000),
+    (-4625216592, 3, None, None, 'Николая Озерова-7 Составление ТЗ',
+     1700000000),
+    (0, 4, None, None, None, 1700000000),  # NULL name — пропускается
+])
+_conn.commit()
+_conn.close()
+
+_names = _load_entity_names(_sess)
+check('bootstrap: marked id → имя (NULL пропущен)',
+      _names == {716828753: 'Принц Кель',
+                 -1001464748383: 'ergohaven community',
+                 -4625216592: 'Николая Озерова-7 Составление ТЗ'})
+
+check('bootstrap: нет файла → пустой кэш',
+      _load_entity_names(_os.path.join(_tmpdir, 'net.session')) == {})
+
+d_priv = message_to_dict(bare_msg(mid=30), names=_names)
+check('голая личка с именем: first_name в chat и from',
+      d_priv.get('chat') == {'id': 716828753, 'type': 'private',
+                             'first_name': 'Принц Кель'}
+      and d_priv.get('from') == {'id': 716828753,
+                                 'first_name': 'Принц Кель'})
+
+d_sg = message_to_dict(bare_msg(mid=31, chat_id=-1001464748383),
+                       names=_names)
+check('голая супергруппа с именем: title',
+      d_sg.get('chat') == {'id': 1464748383, 'type': 'supergroup',
+                           'title': 'ergohaven community'})
+
+d_gr = message_to_dict(bare_msg(mid=32, chat_id=-4625216592),
+                       names=_names)
+check('голая базовая группа с именем: title',
+      d_gr.get('chat') == {'id': 4625216592, 'type': 'group',
+                           'title': 'Николая Озерова-7 Составление ТЗ'})
+
+d_unk = message_to_dict(bare_msg(mid=33, chat_id=555555), names=_names)
+check('неизвестный id: без имени (обратная совместимость)',
+      d_unk.get('chat') == {'id': 555555, 'type': 'private'}
+      and d_unk.get('from') == {'id': 555555})
+
+# UserApi: bootstrap кэша в __init__
+api_n = UserApi(_sess, 1, 'hash')
+check('UserApi: __init__ загружает кэш из сессии',
+      api_n._entity_names == _names)
+
+
+# _remember_names: пополнение из сущностей (имена классов — как у Telethon)
+class User:
+    id = 123456789
+    first_name = 'Новый'
+    last_name = 'Контакт'
+
+
+class Channel:
+    id = 555
+    title = 'Канал'
+
+
+class Chat:
+    id = 777
+    title = 'Базовая группа'
+
+
+class ChatForbidden:
+    id = 888
+
+
+api_n._remember_names(User(), Channel(), Chat(), ChatForbidden(), None)
+check('_remember_names: user/channel/чат — marked id → имя',
+      api_n._entity_names.get(123456789) == 'Новый Контакт'
+      and api_n._entity_names.get(-(1000000000000 + 555)) == 'Канал'
+      and api_n._entity_names.get(-777) == 'Базовая группа'
+      and 888 not in api_n._entity_names)
+
+# e2e: голое событие (chat=None) → _on_message → очередь → зеркало → имя
+ev = SimpleNamespace(message=bare_msg(mid=35, chat_id=716828753),
+                     chat=None)
+api_n._on_message(ev)
+_q = api_n.drain_queue()
+check('_on_message: голое событие → словарь с именем',
+      len(_q) == 1
+      and _q[0]['message'].get('chat', {}).get('first_name')
+      == 'Принц Кель')
+
+store = FakeStore()
+d14 = make_daemon(store=store, user=FakeDrain(_q))
+d14._user_drain_once()
+rec35 = store.records[0] if store.records else {}
+check('e2e зеркало: автор и чат — имена',
+      rec35.get('author') == 'Принц Кель'
+      and rec35.get('chat') == 'Принц Кель'
+      and rec35.get('chat_id') == '716828753'
+      and rec35.get('account') == 'user')
+
+_shutil.rmtree(_tmpdir, ignore_errors=True)
 
 
 # --- итог -----------------------------------------------------------------------------

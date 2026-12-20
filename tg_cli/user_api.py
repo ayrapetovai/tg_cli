@@ -13,6 +13,7 @@ import atexit
 import os
 import queue
 import random
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -100,7 +101,42 @@ def chat_to_dict(c):
     return d
 
 
-def _bare_chat_dict(m):
+def _load_entity_names(session_path):
+    """Кэш имён из файла сессии: marked peer id → имя.
+
+    Telethon складывает полные сущности (имена пользователей, заголовки
+    чатов/каналов) в таблицу entities файла сессии — локальный источник
+    имён для «голых» апдейтов (в них массивов сущностей нет). Ключи —
+    marked-id Telethon (совпадают с chat_id/sender_id апдейтов:
+    пользователь — без знака, базовая группа — минус, канал — «-100»).
+    Чтение read-only (URI): файл держит клиент демона — snapshot-чтение
+    работает даже под write-lock; нет файла/заблокирован — пустой кэш
+    (имена подтянутся из событий, см. _remember_names).
+    """
+    path = str(session_path)
+    if not path.endswith('.session'):
+        path += '.session'  # конвенция SQLiteSession (EXTENSION)
+    try:
+        conn = sqlite3.connect(f'file:{path}?mode=ro', uri=True,
+                               timeout=2.0)
+        try:
+            rows = conn.execute(
+                'SELECT id, name FROM entities WHERE name IS NOT NULL'
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+    out = {}
+    for rid, name in rows:
+        try:
+            out[int(rid)] = name
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _bare_chat_dict(m, names=None):
     """Минимальный чат-словарь для «голового» апдейта (event.chat=None).
 
     Telethon наполняет словарь сущностей события только доп. массивами
@@ -110,8 +146,10 @@ def _bare_chat_dict(m):
     peer сообщения: marked-формат Telethon (пользователь — без знака,
     базовая группа — минус, канал — «-100»-префикс); в стор пишем
     сырой id (конвенция стора) и тип по знаку marked-id (канал vs
-    супергруппа — по флагу post: пост рассылки — channel). Имени чата
-    в голом апдейте нет — автор уходит author_id-строкой.
+    супергруппа — по флагу post: пост рассылки — channel). Имя чата —
+    из кэша `_entity_names` (ключ — marked chat_id; сессия/события):
+    личка — first_name, группа/канал — title; нет в кэше — без имени
+    (обратная совместимость: автор уйдёт author_id-строкой).
     """
     cid = getattr(m, 'chat_id', None)
     if cid is None:
@@ -120,17 +158,30 @@ def _bare_chat_dict(m):
         cid = int(cid)
     except (TypeError, ValueError):
         return None
+    name = (names or {}).get(cid)
     if cid >= 0:
-        return {'id': cid, 'type': 'private'}
+        d = {'id': cid, 'type': 'private'}
+        if name:
+            d['first_name'] = name
+        return d
     marked = -cid
     if marked > 1000000000000:
         ctype = 'channel' if getattr(m, 'post', False) else 'supergroup'
-        return {'id': marked - 1000000000000, 'type': ctype}
-    return {'id': marked, 'type': 'group'}
+        d = {'id': marked - 1000000000000, 'type': ctype}
+    else:
+        d = {'id': marked, 'type': 'group'}
+    if name:
+        d['title'] = name
+    return d
 
 
-def message_to_dict(m, chat=None):
-    """Telethon Message → словарь в стиле Bot API (для ui.render_update)."""
+def message_to_dict(m, chat=None, names=None):
+    """Telethon Message → словарь в стиле Bot API (для ui.render_update).
+
+    names — кэш имён (marked peer id → имя) для «голых» апдейтов:
+    имя подмешивается в чат-словарь и в fallback автора (см.
+    _bare_chat_dict); None — прежнее поведение (без имён).
+    """
     _, _, _, types, _ = _telethon()
     d = {'message_id': m.id}
     # out=True — моё исходящее сообщение (Telethon шлёт NewMessage и на них);
@@ -152,7 +203,7 @@ def message_to_dict(m, chat=None):
         # «Голый» апдейт (event.chat=None — см. _bare_chat_dict): без
         # fallback лички молча терялись в зеркале — chat_id=None →
         # record() пропускает запись (решение владельца 2026-12-20)
-        bare = _bare_chat_dict(m)
+        bare = _bare_chat_dict(m, names)
         if bare is not None:
             d['chat'] = bare
     try:
@@ -165,6 +216,12 @@ def message_to_dict(m, chat=None):
         sid = (getattr(sender, 'id', None) or getattr(m, 'sender_id', None))
         if sid:
             d['from'] = {'id': int(sid)}
+            if sender is None:
+                # «голый» апдейт: имя автора — из кэша (личка: автор ==
+                # собеседник); нет в кэше — ID-строка (как прежде)
+                fname = (names or {}).get(int(sid))
+                if fname:
+                    d['from']['first_name'] = fname
 
     text = m.message or ''
     media = None
@@ -241,6 +298,10 @@ class UserApi:
         self._runner = None
         self._client = None
         self._queue = queue.Queue()
+        # кэш имён для «голых» апдейтов: файл сессии (таблица entities
+        # Telethon) + пополнение из событий с сущностями; см.
+        # _load_entity_names/_remember_names (решение владельца 2026-12-20)
+        self._entity_names = _load_entity_names(session_path)
         self._update_id = 0
         self._atexit_done = False
         self._closing = False
@@ -420,17 +481,68 @@ class UserApi:
         self._queue.put({'update_id': self._update_id,
                          'date': int(time.time()), kind: payload})
 
+    @staticmethod
+    def _safe_sender(m):
+        """Ленивое свойство Message.sender: None при ошибке (голые апдейты,
+        пустой кэш сущностей) — обновление кэша имён не должно ронять
+        обработчик события."""
+        try:
+            return getattr(m, 'sender', None)
+        except Exception:
+            return None
+
+    def _remember_names(self, *entities):
+        """Пополнить кэш имён из сущностей события.
+
+        Контейнерные апдейты несут полные сущности (имена); голые — нет
+        (см. _bare_chat_dict). Ключ — marked peer id Telethon (совпадает
+        с chat_id/sender_id апдейтов): пользователь — id как есть, базовая
+        группа — минус id, канал — «-100»-префикс. Сущности распознаются
+        по имени класса (User/Channel/Chat) — импорт Telethon не нужен.
+        """
+        names = self._entity_names
+        for e in entities:
+            if e is None:
+                continue
+            try:
+                eid = int(e.id)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            tn = type(e).__name__
+            if tn == 'User':
+                full = ' '.join(x for x in (getattr(e, 'first_name', ''),
+                                            getattr(e, 'last_name', ''))
+                                if x)
+                if full:
+                    names[eid] = full
+            elif tn == 'Channel':
+                title = getattr(e, 'title', None)
+                if title:
+                    names[-(1000000000000 + eid)] = title
+            elif tn == 'Chat':
+                title = getattr(e, 'title', None)
+                if title:
+                    names[-eid] = title
+
     def _on_message(self, event):
         try:
             self._push('message', message_to_dict(
-                event.message, getattr(event, 'chat', None)))
+                event.message, getattr(event, 'chat', None),
+                self._entity_names))
+            # кэш имён пополняется после пуша: ошибка обновления не
+            # должна терять апдейт (сам _remember_names не бросает)
+            self._remember_names(getattr(event, 'chat', None),
+                                 self._safe_sender(event.message))
         except Exception:
             pass  # обработчик не должен ронять соединение
 
     def _on_edit(self, event):
         try:
             self._push('edited_message', message_to_dict(
-                event.message, getattr(event, 'chat', None)))
+                event.message, getattr(event, 'chat', None),
+                self._entity_names))
+            self._remember_names(getattr(event, 'chat', None),
+                                 self._safe_sender(event.message))
         except Exception:
             pass
 
@@ -522,6 +634,9 @@ class UserApi:
         me = self.get_me_quiet()
         if not me:
             raise UserApiError('Не удалось войти: сессия не получена')
+        # Свежий вход: файл сессии мог появиться после создания UserApi —
+        # перечитать кэш имён (сущности наполнятся событиями далее)
+        self._entity_names = _load_entity_names(self.session_path)
         return me
 
     def get_me_quiet(self):
