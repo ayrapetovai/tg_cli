@@ -100,6 +100,35 @@ def chat_to_dict(c):
     return d
 
 
+def _bare_chat_dict(m):
+    """Минимальный чат-словарь для «голового» апдейта (event.chat=None).
+
+    Telethon наполняет словарь сущностей события только доп. массивами
+    (users/chats) контейнерных апдейтов; у голого пуша (личка —
+    UpdateShortMessage, установившееся соединение) массивов нет →
+    event.chat=None (документированное поведение). chat_id берём из
+    peer сообщения: marked-формат Telethon (пользователь — без знака,
+    базовая группа — минус, канал — «-100»-префикс); в стор пишем
+    сырой id (конвенция стора) и тип по знаку marked-id (канал vs
+    супергруппа — по флагу post: пост рассылки — channel). Имени чата
+    в голом апдейте нет — автор уходит author_id-строкой.
+    """
+    cid = getattr(m, 'chat_id', None)
+    if cid is None:
+        return None
+    try:
+        cid = int(cid)
+    except (TypeError, ValueError):
+        return None
+    if cid >= 0:
+        return {'id': cid, 'type': 'private'}
+    marked = -cid
+    if marked > 1000000000000:
+        ctype = 'channel' if getattr(m, 'post', False) else 'supergroup'
+        return {'id': marked - 1000000000000, 'type': ctype}
+    return {'id': marked, 'type': 'group'}
+
+
 def message_to_dict(m, chat=None):
     """Telethon Message → словарь в стиле Bot API (для ui.render_update)."""
     _, _, _, types, _ = _telethon()
@@ -119,6 +148,13 @@ def message_to_dict(m, chat=None):
         d['reply_to_message'] = {'message_id': int(rtid)}
     if chat is not None:
         d['chat'] = chat_to_dict(chat)
+    else:
+        # «Голый» апдейт (event.chat=None — см. _bare_chat_dict): без
+        # fallback лички молча терялись в зеркале — chat_id=None →
+        # record() пропускает запись (решение владельца 2026-12-20)
+        bare = _bare_chat_dict(m)
+        if bare is not None:
+            d['chat'] = bare
     try:
         sender = getattr(m, 'sender', None)  # ленивое свойство: может пасть
     except Exception:

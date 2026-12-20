@@ -9,7 +9,10 @@ UserApi.drain_queue возвращает список апдейтов, AgentDae
 автор/текст); TTL не персистится; исходящие (out) и служебные отсеиваются;
 правка (edited) и медиа (photo/caption) зеркалятся; гейты (нет стора /
 флаг выключен / нет клиента / пустая очередь); не-словарные элементы
-пропускаются без падения; счётчик дренажа.
+пропускаются без падения; счётчик дренажа; «голые» апдейты
+(event.chat=None — Telethon без доп. массивов сущностей): fallback
+chat_id из peer (личка/супергруппа/канал/базовая группа) и end-to-end
+зеркало голого апдейта (решение владельца 2026-12-20).
 
 Запуск: python test_user_mirror.py (cwd не важен).
 """
@@ -22,7 +25,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
-from tg_cli.user_api import UserApi
+from tg_cli.user_api import UserApi, message_to_dict
 
 FAILED = []
 TOTAL = 0
@@ -242,6 +245,59 @@ drain._items = [upd(mid=13)]
 d._user_drain_once()
 check('счётчик: накоплен за два витка = 3', d._user_drained == 3)
 check('счётчик: записей двух витков = 3', len(store.records) == 3)
+
+
+# 13. «Голые» апдейты (event.chat=None): fallback chat_id из peer ----------
+# Telethon наполняет словарь сущностей события только доп. массивами
+# (users/chats) контейнерных апдейтов; у голого пуша (личка —
+# UpdateShortMessage) массивов нет → event.chat=None. Без fallback
+# лички молча терялись: chat_id=None → record() пропускает запись
+# (решение владельца 2026-12-20).
+
+
+def bare_msg(mid=20, chat_id=716828753, post=False, text='голый входящий'):
+    """Сообщение «голового» апдейта: чат-сущности нет, chat_id из peer."""
+    return SimpleNamespace(
+        id=mid, date=None, message=text,
+        out=False, sender=None, sender_id=chat_id, reply_to_msg_id=None,
+        photo=None, document=None, sticker=None, voice=None,
+        video_note=None, video=None, audio=None, animation=None,
+        geo=None, poll=None, ttl_period=None,
+        chat_id=chat_id, post=post)
+
+
+d_priv = message_to_dict(bare_msg())
+check('голая личка: chat_id сырой, type private',
+      d_priv.get('chat') == {'id': 716828753, 'type': 'private'})
+
+d_sg = message_to_dict(bare_msg(mid=21, chat_id=-1001464748383))
+check('голая супергруппа: id снят с «-100»-префикса',
+      d_sg.get('chat') == {'id': 1464748383, 'type': 'supergroup'})
+
+d_ch = message_to_dict(bare_msg(mid=22, chat_id=-1001464748383, post=True))
+check('голый канал (post): type channel',
+      d_ch.get('chat') == {'id': 1464748383, 'type': 'channel'})
+
+d_gr = message_to_dict(bare_msg(mid=23, chat_id=-123456))
+check('голая базовая группа: type group',
+      d_gr.get('chat') == {'id': 123456, 'type': 'group'})
+
+d_no = message_to_dict(bare_msg(mid=24, chat_id=None))
+check('без chat_id: ключа chat нет (обратная совместимость)',
+      'chat' not in d_no)
+
+# end-to-end: голый апдейт → очередь → зеркало → запись с сырым chat_id
+store = FakeStore()
+bare_upd = {'update_id': 25, 'date': 1700000025,
+            'message': message_to_dict(bare_msg(mid=25))}
+d = make_daemon(store=store, user=FakeDrain([bare_upd]))
+n = d._user_drain_once()
+rec25 = store.records[0] if store.records else {}
+check('e2e голого апдейта: запись с сырым chat_id и маркером',
+      n == 1 and rec25.get('chat_id') == '716828753'
+      and rec25.get('account') == 'user'
+      and rec25.get('author') == '716828753'
+      and rec25.get('text') == 'голый входящий')
 
 
 # --- итог -----------------------------------------------------------------------------

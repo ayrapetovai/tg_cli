@@ -188,6 +188,12 @@ class ChatHistoryStore:
             return
         chat_id = d.get('chat_id')
         if chat_id is None:
+            # Тихая потеря недопустима: без chat_id запись не сохраняется
+            # вовсе — warning в лог (решение владельца 2026-12-20:
+            # наблюдаемость после бага «голых» апдейтов user-чатов)
+            _log.warning('chat_history: запись отброшена — нет chat_id '
+                         '(message_id=%s, автор=%s)',
+                         d.get('message_id'), d.get('author'))
             return
         chat_id = str(chat_id)
         try:

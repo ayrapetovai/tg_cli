@@ -197,6 +197,28 @@ st.record('не словарь')
 st.record(None)
 check('мусор: записей нет, файл не создан', not p.exists())
 
+# 10b. Нет chat_id — warning в лог (наблюдаемость; тихая потеря данных
+# исключена — решение владельца 2026-12-20, баг «голых» апдейтов)
+import logging as _logging
+
+_warns = []
+
+
+class _WarnCap(_logging.Handler):
+    def emit(self, record):
+        _warns.append(record.getMessage())
+
+
+_cap = _WarnCap()
+_lg = _logging.getLogger('tg_cli')
+_lg.addHandler(_cap)
+try:
+    st.record({'text': 'без чата', 'message_id': 7, 'author': 'Юзер'})
+finally:
+    _lg.removeHandler(_cap)
+check('нет chat_id: warning в лог (тихая потеря исключена)',
+      any('нет chat_id' in w for w in _warns))
+
 # ---- проводка демона ----------------------------------------------------------
 
 
