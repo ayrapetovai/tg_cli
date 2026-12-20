@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Файловые инструменты харнеса (фазы 10–12): read / write / edit /
-glob / grep / shell; веб-инструменты (п48): webfetch / websearch
+glob / grep / shell; тул code — прямое исполнение Python-кода без
+файла на диске (п74); веб-инструменты (п48): webfetch / websearch
 (+ достройка SSL-цепочки через crypt32 Windows, п48.1).
 
 По образцу opencode (HARNESS.md, «Файловые инструменты и оболочка»,
@@ -28,6 +29,7 @@ KILL_ON_JOB_CLOSE); вывод сверх
 import base64
 import difflib
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -77,6 +79,13 @@ SHELL_MAX_TIMEOUT = 600
 # все держатели трубки закрыты — communicate возвращается почти сразу;
 # это страховка от вечно живущего осиротевшего держателя
 SHELL_KILL_GRACE = 10
+
+# Тул code (п74, 2026-12-21): лимит размера кода (байты UTF-8) —
+# защита от случайного мегабайтного дампа (решение владельца 7B);
+# превью кода в аудите — первые 500 символов (4A; как %.200s у
+# shell-команд — полное восстановление кода из лога не гарантировано)
+CODE_MAX_BYTES = 256 * 1024
+CODE_PREVIEW_CHARS = 500
 
 # Убийство дерева процессов по таймауту (инцидент 2026-12-18: демон-
 # внук, переживший убитый cmd.exe, держал stdout-трубку —
@@ -148,9 +157,11 @@ EDIT_DIFF_CONTEXT = 3
 
 # Имена файловых инструментов (как у opencode) + снимки/откат (п35:
 # страховка write/edit для файлов вне git-репозитория) + cd (п56:
-# смена рабочей директории сессии)
+# смена рабочей директории сессии) + code (п74: прямое исполнение
+# Python-кода без файла на диске)
 TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep', 'shell',
-                        'snapshots', 'revert', 'cd', 'view_image'})
+                        'code', 'snapshots', 'revert', 'cd',
+                        'view_image'})
 
 # Веб-инструменты (п48 PROPOSALS.md, по образцу opencode webfetch/
 # websearch): отдельные имена — не файловые (в TOOL_NAMES не входят);
@@ -929,6 +940,114 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     return f'{head}\n{body}'
 
 
+def code_run(arguments, workdir, chat_id=None):
+    """code: прямое исполнение Python-кода без файла на диске (п74,
+    тикет из чата с ботом, 2026-12-21): код передаётся интерпретатору
+    через stdin (python -X utf8 -B -) — без экранирования, без лимита
+    командной строки Windows, без __pycache__ (-B, решение 6A).
+    stdin внутри скрипта пуст (EOF, решение 1A): данные зашивать в
+    код или читать из файлов. Интерпретатор — sys.executable (питон
+    демона: telethon и зависимости харнеса на месте, решение 3A).
+    stdout и stderr объединены; формат результата как у shell
+    (решение 2A): «exit code: N» + вывод; таймаут/убийство дерева/
+    посрочный декод/усечение — machinery shell (SHELL_* константы,
+    _kill_tree + job object, _decode_shell_output, _shell_preview).
+    Права — как у shell, песочницы нет (решение 5A): скрипт может
+    писать файлы и ходить в сеть. Код — UTF-8, лимит 256 KB (решение
+    7B; одиночные суррогаты — ToolError). Аудит — client.log: старт и
+    завершение с числом символов, sha256 и первыми 500 символами
+    (решение 4A)."""
+    if not isinstance(arguments, dict):
+        arguments = {}
+    code = arguments.get('code')
+    if not isinstance(code, str) or not code:
+        raise ToolError('code: код не задан')
+    try:
+        code_bytes = code.encode('utf-8')
+    except UnicodeEncodeError as e:
+        raise ToolError(f'code: некорректная кодировка (суррогаты): '
+                        f'{e}') from e
+    if len(code_bytes) > CODE_MAX_BYTES:
+        raise ToolError(f'code: размер превышает лимит '
+                        f'({CODE_MAX_BYTES // 1024} KB): '
+                        f'{len(code_bytes)} байт')
+    cwd = os.path.realpath(str(workdir or os.getcwd()))
+    if arguments.get('workdir') not in (None, ''):
+        cwd = _resolve(arguments.get('workdir'), workdir)
+    timeout = float(SHELL_DEFAULT_TIMEOUT)
+    if arguments.get('timeout') is not None:
+        try:
+            timeout = float(arguments.get('timeout'))
+        except (TypeError, ValueError):
+            raise ToolError('timeout: ожидается число (секунды)')
+        if timeout <= 0:
+            raise ToolError('timeout: должно быть положительным числом')
+        timeout = min(timeout, float(SHELL_MAX_TIMEOUT))
+    env = os.environ.copy()
+    if chat_id:
+        env['TGCLI_CHAT_ID'] = str(chat_id)
+    # п44 (как у shell): принуждаем utf-8 stdio ребёнка; -X utf8 в
+    # аргументах — дубль на всякий случай (изолированный режим не
+    # включаем: cwd в sys.path нужен — импорт локальных модулей)
+    env['PYTHONIOENCODING'] = 'utf-8'
+    log = get_logger()
+    sha = hashlib.sha256(code_bytes).hexdigest()[:12]
+    flat = (code.replace('\r\n', '\n').replace('\r', '\n')
+                .replace('\n', '\\n'))
+    start_preview = flat[:CODE_PREVIEW_CHARS]
+    if len(flat) > CODE_PREVIEW_CHARS:
+        start_preview += '…'
+    # Старт — до исполнения: висящий скрипт иначе невидим в
+    # диагностике (как у shell, инцидент 2026-12-18)
+    log.info('harness code: старт чат=%s код=%d симв. sha256=%s '
+             'начало=%s cwd=%s таймаут=%gs',
+             chat_id, len(code), sha, start_preview, cwd, timeout)
+    # Убийство дерева по таймауту — два слоя как у shell: taskkill /T
+    # /F (основной) + job object (дополнительный)
+    job = _new_kill_job()
+    try:
+        proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-B', '-'],
+                                cwd=cwd, env=env,
+                                stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        if job is not None:
+            _assign_to_job(job, proc.pid)
+        try:
+            out = proc.communicate(input=code_bytes, timeout=timeout)[0]
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            if job is not None:
+                _close_job(job)
+                job = None
+            try:
+                out = proc.communicate(timeout=SHELL_KILL_GRACE)[0]
+            except subprocess.TimeoutExpired:
+                out = b''
+                log.warning('harness code: чат=%s: вывод после убийства '
+                            'не собран (трубку держит осиротевший '
+                            'процесс)', chat_id)
+            log.warning('harness code: чат=%s таймаут %gs sha256=%s',
+                        chat_id, timeout, sha)
+            raise ToolError(f'код не завершился за {timeout:g} с; '
+                            'процесс остановлен')
+    except OSError as e:
+        raise ToolError(f'не удалось запустить интерпретатор: {e}') from e
+    finally:
+        if job is not None:
+            _close_job(job)
+    rc = proc.returncode
+    output = _decode_shell_output(out or b'')
+    shown, full_path = _shell_preview(output)
+    log.info('harness code: чат=%s sha256=%s (%d симв.) cwd=%s rc=%s%s',
+             chat_id, sha, len(code), cwd, rc,
+             f' вывод→{full_path}' if full_path else '')
+    head = f'exit code: {rc}'
+    body = shown if shown else '(no output)'
+    return f'{head}\n{body}'
+
+
 def snapshots_list(arguments, workdir, store=None):
     """snapshots: список зафиксированных снимков файла (п35): путь,
     id, имя исходника, время, размер. Без path — сводка хранилища
@@ -1294,7 +1413,7 @@ def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
             read_line_limit=0, store=None, diff_context=None,
             diff_enabled=True):
     """Диспетч файлового инструмента по имени; неизвестное имя —
-    ToolError. chat_id/shell_exe — только для shell;
+    ToolError. chat_id — shell и code; shell_exe — только для shell;
     read_line_limit — только для read (конфиг harness.read_line_limit);
     store — хранилище снимков (write/edit/snapshots/revert, п35);
     diff_context/diff_enabled — только для edit (п33, конфиг
@@ -1302,13 +1421,16 @@ def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
     key = str(name or '')
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
           'glob': glob_files, 'grep': grep_files,
-          'shell': shell_run, 'snapshots': snapshots_list,
+          'shell': shell_run, 'code': code_run,
+          'snapshots': snapshots_list,
           'revert': revert_file, 'cd': cd_workdir,
           'view_image': view_image_file}.get(key)
     if fn is None:
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
     if key == 'shell':
         return fn(arguments, workdir, chat_id=chat_id, shell_exe=shell_exe)
+    if key == 'code':
+        return fn(arguments, workdir, chat_id=chat_id)
     args = arguments if isinstance(arguments, dict) else {}
     if key == 'cd':
         return fn(args, workdir, chat_id=chat_id)
