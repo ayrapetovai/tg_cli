@@ -44,7 +44,7 @@ from .harness import (Harness, LLMClient, LLMError, SessionStore,
                       TokenBudget, WebSearchBudget)
 from .logging_setup import get_logger as _get_log
 from .mcp import MCP_TOOL_PREFIX, McpManager
-from .user_api import UserApi
+from .user_api import UserApi, UserApiError
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
 # полный текст сообщения может быть длинным (до 4096), для контекста
@@ -74,6 +74,10 @@ SENT_TEXT_CAP = 200
 # (неизвестный origin — ошибка с перечнем допустимых)
 SENT_ORIGINS = frozenset({'send', 'media', 'answer', 'schedule',
                           'queue', 'edit', 'forward'})
+
+# Потолок диалогов аккаунта в туле chats (защита от тяжёлой выдачи:
+# модель просит список, а не всю историю аккаунта)
+CHATS_DIALOGS_CAP = 50
 
 # Пакетный режим (agent batch): потолок операций в пачке и белый
 # список быстрых операций. Блокирующие (poll/wait/stop) и вложенный
@@ -261,7 +265,9 @@ HARNESS_TOOL_SCHEMAS = [
                       'enum': sorted(SENT_ORIGINS),
                       'description': 'фильтр по пути отправки'}},
           ()),
-    _tool('chats', 'Список чатов с числом непрочитанных', {}),
+    _tool('chats', 'Список чатов бота с непрочитанными; при '
+                   'подключённом аккаунте — плюс его диалоги (поле '
+                   'dialogs)', {}),
     _tool('status', 'Статус демона: pid, счётчики, очередь, баны', {}),
     _tool('restart', 'Перезапустить демона: подтверждение придёт сразу; '
                      'демон остановится после завершения текущего ответа '
@@ -777,6 +783,18 @@ def _looks_like_caption_error(e):
             or 'cannot be edited' in s or 'not a text' in s)
 
 
+def _bot_cannot(e):
+    """True — бот ТОЧНО не может выполнить действие (оно не сделано):
+    403 (forbidden: нет прав / бот не может начать беседу) или 400
+    (запрос отклонён: чат не найден и т.п.). Сеть/таймаут/429 — False:
+    состояние неизвестно, повтор с аккаунта рискует двойной отправкой
+    (правила авто-маршрутизации — USER_ASISTANCE.md §5.2 rev, владелец
+    2026-12-20: одни и те же тулзы, аккаунт выбирает демон)."""
+    if getattr(e, 'is_timeout', False):
+        return False
+    return getattr(e, 'error_code', None) in (400, 403)
+
+
 def _agent_reaction(u):
     """message_reaction → запись inbox (реакция на чужое сообщение).
 
@@ -955,7 +973,10 @@ def _agent_voice_transcript(ctx, d):
         if not voice_mod.model_installed(ctx.config):
             return {'error': 'модель распознавания не установлена — '
                              'voice setup [модель]'}
-        api = ctx.api
+        # Главный API демона — всегда Bot API (getattr: тестовые
+        # SimpleNamespace-фикстуры без bot_api); голосовые в inbox —
+        # из бот-потока, качаются по file_id
+        api = getattr(ctx, 'bot_api', None) or ctx.api
         with tempfile.TemporaryDirectory(prefix='tgcli_voice_') as tdir:
             if hasattr(api, 'download_message'):      # user-режим (MTProto)
                 if d.get('chat_id') is None or d.get('message_id') is None:
@@ -1254,7 +1275,13 @@ class AgentDaemon:
         if h_err:
             _get_log().error('демон: харнес — %s', h_err)
             raise CommandError(f'harness: {h_err}')
-        self.api = ctx.api          # строим сразу: ошибка токена — на старте
+        # Главный поллинг — всегда Bot API независимо от backend
+        # (USER_ASISTANCE.md §9.7, инцидент 2026-12-20: user login
+        # переключал backend — демон «поллил» user-события, сообщения
+        # боту отсеивались как «своё эхо»). getattr: тестовые
+        # SimpleNamespace-фикстуры без bot_api. Строим сразу: ошибка
+        # токена — на старте.
+        self.api = getattr(ctx, 'bot_api', None) or ctx.api
         self.filt_allow = filt_allow
         self.mode = mode
         self.admins = list(self.cfg.admins or [])
@@ -1278,6 +1305,7 @@ class AgentDaemon:
         # disabled|connecting|connected|awaiting_login|error
         self._user_state = 'disabled'
         self._user_info = None      # {'id', 'first_name', 'username'}
+        self._user_me = None        # get_me аккаунта (автор исход. от аккаунта)
         self._user_error = None     # текст последней ошибки (состояние error)
         self._user_drained = 0      # вычерпано user-апдейтов (дренаж, §5.1)
         self._user_thread = None
@@ -2136,7 +2164,7 @@ class AgentDaemon:
             self.sent_lines = len(self.inbox)
 
     def _log_sent(self, chat, msg, text, origin, reply_to=None,
-                  media=None):
+                  media=None, account=None):
         """Журнал исходящих (п43): запись при каждой УСПЕШНОЙ
         отправке; deque — старые записи вытесняются. origin — путь
         отправки (SENT_ORIGINS): по нему видно, КАК ушло сообщение.
@@ -2154,6 +2182,11 @@ class AgentDaemon:
         структурный поиск по медиа, раньше был только caption/
         маркер '[фото]' в тексте). RAM-кольцо не меняется.
 
+        account — кто отправил ('bot'|'user', авто-маршрутизация
+        §5.2 rev): метка в RAM-журнале (sent) и в записи истории;
+        автором записи истории для 'user' становится владелец
+        аккаунта (не бот) — честное авторство в поиске.
+
         Дополнительно — персистентная история чата (фаза 3, решение
         владельца 2026-12-19): исходящие НЕ приходят в getUpdates
         (Telegram не отдаёт боту его собственные сообщения), поэтому
@@ -2169,6 +2202,8 @@ class AgentDaemon:
                'date': (msg or {}).get('date') or int(time.time()),
                'text': text,
                'origin': origin}
+        if account:
+            rec['account'] = account
         with self.lock:
             self.sent_log.append(rec)
         # getattr: голые демоны тестов (__new__ без __init__) —
@@ -2176,10 +2211,11 @@ class AgentDaemon:
         # всегда есть (__init__)
         if getattr(self, '_chathistory', None) is not None:
             self._chathistory_record_out(chat, msg, full, origin,
-                                         reply_to, media)
+                                         reply_to, media,
+                                         account=account)
 
     def _chathistory_record_out(self, chat, msg, text, origin,
-                                reply_to=None, media=None):
+                                reply_to=None, media=None, account=None):
         """Исходящее сообщение → история чата (фаза 3). Запись —
         форма входящей (record() не меняется): автор — бот, маркер
         out: true, origin — путь отправки. Правка (origin='edit') —
@@ -2191,6 +2227,10 @@ class AgentDaemon:
         media — тип медиа (send_media, решение владельца
         2026-12-20 — структурный поиск по медиа в истории): поле
         есть только у отправки медиа; без него поля нет.
+        account — кто отправил (§5.2 rev): 'user' — автором записи
+        становится владелец аккаунта (id/имя из get_me, кешируется;
+        сбой — автор бота), плюс поле account в записи; 'bot'/None —
+        автор — бот, поля account нет.
         ID — строки (согласованность с входящими: _id_str и
         convention «ID — строки» 2026-12-19): chat от вызывающего
         может прийти числом, bot_id — число из getMe.
@@ -2202,15 +2242,21 @@ class AgentDaemon:
             date = 0.0
         if date <= 0:
             date = time.time()
-        bot_id, bot_name = self._bot_identity()
+        author_id = author = None
+        if account == 'user':
+            author_id, author = self._user_identity()
+        if author_id is None and author is None:
+            author_id, author = self._bot_identity()
         d = {'chat_id': str(chat) if chat is not None else None,
              'message_id': msg.get('message_id'),
-             'author_id': str(bot_id) if bot_id is not None else None,
-             'author': bot_name,
+             'author_id': str(author_id) if author_id is not None else None,
+             'author': author,
              'date': date,
              'text': text,
              'out': True,
              'origin': origin}
+        if account == 'user':
+            d['account'] = 'user'
         if origin == 'edit':
             d['edited'] = True
         if reply_to is not None:
@@ -2218,6 +2264,29 @@ class AgentDaemon:
         if media:
             d['media'] = media
         self._chathistory.record(d)
+
+    def _user_identity(self):
+        """Id + отображаемое имя владельца аккаунта (автор исходящих
+        ОТ АККАУНТА в истории чата, §5.2 rev): get_me при первом
+        вызове, результат кешируется (self._user_me). None при
+        недоступном клиенте или сбое — запись истории без автора
+        аккаунта (конвейер жив), повторная попытка на следующем
+        вызове (как у _bot_identity)."""
+        me = getattr(self, '_user_me', None)
+        if not me:
+            uapi = self._route_user_api()
+            if uapi is None:
+                return None, None
+            try:
+                me = uapi.get_me_quiet() or {}
+            except Exception:
+                return None, None
+            if not me:
+                return None, None
+            self._user_me = me
+        name = (str(me.get('first_name') or '').strip()
+                or str(me.get('username') or '').strip())
+        return me.get('id'), (name or None)
 
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
 
@@ -3463,6 +3532,48 @@ class AgentDaemon:
         кортежа _md_kwargs)."""
         return md_to_html(text) if need_md else text
 
+    # ---- авто-маршрутизация: бот → аккаунт владельца -------------------------
+    # Решение владельца 2026-12-20 (USER_ASISTANCE.md §5.2 rev): одни и
+    # те же тулзы для одних и тех же действий — аккаунт выбирает демон.
+    # Бот — всегда первый; фолбэк на аккаунт — только когда бот ТОЧНО не
+    # может выполнить действие (_bot_cannot: 400/403 — сообщение не
+    # отправлено, повтор безопасен). Сеть/таймаут/429 — фолбэка нет
+    # (состояние неизвестно — риск двойной отправки).
+
+    def _route_user_api(self):
+        """User-клиент для фолбэка: подключён → UserApi; иначе None."""
+        api = getattr(self, 'user_api', None)
+        if (api is not None
+                and getattr(self, '_user_state', '') == 'connected'):
+            return api
+        return None
+
+    def _bot_else_user(self, tool, bot_call, user_call, chat=None):
+        """Бот-первым + фолбэк на аккаунт владельца. Возврат:
+        (результат, account: 'bot'|'user').
+
+        bot_call() — вызов Bot API; user_call(uapi) — вызов UserApi.
+        Фолбэк только по _bot_cannot; user-клиент не подключён —
+        исходная ошибка бота. Аудит — client.log."""
+        try:
+            return bot_call(), 'bot'
+        except TelegramError as e:
+            if not _bot_cannot(e):
+                raise
+            uapi = self._route_user_api()
+            if uapi is None:
+                raise
+            self.log.info('%s: маршрутизация — бот не может (%s) — '
+                          'аккаунт владельца', tool, str(e)[:120])
+            return user_call(uapi), 'user'
+
+    @staticmethod
+    def _user_peer(chat):
+        """Получатель, который Bot API не адресует: @username или
+        +телефон — только аккаунт владельца (пред-маршрутизация)."""
+        s = str(chat or '').strip()
+        return s.startswith('@') or s.startswith('+')
+
     def op_send(self, req):
         chat = req['chat']
         # reply_to: плоский параметр схемы тула (модель шлёт плоско)
@@ -3473,86 +3584,135 @@ class AgentDaemon:
         if reply_to is not None:
             kwargs['reply_to'] = reply_to
         kwargs, need_md = self._md_kwargs(kwargs)
-        msg = self.api.send_message(
-            chat, self._md_text(req['text'], need_md), **kwargs)
+        text = self._md_text(req['text'], need_md)
+        if self._user_peer(chat):
+            # @username/+телефон — Bot API так не адресует: аккаунт
+            uapi = self._route_user_api()
+            if uapi is None:
+                raise CommandError(
+                    'send: получатель @username/+телефон — только от '
+                    'аккаунта владельца; user-клиент не подключён '
+                    '(agent status → user_login)')
+            msg = uapi.send_message(chat, text, **kwargs)
+            account = 'user'
+        else:
+            msg, account = self._bot_else_user(
+                'send',
+                lambda: self.api.send_message(chat, text, **kwargs),
+                # UserApi: parse_mode 'HTML' маппится, лишние kwargs
+                # (reply_markup и пр.) поглощаются — без кнопок
+                lambda u: u.send_message(chat, text, **kwargs),
+                chat=chat)
         self._mark_sent()
         self._log_sent(chat, msg, req['text'], 'send',
-                       kwargs.get('reply_to'))
+                       kwargs.get('reply_to'), account=account)
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date'),
                 # эхо: текст из ответа API (фолбэк — отправленный);
                 # клиент сверяет его со своим — искажения пути видны
-                'text': (msg or {}).get('text') or req['text']}
+                'text': (msg or {}).get('text') or req['text'],
+                # кто отправил (авто-маршрутизация §5.2 rev): модель
+                # честно доводит это владельцу
+                'account': account}
 
     def op_forward(self, req):
         """Пересылка (forwardMessage) или копия (copyMessage, без шапки).
 
         Параметры: mode (forward|copy), to — куда, from — откуда,
-        mid — номер сообщения-источника. В user-режиме copy честно
-        отказывает (UserApiError).
+        mid — номер сообщения-источника.
+
+        Авто-маршрутизация (§5.2 rev): forward — бот первый, 400/403
+        (нет доступа/прав) — фолбэк на аккаунт владельца; to —
+        @username/+телефон — сразу аккаунт (Bot API так не адресует).
+        copy — только бот: copyMessage это метод Bot API, у аккаунта
+        аналога нет (UserApi.copy_message честно отказывает), поэтому
+        username/телефон-получатель для copy — ошибка без попыток.
         """
         mode = str(req.get('mode') or 'forward')
         to, frm, mid = req.get('to'), req.get('from'), req.get('mid')
         if to is None or frm is None or mid is None:
             raise CommandError('forward: нужны to (куда), from (откуда), '
                                'mid (номер сообщения)')
-        if mode == 'copy':
-            resp = self.api.copy_message(frm, to, mid)
+        if self._user_peer(to):
+            if mode == 'copy':
+                raise CommandError(
+                    'forward copy: получатель @username/+телефон — '
+                    'copyMessage это метод Bot API (только id); '
+                    'перешли через forward')
+            uapi = self._route_user_api()
+            if uapi is None:
+                raise CommandError(
+                    'forward: получатель @username/+телефон — только от '
+                    'аккаунта владельца; user-клиент не подключён '
+                    '(agent status → user_login)')
+            resp = uapi.forward_message(frm, to, mid)
+            account = 'user'
         else:
-            resp = self.api.forward_message(frm, to, mid)
+            def bot_call():
+                if mode == 'copy':
+                    return self.api.copy_message(frm, to, mid)
+                return self.api.forward_message(frm, to, mid)
+
+            def user_call(u):
+                return u.forward_message(frm, to, mid)
+
+            resp, account = self._bot_else_user('forward', bot_call,
+                                                user_call, chat=to)
         resp = resp if isinstance(resp, dict) else {}
-        self._log_sent(to, resp, f'({mode} {frm}:{mid})', 'forward')
+        self._log_sent(to, resp, f'({mode} {frm}:{mid})', 'forward',
+                       account=account)
         return {'mode': mode, 'chat_id': to,
                 'message_id': resp.get('message_id'),
-                'date': resp.get('date')}
+                'date': resp.get('date'),
+                'account': account}
 
     def op_pin(self, req):
         """Закрепить сообщение.
 
-        Bot-режим: pinChatMessage (с silent). User-режим: Telethon
-        pin_message (реализация есть; в этой среде Telethon не
-        установлен — на живом не проверялась; silent не передаётся).
-        Личка: закрепление работает без прав (проверено живьём
-        2026-12-19); группа/supergroup: нужны права админа
-        «закрепление сообщений» (can_pin_messages) — без них Telegram
-        отвечает «not enough rights». Квитанция: {ok, chat_id,
-        message_id}.
+        Bot: pinChatMessage (с silent). Личка: закрепление работает
+        без прав (проверено живьём 2026-12-19); группа/supergroup:
+        нужны права админа «закрепление сообщений» (can_pin_messages) —
+        без них Telegram отвечает «not enough rights»; 400/403 —
+        фолбэк на аккаунт владельца (silent у аккаунта не передаётся).
+        Квитанция: {chat_id, message_id, account}.
         """
         chat, mid = req.get('chat'), req.get('mid')
         if chat is None or mid is None:
             raise CommandError('pin: нужны chat и mid (номер сообщения)')
-        if hasattr(self.api, 'unpin_all_chat_messages'):   # bot API
-            self.api.pin_chat_message(chat, mid,
-                                      silent=bool(req.get('silent')))
-        else:                                              # Telethon
-            self.api.pin_chat_message(chat, mid)
-        return {'chat_id': chat, 'message_id': mid}
+        _, account = self._bot_else_user(
+            'pin',
+            lambda: self.api.pin_chat_message(chat, mid,
+                                              silent=bool(req.get('silent'))),
+            lambda u: u.pin_chat_message(chat, mid),
+            chat=chat)
+        return {'chat_id': chat, 'message_id': mid, 'account': account}
 
     def op_unpin(self, req):
         """Открепить: mid — конкретное сообщение, all — все
-        (unpinAllChatMessages — только bot-режим). Личка: работает
-        без прав (проверено живьём 2026-12-19); группа — как у pin.
-        Квитанция: {ok, chat_id, message_id} или
-        {ok, chat_id, all}."""
+        (unpinAllChatMessages — метод Bot API, у аккаунта аналога нет).
+        Личка: работает без прав (проверено живьём 2026-12-19); группа —
+        как у pin; 400/403 — фолбэк на аккаунт владельца.
+        Квитанция: {chat_id, message_id, account} или {chat_id, all}."""
         chat = req.get('chat')
         if chat is None:
             raise CommandError('unpin: нужен chat')
-        if not hasattr(self.api, 'unpin_chat_message'):
-            raise CommandError('unpin: у этого API нет unpin')
         if req.get('all'):
             if not hasattr(self.api, 'unpin_all_chat_messages'):
-                raise CommandError('unpin --all: только bot-режим '
-                                   '(unpinAllChatMessages — метод '
-                                   'Bot API); укажи mid')
+                raise CommandError('unpin --all: unpinAllChatMessages — '
+                                   'метод Bot API; укажи mid')
             self.api.unpin_all_chat_messages(chat)
             return {'chat_id': chat, 'all': True}
         mid = req.get('mid')
         if mid is None:
             raise CommandError('unpin: нужен mid (номер сообщения) '
                                'или all=true')
-        self.api.unpin_chat_message(chat, mid)
-        return {'chat_id': chat, 'message_id': mid}
+        _, account = self._bot_else_user(
+            'unpin',
+            lambda: self.api.unpin_chat_message(chat, mid),
+            lambda u: u.unpin_chat_message(chat, mid),
+            chat=chat)
+        return {'chat_id': chat, 'message_id': mid, 'account': account}
 
     def op_pinned(self, req):
         """Самое свежее закреплённое сообщение чата (getChat →
@@ -3611,48 +3771,98 @@ class AgentDaemon:
         # Подпись не трогаем: send_photo/document/voice не принимают
         # parse_mode ни в Bot API, ни в UserApi — markdown в подписи
         # остался бы plain (как и было); честнее не заявлять разметку
-        if kind == 'photo':
-            msg = self.api.send_photo(chat, src, caption, reply_id, silent)
-        elif kind == 'document':
-            msg = self.api.send_document(chat, src, caption, reply_id, silent)
-        elif kind == 'voice':
-            msg = self.api.send_voice(chat, src, caption, reply_id, silent)
-        elif kind == 'sticker':
-            msg = self.api.send_sticker(chat, src, reply_id, silent)
-        else:
+        if kind not in ('photo', 'document', 'voice', 'sticker'):
             raise CommandError(f'неизвестный тип медиа: {kind!r}')
+
+        def bot_call():
+            if kind == 'photo':
+                return self.api.send_photo(chat, src, caption,
+                                           reply_id, silent)
+            if kind == 'document':
+                return self.api.send_document(chat, src, caption,
+                                              reply_id, silent)
+            if kind == 'voice':
+                return self.api.send_voice(chat, src, caption,
+                                           reply_id, silent)
+            return self.api.send_sticker(chat, src, reply_id, silent)
+
+        def user_call(u):
+            if kind == 'photo':
+                return u.send_photo(chat, src, caption, reply_id, silent)
+            if kind == 'document':
+                return u.send_document(chat, src, caption, reply_id, silent)
+            if kind == 'voice':
+                return u.send_voice(chat, src, caption, reply_id, silent)
+            return u.send_sticker(chat, src, reply_id, silent)
+
+        if self._user_peer(chat):
+            # @username/+телефон — Bot API так не адресует: аккаунт
+            uapi = self._route_user_api()
+            if uapi is None:
+                raise CommandError(
+                    'send_media: получатель @username/+телефон — только '
+                    'от аккаунта владельца; user-клиент не подключён '
+                    '(agent status → user_login)')
+            msg, account = user_call(uapi), 'user'
+        else:
+            msg, account = self._bot_else_user(
+                'send_media', bot_call, user_call, chat=chat)
         self._mark_sent()
         self._log_sent(chat, msg, caption or f'[{kind}]', 'media',
-                       reply_id, media=kind)
+                       reply_id, media=kind, account=account)
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
-                'date': (msg or {}).get('date')}
+                'date': (msg or {}).get('date'),
+                'account': account}
 
     def op_edit(self, req):
         """Правка отправленного: текст — editMessageText; медиа-сообщение
         (фото/видео/документ с подписью) Telegram не даёт править как
         текст («message can't be edited») — фолбэк на editMessageCaption
-        (править подпись). Прочие ошибки проходят наверх как есть."""
+        (править подпись). Прочие ошибки проходят наверх как есть.
+
+        Авто-маршрутизация (§5.2 rev): бот правит только свои сообщения;
+        400/403 (не его сообщение / нет прав) — фолбэк на аккаунт
+        владельца (правит свои в любом чате)."""
         chat, mid = req['chat'], req['mid']
         kwargs, need_md = self._md_kwargs(req.get('kwargs') or {})
         text = self._md_text(req['text'], need_md)
-        try:
-            msg = self.api.edit_message_text(chat, mid, text, **kwargs)
-        except TelegramError as e:
-            if not _looks_like_caption_error(e):
-                raise
-            cap_kwargs = {k: v for k, v in kwargs.items()
-                          if k != 'reply_markup'}
-            msg = self.api.edit_message_caption(chat, mid, text,
-                                                **cap_kwargs)
-        self._log_sent(chat, msg, req['text'], 'edit')
+
+        def bot_call():
+            try:
+                return self.api.edit_message_text(chat, mid, text,
+                                                  **kwargs)
+            except TelegramError as e:
+                if not _looks_like_caption_error(e):
+                    raise
+                cap_kwargs = {k: v for k, v in kwargs.items()
+                              if k != 'reply_markup'}
+                return self.api.edit_message_caption(chat, mid, text,
+                                                     **cap_kwargs)
+
+        def user_call(u):
+            try:
+                return u.edit_message_text(chat, mid, text, **kwargs)
+            except UserApiError:
+                return u.edit_message_caption(chat, mid, text, **kwargs)
+
+        msg, account = self._bot_else_user('edit', bot_call, user_call,
+                                           chat=chat)
+        self._log_sent(chat, msg, req['text'], 'edit', account=account)
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id', mid),
-                'date': (msg or {}).get('date')}
+                'date': (msg or {}).get('date'),
+                'account': account}
 
     def op_delete(self, req):
         chat, mid = req['chat'], req['mid']
-        self.api.delete_message(chat, mid)
+        # Авто-маршрутизация (§5.2 rev): нет прав бота (400/403 — чужое
+        # сообщение в группе без админки) — фолбэк на аккаунт владельца
+        _, account = self._bot_else_user(
+            'delete',
+            lambda: self.api.delete_message(chat, mid),
+            lambda u: u.delete_message(chat, mid),
+            chat=chat)
         # Метка в истории чата (решение владельца 2026-12-19, пункт 5):
         # удаление БОТОМ помечается deleted_at — запись ФИЗИЧЕСКИ не
         # удаляется и остаётся в поиске с меткой «[удалено: время]».
@@ -3662,12 +3872,18 @@ class AgentDaemon:
         # принято владельцем 2026-12-19). Харнес выключен — стора нет.
         if self._chathistory is not None:
             self._chathistory.mark_deleted(chat, mid)
-        return {'chat_id': chat, 'message_id': mid}
+        return {'chat_id': chat, 'message_id': mid, 'account': account}
 
     def op_react(self, req):
         chat, mid, emoji = req['chat'], req['mid'], req['emoji']
-        self.api.set_message_reaction(chat, mid, emoji)
-        return {'chat_id': chat, 'message_id': mid, 'reaction': emoji}
+        # Авто-маршрутизация (§5.2 rev): 400/403 — фолбэк на аккаунт
+        _, account = self._bot_else_user(
+            'react',
+            lambda: self.api.set_message_reaction(chat, mid, emoji),
+            lambda u: u.set_message_reaction(chat, mid, emoji),
+            chat=chat)
+        return {'chat_id': chat, 'message_id': mid, 'reaction': emoji,
+                'account': account}
 
     def op_flag(self, req):
         """Регистрация попытки промпт-хака: счётчик + бан при превышении."""
@@ -3753,6 +3969,14 @@ class AgentDaemon:
                     'allowed': sorted(self.stranger_ok)}
 
     def op_chats(self, req):
+        """Чаты: бот-стор (inbox) + диалоги аккаунта владельца.
+
+        Dual-режим (§5.2 rev): chats — одна тулза на оба источника.
+        chats — чаты бот-потока (стор inbox: всего/непрочитанных);
+        dialogs — диалоги аккаунта владельца (UserApi.get_dialogs:
+        id/название/тип/непрочитанные), поле есть только при
+        подключённом user-клиенте. total_unread — по бот-потоку.
+        """
         with self.lock:
             lines = list(self.inbox)
             read = min(self.cursor, len(lines))
@@ -3769,8 +3993,18 @@ class AgentDaemon:
                 e['unread'] += 1
         chats_list = sorted(by_chat.values(),
                             key=lambda e: (-e['unread'], str(e['chat_id'])))
-        return {'total_unread': sum(e['unread'] for e in chats_list),
-                'chats': chats_list}
+        out = {'total_unread': sum(e['unread'] for e in chats_list),
+               'chats': chats_list}
+        uapi = self._route_user_api()
+        if uapi is not None:
+            try:
+                out['dialogs'] = uapi.get_dialogs(limit=CHATS_DIALOGS_CAP)
+            except Exception:
+                # аккаунт недоступен (сеть/FloodWait исчерпан) — бот-
+                # часть остаётся честной, dialogs опускаем
+                self.log.warning('chats: диалоги аккаунта не получены',
+                                 exc_info=True)
+        return out
 
     def op_export_records(self, req):
         chat = str(req.get('chat'))
@@ -4000,11 +4234,110 @@ class AgentDaemon:
                 f'({chathistory.REGEX_TIMEOUT_SEC:g} с): паттерн '
                 'слишком сложный — упрости его или сузь фильтры '
                 '(chat/since/until)') from None
+        # Live-ветка (§5.2 rev): явный чат без записей в сторe бота —
+        # выгрузка истории с аккаунта владельца. Воспроизводимы
+        # клиентски только базовые фильтры (query/author/since/
+        # until): пагинация (before_id), медиа и regex — концепции
+        # персистентного стора, при них live не подключаем.
+        if (not rows and req.get('chat') is not None
+                and not regex and before_id is None and reply_to is None
+                and media is None):
+            live = self._chat_history_live(req.get('chat'), query,
+                                           author, since, until, limit)
+            if live is not None:
+                return live
         return self._format_chathistory(rows, query, req.get('chat'),
                                         author, limit,
                                         reply_to=reply_to, media=media,
                                         before_id=before_id,
                                         regex=query if regex else None)
+
+    def _chat_history_live(self, chat, query, author, since, until,
+                           limit):
+        """Live-ветка chat_history: история с аккаунта владельца
+        (UserApi.export_history, §5.2 rev — одни тулзы, источник
+        выбирает демон).
+
+        Активируется вызывающим: явный чат, в сторe бота записей нет.
+        user-клиент не подключён — None (вернётся пустой стор-
+        результат как есть). Ошибка выгрузки (чат не найден/сеть) →
+        CommandError честным текстом. Фильтры повторяются
+        клиентски: query (подстрока, регистр не важен), author
+        (имя или ID), since/until (unix-время). При фильтрах
+        выгружаем окно limit*4 (свежие сообщения могли не сматчиться)
+        и обрезаем до limit."""
+        uapi = self._route_user_api()
+        if uapi is None:
+            return None
+        filtered = bool(query or author or since is not None
+                        or until is not None)
+        fetch = limit * 4 if filtered else limit
+        try:
+            msgs = uapi.export_history(chat, limit=fetch)
+        except UserApiError as e:
+            raise CommandError(f'chat_history: {e}') from None
+        q = str(query).lower() if query else None
+        a = str(author).lower() if author else None
+        rows = []
+        for m in msgs:
+            text = str(m.get('text') or '')
+            if q and q not in text.lower():
+                continue
+            if a:
+                who = str(m.get('author') or '').lower()
+                aid = str(m.get('author_id') or '')
+                if a not in who and a != aid:
+                    continue
+            try:
+                date = float(m.get('date') or 0)
+            except (TypeError, ValueError):
+                date = 0.0
+            if since is not None and date < float(since):
+                continue
+            if until is not None and date > float(until):
+                continue
+            rows.append(m)
+            if len(rows) >= limit:
+                break
+        return self._format_account_history(rows, query, author, chat,
+                                            limit, filtered)
+
+    def _format_account_history(self, rows, query, author, chat, limit,
+                                truncated_window=False):
+        """Live-история → текст построчно; формат как у
+        _format_chathistory (дата | чат | автор | #mid, затем текст),
+        заголовок честно помечает источник (аккаунт владельца, не
+        стор). truncated_window — фильтры сужали окно выгрузки:
+        футер предупреждает, что старое не проверялось."""
+        head = (f'chat_history: записей {len(rows)} '
+                '(источник: аккаунт владельца — live-выгрузка)')
+        filters = []
+        if query:
+            filters.append(f'query="{query}"')
+        if author:
+            filters.append(f'author="{author}"')
+        filters.append(f'chat={chat}')
+        head += ' [' + ', '.join(filters) + ']'
+        lines = [head]
+        if not rows:
+            lines.append('Ничего не найдено.')
+        else:
+            for m in rows:
+                who = str(m.get('author') or m.get('author_id') or '?')
+                if m.get('out'):
+                    who += ' [исх.]'
+                lines.append(f'{_fmt_unix(m.get("date"))} | чат {chat} | '
+                             f'{who} | #{m.get("message_id")}')
+                text = str(m.get('text') or '')
+                media = m.get('media')
+                if media:
+                    text = f'[{media}]' + (f' {text}' if text else '')
+                if text:
+                    lines.append(text)
+            if truncated_window:
+                lines.append('(фильтры сужали окно выгрузки — более '
+                             'старые сообщения не проверялись)')
+        return '\n'.join(lines)
 
     def op_stats(self, req):
         """Агрегаты истории чата (сокет-оп — CLI agent chat-stats):

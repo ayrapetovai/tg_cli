@@ -415,6 +415,121 @@ except Exception as e:
 finally:
     api3.close()
 
+# 11. login/logout НЕ переключает backend; поллинг демона — всегда Bot API
+# (v1.48.118 — инцидент 2026-12-20)
+# Баг: user login вызывал set_backend('user') и сохранял выбор в конфиг —
+# после рестарта демон строил ctx.api (UserApi) и «поллил» очередь
+# user-событий: сообщения боту отсеивались как «своё эхо», апдейты токена
+# копились неразобранными. Фикс: логин/логаут не трогают backend
+# (переключают только явные user on/off); демон берёт Bot API через
+# ctx.bot_api независимо от backend.
+
+from tg_cli import commands as commands_mod
+from tg_cli.api import MockApi as _MockApi
+from tg_cli.api import TelegramApi as _TelegramApi
+
+
+class _FakeUI:
+    def __init__(self):
+        self.msgs = []
+
+    def success(self, t):
+        self.msgs.append(str(t))
+
+    def print(self, t):
+        self.msgs.append(str(t))
+
+    def info(self, t):
+        self.msgs.append(str(t))
+
+    def dim(self, t):
+        self.msgs.append(str(t))
+
+
+class _FakeLoginApi:
+    """Фейк _new_user_api для проверок CLI-логина: login — успешный."""
+
+    def __init__(self, *a, **k):
+        self.closed = False
+
+    def login(self, phone, prompt_code, prompt_password):
+        return dict(CONTROL['me'])
+
+    def close(self):
+        self.closed = True
+
+
+_orig_new_user_api = commands_mod._new_user_api
+_orig_backend = ctx.backend
+_saved_phone = config.data.get('user_phone')
+try:
+    config.data['user_login_enabled'] = False   # session-файл свободен
+    commands_mod._new_user_api = lambda c, notify=None: _FakeLoginApi()
+
+    # Боевой логин: backend не переключается
+    ctx.backend = 'bot'
+    ctx._api = None
+    ui = _FakeUI()
+    commands_mod.cmd_user(ctx, ['login', '+79001234567'], ui)
+    check('login: backend не переключён (остался bot)',
+          ctx.backend == 'bot'
+          and config.data.get('backend') in (None, 'bot'))
+    check('login: сообщение — backend не переключён',
+          any('backend не переключён' in m for m in ui.msgs))
+    check('login: клиент сохранён в ctx._api',
+          isinstance(ctx._api, _FakeLoginApi))
+    check('login: телефон сохранён', config.data.get('user_phone')
+          == '+79001234567')
+
+    # Демо-логин: backend не переключается
+    ctx.demo = True
+    ctx.backend = 'user'
+    ui = _FakeUI()
+    commands_mod.cmd_user(ctx, ['login'], ui)
+    check('login демо: backend не переключён (остался user)',
+          ctx.backend == 'user'
+          and any('backend не переключён' in m for m in ui.msgs))
+    ctx.demo = False
+
+    # Логаут: backend не переключается (симметрия с логином)
+    ctx.backend = 'user'
+    ui = _FakeUI()
+    commands_mod.cmd_user(ctx, ['logout'], ui)
+    check('logout: backend не переключён (остался user)',
+          ctx.backend == 'user')
+    check('logout: сообщение — сессия удалена',
+          any('сессия удалена' in m for m in ui.msgs))
+finally:
+    commands_mod._new_user_api = _orig_new_user_api
+    ctx.backend = _orig_backend
+    ctx._api = object()
+    if _saved_phone is None:
+        config.data.pop('user_phone', None)
+    else:
+        config.data['user_phone'] = _saved_phone
+
+# bot_api — Bot API независимо от backend (демон его использует);
+# инъекция _api не мешает: на время проверок клиент «голый»
+try:
+    ctx._api = None
+    ctx.backend = 'bot'
+    check('bot_api: backend=bot — TelegramApi',
+          isinstance(ctx.bot_api, _TelegramApi))
+    ctx.backend = 'user'
+    check('bot_api: backend=user — всё равно TelegramApi (не UserApi)',
+          isinstance(ctx.bot_api, _TelegramApi)
+          and not isinstance(ctx.bot_api, UserApi))
+    ctx.demo = True
+    check('bot_api: демо — MockApi', isinstance(ctx.bot_api, _MockApi))
+    ctx.demo = False
+    # Демон при backend='user' в поллинг берёт Bot API (фикс инцидента)
+    d = agentd.AgentDaemon(ctx, None, 'open')
+    check('демон: backend=user — главный API TelegramApi (bot_api)',
+          isinstance(d.api, _TelegramApi))
+finally:
+    ctx.backend = _orig_backend
+    ctx._api = object()
+
 # --- итог ------------------------------------------------------------------------
 
 print(f'\nвсего: {TOTAL}, провалов: {len(FAILED)}')

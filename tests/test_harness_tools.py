@@ -288,7 +288,7 @@ check('п70: схема pin — mid обязателен',
 r = d._harness_tool('pin', {'chat': 200, 'mid': 42, 'silent': True})
 check('п70: pin — вызов API с параметрами',
       api.pins == [(200, 42, True)]
-      and r == {'chat_id': 200, 'message_id': 42})
+      and r == {'chat_id': 200, 'message_id': 42, 'account': 'bot'})
 # pin: без chat — дефолт текущий чат хода
 d._harness_chat = CHAT
 r = d._harness_tool('pin', {'mid': 7})
@@ -298,7 +298,7 @@ check('п70: pin без chat — текущий чат хода',
 r = d._harness_tool('unpin', {'chat': 200, 'mid': 42})
 check('п70: unpin mid — вызов API',
       api.unpins == [(200, 42)]
-      and r == {'chat_id': 200, 'message_id': 42})
+      and r == {'chat_id': 200, 'message_id': 42, 'account': 'bot'})
 # unpin: все (без chat — дефолт текущего чата)
 r = d._harness_tool('unpin', {'all': True})
 check('п70: unpin all — unpinAllChatMessages + дефолт chat',

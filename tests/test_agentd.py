@@ -1142,7 +1142,8 @@ d19 = _mk19()
 d19.op_send({'chat': 42, 'text': 'привет'})
 rec19 = d19.sent_log[-1]
 assert rec19 == {'chat_id': 42, 'message_id': 7, 'date': 1000,
-                 'text': 'привет', 'origin': 'send'}, rec19
+                 'text': 'привет', 'origin': 'send',
+                 'account': 'bot'}, rec19
 d19._log_sent(42, None, 'x' * 500, 'send')
 rec19 = d19.sent_log[-1]
 # усечение с пометкой многоточия (как у REPLY_TEXT_LIMIT)

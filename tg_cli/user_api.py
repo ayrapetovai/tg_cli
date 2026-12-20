@@ -518,6 +518,40 @@ class UserApi:
             entity, limit=int(limit))), retry_on_flood=True)
         return [user_to_dict(u) for u in users]
 
+    def get_dialogs(self, limit=50):
+        """Список диалогов аккаунта (dual-режим, §5.2 rev): Telethon
+        iter_dialogs — свежие сверху.
+
+        Запись: {id, title (имя/название), type (private/group/
+        supergroup/channel/unknown), username, unread}. limit —
+        потолок (<=0 — 100, защита от разбора всего аккаунта;
+        FloodWait отрабатывается как на отправке).
+        """
+        limit = int(limit or 0)
+        if limit <= 0:
+            limit = 100
+        limit = min(limit, 500)
+        self._throttle()
+
+        async def _gather():
+            res = []
+            async for d in self._client.iter_dialogs(limit=limit):
+                try:
+                    info = chat_to_dict(d.entity)
+                except Exception:
+                    info = {}
+                res.append({'id': int(d.id),
+                            'title': (info.get('title')
+                                      or info.get('first_name')
+                                      or d.name or ''),
+                            'type': info.get('type', 'unknown'),
+                            'username': info.get('username') or '',
+                            'unread': int(d.unread_count or 0)})
+            return res
+
+        return self._tl_call(_gather, timeout=self.timeout * 4,
+                             retry_on_flood=True)
+
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
         entity = self._entity(chat_id)
         self._throttle()
@@ -882,6 +916,9 @@ class MockUserApi:
                 'last_name': 'Пользователь', 'username': 'demo_user',
                 'is_bot': False}
 
+    def get_me_quiet(self):
+        return self.get_me()
+
     def _next_id(self):
         self._message_id += 1
         return self._message_id
@@ -934,6 +971,15 @@ class MockUserApi:
              'username': 'demo_bot', 'is_bot': True},
         ]
         return demo[:max(0, limit)]
+
+    def get_dialogs(self, limit=50):
+        demo = [
+            {'id': 333333333, 'title': 'Демо-друг', 'type': 'private',
+             'username': 'demo_friend', 'unread': 2},
+            {'id': -1009876543210, 'title': 'Демо-канал',
+             'type': 'supergroup', 'username': '', 'unread': 0},
+        ]
+        return demo[:limit] if limit and limit > 0 else demo
 
     def send_photo(self, chat_id, source, caption=None, reply_to=None,
                    silent=False):

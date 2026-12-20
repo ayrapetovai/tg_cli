@@ -89,14 +89,37 @@ class Context:
             elif self.backend == 'user':
                 self._api = self._make_user_api()
             else:
-                token = self.token_override or self.config.token
-                if not token:
-                    raise CommandError(
-                        'Токен бота не задан. Сделай "login <токен>" '
-                        '(получить: @BotFather), запусти с --demo, '
-                        'или включи user-режим: user login')
-                self._api = TelegramApi(token)
+                self._api = self._make_bot_api()
         return self._api
+
+    def _make_bot_api(self):
+        token = self.token_override or self.config.token
+        if not token:
+            raise CommandError(
+                'Токен бота не задан. Сделай "login <токен>" '
+                '(получить: @BotFather), запусти с --demo, '
+                'или включи user-режим: user login')
+        return TelegramApi(token)
+
+    @property
+    def bot_api(self):
+        """Bot API независимо от backend: главный поллинг демона —
+        всегда Bot API (демо — мок), не user-клиент (USER_ASISTANCE.md
+        §9.7).
+
+        Инцидент 2026-12-20: user login переключал backend на 'user' —
+        демон строил ctx.api (UserApi) и «поллил» очередь user-событий:
+        сообщения боту отсеивались как «своё эхо», апдейты токена
+        копились неразобранными. backend — настройка CLI; демон на неё
+        не смотрит (страховка и от ручного `user on` + рестарт).
+
+        Инъекция (ctx._api — тесты/демо) имеет приоритет: подменянный
+        клиент остаётся главным API сессии."""
+        if self._api is not None:
+            return self._api
+        if self.demo:
+            return MockApi()
+        return self._make_bot_api()
 
     def _make_user_api(self):
         if not self.config.user_api_id or not self.config.user_api_hash:
@@ -377,8 +400,10 @@ def cmd_demo(ctx, args, ui):
 
 # ---- команды: user-режим (MTProto) ----------------------------------------------
 @command('user', 'user <status|api|login|logout|on|off|throttle>',
-         'User-режим: вход под аккаунтом (MTProto/Telethon), а не ботом; '
-         'throttle — анти-flood пауза между отправками',
+         'User-режим: вход под аккаунтом (MTProto/Telethon); on/off — '
+         'переключение backend команд CLI; login/logout сессию хранят, '
+         'backend не трогают; throttle — анти-flood пауза между '
+         'отправками',
          aliases=('acct',))
 def cmd_user(ctx, args, ui):
     import getpass
@@ -443,8 +468,10 @@ def cmd_user(ctx, args, ui):
 
     if sub == 'login':
         if ctx.demo:
-            ctx.set_backend('user')
-            ui.success('Демо: user-режим «вошёл» (Демо-Пользователь, офлайн)')
+            # Решение владельца 2026-12-20: логин НЕ переключает backend
+            # (переключение — только явные user on/off)
+            ui.success('Демо: user «вошёл» (Демо-Пользователь, офлайн); '
+                       'backend не переключён')
             return
         # USER_ASISTANCE.md §9.1: при живом демоне с user_login_enabled
         # session-файл его — гонка недопустима
@@ -480,13 +507,17 @@ def cmd_user(ctx, args, ui):
         except Exception:
             api.close()
             raise
-        ctx._api = api  # сохранить подключённый клиент
+        ctx._api = api  # сохранить подключённый клиент (в памяти сессии)
         ctx.config.set_user_phone(phone)
-        ctx.set_backend('user')
+        # Решение владельца 2026-12-20: логин НЕ переключает backend —
+        # сессия аккаунта сохраняется, режим переключают только явно
+        # (user on/off). Инцидент 2026-12-20: переключение при логине
+        # ломало поллинг демона (USER_ASISTANCE.md §9.7).
         ui.success(f'Вход выполнен: {me.get("first_name", "")} '
                    f'{me.get("last_name", "")}'.rstrip()
                    + (f' (@{me["username"]})' if me.get('username') else '')
-                   + f', id {me.get("id")}. Бэкенд: user')
+                   + f', id {me.get("id")}. Сессия сохранена; '
+                     'backend не переключён')
         return
 
     if sub == 'logout':
@@ -510,10 +541,10 @@ def cmd_user(ctx, args, ui):
                     removed = True
             except OSError:
                 pass
-        ctx.set_backend('bot')
+        # Симметрия с логином (решение владельца 2026-12-20): логаут не
+        # трогает backend — режим переключают только явные user on/off
         ui.success('User-сессия удалена'
-                   + ('' if removed else ' (файл не найден)')
-                   + '; активен Bot API')
+                   + ('' if removed else ' (файл не найден)'))
         return
 
     if sub == 'throttle':
