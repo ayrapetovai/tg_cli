@@ -641,6 +641,14 @@ def _reply_label(rt):
 # Кап текста записи в выдаче поиска (символы; с маркером усечения)
 CHATHISTORY_TEXT_CAP = 1000
 
+# Подсказка при пустой выдаче с явным chat: модель якорится на чат
+# прошлого хода и уверенно отвечает не туда (инцидент 2026-12-20:
+# «в каком чате это сообщение» → ответ про группу). Решение
+# владельца 2026-12-20: поиск по всем чатам — стор локальный
+# (chat_history.db), сетевых запросов не добавляет.
+CHATHISTORY_NO_MATCH_HINT = ('Попробуй поиск без chat (по всем чатам) — '
+                             'сообщение может быть в другом чате.')
+
 # Метки типов медиа (для записей без текста/транскрипта)
 _CHATHISTORY_MEDIA_LABELS = {
     'photo': 'фото', 'document': 'документ', 'video': 'видео',
@@ -4195,7 +4203,9 @@ class AgentDaemon:
         символов); удалённым сообщениям — метка «[удалено: время]»
         (запись физически НЕ удалена); исходящим (ответы бота —
         Telegram не отдаёт их в getUpdates, их пишет демон) —
-        «[исх.]» у автора. Харнес выключен — честная ошибка."""
+        «[исх.]» у автора. Явный chat и ноль записей (стор и live) —
+        подсказка CHATHISTORY_NO_MATCH_HINT: поиск без chat (по всем
+        чатам). Харнес выключен — честная ошибка."""
         if self._chathistory is None:
             raise CommandError('история чата не запущена '
                                '(harness.enabled=false)')
@@ -4308,7 +4318,8 @@ class AgentDaemon:
         _format_chathistory (дата | чат | автор | #mid, затем текст),
         заголовок честно помечает источник (аккаунт владельца, не
         стор). truncated_window — фильтры сужали окно выгрузки:
-        футер предупреждает, что старое не проверялось."""
+        футер предупреждает, что старое не проверялось. Пустая
+        выдача — подсказка про поиск без chat (чат всегда явный)."""
         head = (f'chat_history: записей {len(rows)} '
                 '(источник: аккаунт владельца — live-выгрузка)')
         filters = []
@@ -4321,6 +4332,7 @@ class AgentDaemon:
         lines = [head]
         if not rows:
             lines.append('Ничего не найдено.')
+            lines.append(CHATHISTORY_NO_MATCH_HINT)
         else:
             for m in rows:
                 who = str(m.get('author') or m.get('author_id') or '?')
@@ -4498,6 +4510,8 @@ class AgentDaemon:
         lines = [head]
         if not rows:
             lines.append('Ничего не найдено.')
+            if chat is not None and str(chat) != '':
+                lines.append(CHATHISTORY_NO_MATCH_HINT)
             return '\n'.join(lines)
         for date, cid, mid, auth, deleted_at, raw, rid in rows:
             try:

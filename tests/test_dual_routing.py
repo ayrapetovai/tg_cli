@@ -12,7 +12,8 @@ account; аудит — client.log; журнал sent — метка account.
 
 Покрытие: _bot_cannot (классификация), send/send_media (бот-первым,
 фолбэк, предмаршрутизация), edit/delete/react/pin/unpin/forward,
-chats (стор + диалоги аккаунта), chat_history (live-ветка),
+chats (стор + диалоги аккаунта), chat_history (live-ветка,
+подсказка при нуле),
 UserApi/MockUserApi.get_dialogs, авторство исходящих от аккаунта
 в истории чата.
 
@@ -507,10 +508,18 @@ out = d.op_chat_history({'chat': 555, 'media': 'any'})
 check('chat_history: media-фильтр — live НЕ подключаем (стор-концепт)',
       'Ничего не найдено' in out
       and len(d.user_api.calls) == n_calls)
+out = d.op_chat_history({'chat': 555, 'query': 'такой-фразы-нет'})
+check('chat_history: live 0 — подсказка про поиск без chat',
+      'Ничего не найдено' in out
+      and 'без chat' in out and 'по всем чатам' in out)
+out = d.op_chat_history({'query': 'встречу'})
+check('chat_history: глобальный поиск 0 — подсказки нет (уже глобально)',
+      'Ничего не найдено' in out and 'без chat' not in out)
 d.user_api = None
 out = d.op_chat_history({'chat': 555})
-check('chat_history: без аккаунта — пустой стор-результат',
-      'Ничего не найдено' in out and 'аккаунт владельца' not in out)
+check('chat_history: без аккаунта — пустой стор-результат с подсказкой',
+      'Ничего не найдено' in out and 'аккаунт владельца' not in out
+      and 'без chat' in out)
 d.user_api = FakeUser()
 d.user_api.exc_queue = [UserApiError('Чат 555 не найден или недоступен')]
 try:
