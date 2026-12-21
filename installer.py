@@ -24,8 +24,9 @@ uninstall:
      любой ответ, auth-отказ или таймаут — на порту что-то есть;
   2. удаление runtime-файлов каталога конфига (config.json*, client.log*,
      harness.session* c sidecar'ами SQLite, chat_history.db* c
-     sidecar'ами, harness.mcp.json*, user.session*, history.txt,
-     schedule.json) и каталогов file_snapshots/, models/ (голос/TTS);
+     sidecar'ами, harness.mcp.json*, harness.usage.json*, user.session*,
+     history.txt, schedule.json) и каталогов file_snapshots/, models/
+     (голос/TTS);
   3. чистка __pycache__ в репозитории (скрытые каталоги и venv не
      трогаем); каталог репозитория сам не затрагивается — файлы под
      контролем версий и открытые работы остаются (решение владельца);
@@ -72,7 +73,8 @@ OPTIONAL_COMPONENTS = (
 # (фикс 2026-12-21: не покрывалась — кэш оставался на диске)
 RUNTIME_FILE_GLOBS = ('config.json*', 'client.log*', 'harness.session*',
                       'chat_history.db*', 'harness.mcp.json*',
-                      'user.session*', 'history.txt', 'schedule.json')
+                      'user.session*', 'history.txt', 'schedule.json',
+                      'harness.usage.json*')
 RUNTIME_DIRS = ('file_snapshots', 'models')
 
 # Чистка __pycache__ в репозитории: в эти каталоги не спускаемся

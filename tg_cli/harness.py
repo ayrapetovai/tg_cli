@@ -38,6 +38,7 @@ import threading
 import time
 import urllib.parse
 from functools import partial
+from pathlib import Path
 
 from . import security
 from .logging_setup import get_logger
@@ -1094,11 +1095,15 @@ def _today():
 
 
 class TokenBudget:
-    """Дневной токен-счётчик на пользователя (в памяти, при рестарте
-    демона сбрасывается — следствие решения 4).
+    """Дневной токен-счётчик на пользователя. Персистентность (п92,
+    владелец 2026-12-22): класс остаётся чистой памятью — файл
+    harness.usage.json пишет Harness (периодически + при выключении
+    демона); при старте счётчики восстанавливаются (дата в файле не
+    хранится — решение владельца: счётчики считаются текущим днём).
 
-    Потолок на человека в день (0 — не ограничен). Счётчик сбрасывается
-    при смене даты (day_fn — текущая дата; в тестах подменяется).
+    Потолок на человека в день (0 — не ограничен). Счётчик
+    сбрасывается при смене даты (day_fn — текущая дата; в тестах
+    подменяется).
     На админа потолок не действует (решение владельца 2026-12-18):
     проверка — в Harness.handle; расход админа всё равно учитывается
     (наблюдаемость).
@@ -1117,6 +1122,9 @@ class TokenBudget:
         self._day = None
         self._used = {}
         self._cached = {}
+        # п92: лок — snapshot читает из потока сохранения, пока
+        # воркер ходов пишет add()
+        self._lock = threading.Lock()
 
     def _roll(self):
         today = self._day_fn()
@@ -1152,20 +1160,53 @@ class TokenBudget:
         """Прибавить расход: нетто (tokens − cached) — в счётчик
         потолка, кэш-чтения — отдельным. Отрицательное/мусор — ноль;
         кэш не больше расхода (кэш ⊆ prompt ⊆ total)."""
-        self._roll()
-        k = str(key)
-        try:
-            n = int(tokens or 0)
-        except (TypeError, ValueError):
-            n = 0
-        try:
-            c = int(cached or 0)
-        except (TypeError, ValueError):
-            c = 0
-        n = max(0, n)
-        c = min(max(0, c), n)
-        self._used[k] = self._used.get(k, 0) + (n - c)
-        self._cached[k] = self._cached.get(k, 0) + c
+        with self._lock:
+            self._roll()
+            k = str(key)
+            try:
+                n = int(tokens or 0)
+            except (TypeError, ValueError):
+                n = 0
+            try:
+                c = int(cached or 0)
+            except (TypeError, ValueError):
+                c = 0
+            n = max(0, n)
+            c = min(max(0, c), n)
+            self._used[k] = self._used.get(k, 0) + (n - c)
+            self._cached[k] = self._cached.get(k, 0) + c
+
+    def snapshot(self):
+        """Снимок счётчиков для персистентности (п92): {пользователь:
+        {'used': нетто, 'cached': кэш}}. Под локом (add пишет из
+        потока ходов)."""
+        with self._lock:
+            self._roll()
+            return {k: {'used': v, 'cached': self._cached.get(k, 0)}
+                    for k, v in self._used.items()}
+
+    def restore(self, data):
+        """Восстановить счётчики из снимка (п92): день ставится
+        текущим (рестарт в тот же день — счётчики выживают; дата в
+        файле не хранится — решение владельца 2026-12-22). Мусор —
+        пропускается. Кэш НЕ зажимается расходом: инвариант add —
+        на один вызов, накопленный кэш может превышать нетто."""
+        if not isinstance(data, dict):
+            return
+        with self._lock:
+            self._roll()
+            self._used.clear()
+            self._cached.clear()
+            for k, v in data.items():
+                if not isinstance(v, dict):
+                    continue
+                try:
+                    used = max(0, int(v.get('used') or 0))
+                    cached = max(0, int(v.get('cached') or 0))
+                except (TypeError, ValueError):
+                    continue
+                self._used[str(k)] = used
+                self._cached[str(k)] = cached
 
 
 class WebSearchBudget:
@@ -1560,7 +1601,8 @@ class Harness:
                  budget=None, context_tokens=100000, compact_keep=8000,
                  background=True, compact_buffer=None, summary_client=None,
                  interrupt_check=None, agents_md=True,
-                 agents_md_global=None, agents_md_extra=None, workdir=None):
+                 agents_md_global=None, agents_md_extra=None, workdir=None,
+                 usage_path=None):
         self.client = client          # LLMClient или FakeLLM (тесты)
         # Жёсткое прерывание хода (п50): колбэк демона — True, если
         # /stop админа прилетел из чата АКТИВНОГО хода (событие
@@ -1602,6 +1644,57 @@ class Harness:
         self.background = bool(background)
         self._bg = {}
         self._usage_lock = threading.Lock()
+        # Персистентность счётчиков (п92, владелец 2026-12-22): файл
+        # harness.usage.json рядом с конфигом; None — чистая память
+        # (тесты). Запись — периодически (agentd, интервал
+        # harness.counter_update_interval) + при выключении демона;
+        # дата в файле не хранится — счётчики считаются текущим днём.
+        self.usage_path = usage_path
+        self._usage_io_lock = threading.Lock()
+        if usage_path:
+            self._load_usage()
+
+    def _load_usage(self):
+        """Восстановить счётчики из файла (п92): файл отсутствует/битый —
+        чистый старт без падения. Потрачки — в TokenBudget (restore),
+        служебные — в service_usage."""
+        try:
+            data = json.loads(Path(self.usage_path).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        if self.budget is not None:
+            self.budget.restore(data.get('users'))
+        svc = data.get('service')
+        if isinstance(svc, dict):
+            with self._usage_lock:
+                for k in self.service_usage:
+                    try:
+                        self.service_usage[k] = max(0, int(svc.get(k) or 0))
+                    except (TypeError, ValueError):
+                        pass
+
+    def persist_usage(self):
+        """Записать снимок счётчиков в файл (п92): пользователя (нетто +
+        кэш) и служебные (суммаризация). Атомарно: tmp + replace.
+        usage_path None — no-op (чистая память). Сбой записи — не
+        фатален: счётчики доживут до следующего сохранения."""
+        if not self.usage_path:
+            return
+        users = self.budget.snapshot() if self.budget is not None else {}
+        with self._usage_lock:
+            service = dict(self.service_usage)
+        with self._usage_io_lock:
+            try:
+                p = Path(self.usage_path)
+                tmp = p.with_name(p.name + '.tmp')
+                tmp.write_text(json.dumps({'users': users, 'service': service},
+                                          ensure_ascii=False),
+                               encoding='utf-8')
+                tmp.replace(p)
+            except OSError:
+                pass
 
     def _agents_md_text(self, session):
         """Блок инструкций AGENTS.md для хода сессии ('' — выключено или

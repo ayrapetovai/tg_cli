@@ -54,6 +54,11 @@ HARNESS_DEFAULTS = {
                                   # харнес всегда шлёт её; 0–2
                                   # (границы llama.cpp); решение
                                   # владельца 2026-12-19
+    'counter_update_interval': 30,  # интервал сохранения счётчиков
+                                  # токенов (п92, владелец
+                                  # 2026-12-22): минуты; 0 —
+                                  # периодические выкл (сохранение
+                                  # только при выключении демона)
     'prompts': {'admin': None, 'user': None},  # override системных промптов
                                   # (None — дефолт в коде)
     'agents_md': True,            # инструкции AGENTS.md (2026-12-21,
@@ -749,6 +754,23 @@ class Config:
         if not _harness_temperature_ok(v):
             return HARNESS_DEFAULTS['temperature']
         return float(v)
+
+    @property
+    def harness_counter_update_interval(self):
+        """Интервал сохранения счётчиков токенов (п92, владелец
+        2026-12-22): минуты (дробные допустимы). 0 — периодическое
+        сохранение выключено (только при выключении демона).
+        Мусор/отрицательное/bool — дефолт 30."""
+        v = self.harness.get('counter_update_interval')
+        if isinstance(v, bool):
+            return float(HARNESS_DEFAULTS['counter_update_interval'])
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return float(HARNESS_DEFAULTS['counter_update_interval'])
+        if f != f or f in (float('inf'), float('-inf')) or f < 0:
+            return float(HARNESS_DEFAULTS['counter_update_interval'])
+        return f
 
     @property
     def harness_prompts(self):

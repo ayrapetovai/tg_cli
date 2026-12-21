@@ -1139,6 +1139,9 @@ class AgentDaemon:
         # переживает рестарт (фазы 14–15, дополнение 4 HARNESS.md).
         self.harness = None
         self._harness_q = None
+        # Счётчики токенов (п92): момент последнего периодического
+        # сохранения harness.usage.json (первый тик — через интервал)
+        self._last_counter_save = time.time()
         # MCP (HARNESS.md «MCP: план поддержки», фаза 3): менеджер
         # настроенных stdio-серверов; None — харнес выключен или
         # серверов нет
@@ -1212,6 +1215,12 @@ class AgentDaemon:
                 summary_client=_summary_client,
                 executor=self._harness_tool,
                 tool_schemas=self._tool_schemas,
+                # Счётчики токенов выживают рестарт (п92): файл
+                # harness.usage.json рядом с конфигом (прецедент
+                # harness.session); запись — периодически
+                # (_counter_tick) + при выключении демона (shutdown)
+                usage_path=(str(Path(self.cfg.path).parent
+                                / 'harness.usage.json')),
                 # п50: чекпоинт жёсткого прерывания — событие
                 # chat-scoped (_check_interrupt ставит только при
                 # совпадении чата хода)
@@ -1289,6 +1298,8 @@ class AgentDaemon:
                 self._queue_tick()
                 # Планировщик заданий (п29): наступившие — текст в чат
                 self._schedule_tick()
+                # Счётчики токенов (п92): периодическое сохранение
+                self._counter_tick()
                 err = None
                 try:
                     ups = self.api.get_updates(offset=self.offset, timeout=2,
@@ -1326,6 +1337,12 @@ class AgentDaemon:
     def shutdown(self):
         """Закрыть сокет демона (файлов сессии больше нет)."""
         self.stop_event.set()
+        # Счётчики токенов (п92, владелец 2026-12-22): сохранить при
+        # выключении (помимо периодического _counter_tick) — иначе
+        # расход с последнего сохранения терялся бы
+        h = getattr(self, 'harness', None)
+        if h is not None:
+            h.persist_usage()
         # MCP-дочки (HARNESS.md «MCP: план поддержки», фазы 3-4):
         # останавливаем до выхода — иначе сироты при дренаже/
         # рестарте (паттерн — как у shell-инструмента)
@@ -1901,6 +1918,24 @@ class AgentDaemon:
                     self.scheduler.confirm_delivered(rec['id'], False)
                 except Exception:
                     pass
+
+    def _counter_tick(self):
+        """Периодическое сохранение счётчиков токенов (п92, владелец
+        2026-12-22): каждые harness.counter_update_interval минут
+        (дефолт 30; 0 — выключено). Помимо shutdown: жёсткое
+        убийство демона теряет расход с последнего сохранения —
+        решение владельца принято осознанно."""
+        h = getattr(self, 'harness', None)
+        if h is None or not h.usage_path:
+            return
+        interval = self.cfg.harness_counter_update_interval * 60
+        if interval <= 0:
+            return
+        now = time.time()
+        if now - self._last_counter_save < interval:
+            return
+        self._last_counter_save = now
+        h.persist_usage()
 
     def _schedule_task(self, rec):
         """Задание-задача (п54 v2): событие → очередь харнеса чата.

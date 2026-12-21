@@ -41,6 +41,7 @@
     "token_cap_per_day": 500000,
     "max_iters": 25,
     "temperature": 0.5,
+    "counter_update_interval": 30,
     "prompts": {"admin": null, "user": null},
     "agents_md": true,
     "agents_md_global": null,
