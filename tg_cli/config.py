@@ -143,14 +143,10 @@ HARNESS_DEFAULTS = {
                                 # отмена 5.1 «не зеркалируются»): сырой
                                 # chat_id + маркер account:'user'; False —
                                 # прежнее поведение (дренаж выбрасывает)
-    'auto_report_admin': False,  # п69: автоотчёт финала в админских
-                                # чатах — True: демон доставляет финальный
-                                # текст в чат; False (дефолт): модель
-                                # отчитывается через send
-    'auto_report_user': True,   # п69: автоотчёт финала в user-чатах
-                                # (не-админы) — True (дефолт): демон
-                                # доставляет итог (у user-роли нет send,
-                                # иначе ответ терялся); False: не доставляет
+    # п84 (решение владельца 2026-12-21): ключей auto_report_admin /
+    # auto_report_user больше нет — доставка финалов структурна:
+    # итог через send-тул (п69), страховка демона доставляет финальный
+    # текст, если доставочного вызова в последнем тул-раунде не было
     'group_address_only': True,  # п68: в групповых чатах харнес
                                 # запускается только на сообщения,
                                 # адресованные боту (текст начинается
@@ -800,20 +796,6 @@ class Config:
         входящие личек аккаунта пишутся в chat_history с маркером
         account:'user'; False — дренаж выбрасывает апдейты как раньше)."""
         return bool(self.harness.get('mirror_user_chats', True))
-
-    @property
-    def harness_auto_report_admin(self):
-        """Автоотчёт финала п69 для админских чатов (bool; дефолт False
-        — демон итог не доставляет, модель отчитывается через send;
-        True — доставка финального текста демоном)."""
-        return bool(self.harness.get('auto_report_admin', False))
-
-    @property
-    def harness_auto_report_user(self):
-        """Автоотчёт финала п69 для user-чатов (bool; дефолт True —
-        демон доставляет итог: у user-роли нет send, иначе ответ
-        терялся; False — демон итог не доставляет)."""
-        return bool(self.harness.get('auto_report_user', True))
 
     @property
     def harness_group_address_only(self):

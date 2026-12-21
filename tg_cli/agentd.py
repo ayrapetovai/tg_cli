@@ -1174,8 +1174,6 @@ class AgentDaemon:
                                       / 'AGENTS.md')),
                 agents_md_extra=self.cfg.harness_agents_md_extra,
                 workdir=self.cfg.harness_workdir,
-                auto_report_admin=self.cfg.harness_auto_report_admin,
-                auto_report_user=self.cfg.harness_auto_report_user,
                 budget=TokenBudget(self.cfg.harness_token_cap_per_day),
                 context_tokens=self.cfg.harness_context_tokens,
                 compact_keep=self.cfg.harness_compact_keep,
@@ -2790,8 +2788,8 @@ class AgentDaemon:
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)
             answer = HARNESS_ERROR_TEXT
-            err = True    # п66: сбой модели — системное уведомление,
-                          # доставляется всегда (даже при автоотчёте выкл)
+            err = True    # п66/п84: сбой модели — системное уведомление,
+                          # доставляется всегда
         except TurnInterrupted as e:
             # п50: страховка — handle сам гасит прерывание и
             # возвращает квитанцию; сюда доходит лишь фаза вне
@@ -2818,19 +2816,29 @@ class AgentDaemon:
             slot['done'].set()
         if not answer:
             return
-        # п69: автоотчёт гейтит ответ МОДЕЛИ по роли хода — админские
-        # чаты по auto_report_admin, user-чаты по auto_report_user
-        # (у user-роли нет send, иначе её ответ терялся); системные
+        # Доставка (п84, решение владельца 2026-12-21): системные
         # ответы (сбой модели, квитанция /wipe, потолок токенов)
         # доставляются всегда — модель их не видела и не отправит
+        # тулом. Ход модели: итог уходит через send-тул (п69: единый
+        # канал, без дублей) — если в последнем тул-раунде был
+        # успешный доставочный вызов (r['sent']), финальный текст
+        # внутренний; иначе демон доставляет финальный текст сам
+        # (страховка — инцидент 2026-12-21: модель не позвала send,
+        # ответ потерялся). У user-роли тулов нет — страховка для
+        # них срабатывает всегда (её ответ не теряется).
         is_admin_turn = bool(d.get('admin'))
-        auto = (self.cfg.harness_auto_report_admin if is_admin_turn
-                else self.cfg.harness_auto_report_user)
-        if err or (r or {}).get('system') or auto:
+        r_sent = bool((r or {}).get('sent'))
+        system_answer = err or (r or {}).get('system')
+        if system_answer or not r_sent:
             self._send_answer(cid, answer)
-            mark = ''
+            # страховка в админском чате — наблюдаемое событие в
+            # логе (как часто модель забывает send)
+            mark = (' доставка=страховка' if is_admin_turn and not r_sent
+                    and not system_answer else '')
         else:
-            mark = ' доставка=выкл'
+            # п69: итог доставлен send-тулом — финальный текст
+            # внутренний (единый канал, без дублей)
+            mark = ' доставка=тул'
         # п71: токены — нетто (вал минус кэш-чтения), кэш отдельно
         u = (r or {}).get('usage') or {}
         cached = u.get('cached_tokens') or 0

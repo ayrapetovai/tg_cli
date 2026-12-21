@@ -80,7 +80,7 @@ def make(harness_on=True):
     # секцией 25 test_agentd.py.
     cfg_data = {'token': 'x', 'admins': ['777'],
                 'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
-                            'merge_window': 0, 'auto_report_admin': True,
+                            'merge_window': 0,
                             'steer': False,
                             'session_path': str(
                                 TMP / f'harness.{_sessions_n[0]}.session')}}

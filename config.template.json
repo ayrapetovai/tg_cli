@@ -66,8 +66,6 @@
     "merge_window": 1.5,
     "steer": true,
     "mirror_user_chats": true,
-    "auto_report_admin": false,
-    "auto_report_user": true,
     "group_address_only": true,
     "websearch_provider": "tavily",
     "websearch_api_key": null,

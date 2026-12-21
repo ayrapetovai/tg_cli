@@ -111,7 +111,7 @@ class LLMAbort:
 
 
 # Квитанция прерывания хода (п50): честный текст в чат — системный
-# (п66: доставляется всегда, независимо от настроек автоотчёта)
+# (п66/п84: доставляется всегда)
 INTERRUPT_TEXT = ('⏹ Ход прерван командой /stop '
                   '(итерация {n}: {where}). '
                   'Промежуточный результат хода откачен.')
@@ -386,18 +386,12 @@ _ADMIN_CHAT_HEAD = (
     'inside a tool round is not delivered to the chat. '
 )
 
-# Абзац доставки (п66, решение владельца 2026-12-19) — зависит от
-# harness.auto_report_admin: True — демон доставляет финальный текст в
-# чат (прежнее поведение, правила п40); False (дефолт) — демон итог не
-# доставляет, модель отчитывается через send (единый канал, без дублей).
-_ADMIN_DELIVERY_AUTO = (
-    'The final result is delivered automatically: end the turn '
-    'with your final text (the response without tool calls) — it '
-    'goes to the chat as the last message. Do not send the final '
-    'result through the send tool: it would arrive twice. A '
-    'simple question gets a direct answer — no announcement.\n'
-)
-
+# Абзац доставки — единственный админский вариант (п66→п69→п84):
+# модель отчитывается через send (единый канал, без дублей).
+# Страховка п84 (решение владельца 2026-12-21): если в последнем
+# тул-раунде хода не было успешного доставочного вызова, демон
+# доставляет финальный текст сам — инцидент 2026-12-21 (модель не
+# позвала send, ответ на вопрос владельца потерялся).
 _ADMIN_DELIVERY_REPORT = (
     'Your final text is NOT delivered to the chat: send the '
     'final result through the send tool as the last message of '
@@ -538,13 +532,10 @@ _ADMIN_TOOLS_TAIL = (
     'target is not certain (no exact id, ambiguous name), ask first '
     '— never guess the recipient.')
 
-# Дефолтная версия — auto_report_admin=False (модель отчитывается через
-# send); версия для auto_report_admin=True собирается отдельно
+# Единственный админский вариант (п84): итог через send; страховка
+# демона доставит финальный текст, если доставочного вызова не было
 SYSTEM_PROMPT_ADMIN = (_ADMIN_CHAT_HEAD + _ADMIN_DELIVERY_REPORT
                        + _ADMIN_TOOLS_TAIL)
-SYSTEM_PROMPT_ADMIN_AUTO_REPORT = (_ADMIN_CHAT_HEAD
-                                   + _ADMIN_DELIVERY_AUTO
-                                   + _ADMIN_TOOLS_TAIL)
 
 SYSTEM_PROMPT_USER = (
     'You are a Telegram bot assistant: reply in the chat briefly and '
@@ -556,23 +547,22 @@ SYSTEM_PROMPT_USER = (
     'not yours — say so honestly.')
 
 
-def system_prompt(role, prompts=None, auto_report_admin=False):
+def system_prompt(role, prompts=None):
     """Системный промпт роли ('admin'/'user'): override из конфига или
     дефолт. Чужая роль — как у пользователя (без инструментов,
     безопаснее). Пустой или из одних пробелов override — дефолт.
 
-    auto_report_admin (п69) — только админская версия: абзац доставки
-    зависит от harness.auto_report_admin (False дефолт — модель
-    отчитывается через send; True — демон доставляет финальный текст).
-    User-версия от флага не зависит (у роли нет send)."""
+    Админская версия — единственная (п84): итог через send; если в
+    последнем тул-раунде доставочного вызова не было, демон доставит
+    финальный текст сам (страховка). User-версия — без инструментов,
+    её финал страховка доставляет всегда."""
     override = (prompts or {}).get(role)
     if isinstance(override, str):
         override = override.strip() or None
     if override:
         return override
     if role == 'admin':
-        return (SYSTEM_PROMPT_ADMIN_AUTO_REPORT if auto_report_admin
-                else SYSTEM_PROMPT_ADMIN)
+        return SYSTEM_PROMPT_ADMIN
     return SYSTEM_PROMPT_USER
 
 
@@ -1045,6 +1035,26 @@ def _tool_content(result):
     if isinstance(result, str):
         return result
     return json.dumps(result, ensure_ascii=False)
+
+
+# Доставочное семейство (п84): тулы, которые кладут контент в чат —
+# через них модель отчитывается итогом (промпт доставки). «sent»
+# (список отправленных) и send_later (отложенная) — НЕ доставка.
+_DELIVERY_TOOLS = frozenset({'send', 'send_media', 'forward'})
+
+# Маркеры ошибок _run_tool: исключение исполнителя превращается в
+# строку — такой вызов доставкой не считается (страховка п84:
+# упавший send — финальный текст доставит демон)
+_TOOL_ERROR_PREFIX = 'Ошибка инструмента'
+_TOOL_NO_EXECUTOR = 'Инструмент недоступен'
+
+
+def _tool_failed(result):
+    """Был ли результат инструмента ошибкой (строка-маркер _run_tool).
+    Успех доставочного тула — dict-квитанция op'а демона."""
+    return (isinstance(result, str)
+            and (result.startswith(_TOOL_ERROR_PREFIX)
+                 or result == _TOOL_NO_EXECUTOR))
 
 
 # Честный ответ при исчерпании дневного токен-потолка (не тишина)
@@ -1528,7 +1538,6 @@ class Harness:
     def __init__(self, client, sessions=None, executor=None,
                  max_iters=25, prompts=None, tool_schemas=None,
                  budget=None, context_tokens=100000, compact_keep=8000,
-                 auto_report_admin=False, auto_report_user=True,
                  background=True, compact_buffer=None, summary_client=None,
                  interrupt_check=None, agents_md=True,
                  agents_md_global=None, agents_md_extra=None, workdir=None):
@@ -1552,8 +1561,6 @@ class Harness:
         self.agents_md_global = agents_md_global
         self.agents_md_extra = list(agents_md_extra or [])
         self.workdir = workdir
-        self.auto_report_admin = auto_report_admin  # п69: доставка админ-финала
-        self.auto_report_user = auto_report_user    # п69: доставка user-финала
         self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
         self.budget = budget          # TokenBudget или None (без потолка)
         # Окно контекста модели; потолок компактификации = окно минус
@@ -1593,7 +1600,11 @@ class Harness:
                steer_restore=None):
         """Обработать одно сообщение до конца. Возврат:
         {'text': ответ, 'iterations': раундов, 'usage': {токены},
-         'limited': попалась на потолок или нет}.
+         'limited': попалась на потолок или нет, 'sent': доставочный
+         вызов (send/send_media/forward) был в последнем тул-раунде}.
+        'sent' — сигнал страховки п84: демон доставляет финальный
+        текст, если sent=False (модель отчиталась не тулом — ответ не
+        потерялся); system-ответы доставляются всегда (гейт демона).
         LLMError пробрасывается — сессия откатана к состоянию до вызова.
         TurnInterrupted (п50: /stop админа) НЕ пробрасывается:
         история хода откачена (как при LLMError), steer-сообщения
@@ -1646,7 +1657,7 @@ class Harness:
             return {'text': answer, 'iterations': 0,
                     'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
                               'total_tokens': 0, 'cached_tokens': 0},
-                    'limited': False, 'system': True}
+                    'limited': False, 'sent': False, 'system': True}
         bkey = str(author_id if author_id is not None else chat_id)
         if (self.budget is not None and not is_admin
                 and not self.budget.allowed(bkey)):
@@ -1655,13 +1666,13 @@ class Harness:
             return {'text': BUDGET_TEXT, 'iterations': 0,
                     'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
                               'total_tokens': 0, 'cached_tokens': 0},
-                    'limited': True, 'system': True}
+                    'limited': True, 'sent': False, 'system': True}
         session = self.sessions.get(chat_id)
         history = session.history
         mark = len(history)
         role = 'admin' if is_admin else 'user'
         session.role = role      # роль хода — для context_usage (status)
-        sys_text = system_prompt(role, self.prompts, self.auto_report_admin)
+        sys_text = system_prompt(role, self.prompts)
         if is_admin:
             # Инструкции AGENTS.md (2026-12-21): после системного промпта
             # и до рантайм-контекста чата — как у opencode (agent system →
@@ -1682,13 +1693,11 @@ class Harness:
                  'total_tokens': 0, 'cached_tokens': 0}
         try:
             try:
-                answer, iterations = self._loop(session, sys_text, tools,
-                                                usage,
-                                                img_msg=user_msg
-                                                if images else None,
-                                                images=images,
-                                                chat_key=chat_id,
-                                                steer_drain=steer_drain)
+                answer, iterations, sent = self._loop(
+                    session, sys_text, tools, usage,
+                    img_msg=user_msg if images else None,
+                    images=images, chat_key=chat_id,
+                    steer_drain=steer_drain)
             except LLMError as e:
                 # неотвеченное — откат (согласованность); если компактификация
                 # за ход подменила историю — mark устарел, чекпоинт не трогаем
@@ -1741,7 +1750,7 @@ class Harness:
                 # доставляется всегда) — модель её не видела
                 return {'text': interrupt_text(e),
                         'iterations': e.iterations or 0,
-                        'usage': usage, 'limited': False,
+                        'usage': usage, 'limited': False, 'sent': False,
                         'interrupted': True, 'system': True}
             if self.budget is not None:
                 # п71: потолок считает нетто (total − кэш-чтения)
@@ -1753,7 +1762,7 @@ class Harness:
             # — саммари пишется заранее, на потолке подменится без вызова
             self._bg_start(session, chat_id, sys_text=sys_text, tools=tools)
             return {'text': answer, 'iterations': iterations,
-                    'usage': usage, 'limited': False}
+                    'usage': usage, 'limited': False, 'sent': sent}
         finally:
             # Сохранение покрывает все исходы: успех (включая
             # компактификацию — история к этому моменту переписана)
@@ -1766,6 +1775,7 @@ class Harness:
         wrap_at = max(1, self.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
         tool_imgs = []   # п62: картинки view_image — видимы в ходу
+        sent = False     # п84: доставочный вызов в последнем раунде
         try:
             while True:
                 # Жёсткое прерывание (п50): /stop админа из чата
@@ -1814,17 +1824,18 @@ class Harness:
                     answer = resp.get('text') or ''
                     session.history.append({'role': 'assistant',
                                             'content': answer})
-                    return answer, iterations
+                    return answer, iterations, sent
                 if iterations >= self.max_iters:
                     # лимит: сообщение ассистента с tool_calls не клаём
                     # (иначе в истории висит вызов без результата)
                     return (f'Лимит итераций инструментов исчерпан '
                             f'({self.max_iters}): вопрос остался без ответа.'
-                            ), iterations
+                            ), iterations, sent
                 iterations += 1
                 session.history.append({'role': 'assistant',
                                         'content': resp.get('text'),
                                         'tool_calls': calls})
+                sent = False   # п84: счётчик сбрасывается на раунд
                 for call in calls:
                     # Жёсткое прерывание (п50): перед исполнением
                     # каждого тула — /stop успел: дерево shell-процесса
@@ -1834,6 +1845,9 @@ class Harness:
                         raise TurnInterrupted('tool', iterations=iterations,
                                               tool=call.get('name'))
                     result = self._run_tool(call)
+                    if (call.get('name') in _DELIVERY_TOOLS
+                            and not _tool_failed(result)):
+                        sent = True   # п84: итог ушёл в чат этим тулом
                     if isinstance(result, dict) and isinstance(
                             result.get('image'), dict):
                         # п62 view_image: картинка — в ход (видна на
@@ -1957,7 +1971,7 @@ class Harness:
             return None
         is_admin = s.role == 'admin'
         sys_text = system_prompt('admin' if is_admin else 'user',
-                                 self.prompts, self.auto_report_admin)
+                                 self.prompts)
         if is_admin:
             # Те же источники, что и в ходе (handle): оценка запроса не
             # должна расходиться с реальным промптом (инструкции AGENTS.md)

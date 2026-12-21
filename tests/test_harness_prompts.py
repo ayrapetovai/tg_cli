@@ -15,10 +15,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tg_cli.harness import (SYSTEM_PROMPT_ADMIN,
-                            SYSTEM_PROMPT_ADMIN_AUTO_REPORT,
-                            SYSTEM_PROMPT_USER, build_messages,
-                            system_prompt)
+from tg_cli import harness as harness_mod
+from tg_cli.harness import (SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER,
+                            build_messages, system_prompt)
 
 FAILED = []
 TOTAL = 0
@@ -43,8 +42,7 @@ check('админ-промпт: перед отправкой в названн�
       '— переспрос при неопределённой цели, не угадывать получателя '
       '(решение владельца 2026-12-20)',
       'never guess the recipient' in SYSTEM_PROMPT_ADMIN
-      and 'ask first' in SYSTEM_PROMPT_ADMIN
-      and 'never guess the recipient' in SYSTEM_PROMPT_ADMIN_AUTO_REPORT)
+      and 'ask first' in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: язык ответа — язык пользователя',
       'language the user writes' in SYSTEM_PROMPT_ADMIN)
 check('админ-промпт: анонс — нетривиальные задачи и продолжения, '
@@ -57,19 +55,16 @@ check('админ-промпт: анонс — через send, текст tool-
       'не уходит (решение владельца 2026-12-18)',
       'via the send tool' in SYSTEM_PROMPT_ADMIN
       and 'not delivered to the chat' in SYSTEM_PROMPT_ADMIN)
-check('админ-промпт: дефолт (auto_report_admin=False) — итог через '
-      'send, автодоставки нет (п66/п69, решение владельца 2026-12-19)',
+check('админ-промпт: итог через send (п69; единственный вариант — '
+      'п84, решение владельца 2026-12-21)',
       'NOT delivered to the chat' in SYSTEM_PROMPT_ADMIN
       and 'send the final result through the send tool' in
       SYSTEM_PROMPT_ADMIN
       and 'delivered automatically' not in SYSTEM_PROMPT_ADMIN
       and 'it would arrive twice' not in SYSTEM_PROMPT_ADMIN)
-check('админ-промпт: auto_report_admin=True — итог доставляется '
-      'автоматически, через send не дублируется (правила п40)',
-      'delivered automatically' in SYSTEM_PROMPT_ADMIN_AUTO_REPORT
-      and 'final text (the response without tool calls)' in
-      SYSTEM_PROMPT_ADMIN_AUTO_REPORT
-      and 'it would arrive twice' in SYSTEM_PROMPT_ADMIN_AUTO_REPORT)
+check('п84: вариант «демон доставляет финал» удалён '
+      '(SYSTEM_PROMPT_ADMIN_AUTO_REPORT больше нет)',
+      not hasattr(harness_mod, 'SYSTEM_PROMPT_ADMIN_AUTO_REPORT'))
 check('админ-промпт: запрет второго демона через shell '
       '(правило инцидента 2026-12-18)',
       'do not start a second bot daemon via shell' in SYSTEM_PROMPT_ADMIN
@@ -102,13 +97,9 @@ check('роль admin — админская версия',
       system_prompt('admin') == SYSTEM_PROMPT_ADMIN)
 check('роль user — пользовательская версия',
       system_prompt('user') == SYSTEM_PROMPT_USER)
-check('admin auto_report_admin=True — вариант доставки демоном (п69)',
-      system_prompt('admin', auto_report_admin=True)
-      == SYSTEM_PROMPT_ADMIN_AUTO_REPORT)
-check('admin auto_report_admin=False — дефолтный вариант (п69)',
-      system_prompt('admin', auto_report_admin=False) == SYSTEM_PROMPT_ADMIN)
-check('user-роль: auto_report_admin не влияет (п69 — у user нет send)',
-      system_prompt('user', auto_report_admin=True) == SYSTEM_PROMPT_USER)
+check('п84: у system_prompt нет параметра auto_report_admin '
+      '(админская версия — единственная)',
+      'auto_report_admin' not in system_prompt.__code__.co_varnames)
 check('чужая роль — версия пользователя (безопаснее)',
       system_prompt('робот') == SYSTEM_PROMPT_USER
       and system_prompt(None) == SYSTEM_PROMPT_USER)

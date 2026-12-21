@@ -780,8 +780,11 @@ class _Harness18:
         self.calls18.append((chat_id, text, is_admin, author_id))
         if self.delay18:
             time.sleep(self.delay18)
+        # п84: форма результата как у реального harness — 'sent':
+        # доставочного вызова не было → демон доставит финал сам
         return {'text': self.answer18, 'iterations': 2,
-                'usage': {'total_tokens': 100}, 'limited': False}
+                'usage': {'total_tokens': 100}, 'limited': False,
+                'sent': False}
 
 
 def _mk18(harness_obj):
@@ -804,10 +807,8 @@ def _mk18(harness_obj):
     d._harness_abort = None
     d.lock = threading.Lock()      # журнал исходящих (п43)
     d.sent_log = []
-    # п69: автоотчёт по роли хода — 42 админский, 111 user-чат;
-    # оба флага True (как стартовый auto_report=True п66)
-    d.cfg = SN18(send_md=False, harness_auto_report_admin=True,
-                 harness_auto_report_user=True)
+    # доставка — п84 структурна (страховка): флаги автоотчёта не нужны
+    d.cfg = SN18(send_md=False)
     d.api = _Api18()
     d.harness = harness_obj
     threading.Thread(target=d._harness_loop, daemon=True).start()
@@ -1593,8 +1594,7 @@ def _mk26(harness_obj):
     d._harness_abort = None
     d.lock = threading.Lock()
     d.sent_log = []
-    d.cfg = SN18(send_md=False, harness_auto_report_admin=True,
-                 harness_auto_report_user=True, harness_steer=True)
+    d.cfg = SN18(send_md=False, harness_steer=True)
     d.api = _Api18()
     d.harness = harness_obj
     return d

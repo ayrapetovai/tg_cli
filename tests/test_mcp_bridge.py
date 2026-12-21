@@ -298,8 +298,7 @@ def make_daemon(mode=None):
         srv['env'] = {'FAKE_MCP_MODE': mode}
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
                 'harness': {'enabled': True, 'api_key': 'k',
-                            'model': 'm', 'auto_report_admin': True,
-                            'mcp': {'fake': srv}}}
+                            'model': 'm', 'mcp': {'fake': srv}}}
     p = d_dir / 'cfg.json'
     p.write_text(json.dumps(cfg_data, ensure_ascii=False),
                  encoding='utf-8')

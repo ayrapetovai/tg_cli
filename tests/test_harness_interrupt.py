@@ -287,7 +287,7 @@ class _Api4:
                 'date': int(time.time()), 'text': text}
 
 
-def _mk4(auto_report_admin=False):
+def _mk4():
     """Голый демон (прецедент test_agentd _mk18/_mk26) + атрибуты п50:
     событие прерывания, ручка разрыва, флаг квитанции, cond."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
@@ -308,8 +308,6 @@ def _mk4(auto_report_admin=False):
     d.sent_log = []
     d.queue = []
     d.cfg = SimpleNamespace(send_md=False,
-                            harness_auto_report_admin=auto_report_admin,
-                            harness_auto_report_user=True,
                             harness_steer=False,
                             agent_interrupt_words=['/стоп', '/stop'])
     d.api = _Api4()
@@ -373,9 +371,9 @@ d._check_interrupt({'text': '/stop', 'chat_id': '200', 'message_id': 5,
 check('abort: чужой чат — fire не случился', ab5.fired is False)
 
 # 4e. Полный ход: /stop из чата хода во время первого вызова (модель
-# позвала тул) — квитанция в чат (system: автоотчёт ВЫКЛ) и в ask-слот;
-# ответ модели не доехал; история откачена
-d = _mk4(auto_report_admin=False)
+# позвала тул) — квитанция в чат (system: доставка всегда) и в
+# ask-слот; ответ модели не доехал; история откачена
+d = _mk4()
 slot = {'result': None, 'done': threading.Event()}
 
 
@@ -393,7 +391,7 @@ d.harness = Harness(llm, executor=lambda n, a: 'ok',
 d._harness_turn('100', {'message_id': 6, 'text': 'сделай', 'admin': True,
                         'author_id': '42', 'ask_slot': slot})
 sent4e = [t for _, t in d.api.sent]
-check('ход: квитанция доставлена в чат (system — автоотчёт выкл)',
+check('ход: квитанция доставлена в чат (system — доставка всегда)',
       any(t.startswith('⏹') and 'прерван' in t for t in sent4e))
 check('ход: ответ модели не доехал',
       not any('не должно дойти' in t for t in sent4e))
@@ -406,7 +404,7 @@ check('ход: флаг хода снят', d._harness_turn_chat is None)
 
 # 4f. Сброс в начале хода: протухшие событие и ручка очищены — ход
 # проходит с чистого листа
-d = _mk4(auto_report_admin=True)
+d = _mk4()
 ab6 = LLMAbort()
 ab6.fire()
 d._harness_abort = ab6

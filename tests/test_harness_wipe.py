@@ -142,10 +142,10 @@ r = h4.handle(11, '/стереть')
 check('пользователь: стирание доступно', r['text'] == WIPE_TEXT_EMPTY)
 
 # 7. Уровень демона: квитанция доезжает в чат (автор 777 — НЕ админ:
-# admins=['888']; доставка user-финала — auto_report_user, п69)
+# admins=['888']; доставка — п84: страховка доставляет user-финал
+# всегда)
 cfg_data = {'token': 'x', 'admins': ['888'],
-            'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
-                        'auto_report_user': True}}
+            'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
 p = TMP / 'cfg.json'
 p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
 cfg = Config(p)
@@ -192,13 +192,13 @@ check('демон: /wipe — квитанция в чат',
 check('демон: сессия чата пуста после стирания',
       d.harness.sessions.get('100').history == [])
 
-# 8. п69: auto_report_user=False — ответ модели (user-роль) в чат не
-# доставляется, но системные ответы (квитанция /wipe — модель не
-# вызывалась и не может отправить через send) доставляются всегда
+# 8. п84 регресс (п69-инцидент 2026-12-19, чат 716828753): ответ
+# модели (user-роль) доставляется страховкой — тула send нет, она
+# срабатывает всегда; квитанция /wipe — системная (модель не
+# вызывалась и не может отправить) — доставляется всегда
 cfg_data2 = {'token': 'x', 'admins': ['888'],
-             'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
-                         'auto_report_user': False}}
-p2 = TMP / 'cfg_auto_report_off.json'
+             'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
+p2 = TMP / 'cfg_user_insurance.json'
 p2.write_text(json.dumps(cfg_data2, ensure_ascii=False), encoding='utf-8')
 api2 = FakeAPI()
 d2 = agentd.AgentDaemon(SimpleNamespace(config=Config(p2), api=api2),
@@ -208,16 +208,16 @@ d2.harness.client = llm2
 threading.Thread(target=d2._harness_loop, daemon=True).start()
 d2._process_updates([upd(3, 'привет')])
 t0 = time.time()
-while time.time() - t0 < 5 and llm2.calls < 1:
-    time.sleep(0.05)
-time.sleep(0.3)
-check('п69 auto_report_user выкл: ответ модели не доставлен', api2.sent == [])
-d2._process_updates([upd(4, '/wipe')])
-t0 = time.time()
 while time.time() - t0 < 5 and not api2.sent:
     time.sleep(0.05)
-check('п69 auto_report_user выкл: квитанция /wipe доставлена (системная)',
-      len(api2.sent) == 1 and api2.sent[0][1] == WIPE_TEXT_DONE.format(n=2))
+check('п84 user: ответ модели доставлен страховкой',
+      api2.sent and api2.sent[0][1] == 'ответ модели')
+d2._process_updates([upd(4, '/wipe')])
+t0 = time.time()
+while time.time() - t0 < 5 and len(api2.sent) < 2:
+    time.sleep(0.05)
+check('п84: квитанция /wipe доставлена (системная)',
+      len(api2.sent) == 2 and api2.sent[1][1] == WIPE_TEXT_DONE.format(n=2))
 
 # Итог
 print()

@@ -142,13 +142,12 @@ h.handle(55, 'без автора')
 check('ключ без author_id — chat_id', b.spent('55') == 7)
 
 # 9. Уровень демона: лимит доезжает ответом в чат (автор 777 —
-#    НЕ админ: админы под потолок не подпадают, п. 5b). Доставка:
-#    user-финал — дефолт auto_report_user=true (п69), админский
-#    (ход 888) — auto_report_admin=true
+#    НЕ админ: админы под потолок не подпадают, п. 5b). Доставка —
+#    п84 структурна: фейковая модель send не зовёт → страховка
+#    доставляет финал (user-ход и админский ход 888 — одинаково)
 cfg_data = {'token': 'x', 'admins': ['888'],
             'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
-                        'token_cap_per_day': 10,
-                        'auto_report_admin': True}}
+                        'token_cap_per_day': 10}}
 p = TMP / 'cfg.json'
 p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
 cfg = Config(p)
@@ -202,13 +201,13 @@ while time.time() - t0 < 5 and len(api.sent) < 3:
 check('демон: админ сверх потолка — обычный ответ',
       len(api.sent) == 3 and api.sent[2][1] == 'первый ответ')
 
-# 9b. п69: auto_report_user=False (автор 777 — user) — ответ модели
-# не доставляется, но квитанция потолка (системная) доставляется всегда
+# 9b. п84 регресс (п69-инцидент 2026-12-19, чат 716828753): user-роль
+# (автор 777) — тула send нет → страховка доставляет финал всегда
+# (ответ не теряется); квитанция потолка — системная, всегда
 cfg_data2 = {'token': 'x', 'admins': ['888'],
              'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
-                         'token_cap_per_day': 10,
-                         'auto_report_user': False}}
-p2 = TMP / 'cfg_auto_report_off.json'
+                         'token_cap_per_day': 10}}
+p2 = TMP / 'cfg_user_insurance.json'
 p2.write_text(json.dumps(cfg_data2, ensure_ascii=False), encoding='utf-8')
 api2 = FakeAPI()
 d2 = agentd.AgentDaemon(SimpleNamespace(config=Config(p2), api=api2),
@@ -218,16 +217,16 @@ d2.harness.client = llm2
 threading.Thread(target=d2._harness_loop, daemon=True).start()
 d2._process_updates([upd(1, 'первое')])
 t0 = time.time()
-while time.time() - t0 < 5 and llm2.calls < 1:
-    time.sleep(0.05)
-time.sleep(0.3)
-check('п69 auto_report_user выкл: ответ модели не доставлен', api2.sent == [])
-d2._process_updates([upd(2, 'второе')])
-t0 = time.time()
 while time.time() - t0 < 5 and not api2.sent:
     time.sleep(0.05)
-check('п69 auto_report_user выкл: квитанция потолка доставлена (системная)',
-      len(api2.sent) == 1 and api2.sent[0][1] == BUDGET_TEXT)
+check('п84 user: ответ модели доставлен страховкой',
+      api2.sent and api2.sent[0][1] == 'ответ модели')
+d2._process_updates([upd(2, 'второе')])
+t0 = time.time()
+while time.time() - t0 < 5 and len(api2.sent) < 2:
+    time.sleep(0.05)
+check('п84: квитанция потолка доставлена (системная)',
+      len(api2.sent) == 2 and api2.sent[1][1] == BUDGET_TEXT)
 
 # 10. п71: потолок считается по нетто — кэш-чтения в расход не входят
 day4 = FakeDay()

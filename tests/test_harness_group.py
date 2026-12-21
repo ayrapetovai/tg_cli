@@ -59,7 +59,7 @@ GROUP = '-100'
 def make_daemon(address_only=True, mode='open'):
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID]}
     cfg_data['harness'] = {'enabled': True, 'api_key': 'k', 'model': 'm',
-                           'merge_window': 0, 'auto_report_admin': True,
+                           'merge_window': 0,
                            'group_address_only': address_only}
     p = TMP / f'cfg_{address_only}_{mode}.json'
     p.write_text(json.dumps(cfg_data, ensure_ascii=False),

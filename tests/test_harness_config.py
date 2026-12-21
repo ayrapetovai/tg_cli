@@ -117,20 +117,17 @@ check('корректная секция: ключ/модель/endpoint чит�
       (c.harness_api_key, c.harness_model, c.harness_base_url)
       == ('sk-x', 'test-model', 'http://127.0.0.1:9/v1'))
 
-# 4a. auto_report_admin / auto_report_user (п69, решение владельца
-# 2026-12-19): дефолты admin=False (модель отчитывается через send),
-# user=True (демон доставляет: у user-роли нет send)
-c = cfg_with({'harness': {'enabled': True, 'model': 'm'}})
-check('auto_report_admin: дефолт false (п69)',
-      c.harness_auto_report_admin is False)
-check('auto_report_user: дефолт true (п69)',
-      c.harness_auto_report_user is True)
+# 4a. п84 (решение владельца 2026-12-21): ключи auto_report_admin /
+# auto_report_user удалены — доставка финалов структурна (итог через
+# send + страховка демоном). Старый ключ в конфиге — неизвестный:
+# старт не блокируется (предупреждение в лог)
+check('п84: ключей auto_report_* в HARNESS_DEFAULTS нет',
+      'auto_report_admin' not in HARNESS_DEFAULTS
+      and 'auto_report_user' not in HARNESS_DEFAULTS)
 c = cfg_with({'harness': {'enabled': True, 'model': 'm',
                           'auto_report_admin': True}})
-check('auto_report_admin: true (п69)', c.harness_auto_report_admin is True)
-c = cfg_with({'harness': {'enabled': True, 'model': 'm',
-                          'auto_report_user': False}})
-check('auto_report_user: false (п69)', c.harness_auto_report_user is False)
+check('п84: старый ключ — валидация молчит (неизвестный, warning в лог)',
+      harness_config_error(c.data.get('harness')) is None)
 
 # 4a2. steer (steering — HARNESS.md «Steering: сообщения во время
 #      хода — в LLM», план 2026-12-20): дефолт true — сообщение во
