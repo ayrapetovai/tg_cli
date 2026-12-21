@@ -23,7 +23,8 @@ uninstall:
      «не жив» только при явном отказе порта (SessionNotRunning);
      любой ответ, auth-отказ или таймаут — на порту что-то есть;
   2. удаление runtime-файлов каталога конфига (config.json*, client.log*,
-     harness.session* c sidecar'ами SQLite, user.session*, history.txt,
+     harness.session* c sidecar'ами SQLite, chat_history.db* c
+     sidecar'ами, user.session*, history.txt,
      schedule.json) и каталогов file_snapshots/, models/ (голос/TTS);
   3. чистка __pycache__ в репозитории (скрытые каталоги и venv не
      трогаем); каталог репозитория сам не затрагивается — файлы под
@@ -65,8 +66,12 @@ OPTIONAL_COMPONENTS = (
 
 # Runtime-файлы/каталоги в каталоге конфига — удаляются при uninstall
 # (ничто из этого не под контролем версий; каталог репозитория не трогаем)
+# chat_history.db* — история чатов + sidecar'ы -wal/-shm (фикс
+# 2026-12-21: не покрывалась — после uninstall оставалась полная
+# история чатов)
 RUNTIME_FILE_GLOBS = ('config.json*', 'client.log*', 'harness.session*',
-                      'user.session*', 'history.txt', 'schedule.json')
+                      'chat_history.db*', 'user.session*', 'history.txt',
+                      'schedule.json')
 RUNTIME_DIRS = ('file_snapshots', 'models')
 
 # Чистка __pycache__ в репозитории: в эти каталоги не спускаемся

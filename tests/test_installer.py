@@ -150,7 +150,8 @@ print('3. uninstall OK: отказ при живом демоне (ответ и
 u_dir2 = TMP / 'cfg_rm'
 u_dir2.mkdir()
 for name in ('config.json', 'client.log', 'client.log.1', 'harness.session',
-             'harness.session-wal', 'history.txt', 'schedule.json',
+             'harness.session-wal', 'chat_history.db', 'chat_history.db-wal',
+             'chat_history.db-shm', 'history.txt', 'schedule.json',
              'user.session', 'config.json.tmp'):
     (u_dir2 / name).write_text('x', encoding='utf-8')
 (u_dir2 / 'file_snapshots').mkdir()
@@ -179,8 +180,8 @@ assert (repo2 / 'main.py').is_file(), 'репозиторий тронут!'
 assert not (repo2 / 'tg_cli' / '__pycache__').exists()
 assert (repo2 / '.git' / 'HEAD').is_file(), '.git тронут!'
 assert (repo2 / '.venv' / '__pycache__').is_dir(), 'venv тронут!'
-print("4. uninstall OK: runtime удалён (sidecar'ы, models), __pycache__"
-      " подчищен, .git и venv не тронуты")
+print("4. uninstall OK: runtime удалён (sidecar'ы, история чатов, models),"
+      " __pycache__ подчищен, .git и venv не тронуты")
 
 # 5. Подтверждение, dry-run, пометка history вне каталога, идемпотентность
 orig_hist = security.DEFAULT_HISTORY
