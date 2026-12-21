@@ -6,8 +6,10 @@
 доступ по всей системе, пустой шаблон, отсутствующий путь, корень-
 файл); grep (регулярка, литерал, регистр, include-фильтр, лимит,
 битая регулярка — ошибка без падения, бинарные файлы пропускаются,
-формат «файл:строка:содержимое», окно длинной строки); схемы
-glob/grep доходят до модели; диспетч демона.
+формат «файл:строка:содержимое», окно длинной строки); кросс-
+дисковый поиск (п86: Windows ValueError при разных дисках —
+абсолютный путь в результате); схемы glob/grep доходят до модели;
+диспетч демона.
 
 Запуск: python test_harness_search.py (cwd не важен).
 """
@@ -138,6 +140,61 @@ line = r.splitlines()[0]
 check('grep: длинная строка — окно с многоточием',
       '...' in line and 'needle' in line
       and len(line) <= harness_tools.GREP_LINE_WIDTH + 20)
+
+# 3b. Кросс-дисковый поиск (п86, инцидент 2026-12-21): Windows
+# ntpath.relpath при разных дисках бросает ValueError («path is on
+# mount 'D:', start on mount 'C:'») — grep/glob поиска репозитория
+# на D: при workdir на C: падали ошибкой инструмента. Фикс: _rel_path
+# — при невозможности относительного пути результат абсолютный.
+# POSIX: у relpath нет концепции «mount» — поведение не изменилось.
+import os as _os3b
+import string as _string3b
+
+r = harness_tools._rel_path(_os3b.path.join(str(WD), 'a.py'), str(WD))
+check('п86: один диск — относительный путь, слэши', r == 'a.py')
+if sys.platform == 'win32':
+    r = harness_tools._rel_path('D:\\Code\\x\\y.txt', 'C:\\work')
+    check('п86: кросс-диск (Windows) — абсолютный путь, слэши',
+          r == 'D:/Code/x/y.txt')
+else:
+    r = harness_tools._rel_path('/mnt/d/x/y.txt', '/home/work')
+    check('п86: POSIX — относительный путь (концепции mount нет)',
+          r == '../../mnt/d/x/y.txt')
+
+# Интеграция: фикстура на втором диске машины, workdir (WD) — на
+# другом. Однодисковая машина/недоступный диск — проверка пропускается.
+_wd_drive = _os3b.path.splitdrive(str(WD))[0].upper()
+_other = next((f'{c}:' for c in _string3b.ascii_uppercase
+               if _os3b.path.exists(f'{c}:\\')
+               and f'{c}:'.upper() != _wd_drive), None)
+if _other:
+    try:
+        fix_dir = Path(tempfile.mkdtemp(prefix='tgcli_xdrive_',
+                                        dir=f'{_other}\\'))
+    except OSError:
+        fix_dir = None
+    if fix_dir is not None:
+        try:
+            (fix_dir / 'x.txt').write_text('needle here\n',
+                                           encoding='utf-8')
+            r = execute('grep', {'pattern': 'needle',
+                                 'path': str(fix_dir)}, WD)
+            check('п86: grep кросс-диск — совпадение найдено '
+                  '(раньше ValueError)',
+                  f'{_other}/' in r and 'x.txt:1:needle here' in r)
+            r = execute('glob', {'pattern': '*.txt',
+                                 'path': str(fix_dir)}, WD)
+            check('п86: glob кросс-диск — путь найден '
+                  '(раньше ValueError)',
+                  f'{_other}/' in r and r.endswith('x.txt'))
+        finally:
+            shutil.rmtree(fix_dir, ignore_errors=True)
+    else:
+        check('п86: второй диск недоступен для записи — интеграция '
+              'пропущена', True)
+else:
+    check('п86: второго диска на машине нет — интеграция пропущена',
+          True)
 
 # 3a. Таймаут обхода (PROPOSALS.md п31): SEARCH_TIMEOUT — дедлайн
 # time.monotonic в цикле os.walk; по исчерпании ToolError (ошибка

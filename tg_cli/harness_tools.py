@@ -536,6 +536,22 @@ def _search_root(arguments, workdir):
     return root
 
 
+def _rel_path(abs_path, base):
+    """Путь результата glob/grep: относительный от base (base —
+    workdir). Инцидент 2026-12-21 (п86): Windows ntpath.relpath при
+    разных дисках бросает ValueError («path is on mount 'D:', start
+    on mount 'C:'») — поиск репозитория на D: при workdir на C: падал
+    для модели ошибкой инструмента; теперь кросс-дисковый результат —
+    абсолютный путь (слэши как разделитель). POSIX: у posixpath.relpath
+    нет концепции «mount» — относительный путь всегда, поведение не
+    изменилось."""
+    try:
+        rel = os.path.relpath(abs_path, base)
+    except ValueError:
+        rel = abs_path
+    return rel.replace(os.sep, '/')
+
+
 def glob_files(arguments, workdir):
     """glob: поиск путей файлов по шаблону (семантика opencode glob):
     шаблон сопоставляется с относительным путём и с именем файла;
@@ -556,7 +572,7 @@ def glob_files(arguments, workdir):
     base = os.path.realpath(str(workdir or os.getcwd()))
     rels = []
     for abs_path in candidates:
-        rel = os.path.relpath(abs_path, base).replace(os.sep, '/')
+        rel = _rel_path(abs_path, base)
         name = abs_path.rsplit(os.sep, 1)[-1]
         if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(name, pattern):
             rels.append(rel)
@@ -621,7 +637,7 @@ def grep_files(arguments, workdir):
             text = _read_text(abs_path)
         except ToolError:
             continue          # бинарный/нечитаемый — пропускаем
-        rel = os.path.relpath(abs_path, base).replace(os.sep, '/')
+        rel = _rel_path(abs_path, base)
         for i, line in enumerate(text.splitlines(), 1):
             m = rx.search(line)
             if m:
