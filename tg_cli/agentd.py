@@ -41,7 +41,8 @@ from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
                        default_download_dir, md_to_html)
 from .config import harness_config_error, token_placeholder_error
 from .harness import (Harness, LLMClient, LLMError, SessionStore,
-                      TokenBudget, WebSearchBudget)
+                      TokenBudget, TurnInterrupted, WebSearchBudget,
+                      interrupt_text)
 from .logging_setup import get_logger as _get_log
 from .mcp import MCP_TOOL_PREFIX, McpManager
 from .user_api import UserApi, UserApiError
@@ -1511,6 +1512,15 @@ class AgentDaemon:
         # Под self.lock: поток опроса пишет, воркер читает
         self._harness_turn_chat = None
         self._harness_steer = {}
+        # Жёсткое прерывание хода харнеса (п50, решение владельца
+        # 2026-12-21): /stop админа из чата АКТИВНОГО хода — событие
+        # chat-scoped (ставит поток опроса в _check_interrupt,
+        # чекпоинты харнеса проверяют через _harness_interrupted;
+        # сброс — в начале каждого хода _harness_turn). Ручка
+        # LLMAbort — разрыв блокирующего вызова модели (транспорт
+        # http.client закрывает сокет); ставится при старте харнеса
+        self._harness_stop = threading.Event()
+        self._harness_abort = None
         # п64: окно объединения сообщений (сек; 0 — выключено)
         self._merge_window = float(self.cfg.harness_merge_window)
         self.inbox = []             # принятые сообщения (list, порядок)
@@ -1625,10 +1635,14 @@ class AgentDaemon:
             if _cm:
                 _summary_client = LLMClient(self.cfg.harness_base_url,
                                             self.cfg.harness_api_key, _cm)
+            # Клиент сессии: ручка LLMAbort — жёсткое прерывание
+            # блокирующего вызова (п50): /stop закрывает сокет
+            _llm_client = LLMClient(self.cfg.harness_base_url,
+                                    self.cfg.harness_api_key,
+                                    self.cfg.harness_model)
+            self._harness_abort = _llm_client.abort
             self.harness = Harness(
-                LLMClient(self.cfg.harness_base_url,
-                          self.cfg.harness_api_key,
-                          self.cfg.harness_model),
+                _llm_client,
                 sessions=SessionStore(
                     Path(session_file),
                     max_bytes=self.cfg.harness_session_max_mb * 1024 * 1024,
@@ -1644,7 +1658,11 @@ class AgentDaemon:
                 compact_buffer=self.cfg.harness_compact_buffer,
                 summary_client=_summary_client,
                 executor=self._harness_tool,
-                tool_schemas=self._tool_schemas)
+                tool_schemas=self._tool_schemas,
+                # п50: чекпоинт жёсткого прерывания — событие
+                # chat-scoped (_check_interrupt ставит только при
+                # совпадении чата хода)
+                interrupt_check=self._harness_interrupted)
             # MCP (HARNESS.md «MCP: план поддержки», фазы 3-4):
             # настроенные локальные stdio-серверы; старт
             # асинхронный (потоки-супервайзеры; ход ждёт новые
@@ -2101,15 +2119,23 @@ class AgentDaemon:
 
     def _check_interrupt(self, d):
         """Стоп-слово от админа: флаг прерывания (решение владельца,
-        2026-12-17).
+        2026-12-17) + жёсткое прерывание хода харнеса (п50, решение
+        владельца 2026-12-21).
 
         Триггер: текст сообщения (новое или правка) начинается со
         стоп-слова из конфига (agent_interrupt_words; регистр не
         важен, пробелы отбрасываются). Сообщение записывается в
         inbox как обычно; флаг доезжает до агента квитанцией
         следующего poll/wait (поле interrupt) и там потребляется.
-        Фича жёсткого прерывания сессии opencode удалена (решение
-        владельца, 2026-12-21: больше не нужна)."""
+        Жёсткое прерывание (п50) — только если стоп-слово прилетело
+        из чата АКТИВНОГО хода харнеса (решение владельца:
+        прерывание не должно трогать чужой ход): событие
+        _harness_stop (чекпоинты цикла), разрыв блокирующего вызова
+        модели (LLMAbort) и убийство дерева shell/code-процесса
+        (kill_live_procs). История хода откачивается к mark, в чат
+        уйдёт квитанция «⏹ Ход прерван…». Фича жёсткого прерывания
+        сессии opencode удалена (решение владельца, 2026-12-21:
+        больше не нужна)."""
         text = (d.get('text') or '').strip().lower()
         if not text:
             return
@@ -2124,8 +2150,31 @@ class AgentDaemon:
             self.interrupt = True
             self.interrupt_info = info
             self.cond.notify_all()
+            # п50: жёсткое прерывание — чат /stop == чат активного
+            # хода? (_harness_turn_chat ставит воркер в начале хода;
+            # идентификаторы — строки)
+            cid_i = (str(info['chat_id'])
+                     if info['chat_id'] is not None else None)
+            hard = (self.harness is not None and cid_i is not None
+                    and self._harness_turn_chat == cid_i)
+        if hard:
+            self._harness_stop.set()
+            abort = self._harness_abort
+            if abort is not None:
+                abort.fire()    # разрыв блокирующего вызова модели
+            n_kill = harness_tools.kill_live_procs()   # shell/code-дерево
+            self.log.info('interrupt: жёсткое прерывание хода чат=%s '
+                          'shell-процессов убито=%s', cid_i, n_kill)
         self.log.info('interrupt: слово=%r author_id=%s message_id=%s',
                       hit, d.get('author_id'), d.get('message_id'))
+
+    def _harness_interrupted(self):
+        """Чекпоинт-колбэк харнеса (п50): активный ход прерван —
+        /stop админа из чата хода. True — прервать. Событие
+        chat-scoped: ставится только при совпадении чата (см.
+        _check_interrupt), сбрасывается в начале хода (_harness_turn).
+        """
+        return self._harness_stop.is_set()
 
     # ---- поддержание индикатора и очередь отложенной отправки ------------------
 
@@ -2815,6 +2864,13 @@ class AgentDaemon:
         while True:
             with self.lock:
                 self._harness_turn_chat = cid
+            # п50: сброс жёсткого прерывания — событие и ручка
+            # разрыва живут только текущий ход (после установки
+            # чата хода: /stop между здесь и чекпоинтами поймаётся)
+            self._harness_stop.clear()
+            _abort = self._harness_abort
+            if _abort is not None:
+                _abort.reset()
             crashed = False
             try:
                 self._harness_answer(cid, d)
@@ -3128,6 +3184,14 @@ class AgentDaemon:
             answer = HARNESS_ERROR_TEXT
             err = True    # п66: сбой модели — системное уведомление,
                           # доставляется всегда (даже при автоотчёте выкл)
+        except TurnInterrupted as e:
+            # п50: страховка — handle сам гасит прерывание и
+            # возвращает квитанцию; сюда доходит лишь фаза вне
+            # чекпоинтов цикла. Квитанция — системная (доставка
+            # всегда); история уже откачена внутри handle
+            self.log.info('harness: ход прерван чат=%s: %s', cid, e)
+            answer = interrupt_text(e)
+            err = True
         finally:
             done.set()
             self._harness_media = []   # п58.2: байты не держим после хода

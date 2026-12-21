@@ -38,6 +38,7 @@ import subprocess
 import ssl
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -853,6 +854,46 @@ def _kill_tree(proc):
         pass
 
 
+# Реестр живых shell/code-процессов (п50: жёсткое прерывание /stop).
+# Воркер харнеса последователен — все живые процессы принадлежат
+# активному ходу; демон убивает дерево по /stop (kill_live_procs),
+# communicate разблокируется, ход прерывается на ближайшем чекпоинте.
+_LIVE_LOCK = threading.Lock()
+_LIVE_PROCS = []
+
+
+def _live_register(proc):
+    """Процесс в реестр живых (п50): до блокирующего communicate."""
+    with _LIVE_LOCK:
+        _LIVE_PROCS.append(proc)
+
+
+def _live_unregister(proc):
+    """Процесс из реестра (п50): после communicate (любой исход)."""
+    with _LIVE_LOCK:
+        try:
+            _LIVE_PROCS.remove(proc)
+        except ValueError:
+            pass
+
+
+def kill_live_procs():
+    """Убить деревья всех живых shell/code-процессов (п50: /stop
+    админа). Best effort: мёртвые процессы пропускаются; число
+    убитых — в квитанцию демона. Возврат — число убитых."""
+    with _LIVE_LOCK:
+        procs = list(_LIVE_PROCS)
+    killed = 0
+    for p in procs:
+        try:
+            if p.poll() is None:
+                _kill_tree(p)
+                killed += 1
+        except OSError:
+            pass
+    return killed
+
+
 def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     """shell: выполнение команды в системном шелле (семантика opencode
     shell, v1 без фона): команда, рабочий каталог (любые пути),
@@ -896,6 +937,7 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     # (дополнительный; через cmd.exe членство не наследуется — см.
     # комментарий к константам выше)
     job = _new_kill_job()
+    proc = None
     try:
         if shell_exe:
             # Override шелла (harness.shell): POSIX-стиль «-c» — для
@@ -914,6 +956,8 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
                                     creationflags=_NO_WINDOW)
         if job is not None:
             _assign_to_job(job, proc.pid)
+        # п50: процесс в реестре живых — /stop убивает дерево немедленно
+        _live_register(proc)
         try:
             out = proc.communicate(timeout=timeout)[0]
         except subprocess.TimeoutExpired:
@@ -937,6 +981,8 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     except OSError as e:
         raise ToolError(f'не удалось запустить команду: {e}') from e
     finally:
+        if proc is not None:
+            _live_unregister(proc)   # п50: из реестра живых
         if job is not None:
             # Нормальное завершение: закрытие хендла job — процессы
             # job'а (прямые цепи) не переживают команду; осиротевшие
@@ -1028,6 +1074,7 @@ def code_run(arguments, workdir, chat_id=None):
     # Убийство дерева по таймауту — два слоя как у shell: taskkill /T
     # /F (основной) + job object (дополнительный)
     job = _new_kill_job()
+    proc = None
     try:
         proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-B', '-'],
                                 cwd=cwd, env=env,
@@ -1038,6 +1085,8 @@ def code_run(arguments, workdir, chat_id=None):
                                 creationflags=_NO_WINDOW)
         if job is not None:
             _assign_to_job(job, proc.pid)
+        # п50: процесс в реестре живых — /stop убивает дерево немедленно
+        _live_register(proc)
         try:
             out = proc.communicate(input=code_bytes, timeout=timeout)[0]
         except subprocess.TimeoutExpired:
@@ -1059,6 +1108,8 @@ def code_run(arguments, workdir, chat_id=None):
     except OSError as e:
         raise ToolError(f'не удалось запустить интерпретатор: {e}') from e
     finally:
+        if proc is not None:
+            _live_unregister(proc)   # п50: из реестра живых
         if job is not None:
             _close_job(job)
     rc = proc.returncode

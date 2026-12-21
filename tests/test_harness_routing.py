@@ -187,12 +187,20 @@ check('бан: LLM не дёргался', llm.calls == [])
 check('бан: inbox не растёт', len(d.inbox) == 0)
 check('бан: ничего не отправлено', api.sent == [])
 
-# 6. Порядок: два сообщения обрабатываются последовательно
+# 6. Порядок: два сообщения обрабатываются последовательно.
+# Сообщения подаём ПО ОДНОМУ с ожиданием ответа первого: одновременная
+# подача пачкой — гонка с воркером (под нагрузкой воркер успевает
+# начать первый ход до постановки второго в очередь — тогда второй
+# уходит в steering и сливается с первым ходом, HARNESS.md
+# «Steering»; порядок ходов при этом не проверяется)
 d, api = make_daemon()
 llm = FakeLLM([text_resp('первый'), text_resp('второй')])
 d.harness.client = llm
 start_worker(d)
-d._process_updates([upd(5, ADMIN_ID, 'раз'), upd(6, ADMIN_ID, 'два')])
+d._process_updates([upd(5, ADMIN_ID, 'раз')])
+check('порядок: первый ответ дошёл',
+      wait_for(lambda: len(api.sent) == 1))
+d._process_updates([upd(6, ADMIN_ID, 'два')])
 check('порядок: оба ответа дошли',
       wait_for(lambda: len(api.sent) == 2))
 check('порядок: очередь не перепутана',
@@ -200,19 +208,21 @@ check('порядок: очередь не перепутана',
 check('порядок: второй вызов видит первый диалог',
       'первый' in str(llm.calls[1]['messages']))
 
-# 7. Ошибка модели: честный ответ в чат, worker жив
+# 7. Ошибка модели: честный ответ в чат, worker жив — подача по
+# одному (та же гонка пачки, что и в секции 6)
 d, api = make_daemon()
 from tg_cli.harness import LLMError  # noqa: E402
 llm = FakeLLM([LLMError('провайдер лёг'), text_resp('ожил')])
 d.harness.client = llm
 start_worker(d)
-d._process_updates([upd(7, ADMIN_ID,'тест1'), upd(8, ADMIN_ID, 'тест2')])
+d._process_updates([upd(7, ADMIN_ID, 'тест1')])
 check('ошибка: честный ответ в чат',
-      wait_for(lambda: len(api.sent) == 2))
+      wait_for(lambda: len(api.sent) == 1))
+d._process_updates([upd(8, ADMIN_ID, 'тест2')])
+check('ошибка: worker жив, второй обработан',
+      wait_for(lambda: len(api.sent) == 2) and api.sent[1][1] == 'ожил')
 check('ошибка: первый — текст недоступности',
       api.sent[0][1] == agentd.HARNESS_ERROR_TEXT)
-check('ошибка: worker жив, второй обработан',
-      api.sent[1][1] == 'ожил')
 
 # 8. Медиа без текста: LLM не дёргается, inbox-запись есть
 d, api = make_daemon()

@@ -2,7 +2,9 @@
 """Харнес: LLM-ассистент внутри демона (HARNESS.md).
 
 Фаза 2 — клиент OpenAI-совместимого API (chat.completions). Чистая
-стандартная библиотека (urllib + json — зависимостей нет). Клиент за
+стандартная библиотека (http.client + json — зависимостей нет;
+с 2026-12-21, п50 — http.client вместо urllib: соединение держится
+до блокирующего чтения, жёсткое прерывание рвёт сокет). Клиент за
 интерфейсом: один метод complete(messages, tools) и нормализованный
 ответ; в тестах транспорт подменяется сценарным, клиент — FakeLLM.
 Ошибки и таймауты — LLMError: цикл честно передаёт их в чат, демон
@@ -19,16 +21,21 @@
 рестарт демона; TTL по давности и потолок размера файла с чисткой
 старых сессий + VACUUM; ошибки персистентности — warning в журнал,
 сессия живёт в ОЗУ.
+
+п50 — жёсткое прерывание хода (стоп-слово владельца /stop): чекпоинты
+цикла (граница итерации, перед каждым тулом), LLMAbort — жёсткий
+разрыв блокирующего вызова модели (shutdown сокета), честная квитанция
+с откатом истории хода.
 """
 
 import http.client
 import json
 import os
+import socket
 import sqlite3
 import threading
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 from functools import partial
 
 from . import security
@@ -44,8 +51,96 @@ class LLMError(Exception):
     """Ошибка вызова провайдера: сеть, таймаут, HTTP, кривой ответ."""
 
 
-def _http_transport(url, payload, timeout, api_key=None):
-    """POST через urllib: JSON в — разобранный dict наружу.
+class TurnInterrupted(Exception):
+    """Жёсткое прерывание хода (п50): стоп-слово /stop от админа.
+
+    phase — чекпоинт, на котором прерывание распознано: 'boundary'
+    (граница итерации), 'tool' (перед исполнением тула), 'llm'
+    (блокирующий вызов модели — транспорт распознал закрытый сокет
+    или уже поднятый abort). tool — имя тула (phase='tool');
+    iterations — число завершённых раундов инструментов."""
+
+    def __init__(self, phase, iterations=None, tool=None):
+        super().__init__(f'ход прерван: phase={phase}')
+        self.phase = phase
+        self.iterations = iterations
+        self.tool = tool
+
+
+class LLMAbort:
+    """Ручка жёсткого прерывания блокирующего вызова LLM (п50).
+
+    Транспорт (http.client) регистрирует shutdown сокета до
+    блокирующего чтения; обработчик /stop (поток демона) вызывает
+    fire() — shutdown размораживает блокированный recv, вызов падает
+    сетевой ошибкой, а транспорт по флагу fired распознаёт её как
+    прерывание (не сбой провайдера). Если fire() случился до
+    register — следующий complete() сразу поднимет TurnInterrupted
+    (запрос не отправляется). reset() — в начале хода.
+
+    Замечание: ручка принадлежит клиенту сессии демона; если модель
+    суммаризации не задана, summary-клиент — тот же клиент, и
+    фоновая компактификация тоже может быть отрезана (компактификация
+    best-effort)."""
+
+    def __init__(self):
+        self.fired = False
+        self._close = None
+
+    def reset(self):
+        self.fired = False
+        self._close = None
+
+    def register(self, close_fn):
+        self._close = close_fn
+
+    def unregister(self):
+        self._close = None
+
+    def fire(self):
+        self.fired = True
+        fn = self._close
+        if fn is not None:
+            try:
+                fn()
+            except Exception:
+                pass   # гонка: сокет уже закрыт или ещё не создан —
+                       # флаг fired авторитетен, транспорт распознает
+                       # прерывание по нему
+
+
+# Квитанция прерывания хода (п50): честный текст в чат — системный
+# (п66: доставляется всегда, независимо от настроек автоотчёта)
+INTERRUPT_TEXT = ('⏹ Ход прерван командой /stop '
+                  '(итерация {n}: {where}). '
+                  'Промежуточный результат хода откачен.')
+
+
+def _interrupt_where(ti):
+    """Где распознано прерывание — человекочитаемое описание для
+    квитанции (п50)."""
+    if ti.phase == 'llm':
+        return 'вызов модели'
+    if ti.phase == 'tool':
+        return f'инструмент «{ti.tool}»' if ti.tool else 'инструмент'
+    return 'граница итераций'
+
+
+def interrupt_text(ti):
+    """Текст квитанции прерывания хода (п50) — для чата и ask-слотов.
+    ti — TurnInterrupted с заполненными phase/iterations/tool."""
+    return INTERRUPT_TEXT.format(n=ti.iterations or 0,
+                                 where=_interrupt_where(ti))
+
+
+def _http_transport(url, payload, timeout, api_key=None, abort=None):
+    """POST через http.client: JSON в — разобранный dict наружу.
+
+    Соединение держится до блокирующего чтения — жёсткое прерывание
+    (п50) закрывает его через abort.fire(): shutdown сокета
+    размораживает блокированный recv, сетевая ошибка распознаётся
+    флагом abort.fired как прерывание (TurnInterrupted), а не сбой
+    провайдера.
 
     Ошибки мапятся в LLMError с человеческим описанием: HTTP-коды —
     с подсказкой и сообщением провайдера, таймаут — отдельно."""
@@ -53,49 +148,93 @@ def _http_transport(url, payload, timeout, api_key=None):
     headers = {'Content-Type': 'application/json'}
     if api_key:
         headers['Authorization'] = f'Bearer {api_key}'
-    req = urllib.request.Request(url, data=body, headers=headers,
-                                 method='POST')
+    u = urllib.parse.urlsplit(url)
+    host = u.hostname or ''
+    if u.scheme == 'https':
+        conn = http.client.HTTPSConnection(host, u.port, timeout=timeout)
+    else:
+        conn = http.client.HTTPConnection(host, u.port, timeout=timeout)
+    path = u.path or '/'
+    if u.query:
+        path += '?' + u.query
+    # Прерывание до отправки: /stop успел прилететь до запроса —
+    # соединение не открываем, вызов не начинаем
+    if abort is not None and abort.fired:
+        conn.close()
+        raise TurnInterrupted('llm')
+    def _abort_close():
+        # Разрыв для жёсткого прерывания (п50): shutdown сокета
+        # размораживает блокирующий recv (close одного не хватает —
+        # на Windows blocked recv не пробуждается), затем close.
+        # Сокета ещё нет (до connect) — close no-op: флаг fired
+        # авторитетен, транспорт распознает прерывание по нему
+        sock = getattr(conn, 'sock', None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        conn.close()
+
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            raw = r.read()
-    except urllib.error.HTTPError as e:
-        raise LLMError(_http_error_text(e)) from e
-    except urllib.error.URLError as e:
-        reason = getattr(e, 'reason', e)
-        if isinstance(reason, TimeoutError):
+        # Регистрация до блокирующих операций: fire() между здесь и
+        # recv закрывает сокет — recv падает, ниже распознаётся
+        if abort is not None:
+            abort.register(_abort_close)
+        conn.request('POST', path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        code = resp.status
+    except TurnInterrupted:
+        raise
+    except OSError as e:
+        if abort is not None and abort.fired:
+            # сокет закрыт abort.fire() — жёсткое прерывание (п50),
+            # не сбой провайдера
+            raise TurnInterrupted('llm') from e
+        if isinstance(e, (TimeoutError, socket.timeout)):
+            # socket.timeout — TimeoutError с 3.10; до него — отдельный
+            # класс (перечислены оба)
             raise LLMError(f'таймаут вызова модели ({timeout:g} c)') from e
-        raise LLMError(f'сеть недоступна: {reason}') from e
-    except TimeoutError as e:
-        raise LLMError(f'таймаут вызова модели ({timeout:g} c)') from e
-    except (OSError, http.client.HTTPException) as e:
-        # обрыв соединения, недочитанный ответ и прочее — честная
-        # ошибка, демон жив
         raise LLMError(f'сбой соединения: {e}') from e
+    except http.client.HTTPException as e:
+        if abort is not None and abort.fired:
+            # shutdown разорвал поток ответа (EOF/недочитанный ответ) —
+            # жёсткое прерывание (п50), не сбой провайдера
+            raise TurnInterrupted('llm') from e
+        # недочитанный ответ и прочее — честная ошибка, демон жив
+        raise LLMError(f'сбой соединения: {e}') from e
+    finally:
+        if abort is not None:
+            # снимаем регистрацию ПЕРЕД закрытием: fire() после
+            # close() не застанет сокет (и fire сам защищён —
+            # OSError гонки проглатывается)
+            abort.unregister()
+        conn.close()
+    if code >= 400:
+        raise LLMError(_http_error_text(code, raw))
     try:
         return json.loads(raw.decode('utf-8'))
     except (ValueError, UnicodeDecodeError) as e:
         raise LLMError('провайдер вернул не JSON') from e
 
 
-def _http_error_text(e):
+def _http_error_text(code, body):
     """Человеческое описание HTTP-ошибки провайдера (код + подсказка +
     сообщение из тела, если есть)."""
     hints = {401: 'ключ отклонён провайдером', 403: 'доступ запрещён',
              404: 'endpoint или модель не найдены',
              429: 'лимит запросов провайдера'}
-    hint = hints.get(e.code)
+    hint = hints.get(code)
     detail = ''
     try:
-        body = e.read().decode('utf-8', 'replace')[:300]
-        try:
-            msg = (json.loads(body).get('error') or {}).get('message')
-            if msg:
-                detail = ': ' + str(msg)[:200]
-        except ValueError:
-            pass
-    except Exception:
+        text = body.decode('utf-8', 'replace')[:300]
+        msg = (json.loads(text).get('error') or {}).get('message')
+        if msg:
+            detail = ': ' + str(msg)[:200]
+    except (ValueError, TypeError, AttributeError):
         pass
-    return f'HTTP {e.code}' + (f' ({hint})' if hint else '') + detail
+    return f'HTTP {code}' + (f' ({hint})' if hint else '') + detail
 
 
 def _usage_int(v):
@@ -124,15 +263,20 @@ class LLMClient:
     """Клиент OpenAI-совместимого API: chat.completions + инструменты."""
 
     def __init__(self, base_url, api_key, model,
-                 timeout=DEFAULT_TIMEOUT, transport=None):
+                 timeout=DEFAULT_TIMEOUT, transport=None, abort=None):
         self.base_url = (base_url or '').rstrip('/')
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        # Жёсткое прерывание вызова (п50): ручка демона — fire()
+        # закрывает сокет блокирующего вызова. Не задана — своя
+        # (клиент живёт без прерывания: fire некому позвать)
+        self.abort = abort if abort is not None else LLMAbort()
         # transport(url, payload, timeout) -> разобранный ответ (dict);
-        # по умолчанию — urllib; в тестах подставляется сценарный
+        # по умолчанию — http.client; в тестах подставляется сценарный
         self._transport = transport or partial(_http_transport,
-                                               api_key=api_key)
+                                               api_key=api_key,
+                                               abort=self.abort)
 
     def complete(self, messages, tools=None):
         """Один вызов модели. Нормализованный ответ:
@@ -152,7 +296,8 @@ class LLMClient:
         try:
             resp = self._transport(f'{self.base_url}/chat/completions',
                                    payload, self.timeout)
-        except LLMError:
+        except (LLMError, TurnInterrupted):
+            # прерывание хода (п50) — НЕ ошибка провайдера: насквозь
             raise
         except Exception as e:      # всё прочее — честно ошибкой, не падением
             raise LLMError(f'сбой вызова модели: {e}') from e
@@ -1252,8 +1397,15 @@ class Harness:
                  max_iters=25, prompts=None, tool_schemas=None,
                  budget=None, context_tokens=100000, compact_keep=8000,
                  auto_report_admin=False, auto_report_user=True,
-                 background=True, compact_buffer=None, summary_client=None):
+                 background=True, compact_buffer=None, summary_client=None,
+                 interrupt_check=None):
         self.client = client          # LLMClient или FakeLLM (тесты)
+        # Жёсткое прерывание хода (п50): колбэк демона — True, если
+        # /stop админа прилетел из чата АКТИВНОГО хода (событие
+        # chat-scoped). Чекпоинты _loop (граница итерации, перед
+        # каждым тулом) поднимают TurnInterrupted; блокирующий вызов
+        # модели рвётся через LLMAbort (транспорт). None — выключено
+        self.interrupt_check = interrupt_check
         self.sessions = sessions if sessions is not None else SessionStore()
         self.executor = executor      # fn(name, arguments) -> результат
         self.max_iters = max_iters    # максимум раундов вызовов инструментов
@@ -1289,6 +1441,10 @@ class Harness:
         {'text': ответ, 'iterations': раундов, 'usage': {токены},
          'limited': попалась на потолок или нет}.
         LLMError пробрасывается — сессия откатана к состоянию до вызова.
+        TurnInterrupted (п50: /stop админа) НЕ пробрасывается:
+        история хода откачена (как при LLMError), steer-сообщения
+        возвращены в inbox, вместо ответа — квитанция прерывания
+        {'interrupted': True, 'system': True, 'text': ⏹ ...}.
 
         images — картинки сообщения (п58): список {'name', 'mime',
         'url'} (url — data-URL base64). В историю сессии НЕ попадают —
@@ -1401,6 +1557,32 @@ class Harness:
                                        tools=tools, force=True,
                                        chat_key=chat_id)
                 raise
+            except TurnInterrupted as e:
+                # Жёсткое прерывание хода (п50: /stop админа): откат
+                # истории — как у LLMError (mark устарел при
+                # компактификации — чекпоинт не трогаем);
+                # steer-сообщения — обратно в inbox демона
+                cur = session.history
+                rolled = False
+                if mark < len(cur):
+                    m0 = cur[mark]
+                    if (m0.get('role') == 'user' and not str(
+                            m0.get('content') or ''
+                            ).startswith(CHECKPOINT_MARK)):
+                        del cur[mark:]
+                        rolled = True
+                if rolled and steer_restore is not None:
+                    steer_restore()
+                # Токены до прерывания потрачены — в потолок засчитать
+                if self.budget is not None:
+                    self.budget.add(bkey, usage['total_tokens'],
+                                    usage['cached_tokens'])
+                # system: квитанция сгенерирована демоном (п66:
+                # доставляется всегда) — модель её не видела
+                return {'text': interrupt_text(e),
+                        'iterations': e.iterations or 0,
+                        'usage': usage, 'limited': False,
+                        'interrupted': True, 'system': True}
             if self.budget is not None:
                 # п71: потолок считает нетто (total − кэш-чтения)
                 self.budget.add(bkey, usage['total_tokens'],
@@ -1426,6 +1608,13 @@ class Harness:
         tool_imgs = []   # п62: картинки view_image — видимы в ходу
         try:
             while True:
+                # Жёсткое прерывание (п50): /stop админа из чата
+                # активного хода — граница итерации: прерываем ДО
+                # дренажа steering (сообщения вернёт демон через
+                # steer_restore — ход откачен)
+                if (self.interrupt_check is not None
+                        and self.interrupt_check()):
+                    raise TurnInterrupted('boundary', iterations=iterations)
                 # Steering (HARNESS.md «Steering: сообщения во время
                 # хода — в LLM», opencode step boundary): сообщения,
                 # пришедшие во время предыдущей итерации, — в историю
@@ -1445,7 +1634,7 @@ class Harness:
                 msgs = _turn_msgs(session.history, sys_text, img_msg,
                                   images, tool_imgs)
                 try:
-                    resp = self.client.complete(msgs, tools=tools)
+                    resp = self._complete_checked(msgs, tools, iterations)
                 except LLMError as e:
                     if not _is_context_overflow(e):
                         raise
@@ -1458,7 +1647,7 @@ class Harness:
                                        chat_key=chat_key)
                     msgs = _turn_msgs(session.history, sys_text, img_msg,
                                       images, tool_imgs)
-                    resp = self.client.complete(msgs, tools=tools)
+                    resp = self._complete_checked(msgs, tools, iterations)
                 _sum_usage(usage, resp.get('usage'))
                 calls = resp.get('tool_calls') or []
                 if not calls:
@@ -1477,6 +1666,13 @@ class Harness:
                                         'content': resp.get('text'),
                                         'tool_calls': calls})
                 for call in calls:
+                    # Жёсткое прерывание (п50): перед исполнением
+                    # каждого тула — /stop успел: дерево shell-процесса
+                    # демон уже убил (kill_live_procs), ход прерываем
+                    if (self.interrupt_check is not None
+                            and self.interrupt_check()):
+                        raise TurnInterrupted('tool', iterations=iterations,
+                                              tool=call.get('name'))
                     result = self._run_tool(call)
                     if isinstance(result, dict) and isinstance(
                             result.get('image'), dict):
@@ -1509,6 +1705,17 @@ class Harness:
                             and m.get('content') == wrap_note):
                         del session.history[i]
                         break
+
+    def _complete_checked(self, msgs, tools, iterations):
+        """Вызов модели со штампом итераций для TurnInterrupted (п50):
+        транспорт (обрыв сокета при /stop) не знает прогресс цикла —
+        исключение получает число завершённых раундов инструментов."""
+        try:
+            return self.client.complete(msgs, tools=tools)
+        except TurnInterrupted as e:
+            if e.iterations is None:
+                e.iterations = iterations
+            raise
 
     def _run_tool(self, call):
         """Один вызов инструмента; любая ошибка — строкой модели

@@ -797,6 +797,10 @@ def _mk18(harness_obj):
     d._harness_turn_chat = None
     d._harness_steer = {}
     d._harness_chat = None
+    # п50: жёсткое прерывание — событие и ручка разрыва (тоже
+    # атрибуты __init__; _harness_turn сбрасывает их в начале хода)
+    d._harness_stop = threading.Event()
+    d._harness_abort = None
     d.lock = threading.Lock()      # журнал исходящих (п43)
     d.sent_log = []
     # п69: автоотчёт по роли хода — 42 админский, 111 user-чат;
@@ -1488,6 +1492,9 @@ d25.cfg = SN18(send_md=False, harness_steer=True)
 d25._harness_q = q25.Queue()
 d25._harness_steer = {}
 d25._harness_turn_chat = None
+# п50: атрибуты __init__ — выдать вручную (_harness_turn их сбрасывает)
+d25._harness_stop = threading.Event()
+d25._harness_abort = None
 
 d25._harness_enqueue('100', {'message_id': 1, 'text': 'до хода'})
 assert d25._harness_q.qsize() == 1, 'хода нет — основная очередь'
@@ -1579,6 +1586,9 @@ def _mk26(harness_obj):
     d._harness_turn_chat = None
     d._harness_steer = {}
     d._harness_chat = None
+    # п50: событие и ручка разрыва — атрибуты __init__ (прецедент _mk18)
+    d._harness_stop = threading.Event()
+    d._harness_abort = None
     d.lock = threading.Lock()
     d.sent_log = []
     d.cfg = SN18(send_md=False, harness_auto_report_admin=True,
