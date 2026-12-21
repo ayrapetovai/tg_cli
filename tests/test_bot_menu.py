@@ -55,8 +55,8 @@ method, params = seen[-1]
 check('api: метод setMyCommands', method == 'setMyCommands')
 check('api: commands — JSON-строка',
       params['commands'] == '[{"command": "stop", "description": "d"}]')
-check('api: scope и language_code переданы',
-      params.get('scope') == 'all_private_chats'
+check('api: scope — JSON-объект BotCommandScope (фикс 2026-12-22)',
+      params.get('scope') == '{"type": "all_private_chats"}'
       and params.get('language_code') == 'ru')
 api.set_my_commands([{'command': 'stop', 'description': 'd'}])
 check('api: scope/lang не заданы — в параметрах нет',

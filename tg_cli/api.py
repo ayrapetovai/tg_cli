@@ -284,11 +284,14 @@ class TelegramApi:
 
     def set_my_commands(self, commands, scope=None, language_code=None):
         """Меню команд бота (setMyCommands). scope — тип чатов
-        ('all_private_chats' и др.; None — дефолт Telegram: везде);
-        language_code — локализация описаний (п88)."""
+        ('all_private_chats' и др.; None — дефолт Telegram: везде):
+        Bot API ждёт BotCommandScope — JSON-объект {'type': ...},
+        оборачиваем сами. language_code — локализация описаний
+        (п88)."""
         params = {'commands': json.dumps(commands, ensure_ascii=False)}
         if scope:
-            params['scope'] = scope
+            params['scope'] = json.dumps({'type': scope},
+                                         ensure_ascii=False)
         if language_code:
             params['language_code'] = language_code
         return self.call('setMyCommands', **params)
