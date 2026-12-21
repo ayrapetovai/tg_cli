@@ -87,10 +87,13 @@ check('п92: restore — round-trip',
       b2.spent('a') == 5 and b2.spent('b') == 7 and b2.cached_today() == 15)
 b3 = TokenBudget(100, day_fn=day)
 b3.add('old', 50)
-b3.restore({'x': {'used': 'abc'}, 'y': 5, 'z': {'used': 10, 'cached': 3}})
-check('п92: restore — мусор пропущен, старые счётчики очищены',
+b3.restore({'x': {'used': 'abc'}, 'y': 5, 'z': {'used': 10, 'cached': 3},
+            'w': {'used': -7, 'cached': -3}})
+check('п92: restore — мусор пропущен, отрицательные зажаты в ноль, '
+      'старые счётчики очищены',
       b3.spent('old') == 0
-      and b3.snapshot() == {'z': {'used': 10, 'cached': 3}})
+      and b3.snapshot() == {'z': {'used': 10, 'cached': 3},
+                            'w': {'used': 0, 'cached': 0}})
 
 # 2. Harness: запись и чтение файла
 dir1 = TMP / 'h1'

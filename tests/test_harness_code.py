@@ -141,11 +141,29 @@ except ToolError as e:
 r = execute('code', {'code': 'print("ok")', 'timeout': 999999}, WD)
 check('code: таймаут сверх потолка — срезан, скрипт жив',
       'exit code: 0' in r and 'ok' in r)
+# Валидация аргумента, а не болевой таймаут выполнения (мутационное
+# ревью 2026-12-22: ранний вариант ловил любой ToolError): сообщение
+# валидации + Popen-бонба (процесс не спавнится; паттерн как выше)
+_bomb0 = {'called': False}
+_orig_popen0 = subprocess.Popen
+
+
+def _bomb_popen0(*args, **kwargs):
+    _bomb0['called'] = True
+    return _orig_popen0(*args, **kwargs)
+
+
+subprocess.Popen = _bomb_popen0
 try:
     execute('code', {'code': 'print(1)', 'timeout': 0}, WD)
     check('code: нулевой таймаут — ошибка', False)
-except ToolError:
-    check('code: нулевой таймаут — ошибка', True)
+except ToolError as e:
+    check('code: нулевой таймаут — сообщение валидации',
+          'положительным' in str(e))
+finally:
+    subprocess.Popen = _orig_popen0
+check('code: нулевой таймаут — процесс не спавнился',
+      not _bomb0['called'])
 
 # 5. stdin внутри скрипта пуст (1A)
 r = execute('code', {'code':

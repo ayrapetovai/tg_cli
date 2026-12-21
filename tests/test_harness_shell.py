@@ -132,11 +132,31 @@ try:
     check('shell: битый таймаут — ошибка', False)
 except ToolError:
     check('shell: битый таймаут — ошибка', True)
+# Нулевой таймаут — валидация аргумента, а не болевой таймаут
+# выполнения (мутационное ревью 2026-12-22: ранний вариант ловил
+# любой ToolError и не различал валидацию и выполнение): сообщение
+# валидации + Popen-бонба (процесс не спавнится; паттерн как в
+# code-тестах)
+_bomb0 = {'called': False}
+_orig_popen0 = subprocess.Popen
+
+
+def _bomb_popen0(*args, **kwargs):
+    _bomb0['called'] = True
+    return _orig_popen0(*args, **kwargs)
+
+
+subprocess.Popen = _bomb_popen0
 try:
     execute('shell', {'command': 'echo ok', 'timeout': 0}, WD)
     check('shell: нулевой таймаут — ошибка', False)
-except ToolError:
-    check('shell: нулевой таймаут — ошибка', True)
+except ToolError as e:
+    check('shell: нулевой таймаут — сообщение валидации',
+          'положительным' in str(e))
+finally:
+    subprocess.Popen = _orig_popen0
+check('shell: нулевой таймаут — процесс не спавнился',
+      not _bomb0['called'])
 r = execute('shell', {'command': 'echo ok', 'timeout': 999999}, WD)
 check('shell: таймаут сверх потолка — срезан, команда жива',
       'exit code: 0' in r)
@@ -318,6 +338,16 @@ if sys.platform == 'win32':
     check('п44: строка cp1251 (exe) — читаемая',
           dec('Текущая кодовая страница: 866'.encode('cp1251'))
           == 'Текущая кодовая страница: 866')
+    # Вес рамок решающий (мутационное ревью 2026-12-22): заглавные
+    # А-Я (cp1251 0xC0-0xDF) декодируются в cp866 ТОЛЬКО рамками
+    # U+2500-25FF — при обнулении веса рамок неверная CP выходит в
+    # ничью с верной и побеждает порядком кандидатов (OEM первым)
+    frames = 'АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ'
+    fb = frames.encode('cp1251')
+    check('п44: неверная CP — только рамки; верная побеждает по весу',
+          all(0x2500 <= ord(c) <= 0x25FF
+              for c in fb.decode('cp866'))
+          and dec(fb) == frames)
     check('п44: смешанный буфер — каждая строка в своей CP',
           dec(b'echo line\r\n' + 'Привет мир'.encode('cp866') + b'\r\n'
               + 'мир'.encode('utf-8') + b'\r\n'
