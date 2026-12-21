@@ -55,13 +55,20 @@ check('админ-промпт: анонс — через send, текст tool-
       'не уходит (решение владельца 2026-12-18)',
       'via the send tool' in SYSTEM_PROMPT_ADMIN
       and 'not delivered to the chat' in SYSTEM_PROMPT_ADMIN)
-check('админ-промпт: итог через send (п69; единственный вариант — '
-      'п84, решение владельца 2026-12-21)',
-      'NOT delivered to the chat' in SYSTEM_PROMPT_ADMIN
-      and 'send the final result through the send tool' in
-      SYSTEM_PROMPT_ADMIN
-      and 'delivered automatically' not in SYSTEM_PROMPT_ADMIN
-      and 'it would arrive twice' not in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: обычный финал — текст, демон доставляет сам '
+      '(п85, решение владельца 2026-12-21)',
+      'delivered to the chat automatically' in SYSTEM_PROMPT_ADMIN
+      and 'no send call needed' in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: send — для контроля (чат/цитата/account/'
+      'квитанция) (п85)',
+      'another chat' in SYSTEM_PROMPT_ADMIN
+      and 'reply_to' in SYSTEM_PROMPT_ADMIN
+      and 'specific account' in SYSTEM_PROMPT_ADMIN
+      and 'receipt' in SYSTEM_PROMPT_ADMIN)
+check('п85: старой формулировки «финал НЕ доставляется» больше нет',
+      'NOT delivered to the chat' not in SYSTEM_PROMPT_ADMIN
+      and 'send the final result through the send tool' not in
+      SYSTEM_PROMPT_ADMIN)
 check('п84: вариант «демон доставляет финал» удалён '
       '(SYSTEM_PROMPT_ADMIN_AUTO_REPORT больше нет)',
       not hasattr(harness_mod, 'SYSTEM_PROMPT_ADMIN_AUTO_REPORT'))

@@ -386,16 +386,18 @@ _ADMIN_CHAT_HEAD = (
     'inside a tool round is not delivered to the chat. '
 )
 
-# Абзац доставки — единственный админский вариант (п66→п69→п84):
-# модель отчитывается через send (единый канал, без дублей).
-# Страховка п84 (решение владельца 2026-12-21): если в последнем
-# тул-раунде хода не было успешного доставочного вызова, демон
-# доставляет финальный текст сам — инцидент 2026-12-21 (модель не
-# позвала send, ответ на вопрос владельца потерялся).
+# Абзац доставки — единственный админский вариант (п66→п69→п84→п85):
+# п85 (решение владельца 2026-12-21): обычный финал — просто текст,
+# демон доставляет его сам (страховка п84); send — для контроля
+# (другой чат, цитата, account, квитанция). Механика п84 не меняется:
+# успешный доставочный вызов в последнем тул-раунде — финал внутренний
+# (единый канал, без дублей).
 _ADMIN_DELIVERY_REPORT = (
-    'Your final text is NOT delivered to the chat: send the '
-    'final result through the send tool as the last message of '
-    'the turn. A simple question gets a direct send — no '
+    'Your final text is delivered to the chat automatically: for a '
+    'normal answer just write it — no send call needed. Use the '
+    'send tool when you need its control: another chat, a reply '
+    'quote (reply_to), a specific account (bot/user) or a delivery '
+    'receipt. A simple question gets a direct answer — no '
     'announcement.\n'
 )
 
@@ -532,8 +534,8 @@ _ADMIN_TOOLS_TAIL = (
     'target is not certain (no exact id, ambiguous name), ask first '
     '— never guess the recipient.')
 
-# Единственный админский вариант (п84): итог через send; страховка
-# демона доставит финальный текст, если доставочного вызова не было
+# Единственный админский вариант (п84/п85): обычный финал — текст,
+# демон доставит его сам; send — для контроля (чат/цитата/account)
 SYSTEM_PROMPT_ADMIN = (_ADMIN_CHAT_HEAD + _ADMIN_DELIVERY_REPORT
                        + _ADMIN_TOOLS_TAIL)
 
@@ -552,9 +554,9 @@ def system_prompt(role, prompts=None):
     дефолт. Чужая роль — как у пользователя (без инструментов,
     безопаснее). Пустой или из одних пробелов override — дефолт.
 
-    Админская версия — единственная (п84): итог через send; если в
-    последнем тул-раунде доставочного вызова не было, демон доставит
-    финальный текст сам (страховка). User-версия — без инструментов,
+    Админская версия — единственная (п84/п85): обычный финал — текст,
+    демон доставит его сам (страховка); send — для контроля (другой
+    чат, цитата, account, квитанция). User-версия — без инструментов,
     её финал страховка доставляет всегда."""
     override = (prompts or {}).get(role)
     if isinstance(override, str):
