@@ -204,6 +204,11 @@ HARNESS_ERROR_TEXT = ('Временно не могу ответить: моде
 # планировщиком, а не человеком (решение владельца 2026-12-18)
 SCHED_TEXT_MARK = '[по расписанию] '
 
+# Планировщик (п54 v2): пометка события-задачи в сессии харнеса —
+# модель видит, что инструкция инициирована планировщиком (план
+# HARNESS.md «Версия 2 — задача для харнеса»)
+SCHED_TASK_MARK = '[scheduled] Задача: '
+
 # Инструменты харнеса для модели (фазы 8, 10–12): subset ops демона для
 # админа + просмотр сессий («админу все сообщения и все истории») +
 # файловые инструменты read/write/edit/glob/grep и shell (такие же,
@@ -214,14 +219,15 @@ SCHED_TEXT_MARK = '[по расписанию] '
 # (poll/wait/stop/skip/...) модели недоступны — белый список на
 # уровне вызова. Правка сообщения: имя инструмента edit_message (оп
 # остаётся «edit» — сокет-протокол не трогаем; имя «edit» занято
-# файловым инструментом).
+# файловым инструментом). Планировщик (п54 v2): инструмент
+# schedule — задания-задачи для харнеса (только админ).
 HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'save_media', 'edit_message', 'delete',
     'react', 'pin', 'unpin', 'pinned', 'forward',
     'export_records', 'sent', 'chats', 'contacts', 'status', 'restart',
     'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
-    'chat_history', 'chat_stats',
+    'chat_history', 'chat_stats', 'schedule',
     'read', 'write', 'edit', 'glob', 'grep', 'shell', 'code',
     'view_image', 'snapshots', 'revert', 'cd', 'webfetch',
     'websearch'})
@@ -663,6 +669,36 @@ HARNESS_TOOL_SCHEMAS = [
                             'description': 'максимум результатов '
                                            '(1..10, по умолчанию 5)'}},
            ('query',)),
+     # Планировщик (п54 v2): задача для харнеса — автономный ход по
+     # расписанию; только админ (гейт в op_schedule). chat — строка
+     # (решение владельца 2026-12-21: хранимый ключ, конвенция
+     # «ID — строки» 2026-12-19)
+     _tool('schedule', 'Планировщик заданий: задача для харнеса '
+                       '(автономный ход по расписанию). add — создать '
+                       '(текст-инструкция + ровно одно расписание: '
+                       'in/at/every), del — отменить по id, list — '
+                       'активные задания',
+           {'action': {'type': 'string',
+                       'enum': ['add', 'del', 'list']},
+            'chat': {'type': 'string',
+                     'description': 'id чата (строка); если пропущен — '
+                                    'текущий чат хода (задача '
+                                    'внедряется в сессию чата '
+                                    'создания)'},
+            'text': {'type': 'string',
+                     'description': 'для add: инструкция задачи — что '
+                                    'сделать при срабатывании'},
+            'in': {'type': 'string',
+                   'description': 'для add: разовое через N '
+                                  '(30m|2h|1d)'},
+            'at': {'type': 'string',
+                   'description': 'для add: разовое в HH:MM '
+                                  '(сегодня/завтра)'},
+            'every': {'type': 'string',
+                      'description': 'для add: интервал (1h|30m|2d)'},
+            'id': {'type': 'string',
+                   'description': 'для del: id задания (из list)'}},
+           ('action',)),
 ]
 
 # Вызовы CLI opencode — без консольного окна (Windows): демон
@@ -2263,15 +2299,19 @@ class AgentDaemon:
                 self.queue = [r for r in self.queue if id(r) not in done]
 
     def _schedule_tick(self):
-        """Планировщик заданий (п29 v1): наступившие → текст в чат.
+        """Планировщик заданий (п29 v1 + п54 v2): наступившие →
+        действие по типу задания.
 
-        Текст шлётся с пометкой SCHED_TEXT_MARK («[по расписанию]») —
-        админ и модель (через контекст ответа) видят, что сообщение
-        инициировано планировщиком.
+        type='text' (напоминание, v1) — текст в чат с пометкой
+        SCHED_TEXT_MARK («[по расписанию]»): админ и модель (через
+        контекст ответа) видят, что сообщение инициировано
+        планировщиком. type='task' (задача для харнеса, v2) —
+        _schedule_task: событие «[scheduled] Задача: …» в очередь
+        харнеса чата (автономный ход, HARNESS.md «Версия 2»).
 
         Статус задания меняется при тике (до отправки — иначе при
         сбое сети интервал зациклится на каждом витке); результат
-        отправки — confirm_delivered: ok — разовое уходит в fired
+        доставки — confirm_delivered: ok — разовое уходит в fired
         (TTL-чистка в планировщике), сбой — задание остаётся активным
         (разовое повторится на следующем тике; интервал — when уже
         сдвинут, повтор через интервал, не шквал)."""
@@ -2284,6 +2324,9 @@ class AgentDaemon:
             return
         for rec in fired:
             try:
+                if rec.get('type') == 'task':
+                    self._schedule_task(rec)
+                    continue
                 kwargs, need_md = self._md_kwargs({})
                 msg = self.api.send_message(
                     rec['chat'],
@@ -2302,6 +2345,43 @@ class AgentDaemon:
                     self.scheduler.confirm_delivered(rec['id'], False)
                 except Exception:
                     pass
+
+    def _schedule_task(self, rec):
+        """Задание-задача (п54 v2): событие → очередь харнеса чата.
+
+        Put ПРЯМОЙ в очередь (мимо _harness_enqueue): занятый ход чата
+        не прерывается и не драйвится steering'ом — событие ждёт
+        конца текущего хода и становится следующим автономным ходом
+        (решение владельца 2026-12-21, п54 п.5; в отличие от
+        steering, в активный ход событие не внедряется). Ход
+        админский (admin=True): задачу создал админ (CLI/инструмент),
+        исполнять её надо инструментами.
+
+        Фолбэк (решение владельца 2026-12-21, п54 п.d): харнес
+        выключен — текст в чат как напоминание + warning. При
+        текущей конструкции ветка недостижима (планировщик
+        создаётся только при harness_enabled — __init__) — страховка
+        на случай расхождения гейтов."""
+        text = SCHED_TASK_MARK + rec['text']
+        if self.harness is None:
+            self.log.warning('планировщик: харнес выключен — задание-'
+                             'задача %s уходит в чат как текст '
+                             '(фолбэк)', rec['id'])
+            kwargs, need_md = self._md_kwargs({})
+            msg = self.api.send_message(
+                rec['chat'], self._md_text(text, need_md), **kwargs)
+            self.scheduler.confirm_delivered(rec['id'], True)
+            self._log_sent(rec['chat'], msg, text, 'schedule')
+            return
+        self._harness_q.put((str(rec['chat']), {
+            'text': text,
+            'admin': True,
+            'author_id': str(rec['chat']),   # ID — строки (2026-12-19)
+            'message_id': None,
+            'date': time.time()}))
+        self.scheduler.confirm_delivered(rec['id'], True)
+        self.log.info('планировщик: задание-задача %s → очередь харнеса '
+                      'чат=%s', rec['id'], rec['chat'])
 
     def _mark_sent(self):
         """Метка ответа: всё до текущей строки inbox «отвечено» —
@@ -3955,6 +4035,79 @@ class AgentDaemon:
         with self.lock:
             self.queue.append(rec)
         return {'chat_id': rec['chat'], 'send_at': rec['send_at']}
+
+    def op_schedule(self, req):
+        """Инструмент schedule (п54 v2): задания планировщика —
+        задача для харнеса (автономный ход). Только админ (явная
+        проверка, как у cd/MCP: неадмин и так получает промпт без
+        инструментов, но создавать задания должен только админ —
+        решение владельца 2026-12-18).
+
+        add: текст-инструкция + ровно одно расписание (in/at/every);
+        chat — строковый id чата (решение 2026-12-21: хранимый ключ);
+        пропущен — текущий чат хода (инъекция в сессию чата
+        создания). del — отмена по id; list — активные задания.
+        Ошибки — CommandError: харнес превратит в строку для модели,
+        цикл не падает."""
+        if not getattr(self, '_harness_is_admin', False):
+            raise CommandError('schedule доступен только '
+                               'администратору')
+        sch = self.scheduler
+        if sch is None:
+            raise CommandError('планировщик недоступен: расписание не '
+                               'строилось (демон без харнеса?)')
+        action = str(req.get('action') or '').strip().lower()
+        if action == 'list':
+            jobs = sch.list_jobs()
+            return {'ok': True, 'count': len(jobs),
+                    'jobs': [{'id': j['id'], 'chat': j['chat'],
+                              'type': j['type'], 'kind': j['kind'],
+                              'text': j['text'], 'when': j.get('when'),
+                              'interval_sec': j.get('interval_sec')}
+                             for j in jobs]}
+        if action == 'del':
+            job_id = str(req.get('id') or '').strip()
+            if not job_id:
+                raise CommandError('для del нужен id задания')
+            job = sch.delete(job_id)
+            if job is None:
+                raise CommandError(f'задание {job_id!r} не найдено')
+            return {'ok': True, 'deleted': job}
+        if action != 'add':
+            raise CommandError(f'неизвестное действие schedule: '
+                               f'{action!r} (add|del|list)')
+        text = str(req.get('text') or '').strip()
+        if not text:
+            raise CommandError('для add нужен текст-инструкция задания')
+        chat = str(req.get('chat') or '').strip()
+        if not chat:
+            # пропущен chat — текущий чат хода (решение 2026-12-21:
+            # событие внедряется в сессию чата создания)
+            chat = str(getattr(self, '_harness_chat', None) or '').strip()
+        if not chat:
+            raise CommandError('не указан чат: укажи chat (id чата — '
+                               'строка)')
+        given = [s for s in ('in', 'at', 'every')
+                 if req.get(s) is not None and str(req[s]).strip()]
+        if len(given) != 1:
+            raise CommandError('нужно ровно одно расписание: in '
+                               '(30m|2h|1d) | at (HH:MM) | every '
+                               '(1h|30m|2d)')
+        try:
+            if given[0] == 'in':
+                job = sch.add(chat, text, 'task',
+                              when=time.time()
+                              + scheduler_mod.parse_duration(req['in']))
+            elif given[0] == 'at':
+                job = sch.add(chat, text, 'task',
+                              when=scheduler_mod.parse_at(req['at']))
+            else:
+                job = sch.add(chat, text, 'task',
+                              interval_sec=scheduler_mod.parse_duration(
+                                  req['every']))
+        except scheduler_mod.ScheduleError as e:
+            raise CommandError(str(e))
+        return {'ok': True, 'job': job}
 
     def op_skip(self, req):
         self._mark_sent()

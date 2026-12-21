@@ -5,12 +5,19 @@
 Задания переживают рестарт демона (файл schedule.json рядом с
 конфигом — как harness.session / file_snapshots); в отличие от
 эфемерной очереди send-later (п10 — быстрая разовая задержка, не
-трогается). Действие v1 — отправка текста в чат; действие «задача
-для харнеса» (автономный ход) — версия 2 (план HARNESS.md).
+трогается).
+
+Тип задания (type, п54 v2 — решение владельца 2026-12-21):
+    'text' — напоминание: текст уходит в чат при срабатывании (v1);
+    'task' — задача для харнеса: событие-инструкция уходит в
+            сессию чата создания (автономный ход; план HARNESS.md
+            «Версия 2»). Тип обязателен; записи без type из файлов
+            старого формата не загружаются (обратная совместимость
+            не нужна).
 
 Формат задания:
-    {id, kind: 'once'|'interval', chat, text, when | interval_sec,
-     created, last_fired, status}
+    {id, kind: 'once'|'interval', type: 'text'|'task', chat, text,
+     when | interval_sec, created, last_fired, status}
 
 Расписание (парсер):
     разовое:  --in 30m|2h|1d  (через N отnow)  /  --at HH:MM (сегодня
@@ -127,6 +134,12 @@ class Scheduler:
                                                          list):
                     for j in data['jobs']:
                         if isinstance(j, dict) and j.get('id'):
+                            # записи без корректного type пропускаются:
+                            # обратная совместимость не нужна (решение
+                            # владельца 2026-12-21) — файлы старого
+                            # формата не мигрируются
+                            if j.get('type') not in ('text', 'task'):
+                                continue
                             jobs[str(j['id'])] = j
             except ValueError:
                 pass       # битый файл — пустое расписание
@@ -146,9 +159,11 @@ class Scheduler:
 
     # ---- операции ----------------------------------------------------------
 
-    def add(self, chat, text, when=None, interval_sec=None, now=None):
-        """Создать задание. when — unix-время (разовое) ИЛИ
-        interval_sec (интервал). Возвращает задание."""
+    def add(self, chat, text, type, when=None, interval_sec=None,
+            now=None):
+        """Создать задание. type — 'text' (напоминание: текст в чат)
+        или 'task' (задача для харнеса, п54 v2); when — unix-время
+        (разовое) ИЛИ interval_sec (интервал). Возвращает задание."""
         self._load()
         now = now or time.time()
         text = str(text or '').strip()
@@ -157,6 +172,10 @@ class Scheduler:
         chat = str(chat).strip()
         if not chat:
             raise ScheduleError('не указан чат')
+        type = str(type or '').strip().lower()
+        if type not in ('text', 'task'):
+            raise ScheduleError(
+                f'неизвестный тип задания: {type!r} (text или task)')
         if (when is None) == (interval_sec is None):
             raise ScheduleError('нужно одно: when (разовое) или '
                                 'interval_sec (интервал)')
@@ -171,7 +190,7 @@ class Scheduler:
             raise ScheduleError(
                 f'достигнут потолок активных заданий ({self.max_jobs})')
         job = {'id': uuid.uuid4().hex[:12], 'chat': chat, 'text': text,
-               'created': now, 'status': 'active'}
+               'type': type, 'created': now, 'status': 'active'}
         if when is not None:
             job['kind'] = 'once'
             job['when'] = float(when)
@@ -201,12 +220,13 @@ class Scheduler:
 
     def tick(self, now=None):
         """Обработать наступившие задания. Возвращает список
-        сработавших {id, chat, text, kind} (демон отправляет текст
-        в чат). Разовые после сработки уходят в статус 'fired'
-        (TTL-чистка); интервальные перепланируются на следующий
-        интервал. Догон: разовые просроченные — срабатывают;
-        интервальные просроченные — одно срабатывание +
-        перепланирование отnow (пропуск шквала).
+        сработавших {id, chat, text, kind, type} (демон по типу
+        выбирает действие: 'text' — текст в чат, 'task' — событие
+        в сессию харнеса). Разовые после сработки уходят в статус
+        'fired' (TTL-чистка); интервальные перепланируются на
+        следующий интервал. Догон: разовые просроченные —
+        срабатывают; интервальные просроченные — одно срабатывание
+        + перепланирование отnow (пропуск шквала).
 
         Статусное изменение (fired / перепланирование) происходит
         при вызове тика — до отправки: при сбое отправки интервал
@@ -224,7 +244,8 @@ class Scheduler:
             if job.get('when', 0) > now:
                 continue
             fired.append({'id': job['id'], 'chat': job['chat'],
-                          'text': job['text'], 'kind': job['kind']})
+                          'text': job['text'], 'kind': job['kind'],
+                          'type': job['type']})
             if job['kind'] == 'interval':
                 # интервал: перепланирование отnow при тике (пропуск
                 # шквала после простоя — одно срабатывание; при сбое
@@ -240,8 +261,9 @@ class Scheduler:
         return fired
 
     def confirm_delivered(self, job_id, ok):
-        """Результат отправки сработавшего задания (демон зовёт после
-        send_message). ok=True — разовое уходит в fired (last_fired
+        """Результат доставки сработавшего задания (демон зовёт после
+        отправки текста в чат или инъекции события в харнес). ok=True
+        — разовое уходит в fired (last_fired
         ставится здесь — при сбое отправки TTL не засчитает
         недоставленное); ok=False — задание возвращается в активные
         (разовое —when не менялся, повтор на следующем тике;

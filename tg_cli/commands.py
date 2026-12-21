@@ -1065,18 +1065,22 @@ def _agent_whitelist(ctx, args, ui, action):
 
 
 def _agent_schedule(ctx, args, ui):
-    """agent schedule add|list|del: планировщик заданий (п29 v1).
+    """agent schedule add|list|del: планировщик заданий (п29 v1, п54 v2).
 
-    add <chat> <текст> (--in 30m|2h|1d | --at HH:MM | --every 1h):
-    создать задание (разовое или интервальное); текст уходит в чат при
-    срабатывании. list — активные задания. del <id> — отменить.
+    add <chat> <текст> (--in 30m|2h|1d | --at HH:MM | --every 1h)
+    [--task]: создать задание (разовое или интервальное). Без --task
+    — напоминание: текст уходит в чат при срабатывании. С --task —
+    задача для харнеса (п54 v2): текст — инструкция модели; при
+    срабатывании событие уходит в сессию чата (автономный ход).
+    list — активные задания. del <id> — отменить.
     Хранилище — schedule.json рядом с конфигом (переживает рестарт);
-    демон читает его в своём витке (_schedule_tick). Задания создаются
-    только из CLI (инструмент модели schedule — v2, план HARNESS.md)."""
+    демон читает его в своём витке (_schedule_tick). Задания
+    создаются из CLI и инструментом модели schedule (только админ)."""
     if not args:
         raise CommandError(
             'Использование: agent schedule add <chat> <текст> '
-            '(--in N | --at HH:MM | --every N) | agent schedule list | '
+            '(--in N | --at HH:MM | --every N) [--task] | '
+            'agent schedule list | '
             'agent schedule del <id> (см. help agent)')
     sub = args[0].lower()
     rest = args[1:]
@@ -1092,7 +1096,7 @@ def _agent_schedule(ctx, args, ui):
             when = j.get('when')
             items.append({
                 'id': j['id'], 'chat': j['chat'], 'text': j['text'],
-                'kind': j['kind'],
+                'type': j['type'], 'kind': j['kind'],
                 'when': when,
                 'in_sec': round(when - now) if when else None,
                 'interval_sec': j.get('interval_sec'),
@@ -1118,6 +1122,11 @@ def _agent_schedule(ctx, args, ui):
         # с '--in' внутри не съедается — старый цикл «i от конца»
         # ронял слова текста до флага.
         args2 = list(rest)
+        # --task (п54 v2): булев флаг — вырезаем из хвоста до поиска
+        # флага расписания (позиция не важна: до или после пары)
+        is_task = '--task' in args2
+        if is_task:
+            args2 = [t for t in args2 if t != '--task']
         in_spec = at_spec = every_spec = None
         # Флаг — пара в КОНЦЕ хвоста: '--in 30m' (последние два токена)
         # или '--in=30m' (последний токен). Текст с '--in' внутри
@@ -1148,19 +1157,20 @@ def _agent_schedule(ctx, args, ui):
         if len(head) < 2:
             raise CommandError(
                 'Использование: agent schedule add <chat> <текст> '
-                '(--in N | --at HH:MM | --every N)')
+                '(--in N | --at HH:MM | --every N) [--task]')
         chat, text = head[0], ' '.join(head[1:])
         from . import scheduler as scheduler_mod
         sch = scheduler_mod.make_scheduler(ctx.config)
         try:
+            jtype = 'task' if is_task else 'text'
             if in_spec is not None:
                 when = time.time() + scheduler_mod.parse_duration(in_spec)
-                job = sch.add(chat, text, when=when)
+                job = sch.add(chat, text, jtype, when=when)
             elif at_spec is not None:
-                job = sch.add(chat, text,
+                job = sch.add(chat, text, jtype,
                               when=scheduler_mod.parse_at(at_spec))
             else:
-                job = sch.add(chat, text,
+                job = sch.add(chat, text, jtype,
                               interval_sec=scheduler_mod.parse_duration(
                                   every_spec))
         except scheduler_mod.ScheduleError as e:
@@ -2666,10 +2676,12 @@ def _agent_msg_op(ctx, op, args, ui):
          'лету (п19): add — ID в agent_allow конфига И в память демона '
          '(работает сразу, без рестарта; демон не запущен — только '
          'конфиг); del — из обоих; id — пользователь (автор), не чат; '
-         'schedule add|list|del — планировщик заданий (п29): add '
-         '<chat> <текст> (--in N | --at HH:MM | --every N) — напоминание '
-         'или периодика в чат (персистентно, переживает рестарт); '
-         'list — активные; del <id> — отменить; '
+         'schedule add|list|del — планировщик заданий (п29, п54): '
+         'add <chat> <текст> (--in N | --at HH:MM | --every N) '
+         '[--task] — напоминание или периодика в чат (персистентно, '
+         'переживает рестарт); --task — задача для харнеса '
+         '(инструкция модели, автономный ход); list — активные; '
+         'del <id> — отменить; '
          'chats — inbox по чатам (какие ждут и сколько); '
          'tail [N] — хвост сырых апдейтов демона (диагностика: что '
           'Telegram прислал до фильтров — почему сообщение не дошло); '

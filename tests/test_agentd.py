@@ -730,7 +730,8 @@ try:
     d17.api = _Api17()
     d17.scheduler = agentd.scheduler_mod.Scheduler(
         sched_dir / 'sched.json')
-    d17.scheduler.add('100', 'проверка связи', when=time.time() - 1)
+    d17.scheduler.add('100', 'проверка связи', 'text',
+                      when=time.time() - 1)
     d17._schedule_tick()
     assert len(sent17) == 1, sent17
     assert sent17[0][0] == '100', sent17
@@ -1008,7 +1009,8 @@ sched_dir19 = Path(tempfile.mkdtemp(prefix='tgcli_sent19_'))
 try:
     d19.scheduler = agentd.scheduler_mod.Scheduler(
         sched_dir19 / 'sched.json')
-    d19.scheduler.add('100', 'напоминание', when=time.time() - 1)
+    d19.scheduler.add('100', 'напоминание', 'text',
+                  when=time.time() - 1)
     d19._schedule_tick()
     rec19 = d19.sent_log[-1]
     assert rec19['origin'] == 'schedule', rec19
