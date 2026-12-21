@@ -41,8 +41,9 @@ for c in BOT_ADMIN_COMMANDS:
           bool(NAME_RE.match(c['command'])))
     check(f'п88: описание «{c["command"]}» — 1-256 символов',
           1 <= len(c['description']) <= 256)
-check('п88: список — stop и wipe',
-      [c['command'] for c in BOT_ADMIN_COMMANDS] == ['stop', 'wipe'])
+check('п90: список — start, stop и wipe',
+      [c['command'] for c in BOT_ADMIN_COMMANDS]
+      == ['start', 'stop', 'wipe'])
 
 # 2. TelegramApi.set_my_commands: проброс параметров
 api = TelegramApi('123:fake-token')
@@ -90,7 +91,7 @@ def run_cmd(args):
 api, ui = run_cmd(['bot'])
 cmds, scope, lang = api.calls[-1]
 check('setcommands bot: список — BOT_ADMIN_COMMANDS',
-      [c['command'] for c in cmds] == ['stop', 'wipe'])
+      [c['command'] for c in cmds] == ['start', 'stop', 'wipe'])
 check('setcommands bot: scope — all_private_chats',
       scope == 'all_private_chats')
 check('setcommands bot: язык — ru', lang == 'ru')

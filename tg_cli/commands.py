@@ -594,8 +594,12 @@ def cmd_whoami(ctx, args, ui):
 # Telegram: строчные буквы, цифры, _, -); scope=all_private_chats —
 # в группах админ-меню не светим. Гейты на стороне демона: /stop —
 # только admin (agentd._check_interrupt), /wipe — команды чата
-# (harness.WIPE_COMMANDS; русские дублёры удалены тем же решением).
+# (harness.WIPE_COMMANDS; русские дублёры удалены тем же решением),
+# /start — приветствие от модели (harness.START_COMMANDS, п89;
+# в меню — решением владельца 2026-12-22, п90: «добавь»).
 BOT_ADMIN_COMMANDS = (
+    {'command': 'start',
+     'description': 'поздороваться с ассистентом'},
     {'command': 'stop',
      'description': 'остановить текущий ход ассистента'},
     {'command': 'wipe',
@@ -606,7 +610,7 @@ BOT_ADMIN_COMMANDS = (
 @command('setcommands', 'setcommands [bot]',
          'Отправить список команд в меню Telegram (setMyCommands). '
          'Без аргумента — реестр CLI-команд; bot — админ-меню '
-         '(stop/wipe, только личные чаты)')
+         '(start/stop/wipe, только личные чаты)')
 def cmd_setcommands(ctx, args, ui):
     target = str(args[0]).strip().lower() if args else ''
     if target in ('', 'cli'):

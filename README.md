@@ -382,7 +382,7 @@ Backend'ы автодополнения: readline (Unix) или pyreadline3 (Win
 |---|---|
 | `whoami` | информация о боте (getMe) |
 | `setcommands` | отправить список команд в меню Telegram (setMyCommands); без аргумента — реестр CLI-команд |
-| `setcommands bot` | админ-меню бота: /stop и /wipe, только личные чаты (п88) |
+| `setcommands bot` | админ-меню бота: /start, /stop и /wipe, только личные чаты (п88, п90) |
 
 ### Сообщения
 | Команда | Описание |
