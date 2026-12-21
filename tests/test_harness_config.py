@@ -23,7 +23,9 @@
     компактификации (фон/буфер/модель саммари) доходят до Harness;
   * save/load: секция переживает round-trip;
   * session_path: дефолт None, относительный — от каталога конфига,
-    абсолютный — как есть; предупреждения «неизвестные ключи» нет.
+    абсолютный — как есть; предупреждения «неизвестные ключи» нет;
+  * п57: температура — дефолт 0.5, валидные 0–2, мусор/вне диапазона
+    — дефолт свойства; при enabled=true мусор — отказ старта.
 
 Запуск: python test_harness_config.py (cwd не важен).
 """
@@ -507,6 +509,46 @@ check('лимиты сессий: отрицательное — дефолт',
       c.harness_session_max_mb == 10)
 c = cfg_with({'harness': {'session_max_mb': 2.5}})
 check('лимиты сессий: дробное читается', c.harness_session_max_mb == 2.5)
+
+# 16. Температура (п57): дефолт 0.5, валидные значения, мусор/вне
+#     диапазона — дефолт свойства; при enabled=true мусор — отказ старта
+c = cfg_with({'token': 'x'})
+check('temperature: дефолт 0.5', c.harness_temperature == 0.5)
+c = cfg_with({'harness': {'temperature': None}})
+check('temperature: None — дефолт', c.harness_temperature == 0.5)
+c = cfg_with({'harness': {'temperature': 1.75}})
+check('temperature: валидное читается', c.harness_temperature == 1.75)
+c = cfg_with({'harness': {'temperature': 0}})
+check('temperature: 0 — валидно (детерминизм)',
+      c.harness_temperature == 0)
+c = cfg_with({'harness': {'temperature': 2}})
+check('temperature: 2 — валидно (граница llama.cpp)',
+      c.harness_temperature == 2)
+c = cfg_with({'harness': {'temperature': 'abc'}})
+check('temperature: мусор — дефолт свойства', c.harness_temperature == 0.5)
+c = cfg_with({'harness': {'temperature': -0.1}})
+check('temperature: ниже диапазона — дефолт свойства',
+      c.harness_temperature == 0.5)
+c = cfg_with({'harness': {'temperature': 2.5}})
+check('temperature: выше диапазона — дефолт свойства',
+      c.harness_temperature == 0.5)
+c = cfg_with({'harness': {'temperature': True}})
+check('temperature: bool — дефолт свойства', c.harness_temperature == 0.5)
+err = harness_config_error({'enabled': True, 'model': 'm',
+                            'temperature': 'abc'})
+check('temperature: мусор — отказ старта',
+      err is not None and 'temperature' in err)
+err = harness_config_error({'enabled': True, 'model': 'm',
+                            'temperature': 2.5})
+check('temperature: вне диапазона — отказ старта', err is not None)
+err = harness_config_error({'enabled': True, 'model': 'm',
+                            'temperature': 0.5})
+check('temperature: валидно — валидация молчит', err is None)
+err = harness_config_error({'enabled': True, 'model': 'm'})
+check('temperature: не задана — валидация молчит', err is None)
+err = harness_config_error({'enabled': False, 'temperature': 'abc'})
+check('temperature: выключено — валидация молчит (дефолты в силе)',
+      err is None)
 
 # Итог
 print()

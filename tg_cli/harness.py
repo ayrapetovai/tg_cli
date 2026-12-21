@@ -264,11 +264,16 @@ class LLMClient:
     """Клиент OpenAI-совместимого API: chat.completions + инструменты."""
 
     def __init__(self, base_url, api_key, model,
-                 timeout=DEFAULT_TIMEOUT, transport=None, abort=None):
+                 timeout=DEFAULT_TIMEOUT, transport=None, abort=None,
+                 temperature=None):
         self.base_url = (base_url or '').rstrip('/')
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        # Температура сэмплирования (п57): None — не передавать
+        # (серверный дефолт endpoint); значение — поле payload
+        # каждого вызова (компактификация наследует)
+        self.temperature = temperature
         # Жёсткое прерывание вызова (п50): ручка демона — fire()
         # закрывает сокет блокирующего вызова. Не задана — своя
         # (клиент живёт без прерывания: fire некому позвать)
@@ -294,6 +299,8 @@ class LLMClient:
         payload = {'model': self.model, 'messages': messages}
         if tools:
             payload['tools'] = tools
+        if self.temperature is not None:
+            payload['temperature'] = self.temperature
         try:
             resp = self._transport(f'{self.base_url}/chat/completions',
                                    payload, self.timeout)

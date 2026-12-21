@@ -50,6 +50,10 @@ HARNESS_DEFAULTS = {
                                   # владельца 2026-12-18; 0 — не
                                   # ограничен)
     'max_iters': 25,              # максимум итераций инструментов на сообщение
+    'temperature': 0.5,           # температура сэмплирования (п57):
+                                  # харнес всегда шлёт её; 0–2
+                                  # (границы llama.cpp); решение
+                                  # владельца 2026-12-19
     'prompts': {'admin': None, 'user': None},  # override системных промптов
                                   # (None — дефолт в коде)
     'agents_md': True,            # инструкции AGENTS.md (2026-12-21,
@@ -228,6 +232,19 @@ def token_placeholder_error(token):
     return None
 
 
+def _harness_temperature_ok(v):
+    """Значение температуры валидно: число (или числовая строка) в
+    диапазоне 0–2 (границы llama.cpp; п57). None/bool/мусор — не
+    валидно; nan/inf — вне диапазона (сравнения с nan дают False)."""
+    if isinstance(v, bool):
+        return False
+    try:
+        t = float(v)
+    except (TypeError, ValueError):
+        return False
+    return 0.0 <= t <= 2.0
+
+
 def harness_config_error(harness_section):
     """Валидация секции harness (HARNESS.md «Конфиг»): None — ошибок нет;
     строка — причина отказа стартовать.
@@ -257,6 +274,15 @@ def harness_config_error(harness_section):
                     f'шаблона ({v!r}): заполни конфиг')
     if not (str(harness_section.get('model') or '').strip()):
         return 'enabled=true, но не задана harness.model'
+
+    # Температура сэмплирования (п57): если задана (не None) — число
+    # в диапазоне 0–2 (границы llama.cpp); мусор — отказ старта:
+    # иначе каждый вызов модели падал бы в рантайме
+    if harness_section.get('temperature') is not None:
+        t_val = harness_section['temperature']
+        if not _harness_temperature_ok(t_val):
+            return (f'enabled=true, но harness.temperature — не число '
+                    f'в диапазоне 0–2 ({t_val!r})')
 
     # Неизвестные ключи — предупреждение в журнал, старт не блокируем
     unknown = set(harness_section.keys()) - set(HARNESS_DEFAULTS.keys())
@@ -708,6 +734,18 @@ class Config:
         """Максимум итераций инструментов на сообщение (защита от
         зациклившегося tool-call); мусор/меньше 1 — дефолт."""
         return self._harness_num('max_iters', minimum=1)
+
+    @property
+    def harness_temperature(self):
+        """Температура сэмплирования (п57): число 0–2 (границы
+        llama.cpp). Не задана/None — дефолт 0.5 (решение владельца
+        2026-12-19: харнес всегда шлёт температуру, серверный дефолт
+        к нему не применяется). Мусор/вне диапазона — дефолт; жёсткий
+        отказ старта при enabled — harness_config_error."""
+        v = self.harness.get('temperature')
+        if not _harness_temperature_ok(v):
+            return HARNESS_DEFAULTS['temperature']
+        return float(v)
 
     @property
     def harness_prompts(self):

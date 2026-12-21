@@ -1149,13 +1149,16 @@ class AgentDaemon:
             _summary_client = None
             _cm = self.cfg.harness_compaction_model
             if _cm:
-                _summary_client = LLMClient(self.cfg.harness_base_url,
-                                            self.cfg.harness_api_key, _cm)
+                _summary_client = LLMClient(
+                    self.cfg.harness_base_url, self.cfg.harness_api_key,
+                    _cm, temperature=self.cfg.harness_temperature)
             # Клиент сессии: ручка LLMAbort — жёсткое прерывание
-            # блокирующего вызова (п50): /stop закрывает сокет
-            _llm_client = LLMClient(self.cfg.harness_base_url,
-                                    self.cfg.harness_api_key,
-                                    self.cfg.harness_model)
+            # блокирующего вызова (п50): /stop закрывает сокет;
+            # температура (п57) — дефолт 0.5, харнес всегда шлёт
+            _llm_client = LLMClient(
+                self.cfg.harness_base_url, self.cfg.harness_api_key,
+                self.cfg.harness_model,
+                temperature=self.cfg.harness_temperature)
             self._harness_abort = _llm_client.abort
             self.harness = Harness(
                 _llm_client,

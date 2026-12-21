@@ -4,7 +4,8 @@
 Два слоя проверки:
   1. Контракт нормализации на сценарном транспорте: текст, tool_calls
      (валидный и кривой JSON в arguments), content-список, пустой
-     текст, ошибка провайдера в 200, пустые choices, мусор, usage.
+     текст, ошибка провайдера в 200, пустые choices, мусор, usage;
+     поле payload температуры (п57).
   2. Реальный путь urllib на локальном HTTP-сервере-заглушке:
      200 (полный цикл complete + URL/auth/тело запроса), 401 (ключ
      отклонён), 500 (сообщение провайдера), не-JSON, таймаут.
@@ -179,6 +180,25 @@ try:
     check('сбой транспорта: обёртка LLMError', False)
 except LLMError as e:
     check('сбой транспорта: обёртка LLMError', 'внезапное' in str(e))
+
+# 1i. Температура (п57): поле payload — только если задана
+seen_payloads = []
+
+
+def capture_transport(url, payload, timeout):
+    seen_payloads.append(payload)
+    return MSG(content='ok')
+
+
+c = LLMClient('http://x/v1', 'k', 'm', transport=capture_transport,
+              temperature=0.5)
+c.complete([{'role': 'user', 'content': 'hi'}])
+check('п57: температура задана — поле в payload',
+      seen_payloads[-1].get('temperature') == 0.5)
+c = LLMClient('http://x/v1', 'k', 'm', transport=capture_transport)
+c.complete([{'role': 'user', 'content': 'hi'}])
+check('п57: температура не задана — поля в payload нет',
+      'temperature' not in seen_payloads[-1])
 
 # --- 2. Реальный путь urllib: локальный сервер-заглушка ----------------------
 
