@@ -348,10 +348,14 @@ check('session_path: дефолт None', c.harness_session_path is None)
 c = cfg_with({'token': 'x', 'harness': {'session_path': '  sess/my.db  '}})
 check('session_path: относительный — от каталога конфига',
       c.harness_session_path == str(TMP / 'sess' / 'my.db'))
+# п77: на Linux «C:\...» не абсолютный (Path.is_absolute — False) —
+# абсолютный путь по платформе
+abs_s = (r'C:\other\sess.db' if sys.platform == 'win32'
+         else '/other/sess.db')
 c = cfg_with({'token': 'x',
-              'harness': {'session_path': r'C:\other\sess.db'}})
+              'harness': {'session_path': abs_s}})
 check('session_path: абсолютный — как есть',
-      c.harness_session_path == r'C:\other\sess.db')
+      c.harness_session_path == abs_s)
 c = cfg_with({'token': 'x', 'harness': {'session_path': '   '}})
 check('session_path: только пробелы — None', c.harness_session_path is None)
 cap2 = _Capture()

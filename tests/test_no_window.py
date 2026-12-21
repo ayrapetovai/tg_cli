@@ -188,16 +188,29 @@ saved_u = os.environ.pop('USERNAME', None)
 saved_d = os.environ.pop('USERDOMAIN', None)
 subprocess.check_output = fake_co
 try:
-    who = security._current_user()
+    if sys.platform == 'win32':
+        who = security._current_user()
+        ok_who = (who == 'DOMAIN\\user' and bool(co_calls)
+                  and co_calls[0].get('creationflags') == EXPECT)
+        name_who = 'security._current_user: whoami с creationflags'
+    else:
+        # п77: whoami/mbcs — Windows-механика; на POSIX _current_user
+        # берёт учётку из переменных окружения (без вызова детей)
+        os.environ['USERNAME'] = 'user'
+        os.environ['USERDOMAIN'] = 'DOMAIN'
+        who = security._current_user()
+        ok_who = who == 'DOMAIN\\user' and not co_calls
+        name_who = ('security._current_user: учётка из переменных '
+                    'окружения (POSIX — без whoami)')
 finally:
     subprocess.check_output = orig_co
+    os.environ.pop('USERNAME', None)
+    os.environ.pop('USERDOMAIN', None)
     if saved_u is not None:
         os.environ['USERNAME'] = saved_u
     if saved_d is not None:
         os.environ['USERDOMAIN'] = saved_d
-check('security._current_user: whoami с creationflags',
-      who == 'DOMAIN\\user' and bool(co_calls)
-      and co_calls[0].get('creationflags') == EXPECT)
+check(name_who, ok_who)
 
 # 7. voice/tts: pip install движка (engine_installed → False)
 def setup_check(mod):

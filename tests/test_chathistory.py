@@ -342,9 +342,13 @@ check('конфиг: мусор МБ — дефолт',
 c.data['harness']['chat_history_path'] = 'rel/history.db'
 check('конфиг: относительный путь — от каталога конфига',
       c.harness_chat_history_path == str(pp / 'rel' / 'history.db'))
-c.data['harness']['chat_history_path'] = r'C:\abs\history.db'
+# п77: на Linux «C:\...» не абсолютный (Path.is_absolute — False) —
+# абсолютный путь по платформе
+abs_h = (r'C:\abs\history.db' if sys.platform == 'win32'
+         else '/abs/history.db')
+c.data['harness']['chat_history_path'] = abs_h
 check('конфиг: абсолютный путь — как есть',
-      c.harness_chat_history_path == r'C:\abs\history.db')
+      c.harness_chat_history_path == abs_h)
 c.data['harness']['chat_history_path'] = '   '
 check('конфиг: только пробелы — None',
       c.harness_chat_history_path is None)

@@ -26,6 +26,16 @@ from tg_cli.commands import (CommandError, Context,
 from tg_cli.config import Config
 from tg_cli.user_api import UserApi, UserApiError
 
+# telethon (п77): секция 10 (форма 2FA-логина) требует Telethon — без
+# него файл пропускается, регрессия не краснеет целиком (полный прогон:
+# pip install -r requirements-dev.txt)
+try:
+    import telethon  # noqa: F401
+except ImportError:
+    print('SKIP: telethon не установлен — тесты пропущены '
+          '(pip install -r requirements-dev.txt)')
+    sys.exit(0)
+
 FAILED = []
 TOTAL = 0
 

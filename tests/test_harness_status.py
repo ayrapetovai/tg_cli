@@ -71,10 +71,17 @@ def make(harness_on=True):
     # при одном TMP секции делили бы общую историю
     _sessions_n[0] += 1
     # merge_window 0: склейка п64 выключена — счётчики статуса
-    # проверяются по отдельным ходам (склейка — test_harness_merge.py)
+    # проверяются по отдельным ходам (склейка — test_harness_merge.py).
+    # steer False (п77): то же самое — секция 5 шлёт два сообщения в
+    # один чат подряд; при включённом steer под параллельной нагрузкой
+    # второе могло уйти в steer-inbox первого хода (один ход вместо
+    # двух) — счётчики статуса зависели бы от планировщика потоков
+    # (зелёный в одиночном прогоне, красный в пуле). Steering покрыт
+    # секцией 25 test_agentd.py.
     cfg_data = {'token': 'x', 'admins': ['777'],
                 'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                             'merge_window': 0, 'auto_report_admin': True,
+                            'steer': False,
                             'session_path': str(
                                 TMP / f'harness.{_sessions_n[0]}.session')}}
     if not harness_on:

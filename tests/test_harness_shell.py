@@ -67,17 +67,26 @@ check('shell: ненулевой код возврата виден модели
 r = execute('shell', {'command': 'echo err 1>&2'}, WD)
 check('shell: stderr объединён с stdout', 'err' in r)
 
-# 2. Таймаут
+# 2. Таймаут (п77: «медленная» команда по платформе — ping специфичен
+# для cmd)
+if sys.platform == 'win32':
+    slow_cmd = 'ping -n 5 127.0.0.1 >nul'
+else:
+    slow_cmd = 'sleep 30'
 try:
-    execute('shell', {'command': 'ping -n 5 127.0.0.1 >nul',
-                      'timeout': 1}, WD)
+    execute('shell', {'command': slow_cmd, 'timeout': 1}, WD)
     check('shell: таймаут — честная ошибка', False)
 except ToolError as e:
     check('shell: таймаут — честная ошибка', 'не завершилась' in str(e))
 
-# 3. Усечение большого вывода
-r = execute('shell',
-            {'command': 'for /l %i in (1,1,3000) do @echo line %i'}, WD)
+# 3. Усечение большого вывода (п77: генератор строк по платформе —
+# for /l специфичен для cmd)
+if sys.platform == 'win32':
+    many_cmd = 'for /l %i in (1,1,3000) do @echo line %i'
+else:
+    many_cmd = ('i=1; while [ $i -le 3000 ]; do echo "line $i"; '
+                'i=$((i + 1)); done')
+r = execute('shell', {'command': many_cmd}, WD)
 lines = r.splitlines()
 check('shell: усечение — превью и пометка с путём файла',
       'truncated: showing 500 of 3000 lines' in r
@@ -90,21 +99,26 @@ check('shell: полный вывод в файле',
 check('shell: превью ограничено 500 строками', len(lines) == 502)
 
 # 4. Рабочий каталог: любые пути по всей системе (confinement снят
-#    решением владельца 2026-12-18)
-r = execute('shell', {'command': 'cd', 'workdir': 'zzwork'}, WD)
+#    решением владельца 2026-12-18). п77: команда «показать текущий
+#    каталог» по платформе — cd в cmd печатает каталог, POSIX-sh молчит
+#    (печатает pwd)
+dir_cmd = 'cd' if sys.platform == 'win32' else 'pwd'
+r = execute('shell', {'command': dir_cmd, 'workdir': 'zzwork'}, WD)
 check('shell: workdir — команда видит подкаталог', 'zzwork' in r)
-r = execute('shell', {'command': 'cd', 'workdir': '..'}, WD)
+r = execute('shell', {'command': dir_cmd, 'workdir': '..'}, WD)
 check('shell: workdir «..» вне каталога — команда выполняется',
       'exit code: 0' in r)
 WIDE = TMP.parent / 'tgcli_shell_wide'
 WIDE.mkdir(parents=True, exist_ok=True)
-r = execute('shell', {'command': 'cd', 'workdir': str(WIDE)}, WD)
+r = execute('shell', {'command': dir_cmd, 'workdir': str(WIDE)}, WD)
 check('shell: абсолютный workdir вне — разрешён',
       'tgcli_shell_wide' in r)
 
-# 5. Окружение TGCLI_CHAT_ID
-r = execute('shell', {'command': 'echo %TGCLI_CHAT_ID%'}, WD,
-            chat_id='42')
+# 5. Окружение TGCLI_CHAT_ID (п77: подстановка переменной по платформе —
+# %VAR% у cmd, $VAR у POSIX-sh)
+env_cmd = ('echo %TGCLI_CHAT_ID%' if sys.platform == 'win32'
+           else 'echo $TGCLI_CHAT_ID')
+r = execute('shell', {'command': env_cmd}, WD, chat_id='42')
 check('shell: TGCLI_CHAT_ID в окружении', '42' in r)
 
 # 6. Ошибочные аргументы
@@ -207,7 +221,7 @@ d = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
 names = {s['function']['name'] for s in agentd.HARNESS_TOOL_SCHEMAS}
 check('демон: схема shell в наборе', 'shell' in names)
 d._harness_chat = '99'
-r = d._harness_tool('shell', {'command': 'echo %TGCLI_CHAT_ID%'})
+r = d._harness_tool('shell', {'command': env_cmd})
 check('диспетч: shell через _harness_tool (chat из контекста)',
       'exit code: 0' in r and '99' in r)
 

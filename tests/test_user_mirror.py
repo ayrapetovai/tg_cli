@@ -29,6 +29,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tg_cli import agentd
 from tg_cli.user_api import UserApi, message_to_dict
 
+# telethon (п77): message_to_dict используется по всему файлу — без
+# Telethon файл пропускается, регрессия не краснеет целиком (полный
+# прогон: pip install -r requirements-dev.txt)
+try:
+    import telethon  # noqa: F401
+except ImportError:
+    print('SKIP: telethon не установлен — тесты пропущены '
+          '(pip install -r requirements-dev.txt)')
+    sys.exit(0)
+
 FAILED = []
 TOTAL = 0
 

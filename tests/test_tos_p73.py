@@ -37,6 +37,16 @@ from tg_cli.api import TelegramApi, TelegramError
 from tg_cli.config import Config, HARNESS_DEFAULTS
 from tg_cli.user_api import message_to_dict
 
+# telethon (п77): message_to_dict (секция 6) требует Telethon — без него
+# файл пропускается, регрессия не краснеет целиком (полный прогон:
+# pip install -r requirements-dev.txt)
+try:
+    import telethon  # noqa: F401
+except ImportError:
+    print('SKIP: telethon не установлен — тесты пропущены '
+          '(pip install -r requirements-dev.txt)')
+    sys.exit(0)
+
 TMP = Path(tempfile.gettempdir()) / 'tgcli_tos_p73'
 if TMP.exists():
     shutil.rmtree(TMP, ignore_errors=True)

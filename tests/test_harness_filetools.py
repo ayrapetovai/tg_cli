@@ -234,7 +234,11 @@ check('wide: абсолютный путь вне workdir — разрешён',
 r = execute('write', {'path': '../outside/rel.txt', 'content': 'y'}, WD_W)
 check('wide: относительная трассировка через «..» — разрешена',
       (WIDE / 'outside' / 'rel.txt').read_text(encoding='utf-8') == 'y')
-r = execute('read', {'path': 'C:\\Windows\\win.ini'}, WD_W)
+# п77: системный файл по платформе (win.ini — Windows, /etc/hostname —
+# Linux/POSIX)
+sys_file = (r'C:\Windows\win.ini' if sys.platform == 'win32'
+            else '/etc/hostname')
+r = execute('read', {'path': sys_file}, WD_W)
 check('wide: системный файл — читается', r.startswith('1: '))
 
 # 7a. Усечение длинных строк в read (PROPOSALS.md п32, конфиг
