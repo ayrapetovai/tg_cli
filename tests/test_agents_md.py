@@ -1,0 +1,271 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты инструкций AGENTS.md (2026-12-21, вариант А по образцу opencode).
+
+Матрица:
+  * collect_instructions: пусто (нет источников) — ''; глобальный файл —
+    рендер «Instructions from: <путь>\\n<контент>»; отсутствующий файл —
+    молча пусто (норма); пустой файл — блок с пустым контентом (как у
+    opencode);
+  * обход вверх: от workdir до корня диска, ближайший файл первым; файлы
+   родительских директорий temp-дерева учитываются (проба окружения);
+  * дедупликация: глобальный файл внутри зоны обхода — один раз (позиция
+    глобального — первая);
+  * потолок размера: файл больше max_bytes пропускается, ровно max_bytes —
+    входит (граница); дефолт — 512 КБ (opencode SessionInstructions.MAX_BYTES);
+  * доп. источники: явный путь, glob-шаблон (сортировка), отсутствующий
+    путь и пустые/нестроковые записи — молча пропускаются;
+  * конфиг: дефолты (True/None/[]), agents_md=False, обрезка пробелов,
+    extra — список с фильтрацией, мусор (не список) — пусто;
+  * интеграция Harness: админ-ход — блок после системного промпта и до
+    блока Current chat; user-ход — промпт без инжекта; agents_md=False —
+    без инжекта; Session.workdir приоритетнее дефолта harness.workdir;
+    context_usage учитывает блок (оценка не расходится с запросом).
+
+Запуск: python test_agents_md.py (cwd не важен).
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tg_cli.config import HARNESS_DEFAULTS, Config
+from tg_cli.harness import (AGENTS_MD_MAX_BYTES, AGENTS_MD_NAME, Harness,
+                            SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER,
+                            collect_instructions)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+def write_file(path, content):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding='utf-8')
+    return str(p)
+
+
+def read_file(path):
+    return Path(path).read_text(encoding='utf-8')
+
+
+def ancestor_agents_md(start):
+    """Проба окружения: AGENTS.md в предках директории start (ближайший
+    первым). В temp-дереве могут лежать файлы владельца — они законно
+    попадают в контекст; ожидаемые значения теста их учитывают."""
+    out = []
+    cur = os.path.dirname(os.path.abspath(start))
+    while True:
+        p = os.path.join(cur, AGENTS_MD_NAME)
+        if os.path.isfile(p):
+            out.append(p)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return out
+
+
+def render(files):
+    """Эталонный рендер opencode: блоки через пустую строку."""
+    return '\n\n'.join('Instructions from: %s\n%s' % (p, c)
+                       for p, c in files)
+
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_agents_md_unit'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(parents=True)
+
+# 1. Базовый сборщик
+empty = collect_instructions()
+check('пусто: нет источников — пустая строка', empty == '')
+
+g = write_file(TMP / 'g' / AGENTS_MD_NAME, 'глобальные правила')
+check('глобальный файл: рендер «Instructions from: <путь>\\n<контент>»',
+      collect_instructions(global_path=g)
+      == 'Instructions from: %s\n%s' % (g, 'глобальные правила'))
+check('глобальный файл отсутствует — молча пусто',
+      collect_instructions(global_path=str(TMP / 'нет' / AGENTS_MD_NAME)) == '')
+
+e = write_file(TMP / 'e' / AGENTS_MD_NAME, '')
+check('пустой файл: блок с пустым контентом (как у opencode)',
+      collect_instructions(global_path=e)
+      == 'Instructions from: %s\n' % e)
+
+# 2. Обход вверх: ближайший первым, предки temp-дерева учитываются
+root = str(TMP / 'walk')
+f_root = write_file(os.path.join(root, AGENTS_MD_NAME), 'корень дерева')
+f_sub = write_file(os.path.join(root, 'sub', AGENTS_MD_NAME), 'поддерево')
+deep = os.path.join(root, 'sub', 'deep')
+os.makedirs(deep, exist_ok=True)
+out = collect_instructions(workdir=deep)
+expected = [(f_sub, 'поддерево'), (f_root, 'корень дерева')]
+for p in ancestor_agents_md(root):
+    expected.append((p, read_file(p)))
+check('обход вверх: ближайший файл первым, дальше — выше',
+      out == render(expected))
+check('обход вверх: workdir=None — только глобальный/доп.',
+      collect_instructions(workdir=None, global_path=g)
+      == render([(g, 'глобальные правила')]))
+check('обход вверх: несуществующая директория — не падает',
+      collect_instructions(workdir=str(TMP / 'нетТакой')) == '')
+
+# 3. Дедупликация: глобальный внутри зоны обхода — один раз
+out = collect_instructions(workdir=os.path.join(root, 'sub'),
+                           global_path=f_root)
+check('дедупликация: глобальный файл в зоне обхода — один раз',
+      out.count('Instructions from: %s' % f_root) == 1)
+check('дедупликация: позиция глобального — первая (порядок opencode)',
+      out.index('Instructions from: %s' % f_root)
+      < out.index('Instructions from: %s' % f_sub))
+
+# 4. Потолок размера: граница включительно
+big = write_file(TMP / 'big' / AGENTS_MD_NAME, 'x' * 11)
+small = write_file(TMP / 'small' / AGENTS_MD_NAME, 'y' * 10)
+out = collect_instructions(global_path=big, max_bytes=10)
+check('потолок: файл больше max_bytes — пропущен', out == '')
+out = collect_instructions(global_path=small, max_bytes=10)
+check('граница: ровно max_bytes — входит',
+      out == 'Instructions from: %s\n%s' % (small, 'y' * 10))
+check('дефолтный потолок — 512 КБ (opencode MAX_BYTES)',
+      AGENTS_MD_MAX_BYTES == 512 * 1024)
+
+# 5. Доп. источники
+d1 = write_file(TMP / 'extra' / 'a.md', 'первый')
+d2 = write_file(TMP / 'extra' / 'b.md', 'второй')
+out = collect_instructions(extra=[str(TMP / 'extra' / '*.md')])
+check('glob-шаблон: файлы в сортировке',
+      out == render([(d1, 'первый'), (d2, 'второй')]))
+out = collect_instructions(extra=[str(TMP / 'extra' / 'a.md'),
+                                  str(TMP / 'extra' / 'нет.md'),
+                                  '', '   ', None, 42])
+check('доп.: явный путь + мусор/пропуски — только существующий',
+      out == render([(d1, 'первый')]))
+out = collect_instructions(global_path=d1,
+                           extra=[str(TMP / 'extra' / 'a.md')])
+check('доп.: дедупликация с глобальным — один раз',
+      out.count('Instructions from: %s' % d1) == 1)
+
+# 6. Конфиг: дефолты и свойства
+check('HARNESS_DEFAULTS: ключи agents_md* на месте',
+      HARNESS_DEFAULTS.get('agents_md') is True
+      and HARNESS_DEFAULTS.get('agents_md_global') is None
+      and HARNESS_DEFAULTS.get('agents_md_extra') == [])
+
+
+def cfg_with(data):
+    """Config с файлом: data — содержимое."""
+    p = TMP / ('cfg_%d.json' % abs(hash(json.dumps(data, sort_keys=True,
+                                                   default=str))))
+    p.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+    return Config(p)
+
+
+c = cfg_with({'harness': {'enabled': True, 'model': 'm'}})
+check('дефолты: agents_md=True, global=None, extra=[]',
+      c.harness_agents_md is True
+      and c.harness_agents_md_global is None
+      and c.harness_agents_md_extra == [])
+c = cfg_with({'harness': {'agents_md': False,
+                          'agents_md_global': '  P \\ ',
+                          'agents_md_extra': [' p1 ', '', '  ', 7]}})
+check('agents_md=False — выключено', c.harness_agents_md is False)
+check('agents_md_global: пробелы — строка', c.harness_agents_md_global == 'P \\')
+check('agents_md_global: пусто — None',
+      cfg_with({'harness': {'agents_md_global': '   '}})
+      .harness_agents_md_global is None)
+check('agents_md_extra: обрезка и фильтрация мусора',
+      c.harness_agents_md_extra == ['p1', '7'])
+check('agents_md_extra: не список — пусто',
+      cfg_with({'harness': {'agents_md_extra': 'строка'}})
+      .harness_agents_md_extra == [])
+
+# 7. Интеграция Harness (FakeLLM — сценарные ответы)
+def text_resp(text):
+    return {'text': text, 'tool_calls': [],
+            'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
+                      'total_tokens': 0}}
+
+
+class FakeLLM:
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+
+    def complete(self, messages, tools=None):
+        self.calls.append({'messages': [dict(m) for m in messages],
+                           'tools': tools})
+        item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
+        return item
+
+
+wd = str(TMP / 'harness_wd')
+f_wd = write_file(os.path.join(wd, AGENTS_MD_NAME), 'правила воркдира')
+f_glob = write_file(TMP / 'harness_g' / AGENTS_MD_NAME, 'глобальное правило')
+
+llm = FakeLLM([text_resp('ок')])
+h = Harness(llm, agents_md_global=f_glob, workdir=wd)
+h.handle(1, 'привет', is_admin=True)
+sys_msg = llm.calls[0]['messages'][0]['content']
+check('админ-ход: блок инструкций в системном промпте',
+      'Instructions from: %s' % f_wd in sys_msg)
+check('админ-ход: порядок — глобальный до проектного',
+      sys_msg.index('Instructions from: %s' % f_glob)
+      < sys_msg.index('Instructions from: %s' % f_wd))
+check('админ-ход: блок после системного промпта',
+      sys_msg.startswith(SYSTEM_PROMPT_ADMIN))
+check('админ-ход: блок до рантайм-контекста чата',
+      sys_msg.index('Instructions from:') < sys_msg.index('# Current chat'))
+
+llm = FakeLLM([text_resp('ок')])
+h_user = Harness(llm, agents_md_global=f_glob, workdir=wd)
+h_user.handle(2, 'привет')   # не-админ
+check('user-ход: промпт без инжекта (SYSTEM_PROMPT_USER дословно)',
+      llm.calls[0]['messages'][0]['content'] == SYSTEM_PROMPT_USER)
+
+llm = FakeLLM([text_resp('ок')])
+h2 = Harness(llm, agents_md=False, agents_md_global=f_glob, workdir=wd)
+h2.handle(3, 'привет', is_admin=True)
+check('agents_md=False: инжекта нет',
+      'Instructions from:' not in
+      llm.calls[0]['messages'][0]['content'])
+
+# Session.workdir приоритетнее дефолта harness.workdir
+other = str(TMP / 'harness_other')
+f_other = write_file(os.path.join(other, AGENTS_MD_NAME), 'правила другой сессии')
+llm = FakeLLM([text_resp('ок')])
+h3 = Harness(llm, workdir=wd)
+h3.sessions.get(4).workdir = other
+h3.handle(4, 'привет', is_admin=True)
+sys_msg = llm.calls[0]['messages'][0]['content']
+check('Session.workdir: приоритет над дефолтом harness.workdir',
+      ('Instructions from: %s' % f_other in sys_msg)
+      and ('Instructions from: %s' % f_wd not in sys_msg))
+
+# context_usage: оценка включает блок (не расходится с запросом)
+u_on = h.context_usage(1)
+u_off = h2.context_usage(3)
+check('context_usage: оценка с инструкциями больше (блок учтён)',
+      u_on is not None and u_off is not None and u_on['est'] > u_off['est'])
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

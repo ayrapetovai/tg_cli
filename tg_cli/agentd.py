@@ -1715,6 +1715,15 @@ class AgentDaemon:
                     retention_days=self.cfg.harness_session_retention_days),
                 max_iters=self.cfg.harness_max_iters,
                 prompts=self.cfg.harness_prompts,
+                # Инструкции AGENTS.md (2026-12-21, вариант А по образцу
+                # opencode): глобальный файл по умолчанию — AGENTS.md
+                # рядом с конфигом (нет файла — молча пропускается)
+                agents_md=self.cfg.harness_agents_md,
+                agents_md_global=(self.cfg.harness_agents_md_global or
+                                  str(Path(self.cfg.path).parent
+                                      / 'AGENTS.md')),
+                agents_md_extra=self.cfg.harness_agents_md_extra,
+                workdir=self.cfg.harness_workdir,
                 auto_report_admin=self.cfg.harness_auto_report_admin,
                 auto_report_user=self.cfg.harness_auto_report_user,
                 budget=TokenBudget(self.cfg.harness_token_cap_per_day),

@@ -28,6 +28,7 @@
 с откатом истории хода.
 """
 
+import glob
 import http.client
 import json
 import os
@@ -597,6 +598,130 @@ def _chat_context(sys_text, chat_id, chat_title=None):
             'Deliver your replies there: the chat parameter of the send '
             'tool is optional — without it the message goes to this '
             'chat; you may also pass the id explicitly.')
+
+
+# ---- инструкции AGENTS.md (2026-12-21; решение владельца — вариант А) ---------
+# Механика по образцу opencode (InstructionDiscovery + ConfigInstructionPlugin):
+# файлы-инструкции собираются при сборке промпта КАЖДОГО хода и добавляются в
+# системный промпт админ-сессии отдельным блоком. Отличия от opencode (осознанные):
+# - нет watcher'а и диффов: промпт пересобирается каждый ход, правка файла
+#   подхватывается со следующего хода (у opencode — watcher + diff-уведомления);
+# - нет фолбэка CLAUDE.md и удалённых источников (URL): для нашего сценария
+#   не нужны;
+# - инжект только в админ-сессии: user-роль — без инструментов и рабочей
+#   директории, инструкции владельца ей не относятся.
+# Порядок источников как у opencode: сначала глобальный файл, затем обход от
+# рабочей директории вверх (ближайшие к дальним), затем доп. источники конфига.
+
+AGENTS_MD_NAME = 'AGENTS.md'
+
+# Потолок размера одного файла (БАЙТЫ): opencode SessionInstructions.MAX_BYTES —
+# файл больше этого уже не инструкция, а вытеснение истории; пропускается
+# с предупреждением.
+AGENTS_MD_MAX_BYTES = 512 * 1024
+
+
+def _agents_md_read(path, max_bytes):
+    """Один файл инструкций: текст или None (нет/не читается/слишком большой).
+    Отсутствие файла — НОРМАЛЬНЫЙ случай (молча); проблемы чтения и
+    превышение размера — warning в лог (демон живёт дальше)."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read(max_bytes + 1)
+    except OSError:
+        return None
+    if len(data) > max_bytes:
+        _log.warning('AGENTS.md пропущен (слишком большой, >%d байт): %s',
+                     max_bytes, path)
+        return None
+    return data.decode('utf-8', 'replace')
+
+
+def _agents_md_key(path):
+    """Ключ дедупликации: нормализованный абсолютный путь (на Windows
+    регистронезависимый — normcase)."""
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _agents_md_walk(workdir, max_bytes, seen):
+    """Обход вверх от workdir до корня диска: AGENTS.md каждой директории
+    (один файл на директорию; дубликаты по seen пропускаются)."""
+    out = []
+    try:
+        current = os.path.abspath(str(workdir))
+    except (TypeError, ValueError):
+        return out
+    while True:
+        candidate = os.path.join(current, AGENTS_MD_NAME)
+        key = _agents_md_key(candidate)
+        if key not in seen:
+            seen.add(key)
+            content = _agents_md_read(candidate, max_bytes)
+            if content is not None:
+                out.append((candidate, content))
+        parent = os.path.dirname(current)
+        if parent == current:      # корень диска (или UNC-шара) — стоп
+            break
+        current = parent
+    return out
+
+
+def _agents_md_sources(extra, max_bytes, seen):
+    """Доп. источники конфига: пути (~ раскрывается) и glob-шаблоны;
+    битые записи молча пропускаются."""
+    out = []
+    for src in extra or []:
+        src = str(src or '').strip()
+        if not src:
+            continue
+        expanded = os.path.expanduser(src)
+        if glob.has_magic(expanded):
+            matches = sorted(glob.glob(expanded, recursive=True))
+        elif os.path.isfile(expanded):
+            matches = [expanded]
+        else:
+            matches = []
+        for match in matches:
+            key = _agents_md_key(match)
+            if key in seen:
+                continue
+            seen.add(key)
+            content = _agents_md_read(match, max_bytes)
+            if content is not None:
+                out.append((match, content))
+    return out
+
+
+def collect_instructions(workdir=None, global_path=None, extra=None,
+                         max_bytes=AGENTS_MD_MAX_BYTES):
+    """Собрать инструкции AGENTS.md для промпта хода (строка; '' — нечего
+    инжектировать).
+
+    Источники (порядок как у opencode):
+    1. global_path — глобальный файл (дефолт демона: AGENTS.md рядом с
+       конфигом);
+    2. обход вверх от workdir (рабочая директория сессии или harness.workdir)
+       до корня диска — AGENTS.md каждой директории;
+    3. extra — доп. источники конфига (пути с ~ и glob-шаблоны).
+
+    Рендер дословно как у opencode: «Instructions from: <путь>\\n<контент>»,
+    блоки через пустую строку. Слишком большие файлы (>max_bytes) пропускаются
+    с предупреждением; отсутствующие — молча (норма)."""
+    seen = set()
+    files = []
+    if global_path:
+        key = _agents_md_key(global_path)
+        seen.add(key)
+        content = _agents_md_read(global_path, max_bytes)
+        if content is not None:
+            files.append((global_path, content))
+    if workdir:
+        files.extend(_agents_md_walk(workdir, max_bytes, seen))
+    files.extend(_agents_md_sources(extra, max_bytes, seen))
+    if not files:
+        return ''
+    return '\n\n'.join('Instructions from: %s\n%s' % (path, content)
+                       for path, content in files)
 
 
 def _with_images(msgs, img_msg, images):
@@ -1405,7 +1530,8 @@ class Harness:
                  budget=None, context_tokens=100000, compact_keep=8000,
                  auto_report_admin=False, auto_report_user=True,
                  background=True, compact_buffer=None, summary_client=None,
-                 interrupt_check=None):
+                 interrupt_check=None, agents_md=True,
+                 agents_md_global=None, agents_md_extra=None, workdir=None):
         self.client = client          # LLMClient или FakeLLM (тесты)
         # Жёсткое прерывание хода (п50): колбэк демона — True, если
         # /stop админа прилетел из чата АКТИВНОГО хода (событие
@@ -1417,6 +1543,15 @@ class Harness:
         self.executor = executor      # fn(name, arguments) -> результат
         self.max_iters = max_iters    # максимум раундов вызовов инструментов
         self.prompts = prompts        # override системных промптов (конфиг)
+        # Инструкции AGENTS.md (2026-12-21, вариант А): agents_md — вкл/выкл;
+        # agents_md_global — путь глобального файла (None — не используется);
+        # agents_md_extra — доп. источники (пути с ~ и glob-шаблоны);
+        # workdir — дефолтная рабочая директория хода (приоритет — у
+        # Session.workdir, инструмент cd)
+        self.agents_md = bool(agents_md)
+        self.agents_md_global = agents_md_global
+        self.agents_md_extra = list(agents_md_extra or [])
+        self.workdir = workdir
         self.auto_report_admin = auto_report_admin  # п69: доставка админ-финала
         self.auto_report_user = auto_report_user    # п69: доставка user-финала
         self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
@@ -1440,6 +1575,18 @@ class Harness:
         self.background = bool(background)
         self._bg = {}
         self._usage_lock = threading.Lock()
+
+    def _agents_md_text(self, session):
+        """Блок инструкций AGENTS.md для хода сессии ('' — выключено или
+        файлов нет). Выключено/пусто — системный промпт не меняется.
+        Обход вверх по директориям — от рабочей директории сессии
+        (Session.workdir — cd) или дефолта harness.workdir."""
+        if not self.agents_md:
+            return ''
+        workdir = (getattr(session, 'workdir', None) or self.workdir)
+        return collect_instructions(workdir=workdir,
+                                    global_path=self.agents_md_global,
+                                    extra=self.agents_md_extra)
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
                images=None, chat_title=None, steer_drain=None,
@@ -1516,6 +1663,12 @@ class Harness:
         session.role = role      # роль хода — для context_usage (status)
         sys_text = system_prompt(role, self.prompts, self.auto_report_admin)
         if is_admin:
+            # Инструкции AGENTS.md (2026-12-21): после системного промпта
+            # и до рантайм-контекста чата — как у opencode (agent system →
+            # instructions). User-роль — без инструментов, не инжектим
+            instr = self._agents_md_text(session)
+            if instr:
+                sys_text += '\n\n' + instr
             # п68: контекст текущего чата — модель знает, в какой чат
             # отправлять ответ (инцидент 2026-12-19: ответ из групповой
             # сессии ушёл в личку). User-роль — без инструментов, не нужен
@@ -1793,12 +1946,12 @@ class Harness:
 
     def context_usage(self, chat_id):
         """Оценка заполненности контекста сессии (agent status): запрос
-        ЦЕЛИКОМ (системный промпт + тулзы + история) против потолка
-        компактификации. Промпт/тулзы — как ход роли последнего хода
-        сессии (session.role); блок Current chat — без заголовка чата
-        (вне хода он неизвестен). Оценка — по символам (_est_tokens),
-        та же, что триггерит компактификацию: приближение, не токены
-        провайдера. Нет сессии — None."""
+        ЦЕЛИКОМ (системный промпт + инструкции AGENTS.md + тулзы + история)
+        против потолка компактификации. Промпт/тулзы — как ход роли
+        последнего хода сессии (session.role); блок Current chat — без
+        заголовка чата (вне хода он неизвестен). Оценка — по символам
+        (_est_tokens), та же, что триггерит компактификацию: приближение,
+        не токены провайдера. Нет сессии — None."""
         s = self.sessions.chats().get(chat_id)
         if s is None:
             return None
@@ -1806,6 +1959,11 @@ class Harness:
         sys_text = system_prompt('admin' if is_admin else 'user',
                                  self.prompts, self.auto_report_admin)
         if is_admin:
+            # Те же источники, что и в ходе (handle): оценка запроса не
+            # должна расходиться с реальным промптом (инструкции AGENTS.md)
+            instr = self._agents_md_text(s)
+            if instr:
+                sys_text += '\n\n' + instr
             sys_text = _chat_context(sys_text, chat_id)
         tools = None
         if is_admin and self.executor and self.tool_schemas:

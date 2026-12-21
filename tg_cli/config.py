@@ -52,6 +52,15 @@ HARNESS_DEFAULTS = {
     'max_iters': 25,              # максимум итераций инструментов на сообщение
     'prompts': {'admin': None, 'user': None},  # override системных промптов
                                   # (None — дефолт в коде)
+    'agents_md': True,            # инструкции AGENTS.md (2026-12-21,
+                                  # вариант А по образцу opencode):
+                                  # глобальный файл + обход вверх от
+                                  # workdir + доп. источники; False — выкл
+    'agents_md_global': None,     # путь глобального AGENTS.md; None —
+                                  # дефолт: AGENTS.md рядом с конфигом
+                                  # (разрешает agentd)
+    'agents_md_extra': [],        # доп. источники инструкций: пути
+                                  # (~ раскрывается) и glob-шаблоны
     'workdir': None,              # база относительных путей и корень
                                   # поиска файловых инструментов
                                   # (дефолт — cwd процесса демона);
@@ -718,6 +727,29 @@ class Config:
         пути по всей системе."""
         s = str(self.harness.get('workdir') or '').strip()
         return s or os.getcwd()
+
+    @property
+    def harness_agents_md(self):
+        """Инструкции AGENTS.md (bool; дефолт True — включено, как
+        discovery у opencode; False — выключено: промпт без файлов
+        инструкций)."""
+        return bool(self.harness.get('agents_md', True))
+
+    @property
+    def harness_agents_md_global(self):
+        """Путь глобального AGENTS.md (строка; None — дефолт:
+        AGENTS.md рядом с конфигом; дефолт разрешает agentd)."""
+        s = str(self.harness.get('agents_md_global') or '').strip()
+        return s or None
+
+    @property
+    def harness_agents_md_extra(self):
+        """Доп. источники инструкций: список строк (пути с ~
+        раскрытием и glob-шаблоны); мусор (не список) — пусто."""
+        v = self.harness.get('agents_md_extra')
+        if not isinstance(v, list):
+            return []
+        return [str(x).strip() for x in v if str(x or '').strip()]
 
     @property
     def harness_shell(self):
