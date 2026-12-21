@@ -1038,7 +1038,7 @@ st = ChatHistoryStore(p, per_chat_limit=100)
 st.record(rec(1, 'обычный текст'))
 # адверсарий для (a+)+b: строка БЕЗ хвостового b — экспоненциальный
 # бэктрекинг (с хвостовым b паттерн матчится мгновенно)
-st.record(rec(2, 'a' * 22 + '!'))
+st.record(rec(2, 'a' * 24 + '!'))
 try:
     st.search(query='(a+)+b', regex=True)
     check('ReDoS: search — RegexTimeout (честная ошибка)', False)
@@ -1052,7 +1052,7 @@ except ch41.RegexTimeout:
 check('ReDoS: обычный паттерн — не таймаутится',
       len(st.search(query='обычный', regex=True)) == 1)
 # опы: тайм-аут → CommandError с объяснением (для модели)
-d16._process_updates([upd(4, 'a' * 22 + '!')])
+d16._process_updates([upd(4, 'a' * 24 + '!')])
 try:
     d16.op_history({'query': '(a+)+b', 'regex': True})
     check('ReDoS: op_history — CommandError (тайм-аут)', False)
