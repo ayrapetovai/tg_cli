@@ -1,0 +1,273 @@
+"""Конвертация апдейтов Telegram → записи inbox (п82.1, вынесено
+из agentd.py 2026-12-21).
+
+Модульные функции без состояния демона: апдейт → словарь записи
+(message/callback/reaction), маркеры цитируемых сообщений (п63),
+автор пересылки (п65), приведение ID к строкам. Реэкспорт из
+agentd.py сохранён (agentd._agent_msg и т.д.) — commands.py и
+тесты не меняются.
+"""
+from .api import TelegramError
+from .commands import _sender_name, _upd_msg
+
+
+# Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
+# полный текст сообщения может быть длинным (до 4096), для контекста
+# достаточно начала; обрезка помечается многоточием.
+REPLY_TEXT_LIMIT = 200
+
+
+# п63: метки типа нетекстового цитируемого сообщения — маркер ответа
+# самодокументирующийся («документ: photo.png» вместо голого
+# «[ответ на #682]»); ключи — как в _agent_msg (Bot API
+# reply_to_message)
+_REPLY_TYPE_LABELS = (
+    ('video_note', 'голосовое сообщение'),
+    ('voice', 'голосовое сообщение'),
+    ('audio', 'аудио'),
+    ('animation', 'анимация'),
+    ('video', 'видео'),
+    ('sticker', 'стикер'),
+    ('contact', 'контакт'),
+    ('location', 'геопозиция'),
+)
+
+
+def _reply_label(rt):
+    """Метка типа цитируемого сообщения без текста/подписи (п63).
+    None — тип не опознан: в user-режиме в reply_to_message только
+    номер (user_api), тогда маркер остаётся «[ответ на #ID]» — лучше
+    ничего, чем неверная метка."""
+    rt = rt or {}
+    doc = rt.get('document')
+    if isinstance(doc, dict):
+        name = str(doc.get('file_name') or '').strip()
+        return f'документ: {name}' if name else 'документ'
+    photo = rt.get('photo')
+    if isinstance(photo, list) and photo:
+        return 'изображение'
+    for key, label in _REPLY_TYPE_LABELS:
+        if isinstance(rt.get(key), dict):
+            return label
+    return None
+
+
+def _reply_fragment(rt):
+    """Фрагмент цитируемого сообщения для маркера ответа: текст или
+    подпись, а если их нет — имя файла/метка типа (п63; инцидент
+    2026-12-19: ответ на png-документ давал непрозрачный «[ответ на
+    #682]» — модель ответила не на тот файл). None — цитата пуста или
+    тип не опознан (user-режим: только номер)."""
+    rt = rt or {}
+    frag = (rt.get('text') or rt.get('caption') or '').strip()
+    if not frag:
+        frag = _reply_label(rt) or ''
+    if not frag:
+        return None
+    if len(frag) > REPLY_TEXT_LIMIT:
+        return frag[:REPLY_TEXT_LIMIT] + '…'
+    return frag
+
+
+def _id_str(v):
+    """Идентификатор → строка (решение владельца 2026-12-19: все ID —
+    чатов/групп/авторов — строковые значения; Telegram присылает
+    числа — приведение один раз на границе, при создании записи).
+    None остаётся None (анонимные реакции и т.п.)."""
+    return str(v) if v is not None else None
+
+
+def _agent_callback(cq):
+    """callback_query → запись inbox (нажатие inline-кнопки).
+
+    Bot API в нажатии не отдаёт текст кнопки — только её данные (data);
+    message — сообщение с кнопками (контекст); callback_id — для
+    answerCallbackQuery (гасит «крутилку» на нажатой кнопке).
+    """
+    m = cq.get('message') or {}
+    chat = m.get('chat') or {}
+    sender = cq.get('from') or {}
+    return {
+        'type': 'callback',
+        'chat_id': _id_str(chat.get('id')),
+        'chat': (chat.get('title') or chat.get('first_name')
+                 or chat.get('username')),
+        'message_id': m.get('message_id'),
+        'callback_id': cq.get('id'),
+        'date': m.get('date'),
+        'author': (_sender_name(sender)
+                   or (str(sender['id'])
+                       if sender.get('id') is not None else None)),
+        'author_id': _id_str(sender.get('id')),
+        'data': cq.get('data'),
+        'text': m.get('text') or '',
+    }
+
+
+def _answer_cb(api, cq):
+    """answerCallbackQuery по best-effort: убирает «крутилку» кнопки."""
+    try:
+        api.answer_callback_query(cq.get('id'))
+    except TelegramError:
+        pass
+
+
+def _agent_reaction(u):
+    """message_reaction → запись inbox (реакция на чужое сообщение).
+
+    Приходит отдельным апдейтом (не message): кто (user; при анонимных
+    реакциях — actor_chat) изменил реакции на сообщение (message_id).
+    new_reaction — полный НОВЫЙ набор реакций пользователя на это
+    сообщение (пустой — все снял); old_reaction — прежний.
+    Поля типа: new_reaction/old_reaction (Bot API, единственное число).
+    """
+    r = u.get('message_reaction') or {}
+    chat = r.get('chat') or {}
+    user = r.get('user') or {}
+    actor = r.get('actor_chat') or {}
+    emoji = [x.get('emoji') for x in (r.get('new_reaction') or [])
+             if x.get('type') == 'emoji' and x.get('emoji')]
+    return {
+        'type': 'reaction',
+        'chat_id': _id_str(chat.get('id')),
+        'chat': (chat.get('title') or chat.get('first_name')
+                 or chat.get('username')),
+        'message_id': r.get('message_id'),
+        'date': r.get('date'),
+        'author': (_sender_name(user)
+                   or (actor.get('title') or actor.get('first_name'))
+                   or (str(user['id'])
+                       if user.get('id') is not None else None)),
+        'author_id': _id_str(user.get('id')),
+        'reaction': ' '.join(emoji),
+        'text': '',
+    }
+
+
+def _forward_author(m):
+    """Автор оригинала пересланного сообщения (п65): имя или ID
+    строкой, иначе None.
+
+    Маркеры Bot API: forward_origin (type 'user' — sender_user,
+    'chat' — sender_chat, 'hidden_user' — отправитель не
+    раскрывается), устаревшие forward_from (пользователь) /
+    forward_from_chat (чат) и forward_sender_name (анонимный автор
+    канала). Имени нет — ID строкой; автора нет вовсе — None.
+    """
+    fo = m.get('forward_origin')
+    if isinstance(fo, dict):
+        t = fo.get('type')
+        if t == 'user':
+            s = fo.get('sender_user') or {}
+            return (_sender_name(s)
+                    or (str(s['id']) if s.get('id') is not None
+                        else None))
+        if t == 'chat':
+            c = fo.get('sender_chat') or {}
+            return (c.get('title') or c.get('first_name')
+                    or c.get('username'))
+        return None                      # hidden_user / неизвестный тип
+    s = m.get('forward_from')
+    if isinstance(s, dict):
+        return (_sender_name(s)
+                or (str(s['id']) if s.get('id') is not None else None))
+    c = m.get('forward_from_chat')
+    if isinstance(c, dict):
+        return (c.get('title') or c.get('first_name')
+                or c.get('username'))
+    name = m.get('forward_sender_name')
+    return str(name) if name else None
+
+
+def _agent_msg(u):
+    """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
+
+    Свои сообщения (out=True — эхо в user-режиме) отсеиваются: агенту
+    нужны входящие. Медиа: photo — file_id самого большого размера,
+    у документов — имя файла. Ответ: reply_to — номер цитируемого
+    сообщения, reply_text — его текстовый фрагмент либо имя файла/
+    метка типа (п63; bot-режим; user-режим — только номер).
+    Пересылка: forwarded/forward_author/forward_date — факт
+    пересылки и источник оригинала (п65; bot-режим).
+    Нажатие кнопки — запись type=callback;
+    реакция на сообщение — запись type=reaction. Правка
+    (edited_message) — та же запись с метками edited/edit_date.
+    Служебные сообщения без контента (закрепление, состав) не
+    записываются — пустая запись в inbox была бы шумом.
+    Идентификаторы (chat_id/author_id) — строки: числа Telegram
+    приводятся к строке на границе (решение владельца 2026-12-19).
+    """
+    if u.get('message_reaction'):
+        return _agent_reaction(u)
+    cq = u.get('callback_query')
+    if cq:
+        return _agent_callback(cq)
+    m = _upd_msg(u)
+    if not m or m.get('out'):
+        return None
+    chat = m.get('chat') or {}
+    sender = m.get('from') or {}
+    author = (_sender_name(sender)
+              or (str(sender['id']) if sender.get('id') is not None
+                  else None))
+    media = file_name = file_id = None
+    photo = m.get('photo')
+    if isinstance(photo, list) and photo:
+        media = 'photo'
+        big = photo[-1] if isinstance(photo[-1], dict) else {}
+        file_id = big.get('file_id')
+    else:
+        for key in ('document', 'video', 'video_note', 'voice', 'audio',
+                    'animation', 'sticker'):
+            v = m.get(key)
+            if isinstance(v, dict):
+                media = key
+                file_id = v.get('file_id')
+                file_name = v.get('file_name')
+                break
+    # Служебные сообщения (закрепление, состав и т.п.) контента не
+    # несут — в inbox не записываем: пустая запись была бы шумом
+    if not (m.get('text') or m.get('caption')) and media is None:
+        return None
+    rt = m.get('reply_to_message') or {}
+    d = {
+        'chat_id': _id_str(chat.get('id')),
+        'chat': (chat.get('title') or chat.get('first_name')
+                 or chat.get('username')),
+        # п68: тип чата (private/group/supergroup/...) — гейт
+        # адресации в группах и ориентация модели
+        'chat_type': chat.get('type'),
+        'message_id': m.get('message_id'),
+        'date': m.get('date'),
+        'author': author,
+        'author_id': _id_str(sender.get('id')),
+        'text': m.get('text') or m.get('caption') or '',
+        'media': media, 'file_name': file_name, 'file_id': file_id,
+        'reply_to': rt.get('message_id'),
+        'reply_text': _reply_fragment(rt),
+    }
+    if m.get('ttl'):
+        # Самоуничтожающийся таймер (user-режим, п73.2): метка
+        # проходит в запись — chat_history её не персит (условия
+        # Telegram API 1.4); сообщение видно LLM для текущего хода
+        d['ttl'] = m['ttl']
+    if u.get('edited_message'):
+        # правка: помечаем, чтобы агент отличал исправление от нового
+        # сообщения (тот же message_id); поле есть только у правок
+        d['edited'] = True
+        d['edit_date'] = m.get('edit_date')
+    # Пересылка (п65, решение владельца 2026-12-19 — только пункт 1):
+    # факт пересылки и источник — в полях записи (inbox →
+    # export_records); текст пересланного сообщения НЕ трогаем —
+    # подачу для модели не меняем
+    if (m.get('forward_origin') or m.get('forward_from')
+            or m.get('forward_from_chat')
+            or m.get('forward_sender_name')
+            or m.get('forward_date') is not None):
+        d['forwarded'] = True
+        fa = _forward_author(m)
+        if fa is not None:
+            d['forward_author'] = fa
+        if m.get('forward_date') is not None:
+            d['forward_date'] = m['forward_date']
+    return d

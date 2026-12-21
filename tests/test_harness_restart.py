@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tg_cli import agentd
+from tg_cli import agentd, agentd_proto
 from tg_cli.agentd import CommandError
 from tg_cli.config import Config
 
@@ -490,12 +490,13 @@ class _FakeSocketMod:
         raise ConnectionRefusedError(10061, 'refused')
 
 
-real_sock_mod = agentd.socket
+# п82.1: серверный код переехал в agentd_proto — мишени патчей там
+real_sock_mod = agentd_proto.socket
 real_sleep = time.sleep
 sleeps17 = []
 _FakeSock.made = []
 _FakeSock.fail_times = 2
-agentd.socket = _FakeSocketMod
+agentd_proto.socket = _FakeSocketMod
 time.sleep = lambda s: sleeps17.append(s)
 try:
     s17 = agentd.server_socket(SimpleNamespace(agent_port=12345),
@@ -513,14 +514,14 @@ except Exception as e:
     check('повторы bind: SO_REUSEADDR только на повторах', False)
     check('повторы bind: шаг между попытками', False)
 finally:
-    agentd.socket = real_sock_mod
+    agentd_proto.socket = real_sock_mod
     time.sleep = real_sleep
 
 # 17.4 Дедлайн: слушателя нет, bind не проходит вечно — ошибка после
 #      дедлайна (бюджет), а не бесконечные повторы
 _FakeSock.made = []
 _FakeSock.fail_times = 10 ** 6
-agentd.socket = _FakeSocketMod
+agentd_proto.socket = _FakeSocketMod
 try:
     agentd.server_socket(SimpleNamespace(agent_port=12346),
                          bind_retry=0.0)
@@ -532,8 +533,8 @@ except CommandError:
 # быстрый тест): попытки каждые 0.05 с, пока время не превысит бюджет —
 # ошибка после дедлайна, а не бесконечные повторы
 _FakeSock.made = []
-real_step = agentd.BIND_RETRY_STEP
-agentd.BIND_RETRY_STEP = 0.05
+real_step = agentd_proto.BIND_RETRY_STEP
+agentd_proto.BIND_RETRY_STEP = 0.05
 t0 = time.time()
 try:
     agentd.server_socket(SimpleNamespace(agent_port=12346),
@@ -543,8 +544,8 @@ except CommandError:
     check('дедлайн bind: бюджет выдержан — ошибка',
           4 <= len(_FakeSock.made) <= 8 and time.time() - t0 < 2.0)
 finally:
-    agentd.socket = real_sock_mod
-    agentd.BIND_RETRY_STEP = real_step
+    agentd_proto.socket = real_sock_mod
+    agentd_proto.BIND_RETRY_STEP = real_step
 
 # 17.5 Константы повторов: бюджет покрывает TIME_WAIT этой машины
 #      (подтверждено ≥1 мин), шаг — секунды

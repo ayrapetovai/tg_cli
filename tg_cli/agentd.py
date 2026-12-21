@@ -18,6 +18,11 @@
 accept (приём соединений) и на каждое соединение — обработчик-поток
 (wait может блокироваться до таймаута клиента). Всё изменяемое
 состояние — под lock (RLock); wait ждёт через Condition.
+
+Модульные части без состояния демона вынесены (п82.1, 2026-12-21):
+сокет-транспорт — agentd_proto.py, detached-запуск — agentd_spawn.py,
+формат chat_history — agentd_chathistory_fmt.py, конвертация апдейтов —
+agentd_updates.py. Имена реэкспортированы: agentd.X работает как прежде.
 """
 
 import base64
@@ -25,7 +30,6 @@ import json
 import os
 import queue
 import re
-import socket
 import subprocess
 import sys
 import tempfile
@@ -36,9 +40,30 @@ from pathlib import Path
 
 from . import (chathistory, file_snapshots, harness_tools,
                scheduler as scheduler_mod)
+# Re-export вынесенных модульных частей (п82.1, 2026-12-21): имена
+# остаются доступными как agentd.X (commands.py, installer.py и
+# тесты обращаются через agentd.*).
+from .agentd_chathistory_fmt import (CHAT_HISTORY_MEDIA_TYPES,
+                                     CHATHISTORY_NO_MATCH_HINT,
+                                     CHATHISTORY_TEXT_CAP,
+                                     _CHATHISTORY_MEDIA_LABELS,
+                                     _REGEX_FIELD_LABELS,
+                                     _chathistory_text, _fmt_unix,
+                                     _regex_matched_fields)
+from .agentd_proto import (BIND_RETRY_SEC, BIND_RETRY_STEP, MAX_LINE,
+                           SessionNotRunning, _port_listening,
+                           _recv_line, _send_line, client_call,
+                           connect, server_socket)
+from .agentd_spawn import (DETACH_ENV, RESTART_PORT_WAIT,
+                           spawn_detached, wait_port_free)
+from .agentd_updates import (REPLY_TEXT_LIMIT, _REPLY_TYPE_LABELS,
+                             _agent_callback, _agent_msg,
+                             _agent_reaction, _answer_cb,
+                             _forward_author, _id_str, _reply_fragment,
+                             _reply_label)
 from .api import TelegramError
-from .commands import (CommandError, _agent_out, _sender_name, _upd_msg,
-                       default_download_dir, md_to_html)
+from .commands import (CommandError, _agent_out, default_download_dir,
+                       md_to_html)
 from .config import harness_config_error, token_placeholder_error
 from .harness import (Harness, LLMClient, LLMError, SessionStore,
                       TokenBudget, TurnInterrupted, WebSearchBudget,
@@ -47,13 +72,6 @@ from .logging_setup import get_logger as _get_log
 from .mcp import MCP_TOOL_PREFIX, McpManager
 from .user_api import UserApi, UserApiError
 
-# Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
-# полный текст сообщения может быть длинным (до 4096), для контекста
-# достаточно начала; обрезка помечается многоточием.
-REPLY_TEXT_LIMIT = 200
-
-# Потолок одной JSON-строки протокола (export — большая выгрузка)
-MAX_LINE = 64 * 1024 * 1024
 
 # Кольцо СЫРЫХ апдейтов для диагностики (agent tail): что Telegram
 # прислал на самом деле — до фильтров демона (белый список, баны).
@@ -772,8 +790,6 @@ ASK_TIMEOUT_MAX = 3600.0
 AGENT_BACKOFF_BASE = 1.0
 AGENT_BACKOFF_CAP = 8.0
 
-# Флаг окружения: мы — detached-дочка (родитель его ставит при spawn)
-DETACH_ENV = 'TG_CLI_AGENT_DETACHED'
 
 # Перезапуск без гонки (фаза 16): agent stop асинхронна — старый демон
 # живёт ещё ~2 с (длинный get_updates + shutdown), и serve сразу после
@@ -791,8 +807,7 @@ DETACH_ENV = 'TG_CLI_AGENT_DETACHED'
 # Значение флага RESTART_WAIT_ENV — секунды ожидания порта для дочки
 # (старый вид флага '1' — тоже валидно: 1 с).
 RESTART_WAIT_ENV = 'TG_CLI_RESTART_WAIT'
-# Фолбэк ожидания порта, если во флаге нет числа (старый родитель)
-RESTART_PORT_WAIT = 120.0
+
 # Потолок дренажа — больше дефолтного таймаута shell-инструмента (120 с,
 # harness_tools): рестарт не должен форс-стопить ход посреди дефолтной
 # команды (инцидент 2026-12-18: воркер висел на serve, дренаж 90 с
@@ -804,185 +819,7 @@ RESTART_DRAIN_TIMEOUT = 150.0
 RESTART_PORT_MARGIN = 30.0
 
 
-# ---- конвертация апдейтов → записи inbox (из commands.py, 2026-12-17) ------
-
-# п63: метки типа нетекстового цитируемого сообщения — маркер ответа
-# самодокументирующийся («документ: photo.png» вместо голого
-# «[ответ на #682]»); ключи — как в _agent_msg (Bot API
-# reply_to_message)
-_REPLY_TYPE_LABELS = (
-    ('video_note', 'голосовое сообщение'),
-    ('voice', 'голосовое сообщение'),
-    ('audio', 'аудио'),
-    ('animation', 'анимация'),
-    ('video', 'видео'),
-    ('sticker', 'стикер'),
-    ('contact', 'контакт'),
-    ('location', 'геопозиция'),
-)
-
-
-def _reply_label(rt):
-    """Метка типа цитируемого сообщения без текста/подписи (п63).
-    None — тип не опознан: в user-режиме в reply_to_message только
-    номер (user_api), тогда маркер остаётся «[ответ на #ID]» — лучше
-    ничего, чем неверная метка."""
-    rt = rt or {}
-    doc = rt.get('document')
-    if isinstance(doc, dict):
-        name = str(doc.get('file_name') or '').strip()
-        return f'документ: {name}' if name else 'документ'
-    photo = rt.get('photo')
-    if isinstance(photo, list) and photo:
-        return 'изображение'
-    for key, label in _REPLY_TYPE_LABELS:
-        if isinstance(rt.get(key), dict):
-            return label
-    return None
-
-
-# ---- chat_history: формат выдачи (HARNESS.md «Персистентная
-# история чата», решение владельца 2026-12-19) ----------------------------------
-
-# Кап текста записи в выдаче поиска (символы; с маркером усечения)
-CHATHISTORY_TEXT_CAP = 1000
-
-# Подсказка при пустой выдаче с явным chat: модель якорится на чат
-# прошлого хода и уверенно отвечает не туда (инцидент 2026-12-20:
-# «в каком чате это сообщение» → ответ про группу). Решение
-# владельца 2026-12-20: поиск по всем чатам — стор локальный
-# (chat_history.db), сетевых запросов не добавляет.
-CHATHISTORY_NO_MATCH_HINT = ('Попробуй поиск без chat (по всем чатам) — '
-                             'сообщение может быть в другом чате.')
-
-# Метки типов медиа (для записей без текста/транскрипта)
-_CHATHISTORY_MEDIA_LABELS = {
-    'photo': 'фото', 'document': 'документ', 'video': 'видео',
-    'video_note': 'видеосообщение', 'voice': 'голосовое сообщение',
-    'audio': 'аудио', 'animation': 'анимация', 'sticker': 'стикер',
-}
-
-# Значения фильтра media поиска истории (LLM-ревью 2026-12-20):
-# типы записей + 'any' (любое медиа). Валидация — на вызывающем
-# (конвенция: ясный отказ, а не тихий игнор).
-CHAT_HISTORY_MEDIA_TYPES = tuple(_CHATHISTORY_MEDIA_LABELS) + ('any',)
-
-# Метки значимых полей записи в выдаче regex-поиска (LLM-ревью
-# #1082: помечать, какое поле сматчилось, — иначе тихий матч по
-# автору/цитате был бы unexpected). Порядок — как chathistory.
-# REGEX_FIELDS.
-_REGEX_FIELD_LABELS = {
-    'text': 'текст', 'transcript': 'транскрипт',
-    'reply_text': 'цитата', 'author': 'автор',
-}
-
-
-def _regex_matched_fields(rec, pattern):
-    """Какие значимые поля записи сматчил regex (для метки в выдаче
-    тула). Возврат: список меток (_REGEX_FIELD_LABELS); битый
-    record/паттерн — []."""
-    try:
-        rx = re.compile(pattern, re.IGNORECASE)
-    except re.error:
-        return []
-    out = []
-    for key in chathistory.REGEX_FIELDS:
-        v = rec.get(key)
-        if isinstance(v, str) and rx.search(v):
-            out.append(_REGEX_FIELD_LABELS.get(key, key))
-    return out
-
-
-def _fmt_unix(ts):
-    """Unix-время → человекочитаемый «YYYY-MM-DD HH:MM» (местное);
-    None/0/мусор — «—»."""
-    try:
-        ts = float(ts)
-    except (TypeError, ValueError):
-        return '—'
-    if ts <= 0:
-        return '—'
-    return time.strftime('%Y-%m-%d %H:%M', time.localtime(ts))
-
-
-def _chathistory_text(rec):
-    """Отображаемый текст записи истории: текст сообщения, иначе
-    транскрипт голосового, иначе метка медиа; кап
-    CHATHISTORY_TEXT_CAP символов (с маркером усечения)."""
-    rec = rec if isinstance(rec, dict) else {}
-    text = str(rec.get('text') or '').strip()
-    if not text:
-        text = str(rec.get('transcript') or '').strip()
-    if not text:
-        media = rec.get('media')
-        if media:
-            label = _CHATHISTORY_MEDIA_LABELS.get(media, str(media))
-            name = str(rec.get('file_name') or '').strip()
-            text = f'[{label}: {name}]' if name else f'[{label}]'
-    if len(text) > CHATHISTORY_TEXT_CAP:
-        text = text[:CHATHISTORY_TEXT_CAP] + '…'
-    return text
-
-
-def _reply_fragment(rt):
-    """Фрагмент цитируемого сообщения для маркера ответа: текст или
-    подпись, а если их нет — имя файла/метка типа (п63; инцидент
-    2026-12-19: ответ на png-документ давал непрозрачный «[ответ на
-    #682]» — модель ответила не на тот файл). None — цитата пуста или
-    тип не опознан (user-режим: только номер)."""
-    rt = rt or {}
-    frag = (rt.get('text') or rt.get('caption') or '').strip()
-    if not frag:
-        frag = _reply_label(rt) or ''
-    if not frag:
-        return None
-    if len(frag) > REPLY_TEXT_LIMIT:
-        return frag[:REPLY_TEXT_LIMIT] + '…'
-    return frag
-
-
-def _id_str(v):
-    """Идентификатор → строка (решение владельца 2026-12-19: все ID —
-    чатов/групп/авторов — строковые значения; Telegram присылает
-    числа — приведение один раз на границе, при создании записи).
-    None остаётся None (анонимные реакции и т.п.)."""
-    return str(v) if v is not None else None
-
-
-def _agent_callback(cq):
-    """callback_query → запись inbox (нажатие inline-кнопки).
-
-    Bot API в нажатии не отдаёт текст кнопки — только её данные (data);
-    message — сообщение с кнопками (контекст); callback_id — для
-    answerCallbackQuery (гасит «крутилку» на нажатой кнопке).
-    """
-    m = cq.get('message') or {}
-    chat = m.get('chat') or {}
-    sender = cq.get('from') or {}
-    return {
-        'type': 'callback',
-        'chat_id': _id_str(chat.get('id')),
-        'chat': (chat.get('title') or chat.get('first_name')
-                 or chat.get('username')),
-        'message_id': m.get('message_id'),
-        'callback_id': cq.get('id'),
-        'date': m.get('date'),
-        'author': (_sender_name(sender)
-                   or (str(sender['id'])
-                       if sender.get('id') is not None else None)),
-        'author_id': _id_str(sender.get('id')),
-        'data': cq.get('data'),
-        'text': m.get('text') or '',
-    }
-
-
-def _answer_cb(api, cq):
-    """answerCallbackQuery по best-effort: убирает «крутилку» кнопки."""
-    try:
-        api.answer_callback_query(cq.get('id'))
-    except TelegramError:
-        pass
-
+# ---- хелперы отправки/правил и голос/видение ---------------------------
 
 def _looks_like_caption_error(e):
     """«Текст не правится — это медиа»: нужен editMessageCaption.
@@ -1007,167 +844,6 @@ def _bot_cannot(e):
     if getattr(e, 'is_timeout', False):
         return False
     return getattr(e, 'error_code', None) in (400, 403)
-
-
-def _agent_reaction(u):
-    """message_reaction → запись inbox (реакция на чужое сообщение).
-
-    Приходит отдельным апдейтом (не message): кто (user; при анонимных
-    реакциях — actor_chat) изменил реакции на сообщение (message_id).
-    new_reaction — полный НОВЫЙ набор реакций пользователя на это
-    сообщение (пустой — все снял); old_reaction — прежний.
-    Поля типа: new_reaction/old_reaction (Bot API, единственное число).
-    """
-    r = u.get('message_reaction') or {}
-    chat = r.get('chat') or {}
-    user = r.get('user') or {}
-    actor = r.get('actor_chat') or {}
-    emoji = [x.get('emoji') for x in (r.get('new_reaction') or [])
-             if x.get('type') == 'emoji' and x.get('emoji')]
-    return {
-        'type': 'reaction',
-        'chat_id': _id_str(chat.get('id')),
-        'chat': (chat.get('title') or chat.get('first_name')
-                 or chat.get('username')),
-        'message_id': r.get('message_id'),
-        'date': r.get('date'),
-        'author': (_sender_name(user)
-                   or (actor.get('title') or actor.get('first_name'))
-                   or (str(user['id'])
-                       if user.get('id') is not None else None)),
-        'author_id': _id_str(user.get('id')),
-        'reaction': ' '.join(emoji),
-        'text': '',
-    }
-
-
-def _forward_author(m):
-    """Автор оригинала пересланного сообщения (п65): имя или ID
-    строкой, иначе None.
-
-    Маркеры Bot API: forward_origin (type 'user' — sender_user,
-    'chat' — sender_chat, 'hidden_user' — отправитель не
-    раскрывается), устаревшие forward_from (пользователь) /
-    forward_from_chat (чат) и forward_sender_name (анонимный автор
-    канала). Имени нет — ID строкой; автора нет вовсе — None.
-    """
-    fo = m.get('forward_origin')
-    if isinstance(fo, dict):
-        t = fo.get('type')
-        if t == 'user':
-            s = fo.get('sender_user') or {}
-            return (_sender_name(s)
-                    or (str(s['id']) if s.get('id') is not None
-                        else None))
-        if t == 'chat':
-            c = fo.get('sender_chat') or {}
-            return (c.get('title') or c.get('first_name')
-                    or c.get('username'))
-        return None                      # hidden_user / неизвестный тип
-    s = m.get('forward_from')
-    if isinstance(s, dict):
-        return (_sender_name(s)
-                or (str(s['id']) if s.get('id') is not None else None))
-    c = m.get('forward_from_chat')
-    if isinstance(c, dict):
-        return (c.get('title') or c.get('first_name')
-                or c.get('username'))
-    name = m.get('forward_sender_name')
-    return str(name) if name else None
-
-
-def _agent_msg(u):
-    """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
-
-    Свои сообщения (out=True — эхо в user-режиме) отсеиваются: агенту
-    нужны входящие. Медиа: photo — file_id самого большого размера,
-    у документов — имя файла. Ответ: reply_to — номер цитируемого
-    сообщения, reply_text — его текстовый фрагмент либо имя файла/
-    метка типа (п63; bot-режим; user-режим — только номер).
-    Пересылка: forwarded/forward_author/forward_date — факт
-    пересылки и источник оригинала (п65; bot-режим).
-    Нажатие кнопки — запись type=callback;
-    реакция на сообщение — запись type=reaction. Правка
-    (edited_message) — та же запись с метками edited/edit_date.
-    Служебные сообщения без контента (закрепление, состав) не
-    записываются — пустая запись в inbox была бы шумом.
-    Идентификаторы (chat_id/author_id) — строки: числа Telegram
-    приводятся к строке на границе (решение владельца 2026-12-19).
-    """
-    if u.get('message_reaction'):
-        return _agent_reaction(u)
-    cq = u.get('callback_query')
-    if cq:
-        return _agent_callback(cq)
-    m = _upd_msg(u)
-    if not m or m.get('out'):
-        return None
-    chat = m.get('chat') or {}
-    sender = m.get('from') or {}
-    author = (_sender_name(sender)
-              or (str(sender['id']) if sender.get('id') is not None
-                  else None))
-    media = file_name = file_id = None
-    photo = m.get('photo')
-    if isinstance(photo, list) and photo:
-        media = 'photo'
-        big = photo[-1] if isinstance(photo[-1], dict) else {}
-        file_id = big.get('file_id')
-    else:
-        for key in ('document', 'video', 'video_note', 'voice', 'audio',
-                    'animation', 'sticker'):
-            v = m.get(key)
-            if isinstance(v, dict):
-                media = key
-                file_id = v.get('file_id')
-                file_name = v.get('file_name')
-                break
-    # Служебные сообщения (закрепление, состав и т.п.) контента не
-    # несут — в inbox не записываем: пустая запись была бы шумом
-    if not (m.get('text') or m.get('caption')) and media is None:
-        return None
-    rt = m.get('reply_to_message') or {}
-    d = {
-        'chat_id': _id_str(chat.get('id')),
-        'chat': (chat.get('title') or chat.get('first_name')
-                 or chat.get('username')),
-        # п68: тип чата (private/group/supergroup/...) — гейт
-        # адресации в группах и ориентация модели
-        'chat_type': chat.get('type'),
-        'message_id': m.get('message_id'),
-        'date': m.get('date'),
-        'author': author,
-        'author_id': _id_str(sender.get('id')),
-        'text': m.get('text') or m.get('caption') or '',
-        'media': media, 'file_name': file_name, 'file_id': file_id,
-        'reply_to': rt.get('message_id'),
-        'reply_text': _reply_fragment(rt),
-    }
-    if m.get('ttl'):
-        # Самоуничтожающийся таймер (user-режим, п73.2): метка
-        # проходит в запись — chat_history её не персит (условия
-        # Telegram API 1.4); сообщение видно LLM для текущего хода
-        d['ttl'] = m['ttl']
-    if u.get('edited_message'):
-        # правка: помечаем, чтобы агент отличал исправление от нового
-        # сообщения (тот же message_id); поле есть только у правок
-        d['edited'] = True
-        d['edit_date'] = m.get('edit_date')
-    # Пересылка (п65, решение владельца 2026-12-19 — только пункт 1):
-    # факт пересылки и источник — в полях записи (inbox →
-    # export_records); текст пересланного сообщения НЕ трогаем —
-    # подачу для модели не меняем
-    if (m.get('forward_origin') or m.get('forward_from')
-            or m.get('forward_from_chat')
-            or m.get('forward_sender_name')
-            or m.get('forward_date') is not None):
-        d['forwarded'] = True
-        fa = _forward_author(m)
-        if fa is not None:
-            d['forward_author'] = fa
-        if m.get('forward_date') is not None:
-            d['forward_date'] = m['forward_date']
-    return d
 
 
 def _agent_voice_transcript(ctx, d):
@@ -1224,155 +900,7 @@ def _agent_image_info(d):
     return None
 
 
-# ---- транспорт сокета (TCP loopback; адрес и auth — в конфиге) --------------
-
-class SessionNotRunning(CommandError):
-    """Агент-сессия не запущена: сокет отказал (порт никем не занят)."""
-
-
-# Гонка перезапуска демона (инцидент 2026-12-19): wait_port_free видит
-# отказ соединения (старый демон мёртв), но на порту ещё висят TIME_WAIT
-# сокеты от его прошлых ответов — демон закрывает соединение после
-# ответа (активная сторона закрытия со стороны демона → TIME_WAIT на
-# порту). Windows отказывает bind (WSAEADDRINUSE), пока TIME_WAIT не
-# истечёт (на этой машине подтверждено ≥1 мин) — замена после restart
-# умирала на bind тихо (её stdio — /dev/null). Бюджет и шаг повторов
-# bind; на повторах — SO_REUSEADDR (Windows даёт забиндиться поверх
-# TIME_WAIT сразу; от угона порта у живого слушателя страхует
-# connect-проба: слушатель есть — отказ сразу, прежняя семантика).
-BIND_RETRY_SEC = 60.0
-BIND_RETRY_STEP = 1.0
-
-
-def _port_listening(port, timeout=1.0):
-    """Есть ли на порту живой слушатель (connect-проба).
-
-    TIME_WAIT на connect не отвечает — отказ означает, что порт свободен
-    для bind (остался только TIME_WAIT); успех — живой слушатель (старый
-    демон / сессия этого конфига): повторять bind бессмысленно,
-    отказываем сразу. Странная ошибка (фаервол роняет SYN — connect
-    висит до таймаута) — False: пусть bind сам решает (как у
-    wait_port_free)."""
-    try:
-        c = socket.create_connection(('127.0.0.1', port), timeout)
-    except OSError:
-        return False
-    c.close()
-    return True
-
-
-def server_socket(config, bind_retry=BIND_RETRY_SEC):
-    """Слушающий сокет демона: TCP 127.0.0.1:agent_port (конфиг).
-
-    Только loopback — внешних подключений нет; каждый запрос несёт
-    auth-токен из конфига. Порт занят — CommandError (сессия этого
-    конфига уже работает или порт держит другая программа).
-
-    Повторы bind (гонка перезапуска, инцидент 2026-12-19): bind не
-    прошёл — connect-проба: живой слушатель есть → «порт занят» сразу
-    (прежняя семантика); слушателя нет (отказ — остаток только
-    TIME_WAIT) → повторяем bind до дедлайна bind_retry секунд (шаг
-    BIND_RETRY_STEP), повторы — с SO_REUSEADDR. Конечная ошибка —
-    прежняя."""
-    err = (f'порт {config.agent_port} занят — сессия уже запущена '
-           '(проверь: agent status) либо порт держит другая программа '
-           '(смени agent_port в конфиге)')
-    deadline = time.time() + bind_retry
-    reuse = False
-    while True:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            if reuse:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind(('127.0.0.1', config.agent_port))
-            break
-        except OSError:
-            s.close()
-            if _port_listening(config.agent_port):
-                raise CommandError(err) from None
-            if time.time() >= deadline:
-                raise CommandError(err) from None
-            reuse = True
-            time.sleep(BIND_RETRY_STEP)
-    s.listen(8)
-    return s
-
-
-def connect(config, timeout=10.0):
-    """Подключение клиента к сокету демона (TCP loopback, порт из конфига)."""
-    return socket.create_connection(('127.0.0.1', config.agent_port),
-                                    timeout)
-
-
-def _send_line(sock, obj):
-    """Одна JSON-строка протокола (запрос или ответ)."""
-    sock.sendall((json.dumps(obj, ensure_ascii=False) + '\n').encode('utf-8'))
-
-
-def _recv_line(sock):
-    """Прочитать одну JSON-строку (до '\\n'; потолок — MAX_LINE).
-
-    Обрыв соединения (демон останавливается/падает) — CommandError с
-    понятным сообщением, а не traceback.
-    """
-    buf = b''
-    try:
-        while not buf.endswith(b'\n'):
-            chunk = sock.recv(65536)
-            if not chunk:
-                raise CommandError('демон закрыл соединение')
-            buf += chunk
-            if len(buf) > MAX_LINE:
-                raise CommandError('ответ демона слишком большой')
-    except OSError as e:
-        raise CommandError(f'соединение с демоном разорвано ({e})') from None
-    try:
-        return json.loads(buf.decode('utf-8'))
-    except ValueError:
-        raise CommandError('демон вернул не JSON') from None
-
-
-def client_call(config, op, params=None, timeout=15.0):
-    """Запрос к демону через сокет → словарь ответа.
-
-    Живость — по факту подключения (точки встречи нет): порт отказал —
-    SessionNotRunning; демон не отвечает (таймаут) — CommandError.
-    Отказ демона (ok:false) — CommandError с его сообщением (rc=1 на
-    стороне CLI).
-    """
-    try:
-        sock = connect(config, timeout)
-    except ConnectionRefusedError:
-        raise SessionNotRunning(
-            'агент-сессия не запущена — запусти agent serve --detach'
-        ) from None
-    except OSError as e:
-        raise CommandError(
-            f'демон не отвечает на 127.0.0.1:{config.agent_port} ({e}) — '
-            'проверь: agent status') from None
-    try:
-        sock.settimeout(timeout)
-        req = dict(params or {})
-        req.update({'op': op, 'auth': config.agent_auth})
-        try:
-            _send_line(sock, req)
-        except OSError as e:
-            # демон мог остановиться между connect и отправкой
-            raise CommandError(
-                f'соединение с демоном разорвано ({e})') from None
-        resp = _recv_line(sock)
-        if not isinstance(resp, dict):
-            raise CommandError('демон вернул не JSON-объект')
-        if not resp.get('ok', True):
-            # Демон отказал (ошибка операции) — пробрасываем как
-            # ошибку команды (rc=1), конверт клиента останется чистым
-            raise CommandError(str(resp.get('error') or 'ошибка демона'))
-        return resp
-    finally:
-        sock.close()
-
-
-# ---- detached-запуск (кроссплатформенный) -----------------------------------
+# ---- флаг detached-дочки (кеш и чтение; спавн — agentd_spawn.py) ------
 
 # Кеш флага detached-дочки: consume_detached потребляет его один раз
 _detached_cached = None
@@ -1400,88 +928,6 @@ def detached():
     """Я ли я detached-дочкой (значение потребляется один раз —
     consume_detached; повторные вызовы читают кеш)."""
     return consume_detached()
-
-
-def spawn_detached(sub_args, ctx, extra_env=None):
-    """Запустить копию себя detached-демоном (agent serve sub_args).
-
-    Аргументы дочери: CLI-запуск —argv как есть (глобальные флаги +
-    agent serve …); REPL-запуск — глобальные флаги восстанавливаются
-    из состояния сессии (demo/user/token/config) + agent serve
-    sub_args. Windows: DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP —
-    без консоли, Ctrl+C родителя демона не берёт; POSIX: новая
-    сессия (start_new_session). stdio — /dev/null: демон логирует
-    в client.log. extra_env — дополнительные переменные окружения
-    (перезапуск: RESTART_WAIT_ENV — дочка ждёт освобождения порта).
-    """
-    env = dict(os.environ)
-    env[DETACH_ENV] = '1'
-    if extra_env:
-        env.update(extra_env)
-    # Интерпретатор: на Windows не наследуем pythonw.exe — демон с
-    # DETACHED_PROCESS и так стартует без консоли, а console-образ
-    # (python.exe) оставляет ошибки старта видимыми в client.log
-    # (pythonw при падении молчит: только код возврата). Нет рядом
-    # python.exe (виртуальные окружения без console-скрипта) — берём
-    # sys.executable как есть.
-    exe = sys.executable
-    if os.name == 'nt' and Path(exe).name.lower() == 'pythonw.exe':
-        console = Path(exe).parent / 'python.exe'
-        if console.exists():
-            exe = str(console)
-    argv0 = sys.argv[0] or 'main.py'
-    if (os.path.basename(argv0) == '__main__.py'
-            and os.path.basename(os.path.dirname(os.path.abspath(argv0)))
-            == 'tg_cli'):
-        base = [exe, '-m', 'tg_cli']
-    else:
-        base = [exe, os.path.abspath(argv0)]
-    argv = list(sys.argv[1:])
-    if 'agent' in argv:
-        child = argv          # CLI: повторить запуск целиком
-    else:
-        # REPL: собрать глобальные флаги из состояния сессии
-        child = []
-        if ctx.demo:
-            child.append('--demo')
-        if ctx.backend == 'user':
-            child.append('--user')
-        if ctx.token_override:
-            child += ['--token', ctx.token_override]
-        from .config import DEFAULT_PATH
-        if Path(ctx.config.path) != DEFAULT_PATH:
-            child += ['--config', str(ctx.config.path)]
-        child += ['agent', 'serve', *sub_args]
-    kwargs = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL,
-              'stderr': subprocess.DEVNULL, 'env': env}
-    if os.name == 'nt':
-        kwargs['creationflags'] = (subprocess.DETACHED_PROCESS
-                                   | subprocess.CREATE_NEW_PROCESS_GROUP)
-    else:
-        kwargs['start_new_session'] = True
-    return subprocess.Popen(base + child, **kwargs)
-
-
-def wait_port_free(port, timeout=RESTART_PORT_WAIT):
-    """Ждать освобождения loopback-порта (дочка перезапуска, фаза 16).
-
-    Порт занят — соединение проходит (старый демон ещё принимает);
-    освобождён — отказ соединения ИЛИ таймаут: на Windows закрытый
-    порт может молча дропаться фаерволом (SYN пропадает — connect
-    висит до таймаута; живьём подтверждено). Странная ошибка —
-    True: пусть bind сам решает. Таймаут ожидания — False.
-    """
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            s = socket.create_connection(('127.0.0.1', port), timeout=0.5)
-            s.close()           # порт занят (старый демон жив) — ждём
-        except (ConnectionRefusedError, TimeoutError):
-            return True         # порт освобождён
-        except OSError:
-            return True
-        time.sleep(0.3)
-    return False
 
 
 # ---- демон --------------------------------------------------------------------
