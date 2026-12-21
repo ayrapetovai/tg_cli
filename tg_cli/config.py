@@ -16,17 +16,6 @@ from . import security
 DEFAULT_PATH = Path.home() / '.tg_cli' / 'config.json'
 ENV_TOKEN = 'TELEGRAM_BOT_TOKEN'
 
-# Текст prompt-сообщения, которым демон будит сессию OpenCode после
-# жёсткого прерывания стоп-словом: агент сам возвращается в цикл
-# ожидания чата (решение владельца, 2026-12-17: «вошла после
-# остановки рассуждений»). Пустая строка в конфиге — возбуждение
-# выключено (работает только флаг в квитанции poll/wait).
-DEFAULT_RESUME_PROMPT = (
-    'Система: стоп-слово админа сработало — размышление прервано. '
-    'Вернись в цикл ожидания чата: проверь входящие (agent poll/wait), '
-    'при необходимости ответь; если входящих нет — коротко подтверди '
-    'админу, что прерывание выполнено, и снова жди сообщений.')
-
 # Дефолты секции harness (HARNESS.md, «Конфиг»): ключи файла конфига
 # (секция harness) перекрывают дефолты; отсутствие секции (и файла) —
 # НЕ ошибка: действуют дефолты (enabled=false). Числа — стартовые,
@@ -377,18 +366,6 @@ class Config:
                                        # из них (регистр не важен) — поднимает
                                        # флаг прерывания; пустой список —
                                        # выключено
-            'opencode_session_id': None,  # сессия OpenCode для жёсткого
-                                          # прерывания (через opencode api
-                                          # CLI; None — только флаг)
-            'stop_harness': None,      # имя харнеса для жёсткого
-                                       # прерывания ('opencode';
-                                       # пусто/не задано — только флаг
-                                       # прерывания, без жёсткого вызова)
-            'opencode_resume_prompt': None,  # текст prompt-сообщения для
-                                             # возбуждения сессии после
-                                             # прерывания (None — дефолт
-                                             # DEFAULT_RESUME_PROMPT;
-                                             # пустая строка — выключено)
             'admins': None,            # администраторы: ID пользователей,
                                        # ЧЬИ КОМАНДЫ можно исполнять на
                                        # компьютере (список; остальным —
@@ -638,36 +615,6 @@ class Config:
             if s and s not in out:
                 out.append(s)
         return out
-
-    @property
-    def stop_harness(self):
-        """Имя харнеса для жёсткого прерывания ('opencode'); None —
-        не задано (работает только флаг прерывания)."""
-        v = self.data.get('stop_harness')
-        s = str(v).strip() if v else ''
-        return s or None
-
-    @property
-    def opencode_session_id(self):
-        """Сессия OpenCode для жёсткого прерывания (строка;
-        None — не задана, работает только флажок)."""
-        v = self.data.get('opencode_session_id')
-        s = str(v).strip() if v else ''
-        return s or None
-
-    @property
-    def opencode_resume_prompt(self):
-        """Текст prompt-сообщения для возбуждения сессии после прерывания.
-
-        Ключа нет (None) — дефолт DEFAULT_RESUME_PROMPT; пустая строка —
-        возбуждение выключено; мусор (не строка) — дефолт.
-        """
-        v = self.data.get('opencode_resume_prompt')
-        if v is None:
-            return DEFAULT_RESUME_PROMPT
-        if not isinstance(v, str):
-            return DEFAULT_RESUME_PROMPT
-        return v.strip()
 
     # ---- харнес (LLM-ассистент внутри демона, HARNESS.md) -------------------
     @property

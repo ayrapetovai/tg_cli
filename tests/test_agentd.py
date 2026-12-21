@@ -565,8 +565,6 @@ print('13m. служебные OK: пустая запись не попадае
 # 14. interrupt: стоп-слово админа (решение владельца, 2026-12-17)
 # a) дефолтные стоп-слова (ключа в конфиге нет)
 assert config.agent_interrupt_words == ['/стоп', '/stop']
-assert config.opencode_session_id is None
-assert config.stop_harness is None
 
 # b) сообщение админа со стоп-словом: записано как обычно + флаг
 # в квитанции; флаг потребляется выдачей
@@ -580,7 +578,7 @@ r = call('poll')
 assert r['count'] == 1 and r['messages'][0]['text'] == '/стоп всё', r
 assert r.get('interrupt') is True, r
 assert r['interrupt_detail']['word'] == '/стоп', r
-assert r['interrupt_detail']['hard'] == 'skip', r   # сессия не задана
+assert r['interrupt_detail']['chat_id'] == '444', r
 r2 = call('poll')
 assert 'interrupt' not in r2, r2      # потреблён
 print('14b. interrupt OK: флаг доехал квитанцией и потреблён')
@@ -631,181 +629,6 @@ r = call('poll')
 assert r['count'] == 1 and r['messages'][0].get('edited') is True, r
 assert r.get('interrupt') is True, r
 print('14f. interrupt OK: правка админа тоже поднимает флаг')
-
-# g–k) жёсткое прерывание через opencode api CLI + возбуждение (стаб subprocess)
-class FakeSubp:
-    """Стаб subprocess: очередь ответов (rc, stdout, stderr), последний
-    повторяется. Фиксирует argv каждого вызова."""
-
-    def __init__(self, *responses):
-        self.responses = responses or ((0, b'', b''),)
-        self.calls = []
-        self.flags = []
-
-    def run(self, argv, capture_output=None, timeout=None,
-            creationflags=None):
-        self.calls.append(argv)
-        self.flags.append(creationflags)
-        i = min(len(self.calls) - 1, len(self.responses) - 1)
-        rc, out, err = self.responses[i]
-
-        class Res:
-            returncode = rc
-            stdout = out
-            stderr = err
-        return Res()
-
-
-def wait_done(timeout=8.0):
-    """Ждать завершения фонового потока прерывания (hard + resume)."""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        info = daemon.interrupt_info
-        if info and ('resume' in info
-                     or info['hard'] in ('error', 'skip')):
-            return info
-        time.sleep(0.05)
-    raise AssertionError(f'прерывание не завершилось: {daemon.interrupt_info}')
-
-
-def inject_stop(update_id, mid, text='/стоп'):
-    api.updates.append({'update_id': update_id, 'message': {
-        'message_id': mid, 'date': int(time.time()),
-        'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
-        'from': {'id': 42, 'first_name': 'Босс'},
-        'text': text}})
-    wait_processed([update_id])
-
-
-orig_subp = agentd.subprocess
-orig_delay = agentd.RESUME_RETRY_DELAY
-agentd.RESUME_RETRY_DELAY = 0.05   # не тормозим тест
-try:
-    config.data['stop_harness'] = 'opencode'
-    config.data['opencode_session_id'] = 'ses_test'
-
-    # g) успех: прерывание (код 0) + prompt-возбуждение отправлено
-    fake = FakeSubp((0, b'{"interrupted":true}', b''), (0, b'{}', b''))
-    agentd.subprocess = fake
-    inject_stop(35, 45)
-    info = wait_done()
-    assert info['hard'] == 'ok', info
-    assert info.get('response') == '{"interrupted":true}', info
-    assert info.get('resume') == 'ok', info
-    assert fake.calls[0] == ['opencode', 'api', 'POST',
-                             '/api/session/ses_test/interrupt'], fake.calls
-    assert len(fake.calls) == 2, fake.calls
-    assert fake.calls[1][:4] == ['opencode', 'api', 'POST',
-                                 '/api/session/ses_test/prompt'], fake.calls
-    # вызовы CLI — без консольного окна (Windows)
-    if sys.platform == 'win32':
-        assert agentd._NO_WINDOW == 0x08000000, agentd._NO_WINDOW
-    assert all(f == agentd._NO_WINDOW for f in fake.flags), fake.flags
-    body = json.loads(fake.calls[1][fake.calls[1].index('--data') + 1])
-    assert body['text'] == config.opencode_resume_prompt, body
-    assert body['id'].startswith('msg_tgcli_interrupt-'), body
-    r = call('poll')
-    assert r.get('interrupt') is True, r
-    assert r['interrupt_detail']['hard'] == 'ok', r
-    assert r['interrupt_detail'].get('resume') == 'ok', r
-    st = call('status')
-    assert st['interrupt']['hard'] == 'ok', st
-    assert st['interrupt'].get('resume') == 'ok', st
-    print('14g. interrupt OK: жёсткое прерывание + возбуждение (коды 0)')
-
-    # h) сбой: ненулевой код прерывания → возбуждения нет, ошибка в деталях
-    fake2 = FakeSubp((1, b'', b'boom'))
-    agentd.subprocess = fake2
-    inject_stop(36, 46)
-    info = wait_done()
-    assert info['hard'] == 'error', info
-    assert info['error'] == 'boom', info
-    assert 'resume' not in info, info
-    assert len(fake2.calls) == 1, fake2.calls
-    r = call('poll')
-    assert r.get('interrupt') is True, r
-    assert r['interrupt_detail']['hard'] == 'error', r
-    print('14h. interrupt OK: сбой CLI -> ошибка, без возбуждения')
-
-    # i) возбуждение: 409 (сессия не освободилась) → повтор, успех
-    fake3 = FakeSubp((0, b'{"interrupted":true}', b''),
-                     (1, b'', b'Conflict'),
-                     (0, b'{}', b''))
-    agentd.subprocess = fake3
-    inject_stop(37, 47)
-    info = wait_done()
-    assert info['hard'] == 'ok' and info['resume'] == 'ok', info
-    assert len(fake3.calls) == 3, fake3.calls
-    # идемпотентность: обе попытки prompt — с одним и тем же id сообщения
-    ids = {json.loads(c[c.index('--data') + 1])['id']
-           for c in fake3.calls if '--data' in c}
-    assert len(ids) == 1, ids
-    r = call('poll')
-    assert r.get('interrupt') is True, r
-    print('14i. interrupt OK: 409 -> повтор, id идемпотентен')
-
-    # j) сбой возбуждения после всех попыток → resume: error
-    fake4 = FakeSubp((0, b'{"interrupted":true}', b''),
-                     (1, b'', 'сервис недоступен'.encode('utf-8')))
-    agentd.subprocess = fake4
-    inject_stop(38, 48)
-    info = wait_done(timeout=10.0)
-    assert info['hard'] == 'ok', info
-    assert info['resume'] == 'error', info
-    assert info['resume_error'] == 'сервис недоступен', info
-    assert len(fake4.calls) == 1 + agentd.RESUME_RETRIES, fake4.calls
-    r = call('poll')
-    assert r.get('interrupt') is True, r
-    assert r['interrupt_detail'].get('resume') == 'error', r
-    print('14j. interrupt OK: сбой возбуждения -> resume: error')
-
-    # k) возбуждение выключено (пустой текст): только прерывание, без prompt
-    config.data['opencode_resume_prompt'] = ''
-    fake5 = FakeSubp((0, b'{"interrupted":true}', b''))
-    agentd.subprocess = fake5
-    inject_stop(39, 49)
-    info = wait_done()
-    assert info['hard'] == 'ok', info
-    assert info['resume'] == 'skip', info
-    assert len(fake5.calls) == 1, fake5.calls
-    r = call('poll')
-    assert r.get('interrupt') is True, r
-    print('14k. interrupt OK: пустой текст -> без возбуждения (skip)')
-
-    # l) харнес не задан: только флаг, жёстких вызовов нет
-    config.data.pop('stop_harness', None)
-    config.data['opencode_session_id'] = 'ses_test'
-    fake6 = FakeSubp()
-    agentd.subprocess = fake6
-    inject_stop(40, 50)
-    r = call('poll')
-    assert r.get('interrupt') is True, r
-    assert r['interrupt_detail']['hard'] == 'skip', r
-    assert r['interrupt_detail']['harness'] is None, r
-    assert fake6.calls == [], fake6.calls
-    print('14l. interrupt OK: харнес не задан -> skip')
-
-    # m) ошибки конфигурации -> ошибка в подробностях, вызовов нет
-    config.data['opencode_session_id'] = None
-    config.data['stop_harness'] = 'opencode'
-    inject_stop(41, 51)
-    info = wait_done()
-    assert info['hard'] == 'error', info
-    assert 'opencode_session_id' in info['error'], info
-    assert len(fake6.calls) == 0, fake6.calls
-    config.data['stop_harness'] = 'telegram'
-    inject_stop(42, 52)
-    info = wait_done()
-    assert info['hard'] == 'error', info
-    assert 'telegram' in info['error'], info
-    assert len(fake6.calls) == 0, fake6.calls
-    print('14m. interrupt OK: ошибки конфигурации -> error в подробностях')
-finally:
-    agentd.subprocess = orig_subp
-    agentd.RESUME_RETRY_DELAY = orig_delay
-    config.data['opencode_session_id'] = None
-    config.data.pop('stop_harness', None)
-    config.data.pop('opencode_resume_prompt', None)
 
 r = call('stop')
 assert r['stopping'] is True

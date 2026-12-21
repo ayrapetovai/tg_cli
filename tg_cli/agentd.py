@@ -158,12 +158,6 @@ def _rank_contacts(contacts, query, limit):
 # batch запрещены — пачка не должна вешать соединение.
 BATCH_CAP = 50
 
-# Возбуждение сессии после жёсткого прерывания: сколько раз пробовать
-# отправку prompt-сообщения (сессия могла ещё не освободиться — 409)
-# и пауза между попытками (сек)
-RESUME_RETRIES = 5
-RESUME_RETRY_DELAY = 0.5
-
 # Ретрай ответа харнеса в чат при сетевом сбое Telegram: сколько попыток
 # и пауза между ними (сек). Ответ модели — ценный результат, терять его
 # из-за одного таймаута нельзя (инцидент 2026-12-18: WinError 10060).
@@ -2106,17 +2100,16 @@ class AgentDaemon:
     # ---- прерывание размышления агента ----------------------------------------
 
     def _check_interrupt(self, d):
-        """Стоп-слово от админа: флаг прерывания + жёсткое прерывание.
+        """Стоп-слово от админа: флаг прерывания (решение владельца,
+        2026-12-17).
 
-        Триггер (решение владельца, 2026-12-17): текст сообщения (новое
-        или правка) начинается со стоп-слова из конфига
-        (agent_interrupt_words; регистр не важен, пробелы отбрасываются).
-        Сообщение записывается в inbox как обычно; флаг доезжает до
-        агента квитанцией следующего poll/wait (поле interrupt) и там
-        потребляется. Жёсткое прерывание сессии OpenCode
-        (opencode_session_id) идёт в фоновом потоке: цикл записи апдейтов
-        не блокируется. Сбой жёсткого вызова на флаг не влияет.
-        """
+        Триггер: текст сообщения (новое или правка) начинается со
+        стоп-слова из конфига (agent_interrupt_words; регистр не
+        важен, пробелы отбрасываются). Сообщение записывается в
+        inbox как обычно; флаг доезжает до агента квитанцией
+        следующего poll/wait (поле interrupt) и там потребляется.
+        Фича жёсткого прерывания сессии opencode удалена (решение
+        владельца, 2026-12-21: больше не нужна)."""
         text = (d.get('text') or '').strip().lower()
         if not text:
             return
@@ -2124,110 +2117,15 @@ class AgentDaemon:
         hit = next((w for w in words if text.startswith(w)), None)
         if hit is None:
             return
-        # Жёсткое прерывание направляет харнес из конфига (stop_harness;
-        # решение владельца, 2026-12-17: пока поддерживается только
-        # opencode). Ошибки конфигурации — в подробностях; флаг в любом
-        # случае поднимается и доедет квитанцией.
-        harness = (self.cfg.stop_harness or '').lower()
-        sid = self.cfg.opencode_session_id
-        err = None
-        if not harness:
-            hard = 'skip'
-        elif harness == 'opencode':
-            if sid:
-                hard = 'pending'
-            else:
-                hard = 'error'
-                err = 'stop_harness=opencode, но opencode_session_id не задан'
-        else:
-            hard = 'error'
-            err = (f'неподдерживаемое имя харнеса: {harness} '
-                   f'(поддерживается: opencode)')
         info = {'word': hit, 'at': time.time(),
                 'chat_id': d.get('chat_id'),
-                'message_id': d.get('message_id'),
-                'harness': harness or None,
-                'hard': hard}
-        if err:
-            info['error'] = err
+                'message_id': d.get('message_id')}
         with self.lock:
             self.interrupt = True
             self.interrupt_info = info
             self.cond.notify_all()
-        self.log.info('interrupt: слово=%r харнес=%s author_id=%s '
-                      'message_id=%s hard=%s', hit, harness or '-',
-                      d.get('author_id'), d.get('message_id'), hard)
-        if hard == 'pending':
-            threading.Thread(target=self._hard_interrupt, args=(info, sid),
-                             daemon=True).start()
-
-    def _hard_interrupt(self, info, sid):
-        """Жёсткое прерывание сессии OpenCode через opencode api CLI.
-
-        Сервер требует аутентификации: прямой HTTP даёт 401, а CLI
-        выполняет обнаружение сервиса и аутентификацию сам (проверено
-        2026-12-17). Результат пишется в подробности прерывания
-        (hard: ok|error); сбой флаг не отменяет — тот доедет квитанцией.
-        """
-        try:
-            p = subprocess.run(['opencode', 'api', 'POST',
-                                f'/api/session/{sid}/interrupt'],
-                               capture_output=True, timeout=30,
-                               creationflags=_NO_WINDOW)
-            if p.returncode == 0:
-                info['hard'] = 'ok'
-                body = (p.stdout or b'').decode('utf-8', 'replace').strip()
-                if body:
-                    # {"interrupted": true|false} — прерывалось ли что-то
-                    info['response'] = body[:200]
-                self._resume_session(info, sid)
-            else:
-                info['hard'] = 'error'
-                err = (p.stderr or p.stdout or b'').decode(
-                    'utf-8', 'replace').strip()
-                info['error'] = err[:300] or f'exit={p.returncode}'
-        except Exception as e:
-            info['hard'] = 'error'
-            info['error'] = f'{type(e).__name__}: {e}'[:300]
-
-    def _resume_session(self, info, sid):
-        """Возбуждение сессии после жёсткого прерывания.
-
-        Прерывание обрывает выполнение, но цикл агента в чате замирает:
-        демон отправляет в сессию prompt-сообщение (конфиг
-        opencode_resume_prompt), и агент сам возвращается в цикл
-        ожидания чата (решение владельца, 2026-12-17: «вошла после
-        остановки рассуждений»). 409 (сессия ещё не освободилась) —
-        повтор; id сообщения фиксирован, поэтому повторы идемпотентны.
-        Пустой текст — возбуждение выключено (resume: skip).
-        """
-        text = self.cfg.opencode_resume_prompt
-        if not text:
-            info['resume'] = 'skip'
-            return
-        # id сообщения: префикс «msg_» обязателен (требование API —
-        # проверено живым тестом); фиксирован → повторы идемпотентны
-        msg_id = f'msg_tgcli_interrupt-{int(info["at"] * 1000)}'
-        data = json.dumps({'id': msg_id, 'text': text}, ensure_ascii=False)
-        last_err = None
-        for _ in range(RESUME_RETRIES):
-            try:
-                p = subprocess.run(['opencode', 'api', 'POST',
-                                    f'/api/session/{sid}/prompt',
-                                    '--data', data],
-                                   capture_output=True, timeout=60,
-                                   creationflags=_NO_WINDOW)
-                if p.returncode == 0:
-                    info['resume'] = 'ok'
-                    return
-                last_err = ((p.stderr or p.stdout or b'')
-                            .decode('utf-8', 'replace').strip()
-                            [:200] or f'exit={p.returncode}')
-            except Exception as e:
-                last_err = f'{type(e).__name__}: {e}'[:200]
-            time.sleep(RESUME_RETRY_DELAY)
-        info['resume'] = 'error'
-        info['resume_error'] = last_err
+        self.log.info('interrupt: слово=%r author_id=%s message_id=%s',
+                      hit, d.get('author_id'), d.get('message_id'))
 
     # ---- поддержание индикатора и очередь отложенной отправки ------------------
 
