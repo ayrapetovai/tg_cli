@@ -95,35 +95,41 @@ class Scheduler:
         self.retention_days = retention_days
         self._jobs = {}       # id → задание
         self._loaded = False
-        self._mtime = None    # mtime файла при последней загрузке
+        self._raw = None      # содержимое файла при последней
+                              # чтении/записи (детекция изменений, п78)
 
     # ---- загрузка/сохранение ---------------------------------------------
 
     def _load(self):
         """Загрузить расписание. Повторно — только если файл изменился
-        на диске (mtime): задания создаёт и удаляет CLI (отдельный
-        процесс), а демон держит своё состояние. Перечитывание —
-        ЗАМЕНА состояния, а не слияние: иначе задание, удалённое
-        через CLI, осталось бы в памяти демона и воскресало при
-        следующем сохранении (баг полных тестов п29, 2026-12-18)."""
+        на диске; детекция — по СОДЕРЖИМОМУ, не по mtime (п78,
+        2026-12-21: у таймстампа файла конечная гранулярность — две
+        записи в один такт часов дают идентичный st_mtime, и изменение
+        CLI-процесса пропускалось бы; файл мал, чтение дёшево).
+        Задания создаёт и удаляет CLI (отдельный процесс), а демон
+        держит своё состояние. Перечитывание — ЗАМЕНА состояния,
+        а не слияние: иначе задание, удалённое через CLI, осталось бы
+        в памяти демона и воскресало при следующем сохранении (баг
+        полных тестов п29, 2026-12-18)."""
         try:
-            mtime = self.path.stat().st_mtime
+            raw = self.path.read_text(encoding='utf-8')
         except OSError:
-            mtime = None
-        if self._loaded and mtime == self._mtime:
-            return    # файл не менялся — состояние в памяти актуально
+            raw = None
+        if raw is not None and self._loaded and raw == self._raw:
+            return    # содержимое не менялось — память актуальна
         self._loaded = True
-        self._mtime = mtime
+        self._raw = raw
         jobs = {}
-        try:
-            raw = json.loads(self.path.read_text(encoding='utf-8'))
-            if isinstance(raw, dict) and isinstance(raw.get('jobs'),
-                                                     list):
-                for j in raw['jobs']:
-                    if isinstance(j, dict) and j.get('id'):
-                        jobs[str(j['id'])] = j
-        except (OSError, ValueError):
-            pass       # битый файл — пустое расписание
+        if raw is not None:
+            try:
+                data = json.loads(raw)
+                if isinstance(data, dict) and isinstance(data.get('jobs'),
+                                                         list):
+                    for j in data['jobs']:
+                        if isinstance(j, dict) and j.get('id'):
+                            jobs[str(j['id'])] = j
+            except ValueError:
+                pass       # битый файл — пустое расписание
         self._jobs = jobs
 
     def _save(self):
@@ -131,13 +137,10 @@ class Scheduler:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             data = {'jobs': list(self._jobs.values())}
             tmp = self.path.with_suffix('.tmp')
-            tmp.write_text(json.dumps(data, ensure_ascii=False,
-                                      indent=1), encoding='utf-8')
+            text = json.dumps(data, ensure_ascii=False, indent=1)
+            tmp.write_text(text, encoding='utf-8')
             os.replace(tmp, self.path)
-            try:
-                self._mtime = self.path.stat().st_mtime
-            except OSError:
-                pass
+            self._raw = text    # своя запись — содержимое известно
         except OSError:
             pass    # расписание — не критично ронять демон записью
 

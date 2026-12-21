@@ -404,11 +404,30 @@ check('файл после тика демона: без воскресшего'
       sorted(j['text'] for j in Scheduler(path15).list_jobs())
       == ['первое'])
 # добавление через CLI по-прежнему видно (регрессия перечитывания
-# по mtime из 109c69d)
+# из 109c69d; п78 — детекция по содержимому вместо mtime)
 C15 = Scheduler(path15)
 C15.add('100', 'третье', when=time.time() + 900)
 check('cli add после del демона: демон видит новое задание',
       any(j['text'] == 'третье' for j in A15.list_jobs()))
+# п78: детекция изменений файла — по содержимому, не по mtime (у
+# таймстампов Windows конечная гранулярность: две записи в один такт
+# часов дают идентичный st_mtime; со старой детекцией это была монета
+# ~2–14% на итерацию) — цикл последовательности: воскрешения не
+# случается никогда
+loop15_bad = 0
+for k15 in range(30):
+    p15 = TMP / f'sched_loop_{k15}.json'
+    a15 = Scheduler(p15)
+    a15.add('100', 'первое', when=time.time() - 1)
+    a15.add('100', 'второе', when=time.time() + 600)
+    b15 = Scheduler(p15)
+    j15 = [j for j in b15.list_jobs() if j['text'] == 'второе'][0]
+    b15.delete(j15['id'])
+    a15.tick()
+    if sorted(j['text'] for j in a15.list_jobs()) != ['первое']:
+        loop15_bad += 1
+check('цикл последовательности ×30: без воскрешений (п78)',
+      loop15_bad == 0)
 
 # Итог
 print()
