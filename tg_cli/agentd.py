@@ -4035,7 +4035,7 @@ class AgentDaemon:
         'any'; before_id — курсор пагинации (id < before_id);
         regex — query как регулярное выражение (регистр не важен,
         битый паттерн — CommandError; слишком сложный паттерн —
-        тайм-аут → CommandError, ReDoS-страховка).
+        отказ до запуска матча → CommandError, ReDoS-страховка).
         Харнес выключен — честная ошибка."""
         if self._chathistory is None:
             raise CommandError('история чата не запущена '
@@ -4073,9 +4073,12 @@ class AgentDaemon:
                 query=query, chat=req.get('chat'), author=author,
                 since=since, until=until, reply_to=reply_to,
                 media=media, before_id=before_id, regex=regex)
-        except chathistory.RegexTimeout:
-            # ReDoS-страховка: модель/CLI видят тайм-аут, а не пустую
-            # выдачу (решение владельца 2026-12-20)
+        except (chathistory.RegexTimeout,
+                chathistory.RegexTooComplex):
+            # ReDoS-страховка: модель/CLI видят отказ (тайм-аут или
+            # предрегуляную отсечку сложного паттерна), а не пустую
+            # выдачу (решение владельца 2026-12-20; сообщение —
+            # решение владельца 2026-12-21: достаточно тайм-аутного)
             raise CommandError(
                 f'history: regex — тайм-аут '
                 f'({chathistory.REGEX_TIMEOUT_SEC:g} с): паттерн '
@@ -4160,8 +4163,9 @@ class AgentDaemon:
         выдаче упёрся в limit — футер с курсором следующей
         страницы); regex — query как регулярное выражение (регистр
         не важен; в выдаче помечается, какое поле сматчилось; битый
-        паттерн — CommandError; слишком сложный паттерн — тайм-аут
-        → CommandError, ReDoS-страховка). Выдача — построчно: дата, чат,
+        паттерн — CommandError; слишком сложный паттерн — отказ до
+        запуска матча → CommandError, ReDoS-страховка). Выдача —
+        построчно: дата, чат,
         автор, message_id, текст (кап CHATHISTORY_TEXT_CAP
         символов); удалённым сообщениям — метка «[удалено: время]»
         (запись физически НЕ удалена); исходящим (ответы бота —
@@ -4199,9 +4203,12 @@ class AgentDaemon:
                 query=query, chat=req.get('chat'), author=author,
                 since=since, until=until, limit=limit, reply_to=reply_to,
                 media=media, before_id=before_id, regex=regex)
-        except chathistory.RegexTimeout:
-            # ReDoS-страховка: модель видит тайм-аут, а не пустую
-            # выдачу (решение владельца 2026-12-20)
+        except (chathistory.RegexTimeout,
+                chathistory.RegexTooComplex):
+            # ReDoS-страховка: модель видит отказ (тайм-аут или
+            # предрегуляную отсечку сложного паттерна), а не пустую
+            # выдачу (решение владельца 2026-12-20; сообщение —
+            # решение владельца 2026-12-21: достаточно тайм-аутного)
             raise CommandError(
                 f'chat_history: regex — тайм-аут '
                 f'({chathistory.REGEX_TIMEOUT_SEC:g} с): паттерн '

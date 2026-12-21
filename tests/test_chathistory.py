@@ -1024,11 +1024,16 @@ try:
 except agentd.CommandError:
     check('тулз chat_stats: харнес выключен — отказ', True)
 
-# 41. ReDoS-страховка (решение владельца 2026-12-20): adversarial
-#      паттерн ((a+)+$-класс) катстрофически бэктректится — поиск
-#      в daemon-потоке с таймаутом; RegexTimeout — честная ошибка
-#      (не пустая выдача); опы превращают её в CommandError с
-#      объяснением (модель видит тайм-аут, а не пустоту)
+# 41. ReDoS-страховка (решение владельца 2026-12-20; предрегуляная
+#      отсечка — 2026-12-21): adversarial паттерн ((a+)+$-класс)
+#      отклоняется ДО запуска матча (дерево разбора: квантор внутри
+#      квантора / пересекающиеся альтернативы) — честно, без потока
+#      и ожидания (старый флейк была гонка join/is_alive после
+#      позднего join: sre-бэктрекинг держит GIL на всю длину
+#      матча); guard-поток с таймаутом — вторая линия (для
+#      экзотических форм, пропущенных эвристикой); опы превращают
+#      отказ в CommandError с объяснением (модель видит отказ,
+#      а не пустоту)
 from tg_cli import chathistory as ch41
 
 _orig_to41 = ch41.REGEX_TIMEOUT_SEC
@@ -1036,22 +1041,32 @@ ch41.REGEX_TIMEOUT_SEC = 0.3
 p = TMP / 'redos.db'
 st = ChatHistoryStore(p, per_chat_limit=100)
 st.record(rec(1, 'обычный текст'))
-# адверсарий для (a+)+b: строка БЕЗ хвостового b — экспоненциальный
-# бэктрекинг (с хвостовым b паттерн матчится мгновенно)
+# адверсарий для (a+)+b: квантор внутри квантора — отсекается
+# пре-проверкой до SQL (сама запись безвредна)
 st.record(rec(2, 'a' * 24 + '!'))
 try:
     st.search(query='(a+)+b', regex=True)
-    check('ReDoS: search — RegexTimeout (честная ошибка)', False)
-except ch41.RegexTimeout:
-    check('ReDoS: search — RegexTimeout (честная ошибка)', True)
+    check('ReDoS: search — отказ сложного паттерна (честная ошибка)',
+          False)
+except (ch41.RegexTimeout, ch41.RegexTooComplex):
+    check('ReDoS: search — отказ сложного паттерна (честная ошибка)',
+          True)
 try:
     st.count(query='(a+)+b', regex=True)
-    check('ReDoS: count — RegexTimeout', False)
-except ch41.RegexTimeout:
-    check('ReDoS: count — RegexTimeout', True)
-check('ReDoS: обычный паттерн — не таймаутится',
+    check('ReDoS: count — отказ сложного паттерна', False)
+except (ch41.RegexTimeout, ch41.RegexTooComplex):
+    check('ReDoS: count — отказ сложного паттерна', True)
+check('ReDoS: обычный паттерн — не отсеян, поиск работает',
       len(st.search(query='обычный', regex=True)) == 1)
-# опы: тайм-аут → CommandError с объяснением (для модели)
+# guard-таймаут детерминирован: fn на sleep (отпускает GIL) — join
+# срабатывает вовремя, поток жив → RegexTimeout (без гонки с
+# завершением потока: sre-бэктрекинг держит GIL — старый флейк)
+try:
+    ch41._regex_guarded(lambda: time.sleep(1.0))
+    check('ReDoS: guard — тайм-аут (детерминированный)', False)
+except ch41.RegexTimeout:
+    check('ReDoS: guard — тайм-аут (детерминированный)', True)
+# опы: отказ → CommandError с объяснением (для модели)
 d16._process_updates([upd(4, 'a' * 24 + '!')])
 try:
     d16.op_history({'query': '(a+)+b', 'regex': True})

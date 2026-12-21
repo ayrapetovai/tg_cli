@@ -34,6 +34,17 @@ import sqlite3
 import threading
 import time
 
+# Дерево разбора для предрегуляной отсечки сложных regex-паттернов
+# (ReDoS, решение владельца 2026-12-21): re._parser/re._constants —
+# приватные с 3.11, фолбэк — публичные модули (sre_parse/
+# sre_constants).
+try:
+    from re import _constants as _re_constants
+    from re import _parser as _re_parser
+except ImportError:
+    import sre_constants as _re_constants
+    import sre_parse as _re_parser
+
 from . import security
 from .logging_setup import get_logger
 
@@ -72,6 +83,9 @@ _REGEX_CACHE_CAP = 64
 # честная ошибка RegexTimeout (модель/CLI видят, что сработал
 # тайм-аут, а не пустую выдачу). Зависший поток дочитает паттерн
 # сам (daemon — выход процесса не блокирует).
+# Первая линия (решение владельца 2026-12-21): предрегуляная
+# отсечка сложных паттернов до запуска матча (_check_complexity)
+# — для канонических форм ReDoS поток и ожидание не нужны вовсе.
 REGEX_TIMEOUT_SEC = 10.0
 
 
@@ -81,12 +95,29 @@ class RegexTimeout(RuntimeError):
     отказ с объяснением для модели."""
 
 
+class RegexTooComplex(RuntimeError):
+    """Паттерн отклонён до запуска матча (предрегуляная отсечка
+    _check_complexity, решение владельца 2026-12-21): вложенные
+    кванторы или пересекающиеся альтернативы — катстрофический
+    бэктрекинг гарантирован. Честная ошибка, а не пустой результат
+    (вызывающий превращает в CommandError); вторая линия —
+    _regex_guarded."""
+
+
 def _regex_guarded(fn):
     """Выполнить fn в daemon-потоке с таймаутом REGEX_TIMEOUT_SEC
     (страховка от катстрофического бэктрекинга в UDF regex_match).
     Таймаут — RegexTimeout наружу; исключение fn — наружу; результат
     fn — наружу. Поток после таймаута не убивается (потоки Python
-    неубиваемы) — дочитает паттерн и умрёт сам."""
+    неубиваемы) — дочитает паттерн и умрёт сам.
+    Вторая линия: первая — предрегуляная отсечка (_check_complexity,
+    решение владельца 2026-12-21) — канонические формы ReDoS
+    отклоняются до запуска матча. Таймаут guard'а для чистого
+    C-матча (sre держит GIL на всю длину) — best effort: join
+    возвращается после завершения матча (замеры: таймаут 0.3 с
+    против ~30-с матча — RegexTimeout на 30.14-й секунде),
+    is_alive() борется с завершением потока — флейк теста «ReDoS:
+    op_chat_history» был именно этой гонкой."""
     box = {}
 
     def run():
@@ -106,6 +137,132 @@ def _regex_guarded(fn):
     if 'error' in box:
         raise box['error']
     return box.get('result')
+
+
+def _check_complexity(pattern):
+    """Предрегуляная отсечка катстрофического бэктрекинга (решение
+    владельца 2026-12-21): опасный паттерн отклоняется по дереву
+    разбора ДО запуска матча — без потока, без ожидания, без гонки.
+    Отклоняются:
+    - квантор внутри квантора ((a+)+, (a+)?, (a+|b)+ — любой repeat
+      в теле repeat) — каноническая форма ReDoS;
+    - квантор над BRANCH, где литеральная префиксная последовательность
+      одной ветки — префикс другой или равна ей ((ab|a)+, (a|a)+) —
+      неоднозначный разбор экспоненциален.
+    Эвристика: анализ неоднозначности в общем случае неразрешим —
+    пропущенные экзотические формы ловит _regex_guarded (вторая
+    линия); ложные срабатывания возможны ((a+)? тоже отсекается) —
+    приемлемо для поиска по чату."""
+    try:
+        items = _re_parser.parse(pattern)
+    except Exception:
+        return          # битый паттерн — re.error от _regex_compile
+    _scan_complexity(items, False)
+
+
+def _node_list(x):
+    """x → список узлов дерева разбора (список или SubPattern —
+    итерируемы в 3.12 re._parser); иначе None (int/str/None — не
+    последовательность узлов)."""
+    if x is None or isinstance(x, (int, str, bytes, float)):
+        return None
+    if isinstance(x, (list, tuple)):
+        return list(x)
+    try:
+        return list(x)
+    except TypeError:
+        return None
+
+
+def _scan_complexity(items, in_repeat):
+    """Обход дерева разбора: вложенные кванторы и пересекающиеся
+    альтернативы под квантором. Структура узлов (re._parser 3.12):
+    пара (op, av); тела-подпаттерны внутри av (MAX_REPEAT:
+    (min, max, тело), SUBPATTERN: (группа, флаги..., тело),
+    BRANCH: (None, [ветки]), IN: последовательность элементов);
+    тело — список или SubPattern (итерируем)."""
+    for it in items:
+        op = it[0]
+        av = it[1] if len(it) > 1 else None
+        if op in (_re_constants.MAX_REPEAT, _re_constants.MIN_REPEAT):
+            if in_repeat:
+                raise RegexTooComplex(
+                    'regex: слишком сложный паттерн — квантор внутри '
+                    'квантора')
+            body = av[2] if isinstance(av, tuple) and len(av) > 2 else None
+            nl = _node_list(body)
+            if nl is not None:
+                _scan_complexity(nl, True)
+        elif op == _re_constants.BRANCH:
+            branches = (av[1]
+                        if isinstance(av, tuple) and len(av) > 1
+                        else None)
+            bl = _node_list(branches)
+            if in_repeat and _branches_overlap(bl):
+                raise RegexTooComplex(
+                    'regex: слишком сложный паттерн — пересекающиеся '
+                    'альтернативы под квантором')
+            if bl is not None:
+                for branch in bl:
+                    nl = _node_list(branch)
+                    if nl is not None:
+                        _scan_complexity(nl, in_repeat)
+        elif isinstance(av, tuple):
+            # подпаттерн (SUBPATTERN/ASSERT): тело — последний
+            # итерируемый элемент в av (элементы метаданных — не
+            # узлы: числа enum/ int)
+            for el in reversed(av):
+                nl = _node_list(el)
+                if nl is not None:
+                    _scan_complexity(nl, in_repeat)
+                    break
+        else:
+            nl = _node_list(av)   # IN и подобные — последовательность
+            if nl is not None:
+                _scan_complexity(nl, in_repeat)
+
+
+def _leading_literals(items):
+    """Коды LITERAL в начале последовательности узлов (до первого
+    не-литерального элемента)."""
+    seq = []
+    for it in items:
+        if it[0] == _re_constants.LITERAL:
+            seq.append(it[1])
+        else:
+            break
+    return seq
+
+
+def _branches_overlap(branches):
+    """Две и более ветки BRANCH под квантором, разбор которых
+    неоднозначен (экспоненциален):
+    - пустая ветка (ε — парсер выносит общий префикс за скобки:
+      (a|aa)+ → a(a|)+, (ab|a)+ → a(b|)+): ε — префикс любой
+      ветки, одни и те же символы распадаются на итерации
+      по-разному ((a|a)+ → 2^n разборов);
+    - литеральная префиксная последовательность одной ветки —
+      префикс другой или равна ей ((ab|a)+ до факторизации).
+    Ветки с не-литеральным началом ([a-z], классы) —
+    консервативно: данных о пересечении нет, разрешены (пропуск
+    экзотики ловит _regex_guarded)."""
+    seqs = []
+    for br in branches or []:
+        nl = _node_list(br)
+        if not nl:
+            seqs.append(None)       # пустая ветка (ε)
+        else:
+            seqs.append(_leading_literals(nl))
+    for i, a in enumerate(seqs):
+        for b in seqs[i + 1:]:
+            if a is None or b is None:
+                return True         # ε-ветка — неоднозначность
+            if not a or not b:
+                continue            # не-литеральное начало — нет данных
+            shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+            if longer[:len(shorter)] == shorter:
+                return True
+    return False
 
 
 def _regex_compile(pattern):
@@ -348,8 +505,9 @@ class ChatHistoryStore:
         раскрывается в квитанции CLI и футере тула). Пусто — файла/
         таблицы нет или совпадений нет. Ошибка — warning: пустой
         список (конвейер жив); битый regex-паттерн — re.error наружу,
-        таймаут regex-поиска — RegexTimeout (честные ошибки, не
-        пустая выдача)."""
+        сложный паттерн — RegexTooComplex (предрегуляная отсечка до
+        запуска матча), таймаут regex-поиска — RegexTimeout (честные
+        ошибки, не пустая выдача)."""
         if not self._path or not os.path.exists(self._path):
             return []
         try:
@@ -362,6 +520,10 @@ class ChatHistoryStore:
             # пустая выдача); до try, чтобы sqlite3 не обёрнул её в
             # sqlite3.Error (UDF-исключения оборачиваются)
             _regex_compile(str(query))
+            # Предрегуляная отсечка сложного паттерна (решение
+            # владельца 2026-12-21): отказ до запуска матча —
+            # синхронно, без потока и ожидания
+            _check_complexity(str(query))
         where, args = self._search_where(query, chat, author, since,
                                          until, reply_to=reply_to,
                                          media=media, before_id=before_id,
@@ -400,11 +562,13 @@ class ChatHistoryStore:
         """Всего записей, подходящих под фильтры (total квитанции
         CLI/диагностики): тот же WHERE, что у search. Файла/
         таблицы нет — 0; ошибка — warning: 0 (конвейер жив);
-        таймаут regex-поиска — RegexTimeout наружу."""
+        сложный паттерн — RegexTooComplex наружу, таймаут
+        regex-поиска — RegexTimeout наружу."""
         if not self._path or not os.path.exists(self._path):
             return 0
         if regex and query:
             _regex_compile(str(query))   # битый паттерн — re.error
+            _check_complexity(str(query))   # сложный — RegexTooComplex
         where, args = self._search_where(query, chat, author, since,
                                          until, reply_to=reply_to,
                                          media=media, before_id=before_id,
