@@ -1313,9 +1313,32 @@ def client_call(config, op, params=None, timeout=15.0):
 
 # ---- detached-запуск (кроссплатформенный) -----------------------------------
 
+# Кеш флага detached-дочки: consume_detached потребляет его один раз
+_detached_cached = None
+
+
+def consume_detached():
+    """Потребить флаг detached-дочки: значение кешируется, переменная
+    убирается из environ.
+
+    Уборка обязательна: демон спавнит детей (harness shell-инструменты,
+    opencode, MCP), они наследуют всё окружение — если флаг уйдёт им,
+    их `agent serve --detach` примет вызывающий процесс за detached-
+    дочку и поднимет демона в себе вместо спавна копии (инцидент
+    2026-12-21: test_rotation, запущенный из харнеса демона, завис —
+    процесс-тест стал демоном и не вернул управление). Тот же класс
+    утечки, что RESTART_WAIT_ENV (инцидент 2026-12-18).
+    """
+    global _detached_cached
+    if _detached_cached is None:
+        _detached_cached = os.environ.pop(DETACH_ENV, None) == '1'
+    return _detached_cached
+
+
 def detached():
-    """Я ли я detached-дочкой (родитель ставит флаг окружения)."""
-    return os.environ.get(DETACH_ENV) == '1'
+    """Я ли я detached-дочкой (значение потребляется один раз —
+    consume_detached; повторные вызовы читают кеш)."""
+    return consume_detached()
 
 
 def spawn_detached(sub_args, ctx, extra_env=None):

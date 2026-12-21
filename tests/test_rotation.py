@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Тест ротации client.log: временный конфиг с крошечным log_max_mb."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,10 +22,20 @@ cfg_path.write_text(json.dumps(cfg), encoding='utf-8')
 
 MAIN = str(Path(__file__).resolve().parents[1] / 'main.py')
 
+# Гигиена окружения: тест мог быть запущен из детей демона (harness
+# shell-инструмент) — флаг detached-дочки и флаг перезапуска не должны
+# течь в serve-подпроцесс: с первым тот принял бы себя за detached-дочку
+# и поднял демона в себе вместо спавна копии (инцидент 2026-12-21),
+# со вторым — ждал бы освобождения чужого порта.
+ENV = {k: v for k, v in os.environ.items()
+       if k not in ('TG_CLI_AGENT_DETACHED', 'TG_CLI_RESTART_WAIT')}
+
+
 def cli(*args):
     r = subprocess.run([sys.executable, MAIN, '--config', str(cfg_path),
                         *args], capture_output=True, text=True,
-                       encoding='utf-8', errors='replace', timeout=60)
+                       encoding='utf-8', errors='replace', timeout=60,
+                       env=ENV)
     return r.returncode, (r.stdout or '') + (r.stderr or '')
 
 # демон пишет старт в лог

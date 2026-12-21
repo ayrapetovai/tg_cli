@@ -1906,6 +1906,64 @@ assert calls27 == [('stats', {'group_by': 'day', 'chat': 42,
 print('27. CLI agent chat-stats OK: ошибки парсинга — до client_call, '
       'параметры и квитанция — проброс, белый список и схемы')
 
+# 28. Фикс 2026-12-21: флаг DETACH_ENV потребляется из environ — не
+#      течёт в детей демона (harness shell-инструменты наследуют всё
+#      окружение; утёкший флаг заставил бы их `agent serve --detach`
+#      поднять демона в вызывающем процессе вместо спавна копии —
+#      инцидент: test_rotation, запущенный из харнеса демона, завис).
+#      Тот же паттерн, что RESTART_WAIT_ENV (инцидент 2026-12-18).
+import os as os28
+from types import SimpleNamespace as NS28
+
+from tg_cli import commands as commands28
+
+# юнит-уровень: consume кешит значение и убирает переменную из environ
+agentd._detached_cached = None
+os28.environ[agentd.DETACH_ENV] = '1'
+try:
+    assert agentd.consume_detached() is True
+    assert agentd.detached() is True, 'повторный вызов — из кеша'
+    assert agentd.DETACH_ENV not in os28.environ, 'флаг утекает в детей'
+finally:
+    os28.environ.pop(agentd.DETACH_ENV, None)
+    agentd._detached_cached = None
+
+# serve-уровень: foreground-старт (именно его проходит демон) потребляет
+# флаг даже без --detach — демон спавнит детей, и утёкший флаг направил
+# бы их serve в foreground вызывающего процесса вместо спавна копии
+_s28 = socket.socket()
+_s28.bind(('127.0.0.1', 0))
+port28 = _s28.getsockname()[1]
+_s28.close()
+tmp28 = Path(tempfile.mkdtemp(prefix='tgcli_unit28_'))
+(tmp28 / 'config.json').write_text(
+    json.dumps({'token': 'X', 'agent_port': port28}), encoding='utf-8')
+cfg28 = Config(str(tmp28 / 'config.json'))
+ctx28 = NS28(config=cfg28, api=FakeApi(), exit_code=0)
+
+
+class _FakeDaemonCls28:
+    def __init__(self, *a, **kw):
+        pass
+
+    def run(self):
+        pass
+
+
+real_daemon28 = agentd.AgentDaemon
+agentd.AgentDaemon = _FakeDaemonCls28
+os28.environ[agentd.DETACH_ENV] = '1'
+try:
+    commands28._agent_serve(ctx28, ['--open'], None)
+    consumed28 = agentd.DETACH_ENV not in os28.environ
+finally:
+    os28.environ.pop(agentd.DETACH_ENV, None)
+    agentd._detached_cached = None
+    agentd.AgentDaemon = real_daemon28
+assert consumed28, 'флаг утёк бы в детей демона'
+print('28. DETACH_ENV потреблён из environ: кеш + уборка (юнит); '
+      'serve foreground потребляет флаг (serve-уровень)')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'
