@@ -35,11 +35,13 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from collections import deque
 from pathlib import Path
 
 from . import (chathistory, file_snapshots, harness_tools,
                scheduler as scheduler_mod)
+from . import __version__
 
 # Re-export вынесенных модульных частей (п82.1, 2026-12-21): имена
 # остаются доступными как agentd.X (commands.py, installer.py и
@@ -786,6 +788,31 @@ HARNESS_TYPING_SAFETY_CAP = 3600.0
 # 120-600 с) может понадобиться побольше --timeout.
 ASK_TIMEOUT_DEFAULT = 120.0
 ASK_TIMEOUT_MAX = 3600.0
+# Живая проба статуса модели для /status (п91, владелец 2026-12-22):
+# GET {base_url}/models — стандартный метод OpenAI API (список
+# моделей). Таймаут короткий — /status не должен вешать воркер;
+# локальный endpoint отвечает миллисекунды.
+STATUS_MODEL_PROBE_SEC = 3.0
+# Состояния user-клиента — по-русски для чата /status (п91)
+_USER_STATE_RU = {'connected': 'подключён', 'connecting': 'подключается',
+                  'error': 'ошибка', 'awaiting_login': 'ожидает логина',
+                  'disabled': 'выключен'}
+
+
+def _fmt_uptime(sec):
+    """Аптайм в секундах — по-человечески: «2д 3ч» / «5ч 12м» /
+    «42м 7с» (п91: /status)."""
+    sec = max(0, int(sec))
+    d, rem = divmod(sec, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    if d:
+        return f'{d}д {h}ч'
+    if h:
+        return f'{h}ч {m}м'
+    return f'{m}м {s}с'
+
+
 # Устойчивость цикла демона: сбойный опрос не роняет сессию, а копит
 # паузу (экспоненциальный backoff от BASE до CAP) и повторяет. Пауза
 # дробится — остановка (agent stop) быстрая.
@@ -2744,6 +2771,13 @@ class AgentDaemon:
                 im['name'] for im in images) + ']'
         if not text:
             return
+        # п91: /status — квитанция демона (гейт admin — как у /stop):
+        # строгое совпадение после strip и ведущей метки «[сообщение
+        # #N]» (как у команд харнеса); не-админу — обычный текст модели
+        raw_cmd = text.strip()
+        if raw_cmd.startswith('[сообщение #') and '] ' in raw_cmd:
+            raw_cmd = raw_cmd.split('] ', 1)[1].strip()
+        status_cmd = raw_cmd == '/status' and bool(d.get('admin'))
         self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
         self._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
         self._harness_msg = d       # п58.3: reply_to для save_media
@@ -2781,13 +2815,26 @@ class AgentDaemon:
 
         err = False
         try:
-            r = self.harness.handle(cid, text, is_admin=bool(d.get('admin')),
-                                    author_id=d.get('author_id'),
-                                    images=images or None,
-                                    chat_title=d.get('chat'),
-                                    steer_drain=_steer_drain,
-                                    steer_restore=_steer_restore)
-            answer = r.get('text') or ''
+            if status_cmd:
+                # п91: /status — LLM не вызывается: сводка демона и
+                # проба статуса модели (system: доставка всегда,
+                # токенов ноль; история сессии не затрагивается)
+                r = {'text': self._status_summary(cid),
+                     'iterations': 0,
+                     'usage': {'prompt_tokens': 0,
+                               'completion_tokens': 0,
+                               'total_tokens': 0, 'cached_tokens': 0},
+                     'limited': False, 'sent': False, 'system': True}
+                answer = r['text']
+            else:
+                r = self.harness.handle(
+                    cid, text, is_admin=bool(d.get('admin')),
+                    author_id=d.get('author_id'),
+                    images=images or None,
+                    chat_title=d.get('chat'),
+                    steer_drain=_steer_drain,
+                    steer_restore=_steer_restore)
+                answer = r.get('text') or ''
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)
             answer = HARNESS_ERROR_TEXT
@@ -3009,6 +3056,102 @@ class AgentDaemon:
                 # состояние на сервер {status, tools}
                 out['mcp'] = mcp.status()
         return out
+
+    # ---- команда чата /status (п91) ------------------------------------------
+
+    def _status_summary(self, cid):
+        """Человеческая сводка статуса для /status (п91, владелец
+        2026-12-22): поля демона (как op_status — без очереди/банов/
+        расписания) + живая проба статуса модели. Проба — вне lock
+        (сеть может висеть до STATUS_MODEL_PROBE_SEC)."""
+        with self.lock:
+            pid = os.getpid()
+            started = self.started
+            received = self.received
+            mode = self.mode
+            unread = max(0, len(self.inbox)
+                         - min(self.cursor, len(self.inbox)))
+        lines = [f'Статус v{__version__} (pid {pid}, '
+                 f'аптайм {_fmt_uptime(time.time() - started)})',
+                 f'Режим: {mode}, inbox: принято {received}, '
+                 f'непрочитанных {unread}']
+        if self.harness is not None:
+            h = self.harness
+            svc = h.service_usage
+            svc_cached = svc.get('cached_tokens') or 0
+            svc_net = max(0, (svc.get('total_tokens') or 0) - svc_cached)
+            lines.append(f'Харнес: {self.cfg.harness_model}, '
+                         f'сессий: {len(h.sessions.chats())}')
+            if h.budget is not None:
+                lines.append(f'Токены сегодня: {h.budget.total_today()} '
+                             f'(кэш {h.budget.cached_today()}), '
+                             f'служебные: {svc_net} (кэш {svc_cached})')
+            # заполненность контекста: этот чат + максимум по сессиям
+            max_pct = 0.0
+            for c in h.sessions.chats():
+                cu = h.context_usage(c)
+                if cu is not None and cu['pct'] > max_pct:
+                    max_pct = cu['pct']
+            u = h.context_usage(cid)
+            if u is not None:
+                lines.append(f'Контекст: этот чат {u["pct"]}% '
+                             f'({u["est"]}/{u["ceiling"]}), '
+                             f'макс {max_pct}%')
+            elif max_pct:
+                lines.append(f'Контекст: макс {max_pct}%')
+            lines.append('Модель: ' + self._model_status_line())
+        else:
+            lines.append('Харнес: выключен')
+        if self.cfg.user_login_enabled:
+            state = _USER_STATE_RU.get(self._user_state, self._user_state)
+            name = (self._user_info or {}).get('first_name')
+            lines.append('Пользователь-клиент: ' + state
+                         + (f' ({name})' if name else ''))
+        return '\n'.join(lines)
+
+    def _model_status_line(self):
+        """Живая проба статуса модели для /status (п91): GET
+        {base_url}/models — стандартный метод OpenAI API (список
+        моделей). Сервер basalt (на базе llama.cpp) отдаёт развёрнутую
+        статистику: status/asleep/gpus/slots/context_length —
+        показываем что есть; таймаут/ошибка — честная «недоступна».
+        Возвращает строку без префикса «Модель: »."""
+        base = (self.cfg.harness_base_url or '').rstrip('/')
+        if not base:
+            return 'недоступна (base_url не задан)'
+        key = (self.cfg.harness_api_key or '').strip()
+        req = urllib.request.Request(base + '/models')
+        if key:
+            req.add_header('Authorization', f'Bearer {key}')
+        t0 = time.time()
+        try:
+            with urllib.request.urlopen(
+                    req, timeout=STATUS_MODEL_PROBE_SEC) as resp:
+                data = json.loads(resp.read().decode('utf-8', 'replace'))
+        except Exception as e:
+            return f'недоступна (проба: {type(e).__name__})'
+        dt = int((time.time() - t0) * 1000)
+        if not isinstance(data, dict):
+            data = {}
+        items = [x for x in (data.get('data') or data.get('models') or [])
+                 if isinstance(x, dict)]
+        model = self.cfg.harness_model
+        m = next((x for x in items if x.get('id') == model), None)
+        if m is None:
+            return (f'модель «{model}» не в списке endpoint\'а '
+                    f'(в списке: {len(items)}, {dt} мс)')
+        parts = [(m.get('status') or {}).get('value') or 'доступна']
+        if m.get('asleep'):
+            parts.append('asleep')
+        b = m.get('basalt') or {}
+        if b.get('gpus') is not None:
+            parts.append(f'GPU {b["gpus"]}')
+        if b.get('slots') is not None:
+            parts.append(f'слоты {b["slots"]}')
+        ctx = m.get('context_length') or (m.get('meta') or {}).get('n_ctx')
+        if ctx:
+            parts.append(f'ctx {ctx}')
+        return ', '.join(parts) + f' ({dt} мс)'
 
     def op_doctor(self, req):
         """Снимок демона для agent doctor: живость + токен + inbox.

@@ -596,10 +596,14 @@ def cmd_whoami(ctx, args, ui):
 # только admin (agentd._check_interrupt), /wipe — команды чата
 # (harness.WIPE_COMMANDS; русские дублёры удалены тем же решением),
 # /start — приветствие от модели (harness.START_COMMANDS, п89;
-# в меню — решением владельца 2026-12-22, п90: «добавь»).
+# в меню — решением владельца 2026-12-22, п90: «добавь»),
+# /status — квитанция демона: статус + проба модели
+# (agentd._status_summary, п91; гейт admin — как у /stop).
 BOT_ADMIN_COMMANDS = (
     {'command': 'start',
      'description': 'поздороваться с ассистентом'},
+    {'command': 'status',
+     'description': 'проверить статус демона и модели'},
     {'command': 'stop',
      'description': 'остановить текущий ход ассистента'},
     {'command': 'wipe',
@@ -610,7 +614,7 @@ BOT_ADMIN_COMMANDS = (
 @command('setcommands', 'setcommands [bot]',
          'Отправить список команд в меню Telegram (setMyCommands). '
          'Без аргумента — реестр CLI-команд; bot — админ-меню '
-         '(start/stop/wipe, только личные чаты)')
+         '(start/status/stop/wipe, только личные чаты)')
 def cmd_setcommands(ctx, args, ui):
     target = str(args[0]).strip().lower() if args else ''
     if target in ('', 'cli'):
