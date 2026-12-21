@@ -1601,6 +1601,8 @@ class AgentDaemon:
         self.empty = 0              # подряд пустых опросов (демо-останов)
         self.hacks = {}             # author_id → число попыток
         self.banned = set()         # author_id, превысившие порог
+        self.spam_windows = {}      # п20: author_id → deque меток (окно 60 с)
+        self.spam_drops = {}        # п20: author_id → число отброшенных лимитом
         self.strangers = {}         # author_id → {'name', 'first_seen'}
         self.stranger_ok = set()    # временно разрешённые писать
         self.media_index = {}       # «chat:message_id» → file_id (download)
@@ -2090,6 +2092,23 @@ class AgentDaemon:
                                 self.log.info('незнакомец: author=%s имя=%r',
                                               aid_s, d.get('author'))
                     continue   # нет в белом списке
+            # Лимит спама (п20): не более spam_max_per_min сообщений от
+            # одного автора в минуту (окно 60 с); сверх — отбрасываются
+            # со счётчиком (spam_drops — видно в agent status). Админам
+            # не применяется: сообщения владельца — не спам; незнакомцы
+            # уже отфильтрованы выше и лимит не тратят.
+            if aid_s is not None and aid_s not in self.admins_set:
+                if not self._spam_ok(aid_s):
+                    with self.lock:
+                        n = self.spam_drops.get(aid_s, 0) + 1
+                        self.spam_drops[aid_s] = n
+                        first = n == 1
+                    if first:
+                        self.log.warning(
+                            'spam: автор=%s превысил лимит (%s/мин) — '
+                            'сообщения отбрасываются (счётчик в статусе)',
+                            aid_s, self.cfg.spam_max_per_min)
+                    continue
             # Индекс медиа для agent download: file_id запоминается для
             # сообщения (запись inbox могла уже быть прочитана poll/wait —
             # файл по требованию всё равно доступен)
@@ -2189,6 +2208,29 @@ class AgentDaemon:
         if mb_lim and self.inbox_bytes + line_b > mb_lim * 1024 * 1024:
             return False
         return True
+
+    def _spam_ok(self, author):
+        """п20: проверка частоты сообщений одного автора (окно 60 с).
+
+        True — сообщение разрешено (метка времени записана); False —
+        лимит превышен (отбрасывается вызывающим; метка НЕ записывается,
+        окно остаётся полным, пока старые метки не выпадут).
+        spam_max_per_min — None — лимит выключен (всегда True).
+        """
+        limit = self.cfg.spam_max_per_min
+        if not limit:
+            return True
+        now = time.time()
+        with self.lock:
+            win = self.spam_windows.get(author)
+            if win is None:
+                win = self.spam_windows[author] = deque()
+            while win and now - win[0] >= 60.0:
+                win.popleft()
+            if len(win) >= limit:
+                return False
+            win.append(now)
+            return True
 
     # ---- прерывание размышления агента ----------------------------------------
 
@@ -3447,6 +3489,8 @@ class AgentDaemon:
                 out['banned'] = sorted(self.banned)
             if self.hacks:
                 out['hacks'] = dict(self.hacks)
+            if self.spam_drops:
+                out['spam_drops'] = dict(self.spam_drops)   # п20
             if self.interrupt_info:
                 det = dict(self.interrupt_info)
                 det['flag'] = self.interrupt   # ещё не потреблён poll/wait

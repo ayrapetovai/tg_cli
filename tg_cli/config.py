@@ -385,6 +385,12 @@ class Config:
             'ban_log_messages': 10,    # последних сообщений автора писать
                                        # в лог при бане (client.log);
                                        # ≤0 — без сообщений (только события)
+            'spam_max_per_min': 60,    # п20: лимит входящих сообщений от
+                                       # одного автора в минуту (окно 60 с);
+                                       # сверх — отбрасываются со счётчиком
+                                       # в agent status (spam_drops);
+                                       # админам не применяется (сообщения
+                                       # владельца — не спам); ≤0 — выключен
             'log_max_mb': 5,           # общий лог client.log: ротация
                                        # по размеру (МБ на файл)
             'log_backups': 3,          # сколько ротационных файлов держать
@@ -963,6 +969,16 @@ class Config:
         except (TypeError, ValueError):
             return 10
         return v if v > 0 else 0
+
+    @property
+    def spam_max_per_min(self):
+        """Лимит входящих сообщений от одного автора в минуту (п20);
+        None — лимит выключен (≤0 в конфиге или мусор)."""
+        try:
+            v = int(self.data.get('spam_max_per_min', 60))
+        except (TypeError, ValueError):
+            return 60
+        return v if v > 0 else None
 
     @property
     def log_max_mb(self):

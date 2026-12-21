@@ -379,6 +379,7 @@ d2.filt_allow = None
 d2.admins = []
 d2.banned = set()
 d2.hacks = {}
+d2.spam_drops = {}
 d2.interrupt_info = None
 d2.harness = None
 d2.scheduler = Scheduler(TMP / 'sched_status.json')

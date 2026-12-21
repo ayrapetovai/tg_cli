@@ -24,6 +24,7 @@
   "admins": [],
   "hack_ban_threshold": 3,
   "ban_log_messages": 10,
+  "spam_max_per_min": 60,
   "log_max_mb": 5,
   "log_backups": 3,
   "send_md": true,
