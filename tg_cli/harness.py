@@ -1076,6 +1076,15 @@ BUDGET_TEXT = 'Дневной лимит токенов исчерпан — о�
 # п88 (владелец 2026-12-21): русский дубль «/стереть» удалён — одно
 # имя команды (латиница; требования меню Telegram setMyCommands).
 WIPE_COMMANDS = frozenset({'/wipe'})
+
+# Команда чата (владелец 2026-12-22, п89): /start — приветствие от
+# модели. Перехват в Harness.handle (строгое совпадение после strip,
+# как у /wipe: «/start привет» — обычный текст). Один вызов модели:
+# без истории сессии и без инструментов — ответ уходит в чат как
+# обычный (демон доставляет текст, п85); токены считаются в потолок
+# (вызов реальный).
+START_COMMANDS = frozenset({'/start'})
+START_PROMPT = 'Скажи привет.'
 WIPE_TEXT_EMPTY = 'Сессия и так пуста — стирать нечего.'
 WIPE_TEXT_DONE = 'Сессия стёрта (удалено сообщений: {n}).'
 
@@ -1635,9 +1644,11 @@ class Harness:
         всё равно учитывается (наблюдаемость: tokens_today в
         статусе). Команды чата (WIPE_COMMANDS: /wipe — стирание
         сессии, решение владельца 2026-12-18; п88: дубль «/стереть»
-        удалён) перехватываются
-        ДО бюджет-гейта: команда токены не тратит и в историю не
-        попадает — модель её не видит.
+        удалён) перехватываются ДО бюджет-гейта: команда токены не
+        тратит и в историю не попадает — модель её не видит.
+        START_COMMANDS (/start — приветствие, п89) перехватывается
+        ПОСЛЕ бюджет-гейта (вызов реальный): модель получает запрос
+        «Скажи привет.», история сессии и инструменты не участвуют.
 
         chat_title (п68) — заголовок чата хода: добавляется в контекст
         системного промпта админа (модель видит, в какой чат
@@ -1679,6 +1690,21 @@ class Harness:
                     'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
                               'total_tokens': 0, 'cached_tokens': 0},
                     'limited': True, 'sent': False, 'system': True}
+        if cmd in START_COMMANDS:
+            # п89: /start — приветствие: ОДИН вызов модели (без
+            # истории сессии и без инструментов); расход — в потолок
+            # (вызов реальный). Ответ уходит в чат как обычный
+            # (sent=False — демон доставляет текст, п85)
+            usage = {'prompt_tokens': 0, 'completion_tokens': 0,
+                     'total_tokens': 0, 'cached_tokens': 0}
+            resp = self._complete_checked(
+                [{'role': 'user', 'content': START_PROMPT}], None, 0)
+            _sum_usage(usage, resp.get('usage'))
+            if self.budget is not None:
+                self.budget.add(bkey, usage['total_tokens'],
+                                usage['cached_tokens'])
+            return {'text': resp.get('text') or '', 'iterations': 0,
+                    'usage': usage, 'limited': False, 'sent': False}
         session = self.sessions.get(chat_id)
         history = session.history
         mark = len(history)
