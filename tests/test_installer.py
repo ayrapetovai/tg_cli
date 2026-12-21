@@ -5,7 +5,7 @@
 плейсхолдеры), копирование в каталог конфига, неповторную запись
 существующего конфига, dry-run; отказ uninstall при живом демоне
 (стабы: ответ демона и auth-отказ — консервативный отказ), удаление
-runtime-файлов (sidecar'ы SQLite, models/), чистку __pycache__ без
+runtime-файлов (sidecar'ы SQLite, кэш MCP, models/), чистку __pycache__ без
 касания .git и venv, подтверждение [y/N], пометку history.txt вне
 каталога, идемпотентность, битый конфиг. Сети нет, живой демон и
 реальный ~/.tg_cli не трогаются — всё во временном каталоге.
@@ -151,8 +151,8 @@ u_dir2 = TMP / 'cfg_rm'
 u_dir2.mkdir()
 for name in ('config.json', 'client.log', 'client.log.1', 'harness.session',
              'harness.session-wal', 'chat_history.db', 'chat_history.db-wal',
-             'chat_history.db-shm', 'history.txt', 'schedule.json',
-             'user.session', 'config.json.tmp'):
+             'chat_history.db-shm', 'harness.mcp.json', 'history.txt',
+             'schedule.json', 'user.session', 'config.json.tmp'):
     (u_dir2 / name).write_text('x', encoding='utf-8')
 (u_dir2 / 'file_snapshots').mkdir()
 (u_dir2 / 'file_snapshots' / 'a.bin').write_bytes(b'123')
@@ -180,8 +180,8 @@ assert (repo2 / 'main.py').is_file(), 'репозиторий тронут!'
 assert not (repo2 / 'tg_cli' / '__pycache__').exists()
 assert (repo2 / '.git' / 'HEAD').is_file(), '.git тронут!'
 assert (repo2 / '.venv' / '__pycache__').is_dir(), 'venv тронут!'
-print("4. uninstall OK: runtime удалён (sidecar'ы, история чатов, models),"
-      " __pycache__ подчищен, .git и venv не тронуты")
+print("4. uninstall OK: runtime удалён (sidecar'ы, история чатов, кэш MCP,"
+      " models), __pycache__ подчищен, .git и venv не тронуты")
 
 # 5. Подтверждение, dry-run, пометка history вне каталога, идемпотентность
 orig_hist = security.DEFAULT_HISTORY
