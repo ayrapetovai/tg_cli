@@ -716,9 +716,15 @@ HARNESS_TOOL_SCHEMAS = [
                                   '09:30»/«пн 09:30» — ближайшее '
                                   'будущее вхождение)'},
             'every': {'type': 'string',
-                      'description': 'для add: интервал N + единицу '
-                                     's/m/h/d — ЛЮБОЕ целое '
-                                     '(1h, 90m, 30m, 2d)'},
+                      'description': 'для add: повтор — интервал N + '
+                                     'единицу s/m/h/d (ЛЮБОЕ целое: '
+                                     '1h, 90m, 2d) ИЛИ якорный фикс '
+                                     'момент по расписанию: «daily '
+                                     '09:00» / «ежедневно 09:00» '
+                                     '(каждый день), «weekdays '
+                                     '09:00» / «будни 09:00» (по '
+                                     'будням), «пн 09:30» '
+                                     '(еженедельно в день недели)'},
             'id': {'type': 'string',
                    'description': 'для del: id задания (из list); '
                                   'альтернатива — имя (name)'}},
@@ -4094,6 +4100,8 @@ class AgentDaemon:
                                   j.get('when')),
                               'in_str': scheduler_mod.format_delta(
                                   j.get('when'), now=now),
+                              'recur_str': scheduler_mod.format_recur(
+                                  j.get('recur')),
                               'interval_sec': j.get('interval_sec')}
                              for j in jobs]}
         if action == 'del':
@@ -4131,7 +4139,9 @@ class AgentDaemon:
                                '(N + s/m/h/d, любое целое: 30m, 90m, '
                                '2h) | at (HH:MM | ДД.ММ.ГГГГ ЧЧ:ММ | '
                                'день недели «понедельник 09:30») | '
-                               'every (N + s/m/h/d, любое целое)')
+                               'every (интервал N + s/m/h/d ИЛИ '
+                               'якорный повтор: «daily 09:00» / '
+                               '«будни 09:00» / «пн 09:30»)')
         name = str(req.get('name') or '').strip() or None
         try:
             if given[0] == 'in':
@@ -4143,14 +4153,14 @@ class AgentDaemon:
                               when=scheduler_mod.parse_at(req['at']))
             else:
                 job = sch.add(chat, text, 'task', name=name,
-                              interval_sec=scheduler_mod.parse_duration(
-                                  req['every']))
+                              **scheduler_mod.parse_every(req['every']))
         except scheduler_mod.ScheduleError as e:
             raise CommandError(str(e))
-        # when_str рядом с when — человекочитаемая дата срабатывания
-        # (решение владельца 2026-12-21: модель не конвертирует
-        # unix-ts в голове)
+        # when_str + recur_str рядом с when — человекочитаемая дата и
+        # расписание повтора (решение владельца 2026-12-21: модель не
+        # конвертирует unix-ts в голове)
         job['when_str'] = scheduler_mod.format_when(job.get('when'))
+        job['recur_str'] = scheduler_mod.format_recur(job.get('recur'))
         return {'ok': True, 'job': job}
 
     def op_skip(self, req):

@@ -16,20 +16,29 @@
             не нужна).
 
 Формат задания:
-    {id, kind: 'once'|'interval', type: 'text'|'task', chat, text,
-     when | interval_sec, created, last_fired, status}
+    {id, kind: 'once'|'interval'|'recurring', type: 'text'|'task',
+     chat, text, when | interval_sec | recur, created, last_fired,
+     status}
 
 Расписание (парсер):
     разовое:  --in N+s/m/h/d  (через N отnow; ЛЮБОЕ целое: 30m,
               90m, 2h, 150m)  /  --at ВРЕМЯ;
-    интервал: --every N+s/m/h/d  (каждые N; ЛЮБОЕ целое).
+    интервал: --every N+s/m/h/d  (каждые N; ЛЮБОЕ целое);
+    якорный повтор (п55 ч.1 п.5 — решение владельца 2026-12-21,
+    ограниченная форма вместо cron): --every «ключ ЧЧ:ММ» —
+    фиксированный момент по расписанию (не интервал отnow):
+    «daily 09:00» / «ежедневно 09:00» — ежедневно; «weekdays
+    09:00» / «будни 09:00» — по будням; «пн 09:30» (день недели)
+    — еженедельно в этот день. Пропущенное время не копит шквал:
+    одно срабатывание и прыжок к следующему по расписанию.
     --at ВРЕМЯ (решение владельца 2026-12-21 — расширение форматов:
     модель жаловалась, что дату/день недели приходится прикидывать
     в голове): HH:MM (сегодня или завтра, если время уже прошло),
     ДД.ММ.ГГГГ ЧЧ:ММ / ГГГГ-ММ-ДД ЧЧ:ММ (конкретная дата),
     день недели ЧЧ:ММ («понедельник 09:30» — ближайшее будущее
     вхождение).
-    cron-подобное — не в v1 (решение владельца: только если
+    Полный cron — не в v1 (решение владельца: ограниченная форма
+    daily/weekdays вместо cron; полный cron — только если
     понадобится).
 
 Лимиты (конфиг harness.schedule_*):
@@ -167,6 +176,102 @@ def _mkdated(year, mon, day, hour, minute, now, spec):
     if target <= now:
         raise ScheduleError(f'дата в прошлом: {spec!r}')
     return target
+
+
+# Якорный повтор для every (п55 ч.1 п.5, решение владельца
+# 2026-12-21): фиксированный момент по расписанию (не интервал от
+# now). Формат '<ключ> HH:MM': 'daily'/'ежедневно' — ежедневно;
+# 'weekdays'/'будни' — по будням; день недели — еженедельно в этот
+# день ('пн 09:30'). Ключ однословный (пробел от времени).
+_RECUR_DAILY = ('daily', 'ежедневно', 'everyday')
+_RECUR_WEEKDAYS = ('weekdays', 'будни', 'workdays')
+_WEEKDAY_IDX = [0, 1, 2, 3, 4]      # пн..пт (weekday(): 0..4)
+
+
+def parse_recur(spec):
+    """Якорный повтор → {'hour', 'minute', 'days'} (days=None —
+    ежедневно). Формат: '<ключ> HH:MM', ключ — daily/ежедневно,
+    weekdays/будни или день недели. Мусор — ScheduleError."""
+    s = str(spec).strip().lower()
+    parts = s.split()
+    if len(parts) != 2:
+        raise ScheduleError(
+            f'неверный формат повтора: {spec!r} (ожидалось ключ + '
+            "время: 'daily 09:00' / 'будни 09:00' / 'пн 09:30')")
+    key, tspec = parts
+    m = _TIME_RE.match(tspec)
+    if not m:
+        raise ScheduleError(
+            f'неверное время в повторе: {spec!r} (ЧЧ:ММ после ключа: '
+            'daily/ежедневно, weekdays/будни, день недели)')
+    hour, minute = int(m.group(1)), int(m.group(2))
+    if hour > 23 or minute > 59:
+        raise ScheduleError(f'некорректное время: {spec!r}')
+    if key in _RECUR_DAILY:
+        days = None
+    elif key in _RECUR_WEEKDAYS:
+        days = list(_WEEKDAY_IDX)
+    elif key in _WEEKDAYS:
+        days = [_WEEKDAYS[key]]
+    else:
+        raise ScheduleError(
+            f'неизвестный ключ повтора: {key!r} (daily/ежедневно, '
+            'weekdays/будни или день недели: пн..вс)')
+    return {'hour': hour, 'minute': minute, 'days': days}
+
+
+def next_recur_time(recur, after=None):
+    """Ближайшее срабатывание якорного повтора, СТРОГО после `after`
+    (якорь — от расписания, не от now: пропущенное не копит шквал —
+    одно срабатывание и прыжок к следующему по расписанию). recur —
+    {'hour','minute','days'}."""
+    now = time.time() if after is None else float(after)
+    hour, minute = int(recur['hour']), int(recur['minute'])
+    days = recur.get('days')
+    lt = time.localtime(now)
+    target = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+                          hour, minute, 0, 0, 0, -1))
+    for _ in range(8):        # максимум неделя + сутки
+        tdl = time.localtime(target)
+        if target > now and (days is None or tdl.tm_wday in days):
+            return target
+        target += 86400
+    raise ScheduleError('не удалось вычислить ближайшее срабатывание '
+                        f'повтора: {recur!r}')
+
+
+def parse_every(spec):
+    """Значение every/--every → kwargs для Scheduler.add: интервал
+    ('30m' → interval_sec) ИЛИ якорный повтор ('daily 09:00' →
+    recur). п55 ч.1 п.5."""
+    s = str(spec).strip()
+    parts = s.lower().split()
+    if parts and (parts[0] in _RECUR_DAILY
+                  or parts[0] in _RECUR_WEEKDAYS
+                  or parts[0] in _WEEKDAYS):
+        return {'recur': parse_recur(s)}
+    return {'interval_sec': parse_duration(s)}
+
+
+def format_recur(recur):
+    """Якорный повтор → человекочитаемо ('ежедневно 09:00', 'по
+    будням 09:00', 'понедельник 09:30'). Для квитанций (модель/админ
+    видят расписание без конвертации). None/мусор — None."""
+    if not isinstance(recur, dict):
+        return None
+    try:
+        hour, minute = int(recur['hour']), int(recur['minute'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    days = recur.get('days')
+    hhmm = f'{hour:02d}:{minute:02d}'
+    if days is None:
+        return f'ежедневно {hhmm}'
+    if sorted(days) == _WEEKDAY_IDX:
+        return f'по будням {hhmm}'
+    names = [next((k for k, v in _WEEKDAYS.items() if v == d), str(d))
+             for d in sorted(days)]
+    return ', '.join(names) + ' ' + hhmm
 
 
 # Формат человекочитаемой даты срабатывания (when_str — решение
@@ -318,12 +423,13 @@ class Scheduler:
     # ---- операции ----------------------------------------------------------
 
     def add(self, chat, text, type, when=None, interval_sec=None,
-            now=None, name=None):
+            recur=None, now=None, name=None):
         """Создать задание. type — 'text' (напоминание: текст в чат)
-        или 'task' (задача для харнеса, п54 v2); when — unix-время
-        (разовое) ИЛИ interval_sec (интервал); name — опциональное
-        имя (п55 ч.1: отмена по имени, коллизии запрещены).
-        Возвращает задание."""
+        или 'task' (задача для харнеса, п54 v2); ровно одно
+        расписание: when (разовое unix-время), interval_sec
+        (интервал) или recur (якорный повтор {'hour','minute','days'},
+        п55 ч.1 п.5); name — опциональное имя (п55 ч.1: отмена по
+        имени, коллизии запрещены). Возвращает задание."""
         self._load()
         now = now or time.time()
         text = str(text or '').strip()
@@ -348,14 +454,37 @@ class Scheduler:
                 raise ScheduleError(
                     f'имя {name!r} уже занято (id: {", ".join(dup)}) — '
                     'выбери другое имя или отменить старое')
-        if (when is None) == (interval_sec is None):
-            raise ScheduleError('нужно одно: when (разовое) или '
-                                'interval_sec (интервал)')
+        schedules = [s is not None
+                     for s in (when, interval_sec, recur)]
+        if sum(schedules) != 1:
+            raise ScheduleError('нужно ровно одно расписание: when '
+                                '(разовое), interval_sec (интервал) '
+                                'или recur (якорный повтор)')
         if interval_sec is not None:
             interval_sec = int(interval_sec)
             if interval_sec < self.min_interval:
                 raise ScheduleError(
                     f'интервал меньше минимума ({self.min_interval} с)')
+        if recur is not None:
+            # якорный повтор (п55 ч.1 п.5): hour/minute/days в границах
+            try:
+                hour, minute = int(recur['hour']), int(recur['minute'])
+            except (KeyError, TypeError, ValueError):
+                raise ScheduleError(
+                    'recur должен быть словарём с hour/minute/days'
+                ) from None
+            if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                raise ScheduleError(
+                    f'некорректное время повтора: {hour}:{minute}')
+            days = recur.get('days')
+            if days is not None:
+                days = [int(d) for d in days]
+                if not days or not all(0 <= d <= 6 for d in days):
+                    raise ScheduleError(
+                        'recur days — список weekday() 0 (пн) .. 6 (вс)')
+                recur = {'hour': hour, 'minute': minute, 'days': days}
+            else:
+                recur = {'hour': hour, 'minute': minute, 'days': None}
         active = [j for j in self._jobs.values()
                   if j.get('status') == 'active']
         if len(active) >= self.max_jobs:
@@ -368,10 +497,17 @@ class Scheduler:
         if when is not None:
             job['kind'] = 'once'
             job['when'] = float(when)
-        else:
+        elif interval_sec is not None:
             job['kind'] = 'interval'
             job['interval_sec'] = interval_sec
             job['when'] = now + interval_sec    # первое срабатывание
+        else:
+            # якорный повтор (п55 ч.1 п.5): первое срабатывание —
+            # ближайшее по расписанию, дальше tick перепланирует от
+            # расписания (не от now)
+            job['kind'] = 'recurring'
+            job['recur'] = recur
+            job['when'] = next_recur_time(recur, now)
         self._jobs[job['id']] = job
         self._save()
         return dict(job)
@@ -414,9 +550,11 @@ class Scheduler:
         выбирает действие: 'text' — текст в чат, 'task' — событие
         в сессию харнеса). Разовые после сработки уходят в статус
         'fired' (TTL-чистка); интервальные перепланируются на
-        следующий интервал. Догон: разовые просроченные —
-        срабатывают; интервальные просроченные — одно срабатывание
-        + перепланирование отnow (пропуск шквала).
+        следующий интервал; якорные повторы — на ближайшее
+        срабатывание по расписанию (строго после now). Догон:
+        разовые просроченные — срабатывают; интервальные и
+        якорные просроченные — одно срабатывание + перепланирование
+        вперёд (пропуск шквала).
 
         Статусное изменение (fired / перепланирование) происходит
         при вызове тика — до отправки: при сбое отправки интервал
@@ -446,6 +584,11 @@ class Scheduler:
                 # шквала после простоя — одно срабатывание; при сбое
                 # отправки не зациклится: when уже сдвинут)
                 job['when'] = now + job['interval_sec']
+            elif job['kind'] == 'recurring':
+                # якорный повтор (п55 ч.1 п.5): следующее срабатывание
+                # СТРОГО после now по расписанию (пропущенное не копит
+                # шквал — одно срабатывание и прыжок вперёд)
+                job['when'] = next_recur_time(job['recur'], now)
             job['pending_delivered'] = False   # ждём confirm от демона
             changed = True
         if changed:

@@ -1107,6 +1107,7 @@ def _agent_schedule(ctx, args, ui):
                 # владельца 2026-12-21)
                 'when_str': scheduler_mod.format_when(when),
                 'in_str': scheduler_mod.format_delta(when, now=now),
+                'recur_str': scheduler_mod.format_recur(j.get('recur')),
                 'name': j.get('name'),
                 'in_sec': round(when - now) if when else None,
                 'interval_sec': j.get('interval_sec'),
@@ -1171,8 +1172,10 @@ def _agent_schedule(ctx, args, ui):
                 'У schedule add нужен ровно один из --in/--at/--every '
                 '(пара в конце: --in 30m | --at ВРЕМЯ | --every N, '
                 'или --in=N; --at ВРЕМЯ: HH:MM, ДД.ММ.ГГГГ ЧЧ:ММ, '
-                'день недели «пн 09:30» — значение с пробелами в '
-                'кавычках; текст с такими словами — в кавычках)')
+                'день недели «пн 09:30»; --every: интервал N+единицу '
+                '(30m, 2h) ИЛИ якорный повтор «daily 09:00» / '
+                '«будни 09:00» / «пн 09:30» — значение с пробелами '
+                'в кавычках; текст с такими словами — в кавычках)')
         fname, flag_val, head_len = flag
         if fname == 'at':
             at_spec = flag_val
@@ -1198,10 +1201,8 @@ def _agent_schedule(ctx, args, ui):
                               when=scheduler_mod.parse_at(at_spec),
                               name=name)
             else:
-                job = sch.add(chat, text, jtype,
-                              interval_sec=scheduler_mod.parse_duration(
-                                  every_spec),
-                              name=name)
+                job = sch.add(chat, text, jtype, name=name,
+                              **scheduler_mod.parse_every(every_spec))
         except scheduler_mod.ScheduleError as e:
             raise CommandError(str(e))
         _agent_out({'ok': True, 'job': job})
@@ -2705,14 +2706,18 @@ def _agent_msg_op(ctx, op, args, ui):
          'лету (п19): add — ID в agent_allow конфига И в память демона '
          '(работает сразу, без рестарта; демон не запущен — только '
          'конфиг); del — из обоих; id — пользователь (автор), не чат; '
-         'schedule add|list|del — планировщик заданий (п29, п54): '
+         'schedule add|list|del — планировщик заданий (п29, п54, п55): '
          'add <chat> <текст> (--in N | --at ВРЕМЯ | --every N) '
          '[--task] — напоминание или периодика в чат (персистентно, '
          'переживает рестарт); --at ВРЕМЯ: HH:MM (сегодня/завтра), '
          'ДД.ММ.ГГГГ ЧЧ:ММ / ГГГГ-ММ-ДД ЧЧ:ММ (дата), день недели '
-         '(«понедельник 09:30» — ближайшее будущее); --task — '
-         'задача для харнеса (инструкция модели, автономный ход); '
-         'list — активные; del <id> — отменить; '
+         '(«понедельник 09:30» — ближайшее будущее); --every: '
+         'интервал N+единицу (30m, 2h) ИЛИ якорный повтор '
+         '(«daily 09:00» ежедневно, «будни 09:00» по будням, '
+         '«пн 09:30» еженедельно); --task — задача для харнеса '
+         '(инструкция модели, автономный ход); --name имя — имя '
+         'задания (отмена по имени); '
+         'list — активные; del <id> | del --name <имя> — отменить; '
          'chats — inbox по чатам (какие ждут и сколько); '
          'tail [N] — хвост сырых апдейтов демона (диагностика: что '
           'Telegram прислал до фильтров — почему сообщение не дошло); '

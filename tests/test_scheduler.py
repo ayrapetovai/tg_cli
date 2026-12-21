@@ -12,7 +12,9 @@ max_jobs/min_interval, list/del, tick: сработка разового + fired
 совместимость не нужна), задача для харнеса (событие ПРЯМОЙ put'ом в
 очередь чата — занятый ход ждёт конца; фолбэк при выключенном
 харнеса), инструмент schedule (админ-гейт, add/del/list), CLI --task,
-when_str (человекочитаемая дата срабатывания в квитанциях).
+when_str (человекочитаемая дата срабатывания в квитанциях). п55:
+имя задания (add --name / del по имени), in_str и пометка опоздания,
+якорный повтор daily/weekdays (--every «ключ ЧЧ:ММ», kind recurring).
 
 Запуск: python test_scheduler.py (cwd не важен).
 """
@@ -427,7 +429,7 @@ check('cli add: --every=N форма',
 ok, msg = run_cli(['add', '100', 'текст'], cfg_cli)
 check('cli add: без флага — CommandError', not ok
       and 'ровно один' in msg)
-# флаг в середине без пары в конце — '--in текст' becomes флаг+значение,
+# флаг в середине без пары в конце — '--in текст' становится флаг+значение,
 # но голова короче минимума (<chat>+<text>) → ошибка использования
 ok, msg = run_cli(['add', '100', '--in', 'текст'], cfg_cli)
 check('cli add: --in в середине без пары в конце — CommandError',
@@ -840,6 +842,242 @@ check('cli del --name: в списке нет',
 ok, msg = run_cli(['del'], cfg17)
 check('cli del без аргументов — CommandError',
       not ok and 'Использование' in msg)
+
+# ================================================================= п55 ч.1 п.5
+# 18. Якорный повтор (daily/weekdays): парсер, ближайшее срабатывание,
+# add/tick, демон, инструмент schedule, CLI. Решение владельца
+# 2026-12-21 (пожелания #1523 п.5): ограниченная форма вместо cron.
+
+# 18a. parse_recur: форматы и мусор
+check('parse_recur: daily 09:00',
+      sch_mod.parse_recur('daily 09:00')
+      == {'hour': 9, 'minute': 0, 'days': None})
+check('parse_recur: ежедневно 09:30 — русский ключ',
+      sch_mod.parse_recur('ежедневно 09:30')
+      == {'hour': 9, 'minute': 30, 'days': None})
+check('parse_recur: weekdays 08:15',
+      sch_mod.parse_recur('weekdays 08:15')
+      == {'hour': 8, 'minute': 15, 'days': [0, 1, 2, 3, 4]})
+check('parse_recur: будни 08:00 — русский ключ',
+      sch_mod.parse_recur('будни 08:00')['days'] == [0, 1, 2, 3, 4])
+check('parse_recur: пн 09:30 — день недели',
+      sch_mod.parse_recur('пн 09:30')
+      == {'hour': 9, 'minute': 30, 'days': [0]})
+check('parse_recur: понедельник 09:30 — полное имя',
+      sch_mod.parse_recur('понедельник 09:30')['days'] == [0])
+check('parse_recur: сб 10:00 — суббота',
+      sch_mod.parse_recur('сб 10:00')['days'] == [5])
+check('parse_recur: daily 9:05 — час из одной цифры',
+      sch_mod.parse_recur('daily 9:05')
+      == {'hour': 9, 'minute': 5, 'days': None})
+for bad in ('daily', 'daily 25:00', 'foo 09:00',
+            'daily 09:00 extra', ''):
+    try:
+        sch_mod.parse_recur(bad)
+        check(f'parse_recur: мусор {bad!r} — ошибка', False)
+    except ScheduleError:
+        check(f'parse_recur: мусор {bad!r} — ошибка', True)
+
+# 18b. next_recur_time: ближайшее срабатывание СТРОГО после заданного
+# момента (опорная среда 23.12.2026 10:00; 21.12.2026 — понедельник)
+WED10 = time.mktime((2026, 12, 23, 10, 0, 0, 0, 0, -1))
+check('next_recur_time: daily 09:00 после среды 10:00 — четверг 09:00',
+      sch_mod.next_recur_time({'hour': 9, 'minute': 0, 'days': None},
+                              after=WED10)
+      == time.mktime((2026, 12, 24, 9, 0, 0, 0, 0, -1)))
+check('next_recur_time: daily 10:00 при now 10:00 — строго после '
+      '(завтра)',
+      sch_mod.next_recur_time({'hour': 10, 'minute': 0, 'days': None},
+                              after=WED10)
+      == time.mktime((2026, 12, 24, 10, 0, 0, 0, 0, -1)))
+check('next_recur_time: daily 10:01 после 10:00 — сегодня',
+      time.localtime(sch_mod.next_recur_time(
+          {'hour': 10, 'minute': 1, 'days': None},
+          after=WED10)).tm_mday == 23)
+lt = time.localtime(sch_mod.next_recur_time(
+    {'hour': 9, 'minute': 0, 'days': [0, 1, 2, 3, 4]}, after=WED10))
+check('next_recur_time: будни 09:00 после среды 10:00 — четверг',
+      lt.tm_mday == 24 and lt.tm_wday == 3)
+lt = time.localtime(sch_mod.next_recur_time(
+    {'hour': 11, 'minute': 0, 'days': [0, 1, 2, 3, 4]}, after=WED10))
+check('next_recur_time: будни 11:00 после среды 10:00 — сегодня',
+      lt.tm_mday == 23 and lt.tm_wday == 2)
+check('next_recur_time: пн 09:30 после среды — следующий понедельник',
+      sch_mod.next_recur_time({'hour': 9, 'minute': 30, 'days': [0]},
+                              after=WED10)
+      == time.mktime((2026, 12, 28, 9, 30, 0, 0, 0, -1)))
+check('next_recur_time: пт 09:30 после среды — пятница этой недели',
+      sch_mod.next_recur_time({'hour': 9, 'minute': 30, 'days': [4]},
+                              after=WED10)
+      == time.mktime((2026, 12, 25, 9, 30, 0, 0, 0, -1)))
+
+# 18c. parse_every: интервал ИЛИ якорный повтор
+check('parse_every: 30m — интервал (регрессия)',
+      sch_mod.parse_every('30m') == {'interval_sec': 1800})
+check('parse_every: 2h — интервал',
+      sch_mod.parse_every('2h') == {'interval_sec': 7200})
+check('parse_every: daily 09:00 — якорный повтор',
+      sch_mod.parse_every('daily 09:00')
+      == {'recur': {'hour': 9, 'minute': 0, 'days': None}})
+check('parse_every: будни 09:00 — якорный повтор',
+      sch_mod.parse_every('будни 09:00')['recur']['days']
+      == [0, 1, 2, 3, 4])
+check('parse_every: пн 09:30 — еженедельно',
+      sch_mod.parse_every('пн 09:30')['recur']['days'] == [0])
+
+# 18d. format_recur: человекочитаемо для квитанций
+check('format_recur: ежедневно 09:00',
+      sch_mod.format_recur({'hour': 9, 'minute': 0, 'days': None})
+      == 'ежедневно 09:00')
+check('format_recur: по будням 09:00',
+      sch_mod.format_recur(
+          {'hour': 9, 'minute': 0, 'days': [0, 1, 2, 3, 4]})
+      == 'по будням 09:00')
+check('format_recur: понедельник 09:30',
+      sch_mod.format_recur({'hour': 9, 'minute': 30, 'days': [0]})
+      == 'понедельник 09:30')
+check('format_recur: список дней — через запятую',
+      sch_mod.format_recur({'hour': 10, 'minute': 0, 'days': [0, 4]})
+      == 'понедельник, пятница 10:00')
+check('format_recur: None/мусор — None',
+      sch_mod.format_recur(None) is None
+      and sch_mod.format_recur('мусор') is None)
+
+# 18e. Scheduler.add: kind recurring, валидация recur
+s_r = Scheduler(TMP / 'sched_recur.json')
+job = s_r.add('100', 'якорь', 'text',
+              recur={'hour': 9, 'minute': 0, 'days': None}, now=WED10)
+check('add recur: kind recurring', job['kind'] == 'recurring')
+check('add recur: первое срабатывание — четверг 09:00',
+      job['when'] == time.mktime((2026, 12, 24, 9, 0, 0, 0, 0, -1)))
+for bad_kwargs, bad_name in (
+        ({'recur': {'hour': 25, 'minute': 0}}, 'час 25'),
+        ({'recur': {'hour': 9, 'minute': 0, 'days': [7]}}, 'день 7'),
+        ({'recur': {'hour': 9}}, 'без minute'),
+        ({'recur': 'мусор'}, 'не словарь'),
+        ({'when': WED10 + 60,
+          'recur': {'hour': 9, 'minute': 0}}, 'два расписания')):
+    try:
+        s_r.add('100', 'тест', 'text', now=WED10, **bad_kwargs)
+        check(f'add recur: {bad_name} — ошибка', False)
+    except ScheduleError:
+        check(f'add recur: {bad_name} — ошибка', True)
+
+# 18f. tick: recurring перепланирует ОТ РАСПИСАНИЯ (якорь, не now);
+# догон — одно срабатывание без шквала
+s_t = Scheduler(TMP / 'sched_recur_tick.json')
+job = s_t.add('100', 'ежедневно 09:00', 'text',
+              recur={'hour': 9, 'minute': 0, 'days': None},
+              now=time.mktime((2026, 12, 28, 8, 0, 0, 0, 0, -1)))
+jid = job['id']
+check('add recur: when — понедельник 09:00 (в тот же день)',
+      job['when'] == time.mktime((2026, 12, 28, 9, 0, 0, 0, 0, -1)))
+# демон спал: тик в среду 30.12 10:00, when — понедельник 09:00 (просрочен)
+fired = s_t.tick(now=time.mktime((2026, 12, 30, 10, 0, 0, 0, 0, -1)))
+check('tick recurring: сработало одно', len(fired) == 1
+      and fired[0]['id'] == jid)
+check('tick recurring: late_sec записан', fired[0]['late_sec'] > 0)
+check('tick recurring: следующее — четверг 09:00 (якорь, не now+24ч)',
+      s_t._jobs[jid]['when']
+      == time.mktime((2026, 12, 31, 9, 0, 0, 0, 0, -1)))
+s_t.confirm_delivered(jid, True)
+check('tick recurring: confirm ok — остаётся активным (не once)',
+      s_t._jobs[jid]['status'] == 'active')
+# будни: просроченная пятница 09:00, тик в понедельник 10:00 → вторник
+s_w = Scheduler(TMP / 'sched_recur_week.json')
+job = s_w.add('100', 'будни', 'text',
+              recur={'hour': 9, 'minute': 0, 'days': [0, 1, 2, 3, 4]},
+              now=time.mktime((2026, 12, 25, 8, 0, 0, 0, 0, -1)))
+jidw = job['id']
+fired = s_w.tick(now=time.mktime((2026, 12, 28, 10, 0, 0, 0, 0, -1)))
+check('tick будни: догон — одно срабатывание', len(fired) == 1)
+check('tick будни: следующее — вторник 09:00 (выходные пропущены)',
+      s_w._jobs[jidw]['when']
+      == time.mktime((2026, 12, 29, 9, 0, 0, 0, 0, -1)))
+# персистентность: recur переживает JSON round-trip
+s_t2 = Scheduler(TMP / 'sched_recur_tick.json')
+jobs2 = s_t2.list_jobs()
+check('recurring: новый Scheduler видит задание с целым recur',
+      len(jobs2) == 1 and jobs2[0]['kind'] == 'recurring'
+      and jobs2[0].get('recur')
+      == {'hour': 9, 'minute': 0, 'days': None})
+
+# 18g. демон: recurring-задача срабатывает через _schedule_tick
+# (событие в очередь харнеса + пометка опоздания)
+import queue as q18
+import threading as thr18
+d18 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+d18.cfg = SimpleNamespace(send_md=False, harness_steer=True)
+d18.log = __import__('logging').getLogger('test18')
+d18.lock = thr18.Lock()
+d18.sent_log = []
+d18.api = FakeAPI()
+d18.scheduler = Scheduler(TMP / 'sched_recur_daemon.json')
+d18._harness_q = q18.Queue()
+d18._harness_steer = {}
+d18._harness_turn_chat = '100'
+d18.harness = object()
+j18 = d18.scheduler.add('100', 'якорная задача', 'task',
+                        recur={'hour': 9, 'minute': 0, 'days': None},
+                        now=time.time())
+d18.scheduler._jobs[j18['id']]['when'] = time.time() - 10800  # 3 ч назад
+d18._schedule_tick()
+cid18, drec18 = d18._harness_q.get_nowait()
+check('демон recurring task: событие в очереди харнеса',
+      'якорная задача' in drec18['text'])
+check('демон recurring task: пометка опоздания (3 часа)',
+      'просрочено на 3 часа' in drec18['text'])
+
+# 18h. инструмент schedule: every — якорный повтор, recur_str в квитанции
+d18s = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+d18s.scheduler = Scheduler(TMP / 'sched_recur_tool.json')
+d18s._harness_is_admin = True
+d18s._harness_chat = '321'
+r18 = d18s.op_schedule({'action': 'add', 'text': 'повтор',
+                        'every': 'daily 09:00'})
+check('инструмент add every daily: kind recurring + recur_str',
+      r18.get('ok') and r18['job']['kind'] == 'recurring'
+      and r18['job']['recur_str'] == 'ежедневно 09:00')
+rl18 = d18s.op_schedule({'action': 'list'})
+check('инструмент list: recur_str у задания',
+      any(j.get('recur_str') == 'ежедневно 09:00' for j in rl18['jobs']))
+rd18 = d18s.op_schedule({'action': 'del', 'id': r18['job']['id']})
+check('инструмент del: удалено', rd18.get('ok'))
+
+# 18i. CLI: --every «daily 09:00» / «будни 09:00» + регрессия интервала
+# (cfg17 — изолированный из секции 17h)
+ok, data = run_cli(['add', '100', 'cli якорь', '--every', 'daily 09:00',
+                    '--name', 'якорь'], cfg17)
+check('cli add --every daily: kind recurring',
+      ok and data['job']['kind'] == 'recurring'
+      and data['job']['recur'] == {'hour': 9, 'minute': 0, 'days': None})
+ok, data = run_cli(['add', '100', 'cli будни', '--every', 'будни 09:00'],
+                   cfg17)
+check('cli add --every будни: days пн–пт',
+      ok and data['job']['recur']['days'] == [0, 1, 2, 3, 4])
+ok, data = run_cli(['add', '100', 'cli интервал', '--every', '30m'],
+                   cfg17)
+check('cli add --every 30m: интервал (регрессия)',
+      ok and data['job']['kind'] == 'interval'
+      and data['job']['interval_sec'] == 1800)
+ok, data = run_cli(['add', '100', 'текст', '--every=daily 09:00'], cfg17)
+check('cli add --every=daily 09:00: форма с равно',
+      ok and data['job']['kind'] == 'recurring')
+ok, data = run_cli(['list'], cfg17)
+check('cli list: recur_str у заданий',
+      ok and any(j.get('recur_str') == 'ежедневно 09:00'
+                 for j in data['jobs'])
+      and any(j.get('recur_str') == 'по будням 09:00'
+              for j in data['jobs']))
+ok, data = run_cli(['del', '--name', 'якорь'], cfg17)
+check('cli del --name якорь: удалено', ok and data.get('deleted'))
+# мусор в --every — ошибка с форматом
+ok, msg = run_cli(['add', '100', 'текст', '--every', 'мусор'], cfg17)
+check('cli add --every мусор — CommandError',
+      not ok and 'формат времени' in msg)
+ok, msg = run_cli(['add', '100', 'текст', '--every', 'daily 25:00'], cfg17)
+check('cli add --every daily 25:00 — CommandError',
+      not ok and 'время' in msg)
 
 # Итог
 print()
