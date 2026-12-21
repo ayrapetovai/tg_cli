@@ -1102,9 +1102,12 @@ def _agent_schedule(ctx, args, ui):
                 'id': j['id'], 'chat': j['chat'], 'text': j['text'],
                 'type': j['type'], 'kind': j['kind'],
                 'when': when,
-                # when_str — человекочитаемая дата срабатывания
-                # (решение владельца 2026-12-21)
+                # when_str + in_str — человекочитаемая дата и
+                # относительное время срабатывания (решение
+                # владельца 2026-12-21)
                 'when_str': scheduler_mod.format_when(when),
+                'in_str': scheduler_mod.format_delta(when, now=now),
+                'name': j.get('name'),
                 'in_sec': round(when - now) if when else None,
                 'interval_sec': j.get('interval_sec'),
             })
@@ -1112,14 +1115,25 @@ def _agent_schedule(ctx, args, ui):
                     'summary': sch.status_summary()})
         return
     if sub == 'del':
-        if len(rest) != 1:
+        rest, name = _pop_opt(rest, '--name')
+        if name is not None:
+            if rest:
+                raise CommandError(
+                    'Использование: agent schedule del --name <имя> '
+                    '(без позиционных аргументов)')
+            target, by_name = name.strip(), True
+        elif len(rest) == 1:
+            target, by_name = rest[0].strip(), False
+        else:
             raise CommandError(
-                'Использование: agent schedule del <id>')
+                'Использование: agent schedule del <id> | '
+                'agent schedule del --name <имя>')
         from . import scheduler as scheduler_mod
         sch = scheduler_mod.make_scheduler(ctx.config)
-        job = sch.delete(rest[0].strip())
+        job = (sch.delete_by_name(target) if by_name
+               else sch.delete(target))
         if job is None:
-            raise CommandError(f'задание {rest[0]!r} не найдено')
+            raise CommandError(f'задание {target!r} не найдено')
         _agent_out({'ok': True, 'deleted': job['id']})
         return
     if sub == 'add':
@@ -1129,6 +1143,10 @@ def _agent_schedule(ctx, args, ui):
         # с '--in' внутри не съедается — старый цикл «i от конца»
         # ронял слова текста до флага.
         args2 = list(rest)
+        # --name (п55 ч.1): опциональное имя задания — вырезаем до
+        # поиска флага расписания (значение — один токен, с пробелами
+        # в кавычках)
+        args2, name = _pop_opt(args2, '--name')
         # --task (п54 v2): булев флаг — вырезаем из хвоста до поиска
         # флага расписания (позиция не важна: до или после пары)
         is_task = '--task' in args2
@@ -1174,14 +1192,16 @@ def _agent_schedule(ctx, args, ui):
             jtype = 'task' if is_task else 'text'
             if in_spec is not None:
                 when = time.time() + scheduler_mod.parse_duration(in_spec)
-                job = sch.add(chat, text, jtype, when=when)
+                job = sch.add(chat, text, jtype, when=when, name=name)
             elif at_spec is not None:
                 job = sch.add(chat, text, jtype,
-                              when=scheduler_mod.parse_at(at_spec))
+                              when=scheduler_mod.parse_at(at_spec),
+                              name=name)
             else:
                 job = sch.add(chat, text, jtype,
                               interval_sec=scheduler_mod.parse_duration(
-                                  every_spec))
+                                  every_spec),
+                              name=name)
         except scheduler_mod.ScheduleError as e:
             raise CommandError(str(e))
         _agent_out({'ok': True, 'job': job})

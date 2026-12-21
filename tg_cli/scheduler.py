@@ -187,6 +187,65 @@ def format_when(ts):
     return time.strftime(WHEN_STR_FMT, time.localtime(ts))
 
 
+# Относительное время для квитанций (п55 ч.1, решение владельца
+# 2026-12-21): «через N / опоздала на N» рядом с when_str, чтобы
+# модель и админ не конвертировали разницу unix-ts в голове (та же
+# философия, что у when_str). Единицы — те же s/m/h/d, что в in/every;
+# округление до целых (порог 60 с).
+
+
+def _plural(n, one, few, many):
+    """Русская плюрализация после числительного: 1 час / 2 часа /
+    5 часов. Формы передаются явно (род отличается: минута / 1 минуту /
+    2 минуты / 5 минут)."""
+    n = abs(int(n))
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        return few
+    return many
+
+
+def _delta_n_unit(delta):
+    """Модуль разницы (сек) → (целое, форма единицы с учётом числа).
+    Порог 60 с: секунды / минуты / часы / дни."""
+    delta = abs(float(delta))
+    if delta < 60:
+        n = int(round(delta))
+        return n, _plural(n, 'секунду', 'секунды', 'секунд')
+    if delta < 3600:
+        n = int(round(delta / 60))
+        return n, _plural(n, 'минуту', 'минуты', 'минут')
+    if delta < 86400:
+        n = int(round(delta / 3600))
+        return n, _plural(n, 'час', 'часа', 'часов')
+    n = int(round(delta / 86400))
+    return n, _plural(n, 'день', 'дня', 'дней')
+
+
+def format_delta(ts, now=None):
+    """unix-время → относительная дельта ('через 5 минут', 'опоздала
+    на 2 часа'). None/мусор — None. now — текущее время (тесты)."""
+    try:
+        ts = float(ts)
+    except (TypeError, ValueError):
+        return None
+    now = time.time() if now is None else float(now)
+    delta = ts - now
+    n, unit = _delta_n_unit(delta)
+    if delta < 0:
+        return f'опоздала на {n} {unit}'
+    return f'через {n} {unit}'
+
+
+def format_late(sec):
+    """Опоздание (сек) → фраза с количеством ('2 часа', '30 минут').
+    Демон вешает её на опоздавшее событие задачи (п55 ч.1 п.4:
+    задание должно было сработать раньше, но демон спал)."""
+    n, unit = _delta_n_unit(sec)
+    return f'{n} {unit}'
+
+
 class Scheduler:
     """Хранилище расписаний: файл рядом с конфигом, переживает
     рестарт. Операции: add / list / del / tick. Все изменения —
@@ -259,10 +318,12 @@ class Scheduler:
     # ---- операции ----------------------------------------------------------
 
     def add(self, chat, text, type, when=None, interval_sec=None,
-            now=None):
+            now=None, name=None):
         """Создать задание. type — 'text' (напоминание: текст в чат)
         или 'task' (задача для харнеса, п54 v2); when — unix-время
-        (разовое) ИЛИ interval_sec (интервал). Возвращает задание."""
+        (разовое) ИЛИ interval_sec (интервал); name — опциональное
+        имя (п55 ч.1: отмена по имени, коллизии запрещены).
+        Возвращает задание."""
         self._load()
         now = now or time.time()
         text = str(text or '').strip()
@@ -275,6 +336,18 @@ class Scheduler:
         if type not in ('text', 'task'):
             raise ScheduleError(
                 f'неизвестный тип задания: {type!r} (text или task)')
+        # name (п55 ч.1): опциональное короткое имя — отмена по имени
+        # без поиска id. Коллизия запрещена: отказ со списком id
+        # кандидатов (решение владельца 2026-12-21).
+        name = str(name or '').strip()
+        if name:
+            dup = [j['id'] for j in self._jobs.values()
+                   if j.get('status') == 'active'
+                   and str(j.get('name') or '') == name]
+            if dup:
+                raise ScheduleError(
+                    f'имя {name!r} уже занято (id: {", ".join(dup)}) — '
+                    'выбери другое имя или отменить старое')
         if (when is None) == (interval_sec is None):
             raise ScheduleError('нужно одно: when (разовое) или '
                                 'interval_sec (интервал)')
@@ -290,6 +363,8 @@ class Scheduler:
                 f'достигнут потолок активных заданий ({self.max_jobs})')
         job = {'id': uuid.uuid4().hex[:12], 'chat': chat, 'text': text,
                'type': type, 'created': now, 'status': 'active'}
+        if name:
+            job['name'] = name
         if when is not None:
             job['kind'] = 'once'
             job['when'] = float(when)
@@ -316,6 +391,22 @@ class Scheduler:
         if job is not None:
             self._save()
         return dict(job) if job else None
+
+    def delete_by_name(self, name):
+        """Удалить задание по имени (п55 ч.1). Среди активных заданий
+        имена уникальны (коллизии запрещены при add), поэтому совпадение
+        единственно. Возвращает задание или None."""
+        self._load()
+        name = str(name or '').strip()
+        if not name:
+            return None
+        for jid, job in self._jobs.items():
+            if (job.get('status') == 'active'
+                    and str(job.get('name') or '') == name):
+                job = self._jobs.pop(jid)
+                self._save()
+                return dict(job)
+        return None
 
     def tick(self, now=None):
         """Обработать наступившие задания. Возвращает список
@@ -344,7 +435,12 @@ class Scheduler:
                 continue
             fired.append({'id': job['id'], 'chat': job['chat'],
                           'text': job['text'], 'kind': job['kind'],
-                          'type': job['type']})
+                          'type': job['type'],
+                          # late_sec (п55 ч.1 п.4): насколько срабатывание
+                          # просрочено (демон спал в момент when) — демон
+                          # вешает пометку на событие (порог там же)
+                          'late_sec': max(
+                              0, now - float(job.get('when') or 0))})
             if job['kind'] == 'interval':
                 # интервал: перепланирование отnow при тике (пропуск
                 # шквала после простоя — одно срабатывание; при сбое

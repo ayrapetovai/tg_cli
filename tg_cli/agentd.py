@@ -209,6 +209,17 @@ SCHED_TEXT_MARK = '[по расписанию] '
 # HARNESS.md «Версия 2 — задача для харнеса»)
 SCHED_TASK_MARK = '[scheduled] Задача: '
 
+# Отметка опоздания срабатывания (п55 ч.1 п.4, решение владельца
+# 2026-12-21): если демон спал в момент when, событие просрочено —
+# говорим об этом модели/админу. Порог 120 с: меньше — обычный jitter
+# тика (long-polling ~2 с), помечать нечего.
+def _sched_late_note(rec):
+    late = rec.get('late_sec')
+    if late is None or late < 120:
+        return ''
+    return f' (просрочено на {scheduler_mod.format_late(late)})'
+
+
 # Инструменты харнеса для модели (фазы 8, 10–12): subset ops демона для
 # админа + просмотр сессий («админу все сообщения и все истории») +
 # файловые инструменты read/write/edit/glob/grep и shell (такие же,
@@ -676,8 +687,8 @@ HARNESS_TOOL_SCHEMAS = [
      _tool('schedule', 'Планировщик заданий: задача для харнеса '
                        '(автономный ход по расписанию). add — создать '
                        '(текст-инструкция + ровно одно расписание: '
-                       'in/at/every), del — отменить по id, list — '
-                       'активные задания',
+                       'in/at/every, опционально имя), del — отменить '
+                       'по id или имени, list — активные задания',
            {'action': {'type': 'string',
                        'enum': ['add', 'del', 'list']},
             'chat': {'type': 'string',
@@ -688,6 +699,10 @@ HARNESS_TOOL_SCHEMAS = [
             'text': {'type': 'string',
                      'description': 'для add: инструкция задачи — что '
                                     'сделать при срабатывании'},
+            'name': {'type': 'string',
+                     'description': 'для add: короткое имя задания '
+                                    '(отмена по имени без поиска id); '
+                                    'для del: имя вместо id'},
             'in': {'type': 'string',
                    'description': 'для add: разовое через N + '
                                   'единицу s/m/h/d — ЛЮБОЕ целое '
@@ -705,7 +720,8 @@ HARNESS_TOOL_SCHEMAS = [
                                      's/m/h/d — ЛЮБОЕ целое '
                                      '(1h, 90m, 30m, 2d)'},
             'id': {'type': 'string',
-                   'description': 'для del: id задания (из list)'}},
+                   'description': 'для del: id задания (из list); '
+                                  'альтернатива — имя (name)'}},
            ('action',)),
 ]
 
@@ -2335,14 +2351,13 @@ class AgentDaemon:
                 if rec.get('type') == 'task':
                     self._schedule_task(rec)
                     continue
+                marked = SCHED_TEXT_MARK + rec['text'] + _sched_late_note(rec)
                 kwargs, need_md = self._md_kwargs({})
                 msg = self.api.send_message(
-                    rec['chat'],
-                    self._md_text(SCHED_TEXT_MARK + rec['text'], need_md),
+                    rec['chat'], self._md_text(marked, need_md),
                     **kwargs)
                 self.scheduler.confirm_delivered(rec['id'], True)
-                self._log_sent(rec['chat'], msg,
-                               SCHED_TEXT_MARK + rec['text'], 'schedule')
+                self._log_sent(rec['chat'], msg, marked, 'schedule')
                 self.log.info('планировщик: сработало задание %s '
                               'chat=%s', rec['id'], rec['chat'])
             except Exception as e:   # сеть/формат — задание не роняет
@@ -2370,7 +2385,7 @@ class AgentDaemon:
         текущей конструкции ветка недостижима (планировщик
         создаётся только при harness_enabled — __init__) — страховка
         на случай расхождения гейтов."""
-        text = SCHED_TASK_MARK + rec['text']
+        text = SCHED_TASK_MARK + rec['text'] + _sched_late_note(rec)
         if self.harness is None:
             self.log.warning('планировщик: харнес выключен — задание-'
                              'задача %s уходит в чат как текст '
@@ -4069,21 +4084,31 @@ class AgentDaemon:
         action = str(req.get('action') or '').strip().lower()
         if action == 'list':
             jobs = sch.list_jobs()
+            now = time.time()
             return {'ok': True, 'count': len(jobs),
                     'jobs': [{'id': j['id'], 'chat': j['chat'],
                               'type': j['type'], 'kind': j['kind'],
                               'text': j['text'], 'when': j.get('when'),
+                              'name': j.get('name'),
                               'when_str': scheduler_mod.format_when(
                                   j.get('when')),
+                              'in_str': scheduler_mod.format_delta(
+                                  j.get('when'), now=now),
                               'interval_sec': j.get('interval_sec')}
                              for j in jobs]}
         if action == 'del':
             job_id = str(req.get('id') or '').strip()
-            if not job_id:
-                raise CommandError('для del нужен id задания')
-            job = sch.delete(job_id)
+            name = str(req.get('name') or '').strip()
+            if not job_id and not name:
+                raise CommandError('для del нужен id задания или имя')
+            if name and not job_id:
+                job = sch.delete_by_name(name)
+                target = name
+            else:
+                job = sch.delete(job_id)
+                target = job_id
             if job is None:
-                raise CommandError(f'задание {job_id!r} не найдено')
+                raise CommandError(f'задание {target!r} не найдено')
             return {'ok': True, 'deleted': job}
         if action != 'add':
             raise CommandError(f'неизвестное действие schedule: '
@@ -4107,16 +4132,17 @@ class AgentDaemon:
                                '2h) | at (HH:MM | ДД.ММ.ГГГГ ЧЧ:ММ | '
                                'день недели «понедельник 09:30») | '
                                'every (N + s/m/h/d, любое целое)')
+        name = str(req.get('name') or '').strip() or None
         try:
             if given[0] == 'in':
-                job = sch.add(chat, text, 'task',
+                job = sch.add(chat, text, 'task', name=name,
                               when=time.time()
                               + scheduler_mod.parse_duration(req['in']))
             elif given[0] == 'at':
-                job = sch.add(chat, text, 'task',
+                job = sch.add(chat, text, 'task', name=name,
                               when=scheduler_mod.parse_at(req['at']))
             else:
-                job = sch.add(chat, text, 'task',
+                job = sch.add(chat, text, 'task', name=name,
                               interval_sec=scheduler_mod.parse_duration(
                                   req['every']))
         except scheduler_mod.ScheduleError as e:

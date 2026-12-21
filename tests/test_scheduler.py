@@ -674,6 +674,173 @@ check('format_when: 21.12.2026 15:30',
 check('format_when: None — None', sch_mod.format_when(None) is None)
 check('format_when: мусор — None', sch_mod.format_when('abc') is None)
 
+# 17. п55 ч.1 (решение владельца 2026-12-21): имена заданий (отмена
+# по имени, коллизии запрещены), относительное время in_str в list,
+# пометка опоздания срабатывания (демон спал)
+import queue as q17
+import threading as thr17
+
+# 17a. add с именем: поле в записи; без имени поля нет; list видит
+s17 = Scheduler(TMP / 'sched_p55_name.json')
+jn17 = s17.add('100', 'привет', 'task', when=time.time() + 600,
+               name='привет')
+check('add name: имя в записи', jn17.get('name') == 'привет')
+jn217 = s17.add('100', 'без имени', 'task', when=time.time() + 700)
+check('add без name: поля name нет', 'name' not in jn217)
+check('list: имя у задания',
+      any(j.get('name') == 'привет' for j in s17.list_jobs()))
+# коллизия имён запрещена: отказ со списком id-кандидатов
+try:
+    s17.add('100', 'дубль', 'task', when=time.time() + 800,
+            name='привет')
+    check('add: коллизия имени — отказ', False)
+except ScheduleError as e:
+    check('add: коллизия имени — отказ со списком id',
+          'уже занято' in str(e) and jn17['id'] in str(e))
+# после удаления имя освобождается
+s17.delete(jn17['id'])
+check('add: имя освобождается после удаления',
+      s17.add('100', 'новое', 'task', when=time.time() + 900,
+              name='привет').get('name') == 'привет')
+
+# 17b. del по имени: единственное совпадение (коллизий среди активных
+# не бывает — add их запрещает)
+s17b = Scheduler(TMP / 'sched_p55_delname.json')
+s17b.add('100', 'задача А', 'task', when=time.time() + 600,
+         name='альфа')
+s17b.add('100', 'задача Б', 'task', when=time.time() + 700,
+         name='бета')
+jd17 = s17b.delete_by_name('альфа')
+check('delete_by_name: удалено по имени',
+      jd17 is not None and jd17['text'] == 'задача А')
+check('delete_by_name: второе задание целое',
+      [j['text'] for j in s17b.list_jobs()] == ['задача Б'])
+check('delete_by_name: нет такого имени — None',
+      s17b.delete_by_name('гамма') is None)
+check('delete_by_name: пустое имя — None',
+      s17b.delete_by_name('   ') is None)
+
+# 17c. format_delta / format_late: относительное время + русская
+# плюрализация (порог 60 с, округление до целых)
+now17 = 1_000_000.0
+check('format_delta: через 5 минут',
+      sch_mod.format_delta(now17 + 300, now=now17) == 'через 5 минут')
+check('format_delta: через 2 часа',
+      sch_mod.format_delta(now17 + 7200, now=now17) == 'через 2 часа')
+check('format_delta: через 1 час',
+      sch_mod.format_delta(now17 + 3600, now=now17) == 'через 1 час')
+check('format_delta: через 30 секунд',
+      sch_mod.format_delta(now17 + 30, now=now17) == 'через 30 секунд')
+check('format_delta: через 2 дня',
+      sch_mod.format_delta(now17 + 172800, now=now17) == 'через 2 дня')
+check('format_delta: опоздала на 10 минут',
+      sch_mod.format_delta(now17 - 600, now=now17)
+      == 'опоздала на 10 минут')
+check('format_delta: None — None',
+      sch_mod.format_delta(None, now=now17) is None)
+check('format_late: 2 часа', sch_mod.format_late(7200) == '2 часа')
+check('format_late: 30 минут', sch_mod.format_late(1800) == '30 минут')
+check('format_late: 1 час', sch_mod.format_late(3600) == '1 час')
+
+# 17d. tick: late_sec у сработавших (порог опоздания — у демона)
+s17l = Scheduler(TMP / 'sched_p55_latesec.json')
+s17l.add('100', 'просроченная', 'task', when=time.time() - 10800)
+fl17 = s17l.tick()
+check('tick: late_sec просроченного >= 10800',
+      fl17 and fl17[0].get('late_sec', 0) >= 10800)
+s17l2 = Scheduler(TMP / 'sched_p55_latesec2.json')
+s17l2.add('100', 'вовремя', 'task', when=time.time())
+fl217 = s17l2.tick()
+check('tick: late_sec сработавшего вовремя < 120 (джиттер тика)',
+      fl217 and fl217[0].get('late_sec', 999) < 120)
+
+# 17e. демон: пометка опоздания в событии-задаче (порог 120 с)
+d17 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+d17.cfg = SimpleNamespace(send_md=False, harness_steer=True)
+d17.log = __import__('logging').getLogger('test17')
+d17.lock = thr17.Lock()
+d17.sent_log = []
+d17.api = FakeAPI()
+d17.scheduler = Scheduler(TMP / 'sched_p55_late_task.json')
+d17._harness_q = q17.Queue()
+d17._harness_steer = {}
+d17._harness_turn_chat = '100'
+d17.harness = object()
+d17.scheduler.add('100', 'старая задача', 'task',
+                  when=time.time() - 10800)
+d17._schedule_tick()
+cid17, drec17 = d17._harness_q.get_nowait()
+check('демон task: пометка опоздания (3 часа) в событии',
+      'просрочено на 3 часа' in drec17['text'])
+# вовремя — пометки нет
+d17.scheduler.add('100', 'своевременно', 'task', when=time.time())
+d17._schedule_tick()
+cid17b, drec17b = d17._harness_q.get_nowait()
+check('демон task: вовремя — пометки опоздания нет',
+      'просрочено' not in drec17b['text'])
+
+# 17f. демон: пометка опоздания в текстовом напоминании
+d17t = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+d17t.cfg = SimpleNamespace(send_md=False, harness_steer=True)
+d17t.log = __import__('logging').getLogger('test17t')
+d17t.lock = thr17.Lock()
+d17t.sent_log = []
+d17t.api = FakeAPI()
+d17t.scheduler = Scheduler(TMP / 'sched_p55_late_text.json')
+d17t.harness = None
+d17t.scheduler.add('100', 'старое напоминание', 'text',
+                   when=time.time() - 7200)
+d17t._schedule_tick()
+check('демон text: пометка опоздания (2 часа) в чате',
+      any('просрочено на 2 часа' in t for _, t in d17t.api.sent))
+
+# 17g. инструмент schedule: name в add/list, del по имени, in_str в
+# квитанции list
+d17s = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+d17s.scheduler = Scheduler(TMP / 'sched_p55_tool.json')
+d17s._harness_is_admin = True
+d17s._harness_chat = '321'
+r17 = d17s.op_schedule({'action': 'add', 'text': 'проверь',
+                        'in': '90m', 'name': 'дефис'})
+check('schedule add: имя в квитанции',
+      r17.get('ok') and r17['job'].get('name') == 'дефис')
+rl17 = d17s.op_schedule({'action': 'list'})
+check('schedule list: name и in_str у заданий',
+      all(j.get('in_str') for j in rl17['jobs'])
+      and any(j.get('name') == 'дефис' for j in rl17['jobs']))
+rd17 = d17s.op_schedule({'action': 'del', 'name': 'дефис'})
+check('schedule del по имени: удалено', rd17.get('ok'))
+check('schedule del по имени: список пуст',
+      d17s.op_schedule({'action': 'list'}).get('count') == 0)
+
+# 17h. CLI: --name в add, del --name, in_str/name в list (изолированный
+# cfg — свой подкаталог, свой schedule.json)
+cfg17dir = TMP / 'p55_cli'
+cfg17dir.mkdir(exist_ok=True)
+cfg17 = cfg17dir / 'cfg.json'
+cfg17.write_text(json.dumps({'token': 'x', 'admins': ['777'],
+                             'harness': {'enabled': True,
+                                         'model': 'm'}}),
+                 encoding='utf-8')
+ok, data = run_cli(['add', '100', 'cli задание', '--in', '30m',
+                    '--name', 'клай'], cfg17)
+check('cli add --name: имя в задании',
+      ok and data['job'].get('name') == 'клай')
+ok, data = run_cli(['list'], cfg17)
+check('cli list: in_str и name у заданий',
+      ok and data['jobs']
+      and all(j.get('in_str') for j in data['jobs'])
+      and any(j.get('name') == 'клай' for j in data['jobs']))
+ok, data = run_cli(['del', '--name', 'клай'], cfg17)
+check('cli del --name: задание удалено', ok and data.get('deleted'))
+ok, data = run_cli(['list'], cfg17)
+check('cli del --name: в списке нет',
+      ok and not any(j.get('name') == 'клай' for j in data['jobs']))
+# del без аргументов и без имени — ошибка использования
+ok, msg = run_cli(['del'], cfg17)
+check('cli del без аргументов — CommandError',
+      not ok and 'Использование' in msg)
+
 # Итог
 print()
 if FAILED:
