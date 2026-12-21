@@ -692,8 +692,13 @@ HARNESS_TOOL_SCHEMAS = [
                    'description': 'для add: разовое через N '
                                   '(30m|2h|1d)'},
             'at': {'type': 'string',
-                   'description': 'для add: разовое в HH:MM '
-                                  '(сегодня/завтра)'},
+                   'description': 'для add: разовое в конкретное '
+                                  'время: HH:MM (сегодня/завтра), '
+                                  'ДД.ММ.ГГГГ ЧЧ:ММ или '
+                                  'ГГГГ-ММ-ДД ЧЧ:ММ (дата), день '
+                                  'недели ЧЧ:ММ («понедельник '
+                                  '09:30»/«пн 09:30» — ближайшее '
+                                  'будущее вхождение)'},
             'every': {'type': 'string',
                       'description': 'для add: интервал (1h|30m|2d)'},
             'id': {'type': 'string',
@@ -4095,8 +4100,9 @@ class AgentDaemon:
                  if req.get(s) is not None and str(req[s]).strip()]
         if len(given) != 1:
             raise CommandError('нужно ровно одно расписание: in '
-                               '(30m|2h|1d) | at (HH:MM) | every '
-                               '(1h|30m|2d)')
+                               '(30m|2h|1d) | at (HH:MM | ДД.ММ.ГГГГ '
+                               'ЧЧ:ММ | день недели «понедельник '
+                               '09:30») | every (1h|30m|2d)')
         try:
             if given[0] == 'in':
                 job = sch.add(chat, text, 'task',

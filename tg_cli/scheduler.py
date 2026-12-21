@@ -20,9 +20,14 @@
      when | interval_sec, created, last_fired, status}
 
 Расписание (парсер):
-    разовое:  --in 30m|2h|1d  (через N отnow)  /  --at HH:MM (сегодня
-              или завтра, если время уже прошло);
+    разовое:  --in 30m|2h|1d  (через N отnow)  /  --at ВРЕМЯ;
     интервал: --every 1h|30m|2d  (каждые N).
+    --at ВРЕМЯ (решение владельца 2026-12-21 — расширение форматов:
+    модель жаловалась, что дату/день недели приходится прикидывать
+    в голове): HH:MM (сегодня или завтра, если время уже прошло),
+    ДД.ММ.ГГГГ ЧЧ:ММ / ГГГГ-ММ-ДД ЧЧ:ММ (конкретная дата),
+    день недели ЧЧ:ММ («понедельник 09:30» — ближайшее будущее
+    вхождение).
     cron-подобное — не в v1 (решение владельца: только если
     понадобится).
 
@@ -35,6 +40,7 @@
 Догон просроченного (решение плана): разовые — догоняем (как
 send-later); интервальные — пропускаем (иначе после простоя шквал).
 """
+import datetime
 import json
 import os
 import re
@@ -53,6 +59,27 @@ _UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 # --in 30m / --every 2h / --at 15:30
 _DURATION_RE = re.compile(r'^(\d+)\s*([smhd])$', re.IGNORECASE)
 _TIME_RE = re.compile(r'^(\d{1,2}):(\d{2})$')
+# --at с датой/днём недели (решение владельца 2026-12-21: модель
+# жаловалась, что дату/день недели приходится прикидывать в голове):
+# ДД.ММ.ГГГГ ЧЧ:ММ или ГГГГ-ММ-ДД ЧЧ:ММ; «понедельник 09:30»/«пн 09:30»
+_DATE_DMY_RE = re.compile(
+    r'^(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2}):(\d{2})$')
+_DATE_ISO_RE = re.compile(
+    r'^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})$')
+_WEEKDAYS = {   # названия дней недели (полные + краткие) → weekday()
+    'понедельник': 0, 'пн': 0,
+    'вторник': 1, 'вт': 1,
+    'среда': 2, 'ср': 2,
+    'четверг': 3, 'чт': 3,
+    'пятница': 4, 'пт': 4,
+    'суббота': 5, 'сб': 5,
+    'воскресенье': 6, 'вс': 6,
+}
+# Список форматов --at для сообщений об ошибках: модель сама
+# поправится, перечитав его
+_AT_FORMATS = ('HH:MM (сегодня/завтра); ДД.ММ.ГГГГ ЧЧ:ММ или '
+               'ГГГГ-ММ-ДД ЧЧ:ММ (дата); день недели ЧЧ:ММ '
+               "('понедельник 09:30'/'пн 09:30' — ближайшее будущее)")
 
 
 class ScheduleError(ValueError):
@@ -70,21 +97,72 @@ def parse_duration(spec):
 
 
 def parse_at(spec, now=None):
-    """'HH:MM' → unix-время ближайшего срабатывания (сегодня, если
-    время ещё не прошло, иначе завтра). Мусор — ScheduleError."""
-    m = _TIME_RE.match(str(spec).strip())
-    if not m:
-        raise ScheduleError(
-            f'неверный формат времени: {spec!r} (пример: 15:30)')
-    hour, minute = int(m.group(1)), int(m.group(2))
+    """Строка расписания → unix-время ближайшего срабатывания
+    (решение владельца 2026-12-21 — расширение форматов):
+    - 'HH:MM' — сегодня, если время ещё не прошло, иначе завтра;
+    - 'ДД.ММ.ГГГГ ЧЧ:ММ' / 'ГГГГ-ММ-ДД ЧЧ:ММ' — конкретная дата
+      (несуществующая дата или прошедшая — ошибка);
+    - 'понедельник 09:30' / 'пн 09:30' — ближайшее будущее
+      вхождение этого дня недели.
+    Мусор — ScheduleError со списком форматов (модель сама
+    поправится)."""
+    s = str(spec).strip()
+    now = now or time.time()
+    m = _TIME_RE.match(s)
+    if m:
+        hour, minute = int(m.group(1)), int(m.group(2))
+        if hour > 23 or minute > 59:
+            raise ScheduleError(f'некорректное время: {spec!r}')
+        lt = time.localtime(now)
+        target = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+                              hour, minute, 0, 0, 0, -1))
+        if target <= now:
+            target += 86400      # время уже прошло — завтра
+        return target
+    m = _DATE_DMY_RE.match(s)
+    if m:
+        return _mkdated(int(m.group(3)), int(m.group(2)),
+                        int(m.group(1)), int(m.group(4)),
+                        int(m.group(5)), now, spec)
+    m = _DATE_ISO_RE.match(s)
+    if m:
+        return _mkdated(int(m.group(1)), int(m.group(2)),
+                        int(m.group(3)), int(m.group(4)),
+                        int(m.group(5)), now, spec)
+    # День недели: «понедельник 09:30» / «пн 09:30» — ближайшее
+    # будущее вхождение (сегодня, если ещё не прошло)
+    parts = s.lower().split()
+    if len(parts) == 2 and parts[0] in _WEEKDAYS:
+        m = _TIME_RE.match(parts[1])
+        if m:
+            hour, minute = int(m.group(1)), int(m.group(2))
+            if hour > 23 or minute > 59:
+                raise ScheduleError(f'некорректное время: {spec!r}')
+            lt = time.localtime(now)
+            delta = (_WEEKDAYS[parts[0]] - lt.tm_wday) % 7
+            target = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+                                  hour, minute, 0, 0, 0, -1))
+            if delta == 0 and target <= now:
+                delta = 7    # сегодняшнее вхождение прошло — неделя
+            return target + delta * 86400
+    raise ScheduleError(
+        f'неверный формат времени: {spec!r} (форматы: {_AT_FORMATS})')
+
+
+def _mkdated(year, mon, day, hour, minute, now, spec):
+    """Дата + время → unix (для parse_at): несуществующая дата
+    (31.02) или прошедшая — ScheduleError (прошедшая дата не должна
+    молча превращаться в немедленный догон-срабатывание)."""
     if hour > 23 or minute > 59:
         raise ScheduleError(f'некорректное время: {spec!r}')
-    now = now or time.time()
-    lt = time.localtime(now)
-    target = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+    try:
+        ddate = datetime.date(year, mon, day)
+    except ValueError:
+        raise ScheduleError(f'некорректная дата: {spec!r}') from None
+    target = time.mktime((ddate.year, ddate.month, ddate.day,
                           hour, minute, 0, 0, 0, -1))
     if target <= now:
-        target += 86400      # время уже прошло — завтра
+        raise ScheduleError(f'дата в прошлом: {spec!r}')
     return target
 
 

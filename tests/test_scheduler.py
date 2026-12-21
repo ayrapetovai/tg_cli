@@ -2,7 +2,8 @@
 """Юнит-тесты п29 v1 + п54 v2: планировщик заданий (scheduler.py).
 
 Проверяет: парсер расписаний (parse_duration/parse_at: единицы,
-мусор, HH:MM сегодня/завтра); Scheduler (add once/interval, лимиты
+мусор, HH:MM сегодня/завтра, дата ДД.ММ.ГГГГ/ГГГГ-ММ-ДД, день
+недели); Scheduler (add once/interval, лимиты
 max_jobs/min_interval, list/del, tick: сработка разового + fired,
 перепланирование интервала, догон просроченного, TTL fired);
 персистентность (новый Scheduler видит задания); make_scheduler из
@@ -85,6 +86,57 @@ try:
     check('parse_at: мусор — ошибка', False)
 except ScheduleError:
     check('parse_at: мусор — ошибка', True)
+
+# 2b. parse_at: дата и день недели (решение владельца 2026-12-21:
+# модель жаловалась, что дату/день недели приходится прикидывать
+# в голове). now выше — ПЯТНИЦА 18.12.2026 10:00
+r = parse_at('25.12.2026 10:00', now=now)
+lt = time.localtime(r)
+check('parse_at: дата ДД.ММ.ГГГГ ЧЧ:ММ',
+      (lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour,
+       lt.tm_min) == (2026, 12, 25, 10, 0))
+r = parse_at('2026-12-25 09:30', now=now)
+lt = time.localtime(r)
+check('parse_at: дата ГГГГ-ММ-ДД ЧЧ:ММ',
+      (lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour,
+       lt.tm_min) == (2026, 12, 25, 9, 30))
+try:
+    parse_at('31.02.2026 10:00', now=now)
+    check('parse_at: несуществующая дата — ошибка', False)
+except ScheduleError:
+    check('parse_at: несуществующая дата — ошибка', True)
+try:
+    parse_at('18.12.2026 09:00', now=now)   # уже прошло (сейчас 10:00)
+    check('parse_at: дата в прошлом — ошибка', False)
+except ScheduleError:
+    check('parse_at: дата в прошлом — ошибка', True)
+r = parse_at('понедельник 09:30', now=now)  # пт → ближайший пн
+lt = time.localtime(r)
+check('parse_at: день недели — ближайшее будущее',
+      lt.tm_wday == 0 and lt.tm_mday == 21 and lt.tm_hour == 9)
+r = parse_at('пт 12:00', now=now)           # пт, 12:00 не прошло — сегодня
+lt = time.localtime(r)
+check('parse_at: день недели — сегодня, если не прошло',
+      lt.tm_wday == 4 and lt.tm_mday == 18 and lt.tm_hour == 12)
+r = parse_at('пт 09:00', now=now)           # 09:00 прошло — неделя
+lt = time.localtime(r)
+check('parse_at: день недели — прошло → следующая неделя',
+      lt.tm_wday == 4 and lt.tm_mday == 25)
+try:
+    parse_at('сенья 09:30', now=now)
+    check('parse_at: неизвестный день недели — ошибка', False)
+except ScheduleError:
+    check('parse_at: неизвестный день недели — ошибка', True)
+try:
+    parse_at('пн 25:00', now=now)
+    check('parse_at: день недели с неверным временем — ошибка', False)
+except ScheduleError:
+    check('parse_at: день недели с неверным временем — ошибка', True)
+try:
+    parse_at('завтра 09:30', now=now)
+    check('parse_at: «завтра» — не формат, ошибка', False)
+except ScheduleError:
+    check('parse_at: «завтра» — не формат, ошибка', True)
 
 # 3. Scheduler: add/list/del
 sp = TMP / 'sched.json'
@@ -570,6 +622,14 @@ re16 = d16t.op_schedule({'action': 'add', 'chat': '55',
                          'text': 'каждый час', 'every': '1h'})
 check('schedule add: every — интервал',
       re16['job']['kind'] == 'interval')
+# at с датой (решение владельца 2026-12-21): дата динамическая —
+# тест не пруххнет после 25.12
+future16 = time.strftime('%d.%m.%Y %H:%M',
+                         time.localtime(time.time() + 86400))
+rq16 = d16t.op_schedule({'action': 'add', 'chat': '55',
+                         'text': 'с датой', 'at': future16})
+check('schedule add: at с датой — задание создано',
+      rq16.get('ok') and rq16['job']['kind'] == 'once')
 
 # 16e. CLI: --task (позиция не важна), без флага — тип text
 ok, data = run_cli(['add', '100', 'проверь чат', '--task', '--in', '30m'],
@@ -584,6 +644,15 @@ check('cli add --task после флага: тип task',
 ok, data = run_cli(['add', '100', 'напоминание', '--every', '1h'],
                    cfg_cli)
 check('cli add без --task: тип text',
+      ok and data['job']['type'] == 'text')
+ok, data = run_cli(['add', '100', 'с датой', '--at', future16],
+                   cfg_cli)
+check('cli add --at с датой: тип text, задание создано',
+      ok and data['job']['type'] == 'text'
+      and data['job']['kind'] == 'once')
+ok, data = run_cli(['add', '100', 'по дням недели', '--at',
+                    'понедельник 09:30'], cfg_cli)
+check('cli add --at день недели: тип text',
       ok and data['job']['type'] == 'text')
 ok, data = run_cli(['list'], cfg_cli)
 check('cli list: type в выдаче',
