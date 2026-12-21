@@ -564,7 +564,7 @@ print('13m. служебные OK: пустая запись не попадае
 
 # 14. interrupt: стоп-слово админа (решение владельца, 2026-12-17)
 # a) дефолтные стоп-слова (ключа в конфиге нет)
-assert config.agent_interrupt_words == ['/стоп', '/stop']
+assert config.agent_interrupt_words == ['/stop']  # п88: дубль удалён
 
 # b) сообщение админа со стоп-словом: записано как обычно + флаг
 # в квитанции; флаг потребляется выдачей
@@ -572,12 +572,12 @@ api.updates.append({'update_id': 30, 'message': {
     'message_id': 40, 'date': int(time.time()),
     'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
     'from': {'id': 42, 'first_name': 'Босс'},
-    'text': '/стоп всё'}})
+    'text': '/stop всё'}})
 wait_processed([30])
 r = call('poll')
-assert r['count'] == 1 and r['messages'][0]['text'] == '/стоп всё', r
+assert r['count'] == 1 and r['messages'][0]['text'] == '/stop всё', r
 assert r.get('interrupt') is True, r
-assert r['interrupt_detail']['word'] == '/стоп', r
+assert r['interrupt_detail']['word'] == '/stop', r
 assert r['interrupt_detail']['chat_id'] == '444', r
 r2 = call('poll')
 assert 'interrupt' not in r2, r2      # потреблён
@@ -588,7 +588,7 @@ api.updates.append({'update_id': 31, 'message': {
     'message_id': 41, 'date': int(time.time()),
     'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
     'from': {'id': 111, 'first_name': 'Алиса'},
-    'text': '/стоп'}})
+    'text': '/stop'}})
 wait_processed([31])
 r = call('poll')
 assert r['count'] == 1 and 'interrupt' not in r, r
@@ -610,11 +610,11 @@ api.updates.append({'update_id': 33, 'message': {
     'message_id': 43, 'date': int(time.time()),
     'chat': {'id': 444, 'type': 'private', 'first_name': 'Босс'},
     'from': {'id': 42, 'first_name': 'Босс'},
-    'text': '  /СТОП  продолим'}})
+    'text': '  /STOP  продолим'}})
 wait_processed([33])
 r = call('poll')
 assert r.get('interrupt') is True, r
-assert r['interrupt_detail']['word'] == '/стоп', r
+assert r['interrupt_detail']['word'] == '/stop', r
 print('14e. interrupt OK: регистр и пробелы не мешают')
 
 # f) правка сообщения админа («/stop ...») тоже поднимает флаг

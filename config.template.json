@@ -20,7 +20,7 @@
   "agent_allow": null,
   "agent_port": 8765,
   "agent_auth": null,
-  "agent_interrupt_words": ["/стоп", "/stop"],
+  "agent_interrupt_words": ["/stop"],
   "admins": [],
   "hack_ban_threshold": 3,
   "ban_log_messages": 10,

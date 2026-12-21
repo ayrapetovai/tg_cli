@@ -282,9 +282,16 @@ class TelegramApi:
     def get_file(self, file_id):
         return self.call('getFile', file_id=file_id)
 
-    def set_my_commands(self, commands):
-        return self.call('setMyCommands',
-                         commands=json.dumps(commands, ensure_ascii=False))
+    def set_my_commands(self, commands, scope=None, language_code=None):
+        """Меню команд бота (setMyCommands). scope — тип чатов
+        ('all_private_chats' и др.; None — дефолт Telegram: везде);
+        language_code — локализация описаний (п88)."""
+        params = {'commands': json.dumps(commands, ensure_ascii=False)}
+        if scope:
+            params['scope'] = scope
+        if language_code:
+            params['language_code'] = language_code
+        return self.call('setMyCommands', **params)
 
     def download_file(self, file_id, dest_dir='.'):
         """getFile + скачивание по file_path. Возвращает (Path, info)."""

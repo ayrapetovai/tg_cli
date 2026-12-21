@@ -309,7 +309,7 @@ def _mk4():
     d.queue = []
     d.cfg = SimpleNamespace(send_md=False,
                             harness_steer=False,
-                            agent_interrupt_words=['/стоп', '/stop'])
+                            agent_interrupt_words=['/stop'])  # п88
     d.api = _Api4()
     d.harness = None
     return d

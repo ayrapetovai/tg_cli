@@ -589,17 +589,44 @@ def cmd_whoami(ctx, args, ui):
     ui.print(ui.render_user(me))
 
 
-@command('setcommands', 'setcommands',
-         'Отправить список команд в меню бота (setMyCommands)')
+# Админ-меню бота (п88, владелец 2026-12-21): команды, которые бот
+# понимает в админском чате. Имена — только латиница (требование
+# Telegram: строчные буквы, цифры, _, -); scope=all_private_chats —
+# в группах админ-меню не светим. Гейты на стороне демона: /stop —
+# только admin (agentd._check_interrupt), /wipe — команды чата
+# (harness.WIPE_COMMANDS; русские дублёры удалены тем же решением).
+BOT_ADMIN_COMMANDS = (
+    {'command': 'stop',
+     'description': 'остановить текущий ход ассистента'},
+    {'command': 'wipe',
+     'description': 'стереть историю сессии текущего чата'},
+)
+
+
+@command('setcommands', 'setcommands [bot]',
+         'Отправить список команд в меню Telegram (setMyCommands). '
+         'Без аргумента — реестр CLI-команд; bot — админ-меню '
+         '(stop/wipe, только личные чаты)')
 def cmd_setcommands(ctx, args, ui):
-    cmds = []
-    for c in registry.visible():
-        name = c.name.replace('-', '_')[:32]
-        desc = (c.description or c.usage)[:256]
-        cmds.append({'command': name, 'description': desc})
-    cmds = cmds[:100]
-    ctx.api.set_my_commands(cmds)
-    ui.success(f'В меню бота отправлено команд: {len(cmds)}')
+    target = str(args[0]).strip().lower() if args else ''
+    if target in ('', 'cli'):
+        cmds = []
+        for c in registry.visible():
+            name = c.name.replace('-', '_')[:32]
+            desc = (c.description or c.usage)[:256]
+            cmds.append({'command': name, 'description': desc})
+        cmds = cmds[:100]
+        ctx.api.set_my_commands(cmds)
+        ui.success(f'В меню бота отправлено команд: {len(cmds)}')
+    elif target == 'bot':
+        ctx.api.set_my_commands([dict(c) for c in BOT_ADMIN_COMMANDS],
+                                scope='all_private_chats',
+                                language_code='ru')
+        ui.success('В меню бота отправлено админ-меню (личные чаты): '
+                   + ', '.join('/' + c['command']
+                               for c in BOT_ADMIN_COMMANDS))
+    else:
+        raise CommandError('Использование: setcommands [bot]')
 
 
 # ---- команды: сообщения -----------------------------------------------------------

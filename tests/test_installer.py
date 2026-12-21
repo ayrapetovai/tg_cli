@@ -63,7 +63,7 @@ for key in ('base_url', 'api_key', 'model'):
 assert tpl['agent_port'] == 8765
 assert tpl['log_max_mb'] == 5 and tpl['log_backups'] == 3
 assert tpl['harness']['enabled'] is False
-assert tpl['agent_interrupt_words'] == ['/стоп', '/stop']
+assert tpl['agent_interrupt_words'] == ['/stop']  # п88: дубль удалён
 print('1. шаблон OK: все поля конфига, плейсхолдеры (token, base_url,'
       ' api_key, model), дефолты сохранены')
 

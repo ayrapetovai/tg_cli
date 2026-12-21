@@ -390,7 +390,9 @@ class Config:
             'agent_auth': None,        # auth-токен сокета агент-демона
                                        # (генерится при первом запуске
                                        # agent serve и сохраняется)
-            'agent_interrupt_words': ['/стоп', '/stop'],
+            'agent_interrupt_words': ['/stop'],  # п88 (владелец
+                                # 2026-12-21): русский дубль «/стоп»
+                                # удалён — одно имя команды
                                        # слова остановки агент-сессии:
                                        # сообщение админа (новое или правка),
                                        # текст которого начинается с одного
@@ -640,12 +642,13 @@ class Config:
     def agent_interrupt_words(self):
         """Слова остановки агент-сессии: список строк в нижнем регистре.
 
-        Ключа нет — дефолт ['/стоп', '/stop']; пустой список — выключено;
+        Ключа нет — дефолт ['/stop'] (п88: русский дубль «/стоп»
+        удалён — владелец 2026-12-21); пустой список — выключено;
         мусор (не список) — дефолт. Нормализация как у admins/agent_allow.
         """
-        v = self.data.get('agent_interrupt_words', ['/стоп', '/stop'])
+        v = self.data.get('agent_interrupt_words', ['/stop'])
         if not isinstance(v, list):
-            return ['/стоп', '/stop']
+            return ['/stop']
         out = []
         for x in v:
             s = str(x).strip().lower()
