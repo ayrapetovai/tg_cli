@@ -6,6 +6,7 @@ agentd.py 2026-12-21).
 consume_detached, detached) остался в agentd.py: тесты пишут в
 agentd._detached_cached напрямую. Реэкспорт из agentd.py сохранён.
 """
+
 import os
 import socket
 import subprocess

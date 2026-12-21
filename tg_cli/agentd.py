@@ -40,6 +40,7 @@ from pathlib import Path
 
 from . import (chathistory, file_snapshots, harness_tools,
                scheduler as scheduler_mod)
+
 # Re-export вынесенных модульных частей (п82.1, 2026-12-21): имена
 # остаются доступными как agentd.X (commands.py, installer.py и
 # тесты обращаются через agentd.*).
@@ -61,6 +62,7 @@ from .agentd_updates import (REPLY_TEXT_LIMIT, _REPLY_TYPE_LABELS,
                              _agent_reaction, _answer_cb,
                              _forward_author, _id_str, _reply_fragment,
                              _reply_label)
+
 from .api import TelegramError
 from .commands import (CommandError, _agent_out, default_download_dir,
                        md_to_html)

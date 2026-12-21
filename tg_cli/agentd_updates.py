@@ -7,6 +7,7 @@
 agentd.py сохранён (agentd._agent_msg и т.д.) — commands.py и
 тесты не меняются.
 """
+
 from .api import TelegramError
 from .commands import _sender_name, _upd_msg
 

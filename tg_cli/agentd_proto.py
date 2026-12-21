@@ -6,6 +6,7 @@
 подключения. Гонка перезапуска (инцидент 2026-12-19): повторы bind
 с connect-пробой (BIND_RETRY_*). Реэкспорт из agentd.py сохранён.
 """
+
 import json
 import socket
 import time
