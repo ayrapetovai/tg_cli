@@ -689,8 +689,9 @@ HARNESS_TOOL_SCHEMAS = [
                      'description': 'для add: инструкция задачи — что '
                                     'сделать при срабатывании'},
             'in': {'type': 'string',
-                   'description': 'для add: разовое через N '
-                                  '(30m|2h|1d)'},
+                   'description': 'для add: разовое через N + '
+                                  'единицу s/m/h/d — ЛЮБОЕ целое '
+                                  '(30m, 90m, 2h, 150m, 1d)'},
             'at': {'type': 'string',
                    'description': 'для add: разовое в конкретное '
                                   'время: HH:MM (сегодня/завтра), '
@@ -700,7 +701,9 @@ HARNESS_TOOL_SCHEMAS = [
                                   '09:30»/«пн 09:30» — ближайшее '
                                   'будущее вхождение)'},
             'every': {'type': 'string',
-                      'description': 'для add: интервал (1h|30m|2d)'},
+                      'description': 'для add: интервал N + единицу '
+                                     's/m/h/d — ЛЮБОЕ целое '
+                                     '(1h, 90m, 30m, 2d)'},
             'id': {'type': 'string',
                    'description': 'для del: id задания (из list)'}},
            ('action',)),
@@ -4100,9 +4103,10 @@ class AgentDaemon:
                  if req.get(s) is not None and str(req[s]).strip()]
         if len(given) != 1:
             raise CommandError('нужно ровно одно расписание: in '
-                               '(30m|2h|1d) | at (HH:MM | ДД.ММ.ГГГГ '
-                               'ЧЧ:ММ | день недели «понедельник '
-                               '09:30») | every (1h|30m|2d)')
+                               '(N + s/m/h/d, любое целое: 30m, 90m, '
+                               '2h) | at (HH:MM | ДД.ММ.ГГГГ ЧЧ:ММ | '
+                               'день недели «понедельник 09:30») | '
+                               'every (N + s/m/h/d, любое целое)')
         try:
             if given[0] == 'in':
                 job = sch.add(chat, text, 'task',

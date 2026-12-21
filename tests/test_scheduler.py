@@ -54,6 +54,10 @@ check('parse_duration: 30m → 1800', parse_duration('30m') == 1800)
 check('parse_duration: 2h → 7200', parse_duration('2h') == 7200)
 check('parse_duration: 1d → 86400', parse_duration('1d') == 86400)
 check('parse_duration: 45s → 45', parse_duration('45s') == 45)
+check('parse_duration: 90m — любое целое, не только из примеров',
+      parse_duration('90m') == 5400)
+check('parse_duration: 150m — любое целое',
+      parse_duration('150m') == 9000)
 check('parse_duration: регистр не важен', parse_duration('2H') == 7200)
 try:
     parse_duration('abc')
