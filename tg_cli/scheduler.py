@@ -88,6 +88,24 @@ def parse_at(spec, now=None):
     return target
 
 
+# Формат человекочитаемой даты срабатывания (when_str — решение
+# владельца 2026-12-21)
+WHEN_STR_FMT = '%d.%m.%Y %H:%M'
+
+
+def format_when(ts):
+    """unix-время → человекочитаемая дата локального времени
+    ('21.12.2026 15:30'). Нужна там, где дату видят модель и админ
+    без конвертации unix-ts в голове (ошибкопригодно): квитанции
+    инструмента schedule (list/add) и CLI schedule list (решение
+    владельца 2026-12-21). None/мусор — None."""
+    try:
+        ts = float(ts)
+    except (TypeError, ValueError):
+        return None
+    return time.strftime(WHEN_STR_FMT, time.localtime(ts))
+
+
 class Scheduler:
     """Хранилище расписаний: файл рядом с конфигом, переживает
     рестарт. Операции: add / list / del / tick. Все изменения —

@@ -10,7 +10,8 @@ max_jobs/min_interval, list/del, tick: сработка разового + fired
 статус — schedule). п54 v2: тип задания ('text'|'task', обратная
 совместимость не нужна), задача для харнеса (событие ПРЯМОЙ put'ом в
 очередь чата — занятый ход ждёт конца; фолбэк при выключенном
-харнеса), инструмент schedule (админ-гейт, add/del/list), CLI --task.
+харнеса), инструмент schedule (админ-гейт, add/del/list), CLI --task,
+when_str (человекочитаемая дата срабатывания в квитанциях).
 
 Запуск: python test_scheduler.py (cwd не важен).
 """
@@ -524,6 +525,9 @@ check('schedule add: задача создана (тип task)',
       r16.get('ok') and r16['job']['type'] == 'task')
 check('schedule add: chat по умолчанию — текущий чат хода',
       r16['job']['chat'] == '321')
+check('schedule add: when_str рядом с when (читаемая дата)',
+      r16['job'].get('when_str')
+      == sch_mod.format_when(r16['job'].get('when')))
 try:
     d16t.op_schedule({'action': 'add', 'text': 'x', 'in': '30m',
                       'every': '1h'})
@@ -544,6 +548,8 @@ except CommandError:
 rl16 = d16t.op_schedule({'action': 'list'})
 check('schedule list: активные', rl16.get('count') == 1
       and rl16['jobs'][0]['type'] == 'task')
+check('schedule list: when_str у заданий',
+      all(j.get('when_str') for j in rl16['jobs']))
 rd16 = d16t.op_schedule({'action': 'del', 'id': r16['job']['id']})
 check('schedule del: задание удалено', rd16.get('ok'))
 try:
@@ -583,6 +589,17 @@ ok, data = run_cli(['list'], cfg_cli)
 check('cli list: type в выдаче',
       ok and data['jobs']
       and all('type' in j for j in data['jobs']))
+check('cli list: when_str у заданий',
+      ok and data['jobs']
+      and all(j.get('when_str') for j in data['jobs']))
+
+# 16f. format_when: человекочитаемая дата (решение владельца
+# 2026-12-21) — локальный формат, None/мусор — None
+known16 = time.mktime((2026, 12, 21, 15, 30, 0, 0, 0, -1))
+check('format_when: 21.12.2026 15:30',
+      sch_mod.format_when(known16) == '21.12.2026 15:30')
+check('format_when: None — None', sch_mod.format_when(None) is None)
+check('format_when: мусор — None', sch_mod.format_when('abc') is None)
 
 # Итог
 print()

@@ -1098,6 +1098,9 @@ def _agent_schedule(ctx, args, ui):
                 'id': j['id'], 'chat': j['chat'], 'text': j['text'],
                 'type': j['type'], 'kind': j['kind'],
                 'when': when,
+                # when_str — человекочитаемая дата срабатывания
+                # (решение владельца 2026-12-21)
+                'when_str': scheduler_mod.format_when(when),
                 'in_sec': round(when - now) if when else None,
                 'interval_sec': j.get('interval_sec'),
             })

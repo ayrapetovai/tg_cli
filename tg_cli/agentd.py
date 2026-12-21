@@ -4047,8 +4047,10 @@ class AgentDaemon:
         chat — строковый id чата (решение 2026-12-21: хранимый ключ);
         пропущен — текущий чат хода (инъекция в сессию чата
         создания). del — отмена по id; list — активные задания.
-        Ошибки — CommandError: харнес превратит в строку для модели,
-        цикл не падает."""
+        Квитанции list/add содержат when_str — человекочитаемую
+        дату срабатывания (решение 2026-12-21). Ошибки —
+        CommandError: харнес превратит в строку для модели, цикл не
+        падает."""
         if not getattr(self, '_harness_is_admin', False):
             raise CommandError('schedule доступен только '
                                'администратору')
@@ -4063,6 +4065,8 @@ class AgentDaemon:
                     'jobs': [{'id': j['id'], 'chat': j['chat'],
                               'type': j['type'], 'kind': j['kind'],
                               'text': j['text'], 'when': j.get('when'),
+                              'when_str': scheduler_mod.format_when(
+                                  j.get('when')),
                               'interval_sec': j.get('interval_sec')}
                              for j in jobs]}
         if action == 'del':
@@ -4107,6 +4111,10 @@ class AgentDaemon:
                                   req['every']))
         except scheduler_mod.ScheduleError as e:
             raise CommandError(str(e))
+        # when_str рядом с when — человекочитаемая дата срабатывания
+        # (решение владельца 2026-12-21: модель не конвертирует
+        # unix-ts в голове)
+        job['when_str'] = scheduler_mod.format_when(job.get('when'))
         return {'ok': True, 'job': job}
 
     def op_skip(self, req):
