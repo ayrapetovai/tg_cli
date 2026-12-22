@@ -9,6 +9,9 @@
   2. Реальный путь urllib на локальном HTTP-сервере-заглушке:
      200 (полный цикл complete + URL/auth/тело запроса), 401 (ключ
      отклонён), 500 (сообщение провайдера), не-JSON, таймаут.
+  3. Ретраи провайдера (п53 ч.1): транзиентный сбой (429/5xx/сеть/
+     таймаут) повторяется с backoff до трёх попыток; Retry-After
+     уважается; /stop прерывает паузу; 4xx/кривой ответ — без повтора.
 
 Запуск: python test_harness_llm.py (cwd не важен).
 """
@@ -23,7 +26,9 @@ import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tg_cli.harness import LLMClient, LLMError
+import tg_cli.harness as harness_mod
+from tg_cli.harness import (LLMClient, LLMError, LLMAbort,
+                            TurnInterrupted)
 
 FAILED = []
 TOTAL = 0
@@ -230,6 +235,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._send(401, {'error': {'message': 'Invalid key'}})
         if mode == '500':
             return self._send(500, {'error': {'message': 'boom'}})
+        if mode == '503once':
+            # п53 ч.1: первый запрос — транзиентный 503, дальше успех
+            STATE['n503'] = STATE.get('n503', 0) + 1
+            if STATE['n503'] == 1:
+                return self._send(503, {'error': {'message': 'boom'}})
         if mode == 'notjson':
             self.send_response(200)
             self.send_header('Content-Length', '6')
@@ -248,6 +258,11 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 BASE = f'http://127.0.0.1:{PORT}/v1'
 
 try:
+    # п53 ч.1: ретраи включены — в тестах не ждём реальный backoff
+    # (секция 3 проверяет его план и Retry-After отдельно)
+    ORIG_DELAYS = harness_mod.RETRY_DELAYS
+    harness_mod.RETRY_DELAYS = (0.01, 0.01)
+
     # 2a. Полный цикл: URL, auth, тело запроса, нормализация ответа
     c = LLMClient(BASE, 'sk-test', 'test-model')
     r = c.complete([{'role': 'user', 'content': 'hi'}],
@@ -261,23 +276,31 @@ try:
           seen['body']['model'] == 'test-model'
           and seen['body']['tools'][0]['function']['name'] == 'send')
 
-    # 2b. 401 — ключ отклонён
+    # 2b. 401 — ключ отклонён; п53 ч.1: 4xx без ретрая — один вызов
     STATE['mode'] = '401'
+    seen_before = len(STATE['seen'])
     try:
         LLMClient(BASE, 'bad-key', 'm').complete([])
         check('401: LLMError', False)
     except LLMError as e:
         check('401: код и подсказка', '401' in str(e)
               and 'ключ отклонён' in str(e))
+    check('401: без ретрая — один запрос',
+          len(STATE['seen']) - seen_before == 1)
 
-    # 2c. 500 — сообщение провайдера в ошибке
+    # 2c. 500 — сообщение провайдера в ошибке; п53 ч.1: 5xx —
+    # транзиентный сбой, ретраим (RETRY_ATTEMPTS попыток), финальная
+    # ошибка честная как раньше
     STATE['mode'] = '500'
+    seen_before = len(STATE['seen'])
     try:
         LLMClient(BASE, 'k', 'm').complete([])
         check('500: LLMError', False)
     except LLMError as e:
         check('500: код и сообщение провайдера',
               '500' in str(e) and 'boom' in str(e))
+    check('500: ретраи — попыток ровно RETRY_ATTEMPTS',
+          len(STATE['seen']) - seen_before == harness_mod.RETRY_ATTEMPTS)
 
     # 2d. Не-JSON в ответе
     STATE['mode'] = 'notjson'
@@ -287,18 +310,176 @@ try:
     except LLMError as e:
         check('не-JSON: понятная ошибка', 'не JSON' in str(e))
 
-    # 2e. Таймаут: сервер молвит 1.5 c, клиент ждёт 0.3 c
+    # 2e. Таймаут: сервер молвит 1.5 c, клиент ждёт 0.3 c; п53 ч.1:
+    # таймаут — транзиентный сбой, три попытки
     STATE['mode'] = 'slow'
+    seen_before = len(STATE['seen'])
     t0 = time.time()
     try:
         LLMClient(BASE, 'k', 'm', timeout=0.3).complete([])
         check('таймаут: LLMError', False)
     except LLMError as e:
         check('таймаут: понятная ошибка', 'таймаут' in str(e))
-    check('таймаут: не висит вечно (< 2 c)', time.time() - t0 < 2.0)
+    check('таймаут: ретраи — три попытки',
+          len(STATE['seen']) - seen_before == harness_mod.RETRY_ATTEMPTS)
+    check('таймаут: не висит вечно (< 3 c с ретраями)',
+          time.time() - t0 < 3.0)
+
+    # 2f. п53 ч.1: реальный путь — 503 однажды (транзиентный), затем
+    # успех: ретрай дошёл до второго запроса
+    STATE['mode'] = '503once'
+    STATE['n503'] = 0
+    seen_before = len(STATE['seen'])
+    r = LLMClient(BASE, 'k', 'm').complete([])
+    check('503→200: ретрай дошёл до успеха', r['text'] == 'ok-server')
+    check('503→200: сервер получил два запроса',
+          STATE['n503'] == 2 and len(STATE['seen']) - seen_before == 2)
 finally:
+    harness_mod.RETRY_DELAYS = ORIG_DELAYS
     srv.shutdown()
     srv.server_close()
+
+# --- 3. Ретраи транзиентного сбоя провайдера (п53 ч.1) -----------------------
+
+# Сценарный транспорт: ретраи без реальных пауз (план backoff и
+# Retry-After проверяются точечно ниже)
+ORIG_DELAYS33 = harness_mod.RETRY_DELAYS
+harness_mod.RETRY_DELAYS = (0.01, 0.01)
+try:
+    # 3a. Транзиентный сбой (сеть) — повтор успешен
+    calls33 = []
+
+    def flaky33(url, payload, timeout):
+        calls33.append(1)
+        if len(calls33) == 1:
+            raise LLMError('сбой соединения: временный', retryable=True)
+        return MSG(content='после ретрая')
+
+    c = LLMClient('http://x/v1', 'k', 'm', transport=flaky33)
+    r = c.complete([])
+    check('3a. ретрай: успех на 2-й попытке',
+          r['text'] == 'после ретрая' and len(calls33) == 2)
+
+    # 3b. Исчерпание попыток — финальная ошибка честная, как без
+    # ретраев; вызовов ровно RETRY_ATTEMPTS
+    calls33b = []
+
+    def dead33(url, payload, timeout):
+        calls33b.append(1)
+        raise LLMError('HTTP 503 (провайдер временно недоступен)',
+                       status=503, retryable=True)
+
+    c = LLMClient('http://x/v1', 'k', 'm', transport=dead33)
+    try:
+        c.complete([])
+        check('3b. исчерпание: LLMError', False)
+    except LLMError as e:
+        check('3b. исчерпание: финальная ошибка — та же, что без ретраев',
+              '503' in str(e))
+    check('3b. исчерпание: попыток ровно RETRY_ATTEMPTS',
+          len(calls33b) == harness_mod.RETRY_ATTEMPTS)
+
+    # 3c. Нетранзиентный (401) — без ретрая
+    calls33c = []
+
+    def auth33(url, payload, timeout):
+        calls33c.append(1)
+        raise LLMError('HTTP 401 (ключ отклонён провайдером)',
+                       status=401, retryable=False)
+
+    c = LLMClient('http://x/v1', 'k', 'm', transport=auth33)
+    try:
+        c.complete([])
+        check('3c. 401: LLMError', False)
+    except LLMError:
+        check('3c. 401: без ретрая — один вызов', len(calls33c) == 1)
+
+    # 3d. Жёсткое прерывание (п50) — насквозь, без ретрая
+    calls33d = []
+
+    def stop33(url, payload, timeout):
+        calls33d.append(1)
+        raise TurnInterrupted('llm')
+
+    c = LLMClient('http://x/v1', 'k', 'm', transport=stop33)
+    try:
+        c.complete([])
+        check('3d. прерывание: пройдёт насквозь', False)
+    except TurnInterrupted:
+        check('3d. прерывание: насквозь, без ретрая',
+              len(calls33d) == 1)
+
+    # 3e. Транспорт бросил не-LLMError — обёртка, без ретрая
+    calls33e = []
+
+    def weird33(url, payload, timeout):
+        calls33e.append(1)
+        raise RuntimeError('внезапное')
+
+    c = LLMClient('http://x/v1', 'k', 'm', transport=weird33)
+    try:
+        c.complete([])
+        check('3e. не-LLMError: обёртка', False)
+    except LLMError as e:
+        check('3e. не-LLMError: обёртка в LLMError, один вызов',
+              'внезапное' in str(e) and len(calls33e) == 1)
+
+    # 3f. Retry-After уважается вместо плана backoff: провайдер просит
+    # 0 секунд — не ждём 2/6 из плана (план заведомо огромен)
+    calls33f = []
+
+    def ra33(url, payload, timeout):
+        calls33f.append(1)
+        if len(calls33f) == 1:
+            raise LLMError('HTTP 429 (лимит запросов провайдера)',
+                           status=429, retry_after=0.0, retryable=True)
+        return MSG(content='ok')
+
+    harness_mod.RETRY_DELAYS = (99.0, 99.0)
+    t0 = time.time()
+    c = LLMClient('http://x/v1', 'k', 'm', transport=ra33)
+    r = c.complete([])
+    check('3f. Retry-After уважается (план backoff не сработал)',
+          r['text'] == 'ok' and time.time() - t0 < 5.0)
+    harness_mod.RETRY_DELAYS = (0.01, 0.01)
+
+    # 3g. /stop в паузе между попытками — жёсткое прерывание (п50):
+    # ход не ждёт свой backoff
+    ab33 = LLMAbort()
+
+    def flaky_stop33(url, payload, timeout):
+        ab33.fire()   # /stop успел прилететь до паузы
+        raise LLMError('сбой соединения: временный', retryable=True)
+
+    c = LLMClient('http://x/v1', 'k', 'm', transport=flaky_stop33,
+                  abort=ab33)
+    try:
+        c.complete([])
+        check('3g. /stop в паузе: TurnInterrupted', False)
+    except TurnInterrupted as e:
+        check('3g. /stop в паузе: TurnInterrupted(phase=llm)',
+              e.phase == 'llm')
+
+    # 3h. Retry-After из заголовка: секунды — числа, дата/мусор/
+    # отсутствие — None (ретрай по плану backoff)
+    check('3h. Retry-After: секунды разобраны',
+          harness_mod._retry_after_seconds('5') == 5.0
+          and harness_mod._retry_after_seconds('0.5') == 0.5
+          and harness_mod._retry_after_seconds(' 7 ') == 7.0)
+    check('3h. Retry-After: дата/мусор/нет — None',
+          harness_mod._retry_after_seconds(
+              'Wed, 21 Oct 2026 07:28:00 GMT') is None
+          and harness_mod._retry_after_seconds('много') is None
+          and harness_mod._retry_after_seconds(None) is None)
+
+    # 3i. Retry-After с потолком: провайдер просит минуту — ждём не
+    # больше RETRY_AFTER_MAX (минуты не вешают ход)
+    c33i = LLMClient('http://x/v1', 'k', 'm')
+    check('3i. Retry-After: зажим RETRY_AFTER_MAX',
+          c33i._retry_delay(LLMError('x', retry_after=999.0), 0)
+          == harness_mod.RETRY_AFTER_MAX)
+finally:
+    harness_mod.RETRY_DELAYS = ORIG_DELAYS33
 
 # Итог
 print()

@@ -8,7 +8,8 @@
 интерфейсом: один метод complete(messages, tools) и нормализованный
 ответ; в тестах транспорт подменяется сценарным, клиент — FakeLLM.
 Ошибки и таймауты — LLMError: цикл честно передаёт их в чат, демон
-не падает.
+не падает; п53 ч.1 — транзиентный сбой (429/5xx/сеть/таймаут)
+повторяется с backoff до трёх попыток.
 
 Фаза 3 — системные промпты (дефолты в коде: админ и пользователь)
 и сборка контекста (системный промпт + история сессии).
@@ -48,9 +49,33 @@ _log = get_logger()
 # Таймаут одного вызова провайдера, сек (сеть молчит — честная ошибка)
 DEFAULT_TIMEOUT = 60.0
 
+# Ретраи вызова провайдера (п53 ч.1, решение владельца 2026-12-22):
+# транзиентный сбой — 429 (лимит запросов), 5xx (провайдер временно
+# недоступен), сеть/таймаут — повторяем с backoff; прочие 4xx (ключ,
+# endpoint) и кривые ответы сразу в чат (повтор не поможет). Паузы:
+# ~2 с перед второй попыткой, ~6 с перед третьей (суммарно ~8 с);
+# Retry-After провайдера уважается, но не больше RETRY_AFTER_MAX —
+# минуты от провайдера не должны вешать ход.
+RETRY_ATTEMPTS = 3            # всего попыток (1 + 2 повтора)
+RETRY_DELAYS = (2.0, 6.0)     # пауза перед попыткой 2 и 3, сек
+RETRY_AFTER_MAX = 30.0        # потолок Retry-After из заголовка, сек
+
 
 class LLMError(Exception):
-    """Ошибка вызова провайдера: сеть, таймаут, HTTP, кривой ответ."""
+    """Ошибка вызова провайдера: сеть, таймаут, HTTP, кривой ответ.
+
+    Атрибуты классификации (п53 ч.1 — ретраи): status — HTTP-код
+    ответа (если ошибка кодовая, иначе None); retry_after — секунды
+    из заголовка Retry-After (запрос провайдера, None если не прислан
+    или не разобран); retryable — транзиентный сбой (сеть/таймаут/
+    429/5xx): вызов повторяется с backoff, остальное — честно в чат."""
+
+    def __init__(self, msg, status=None, retry_after=None,
+                 retryable=False):
+        super().__init__(msg)
+        self.status = status
+        self.retry_after = retry_after
+        self.retryable = retryable
 
 
 class TurnInterrupted(Exception):
@@ -187,6 +212,8 @@ def _http_transport(url, payload, timeout, api_key=None, abort=None):
         resp = conn.getresponse()
         raw = resp.read()
         code = resp.status
+        # Retry-After (п53 ч.1): провайдер просит подождать до повтора
+        retry_hdr = resp.headers.get('Retry-After')
     except TurnInterrupted:
         raise
     except OSError as e:
@@ -197,15 +224,17 @@ def _http_transport(url, payload, timeout, api_key=None, abort=None):
         if isinstance(e, (TimeoutError, socket.timeout)):
             # socket.timeout — TimeoutError с 3.10; до него — отдельный
             # класс (перечислены оба)
-            raise LLMError(f'таймаут вызова модели ({timeout:g} c)') from e
-        raise LLMError(f'сбой соединения: {e}') from e
+            raise LLMError(f'таймаут вызова модели ({timeout:g} c)',
+                           retryable=True) from e
+        raise LLMError(f'сбой соединения: {e}', retryable=True) from e
     except http.client.HTTPException as e:
         if abort is not None and abort.fired:
             # shutdown разорвал поток ответа (EOF/недочитанный ответ) —
             # жёсткое прерывание (п50), не сбой провайдера
             raise TurnInterrupted('llm') from e
-        # недочитанный ответ и прочее — честная ошибка, демон жив
-        raise LLMError(f'сбой соединения: {e}') from e
+        # недочитанный ответ и прочее — сетевой сбой (п53 ч.1:
+        # retryable — транспорт в сети живёт не первый раз)
+        raise LLMError(f'сбой соединения: {e}', retryable=True) from e
     finally:
         if abort is not None:
             # снимаем регистрацию ПЕРЕД закрытием: fire() после
@@ -214,7 +243,13 @@ def _http_transport(url, payload, timeout, api_key=None, abort=None):
             abort.unregister()
         conn.close()
     if code >= 400:
-        raise LLMError(_http_error_text(code, raw))
+        # п53 ч.1: 429 (лимит запросов) и 5xx (провайдер временно
+        # недоступен) — транзиентный сбой, ретраим; прочие 4xx —
+        # честная ошибка (повтор не поможет: ключ/endpoint/запрос)
+        raise LLMError(_http_error_text(code, raw),
+                       status=code,
+                       retry_after=_retry_after_seconds(retry_hdr),
+                       retryable=code == 429 or 500 <= code < 600)
     try:
         return json.loads(raw.decode('utf-8'))
     except (ValueError, UnicodeDecodeError) as e:
@@ -237,6 +272,18 @@ def _http_error_text(code, body):
     except (ValueError, TypeError, AttributeError):
         pass
     return f'HTTP {code}' + (f' ({hint})' if hint else '') + detail
+
+
+def _retry_after_seconds(value):
+    """Retry-After из заголовка ответа (п53 ч.1): целые/дробные
+    секунды; HTTP-дата или мусор — None (ретрай по своему backoff-
+    плану RETRY_DELAYS)."""
+    if value is None:
+        return None
+    try:
+        return max(0.0, float(str(value).strip()))
+    except (TypeError, ValueError):
+        return None
 
 
 def _usage_int(v):
@@ -296,21 +343,61 @@ class LLMClient:
         text — текст ответа (None, если модель вызвала инструменты);
         arguments — разобранный dict (кривой JSON — исходная строка).
         Любая ошибка — LLMError (демон жив, цикл отвечает в чат).
+        Транзиентный сбой (п53 ч.1: 429/5xx/сеть/таймаут) — до
+        RETRY_ATTEMPTS попыток с backoff; прочее — сразу в чат.
         """
         payload = {'model': self.model, 'messages': messages}
         if tools:
             payload['tools'] = tools
         if self.temperature is not None:
             payload['temperature'] = self.temperature
-        try:
-            resp = self._transport(f'{self.base_url}/chat/completions',
-                                   payload, self.timeout)
-        except (LLMError, TurnInterrupted):
-            # прерывание хода (п50) — НЕ ошибка провайдера: насквозь
-            raise
-        except Exception as e:      # всё прочее — честно ошибкой, не падением
-            raise LLMError(f'сбой вызова модели: {e}') from e
+        attempts = max(1, RETRY_ATTEMPTS)
+        resp = None
+        for attempt in range(attempts):
+            try:
+                resp = self._transport(f'{self.base_url}/chat/completions',
+                                       payload, self.timeout)
+                break
+            except TurnInterrupted:
+                # прерывание хода (п50) — НЕ ошибка провайдера: насквозь
+                raise
+            except LLMError as e:
+                # п53 ч.1: ретраим только транзиентный сбой и только
+                # если попытка не последняя — финальный сбой честно
+                # наверх (цикл отвечает в чат, как и раньше)
+                if not e.retryable or attempt == attempts - 1:
+                    raise
+                delay = self._retry_delay(e, attempt)
+                _log.warning('harness: вызов модели не удался: %s — '
+                             'повтор %d из %d через %.1f с',
+                             e, attempt + 1, attempts - 1, delay)
+                self._retry_sleep(delay)
+            except Exception as e:      # всё прочее — честно ошибкой, не падением
+                raise LLMError(f'сбой вызова модели: {e}') from e
         return self._normalize(resp)
+
+    def _retry_delay(self, err, attempt):
+        """Пауза перед повтором (п53 ч.1): Retry-After провайдера —
+        если прислан (с потолком RETRY_AFTER_MAX), иначе план
+        backoff RETRY_DELAYS (индекс — номер неудавшейся попытки)."""
+        retry_after = getattr(err, 'retry_after', None)
+        if retry_after is not None:
+            return min(retry_after, RETRY_AFTER_MAX)
+        return RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
+
+    def _retry_sleep(self, sec):
+        """Пауза между ретраями, прерываемая /stop (п50): спим
+        чанками по 0.2 с — fire() между чанками распознаётся флагом
+        fired как жёсткое прерывание (ход прерван, а не ждёт свой
+        backoff)."""
+        deadline = time.monotonic() + sec
+        while True:
+            if self.abort.fired:
+                raise TurnInterrupted('llm')
+            remain = deadline - time.monotonic()
+            if remain <= 0:
+                return
+            time.sleep(min(0.2, remain))
 
     def _normalize(self, resp):
         """Ответ провайдера -> нормализованный вид; кривой — LLMError."""
