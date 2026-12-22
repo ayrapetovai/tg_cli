@@ -275,7 +275,9 @@ HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
 # выводим по ID админа). Гейт — доставочные тулы: send, send_media,
 # forward, send_later (решение владельца 2026-12-22 после живого
 # теста отправки фото: send_later подтверждается при постановке в
-# очередь, доставка потом по расписанию). Резолвит поток опроса
+# очередь, доставка потом по расписанию) и schedule (add) —
+# постановка задания (решение владельца 2026-12-22); del/list —
+# напрямую. Резолвит поток опроса
 # (_confirm_resolve): текст /ok /cancel (точное совпадение) или
 # нажатие кнопки (callback data). Жёсткий /stop задачу снимает
 # (_confirm_cancel). Будущие тулы с подтверждением обслуживаются
@@ -2408,6 +2410,11 @@ class AgentDaemon:
             # forward/send_later; send_later подтверждается при
             # постановке в очередь; op_* — прямой путь CLI)
             return self._harness_confirm_dispatch(op, req)
+        if op == 'schedule':
+            # п95: подтверждение — только постановка задания (add;
+            # решение владельца 2026-12-22); del/list — напрямую
+            if str(req.get('action') or '').strip().lower() == 'add':
+                return self._harness_confirm_dispatch('schedule', req)
         if op == 'save_media':
             # п58.2: картинка текущего сообщения → файл на диске
             # (ветка демона, не harness_tools: нужны байты хода)
@@ -2425,19 +2432,28 @@ class AgentDaemon:
         return self._harness_confirm_dispatch('send', req)
 
     def _harness_confirm_dispatch(self, op, req):
-        """Гейт доставочных тулов (п95, решение владельца
-        2026-12-22 — после живого теста отправки фото: подтверждение
-        нужно и send_media): целевой чат и превью по тулу.
+        """Гейт доставочных тулов и постановки задания (п95, решение
+        владельца 2026-12-22 — после живого теста отправки фото:
+        подтверждение нужно и send_media; постановка задания —
+        решение владельца 2026-12-22): целевой чат и превью по тулу.
         send/send_later — текст; send_media — тип/файл/подпись;
-        forward — режим/номер/источник (человекочитаемое имя, если
-        резолвится). Чата нет — op сам честно донесёт об ошибке
-        (спрашивать нечего). Освобождение — личка админа."""
+        forward — номер/источник (человекочитаемое имя, если
+        резолвится); schedule — инструкция + время. Чата нет — op
+        сам честно донесёт об ошибке (спрашивать нечего).
+        Освобождение — личка админа."""
         if op in ('send', 'send_later'):
             chat = req.get('chat')
             section, preview = 'Текст', req.get('text') or ''
         elif op == 'send_media':
             chat = req.get('chat')
             section, preview = 'Медиа', self._media_preview(req)
+        elif op == 'schedule':
+            # chat — как в op_schedule: req.chat или чат текущего
+            # хода; нигде нет — op сам честно донесёт об ошибке
+            chat = (str(req.get('chat') or '').strip()
+                    or str(getattr(self, '_harness_chat', '')
+                           or '').strip()) or None
+            section, preview = 'Задание', self._schedule_preview(req)
         else:                                    # forward
             chat = req.get('to')
             section = ('Копия'
@@ -2480,6 +2496,38 @@ class AgentDaemon:
                  if frm is not None else '?')
         return (f'Сообщение #{req.get("mid")}\n'
                 f'Откуда: {frm_s}')
+
+    def _schedule_preview(self, req):
+        """Превью schedule (add) для уведомления: инструкция + время
+        (п95). Время человекочитаемое: at — дата (format_when), in —
+        дельта («через 30 минут», format_delta), every — сырое
+        значение ('2h' / 'daily 09:00'); сбой парсинга — сырое
+        значение параметра."""
+        parts = []
+        name = str(req.get('name') or '').strip()
+        if name:
+            parts.append(f'Имя: {name}')
+        parts.append(f'Текст:\n{req.get("text") or ""}')
+        when_raw = next((str(req[k]).strip()
+                         for k in ('in', 'at', 'every')
+                         if req.get(k) is not None
+                         and str(req[k]).strip()), '')
+        when_str = when_raw
+        try:
+            if when_raw and str(req.get('at') or '').strip():
+                when_str = (scheduler_mod.format_when(
+                    scheduler_mod.parse_at(req['at']))
+                    or when_raw)
+            elif when_raw and str(req.get('in') or '').strip():
+                when_str = (scheduler_mod.format_delta(
+                    time.time()
+                    + scheduler_mod.parse_duration(req['in']))
+                    or when_raw)
+        except Exception:
+            when_str = when_raw     # мусор в параметре — покажем сырым
+        if when_str:
+            parts.append(f'Когда: {when_str}')
+        return '\n'.join(parts)
 
     def _harness_save_media(self, req):
         """save_media (п58.2/п58.3): картинка → файл на диске.

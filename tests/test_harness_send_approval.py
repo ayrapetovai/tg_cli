@@ -103,8 +103,13 @@ class FakeAPI:
 
 def make_daemon(confirm=True, timeout=30, admins=(ADMIN_ID,),
                 fail_notify=False, chat_label=None):
+    # каждый демон — свой подкаталог: schedule.json и chat_history.db
+    # резолвятся от пути конфига (schedule-секции не должны видеть
+    # задания/историю других демонов)
     CFG_N[0] += 1
-    p = TMP / f'cfg{CFG_N[0]}.json'
+    d = TMP / f'cfg{CFG_N[0]}'
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / 'cfg.json'
     data = {'token': 'x', 'admins': list(admins),
             'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                         'merge_window': 0, 'confirm': confirm,
@@ -465,6 +470,90 @@ try:
 except CommandError as e:
     check('forward: нет to — CommandError, без уведомления',
           'нужны to' in str(e) and api.sent == [])
+
+# 22. schedule (add): гейт — уведомление (Задание: Текст + Когда),
+#     отмена — задания нет, ок — задание создано. Флаг админ-хода
+#     ставится воркером харнеса до вызова тулов (op_schedule его
+#     требует — как в реальном потоке).
+d, api = make_daemon(chat_label={'title': 'Цель'})
+d._harness_is_admin = True
+res, t = run_confirm(d, 'schedule',
+                     {'action': 'add', 'chat': '123',
+                      'text': 'напомни про погоду', 'in': '30m'})
+check('schedule: уведомление (Задание: Текст + Когда)',
+      wait_for(lambda: len(api.sent) == 1)
+      and 'schedule' in api.sent[0][1]
+      and 'напомни про погоду' in api.sent[0][1]
+      and 'Когда: через 30 минут' in api.sent[0][1])
+d._confirm_resolve({'text': '/cancel'})
+t.join(5)
+check('schedule: отмена — задания нет',
+      res.get('r') == 'Отменено владельцем'
+      and d.scheduler.list_jobs() == [])
+res, t = run_confirm(d, 'schedule',
+                     {'action': 'add', 'chat': '123',
+                      'text': 'задача', 'in': '10m', 'name': 'тест'})
+wait_for(lambda: len(api.sent) == 2)
+check('schedule: уведомление (Имя)', 'Имя: тест' in api.sent[1][1])
+d._confirm_resolve({'text': '/ok'})
+t.join(5)
+check('schedule: ок — задание создано',
+      len(d.scheduler.list_jobs()) == 1)
+
+# 22b. Когда: at — дата, every — сырое значение
+d, api = make_daemon(chat_label={'title': 'Цель'})
+d._harness_is_admin = True
+res, t = run_confirm(d, 'schedule',
+                     {'action': 'add', 'chat': '123',
+                      'text': 'x', 'at': '25.12.2026 09:00'})
+wait_for(lambda: len(api.sent) == 1)
+check('schedule: at — дата в Когда', '25.12.2026 09:00'
+      in api.sent[0][1])
+d._confirm_resolve({'text': '/cancel'})
+t.join(5)
+res, t = run_confirm(d, 'schedule',
+                     {'action': 'add', 'chat': '123',
+                      'text': 'x', 'every': '2h'})
+wait_for(lambda: len(api.sent) == 2)
+check('schedule: every — сырое значение в Когда',
+      'Когда: 2h' in api.sent[1][1])
+d._confirm_resolve({'text': '/cancel'})
+t.join(5)
+
+# 22c. schedule del/list — без гейта (напрямую, диспетчер)
+d, api = make_daemon()
+d._harness_is_admin = True
+r = d._harness_tool('schedule', {'action': 'list'})
+check('schedule list: без гейта — напрямую',
+      r.get('ok') is True and api.sent == [])
+
+# 23. schedule: флаг выкл / освобождение (личка админа) — напрямую
+d, api = make_daemon(confirm=False)
+d._harness_is_admin = True
+d._harness_confirm_dispatch('schedule',
+                            {'action': 'add', 'chat': '123',
+                             'text': 'x', 'in': '5m'})
+check('schedule флаг выкл: напрямую — задание создано',
+      len(d.scheduler.list_jobs()) == 1 and api.sent == [])
+d, api = make_daemon()
+d._harness_is_admin = True
+d._harness_confirm_dispatch('schedule',
+                            {'action': 'add', 'chat': ADMIN_ID,
+                             'text': 'x', 'in': '5m'})
+check('schedule освобождение: личка админа — напрямую',
+      len(d.scheduler.list_jobs()) == 1 and api.sent == [])
+
+# 23b. schedule без чата — op сам доносит (спрашивать нечего)
+d, api = make_daemon()
+d._harness_is_admin = True
+try:
+    d._harness_confirm_dispatch('schedule',
+                                {'action': 'add', 'text': 'x',
+                                 'in': '5m'})
+    check('schedule: нет чата — CommandError, без уведомления', False)
+except CommandError as e:
+    check('schedule: нет чата — CommandError, без уведомления',
+          'чат' in str(e).lower() and api.sent == [])
 
 print(f'всего проверок: {TOTAL}')
 if FAILED:
