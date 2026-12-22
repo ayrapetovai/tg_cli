@@ -1760,14 +1760,37 @@ class AgentDaemon:
         неудаче (нет сессии/доступа/заголовка) — честная пометка для
         модели, чтобы она не приняла копию за оригинал. Вызывается
         из _process_updates (главный поток опроса): запрос к серверу
-        короткий, пересылки редки."""
+        точечный (по id, limit=1), пересылки редки.
+
+        Личный чат (фикс 2026-12-22, живой кейс msg 1769): Bot API
+        идентифицирует личный чат id собеседника (id владельца), а в
+        user-сессии тот же чат — peer БОТА; запрос по chat_id
+        владельца попадал бы в Избранное (get_messages себя =
+        Избранное). Маппинг: chat_id == id владельца (_user_identity,
+        кеш) → peer бота (_bot_identity, кеш getMe). Чужой личный
+        чат (бот ↔ другой пользователь) сессия владельца не видит —
+        не запрашиваем: по chat_id попался бы ДРУГОЙ чат владельца с
+        этим пользователем (риск чужого источника). Группы/каналы:
+        Bot API id == MTProto peer id — запрос по chat_id записи."""
         api = self.user_api
         if api is None:
             d['forward_source'] = 'не определён'
             return
+        chat_id = d.get('chat_id')
+        if d.get('chat_type') == 'private':
+            uid, _ = self._user_identity()
+            bid, _ = self._bot_identity()
+            if uid is None or bid is None \
+                    or str(chat_id) != str(uid):
+                d['forward_source'] = 'не определён'
+                self.log.info('пересылка: источник не определён — '
+                              'личный чат вне user-сессии чат=%s '
+                              'сообщение=%s', chat_id,
+                              d.get('message_id'))
+                return
+            chat_id = bid
         try:
-            res = api.resolve_forward(d.get('chat_id'),
-                                      d.get('message_id'))
+            res = api.resolve_forward(chat_id, d.get('message_id'))
         except Exception as e:
             self.log.warning('пересылка: резолв источника не удался '
                              'чат=%s сообщение=%s: %s',

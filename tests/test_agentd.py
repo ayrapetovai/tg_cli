@@ -1866,6 +1866,40 @@ d29.user_api = None
 d29._resolve_forward_source(rec29d)
 assert rec29d.get('forward_source') == 'не определён', rec29d
 
+# 29d. маппинг личного чата (фикс 2026-12-22, живой кейс msg 1769):
+# Bot API id личного чата = id собеседника (владельца); в user-сессии
+# тот же чат — peer БОТА. Запрос по chat_id владельца попадал бы в
+# Избранное — демон спрашивает peer бота; чужой личный чат сессия не
+# видит — без запроса (по chat_id попался бы другой чат владельца)
+d29._user_me = {'id': 473734258, 'first_name': 'Артем'}
+d29._bot_me = {'id': 9020457300, 'first_name': 'AyrapetovAIBot'}
+api29e = _FakeUserApi29(res={'chat_id': '777000', 'message_id': 42})
+d29.user_api = api29e
+rec29e = {'chat_id': '473734258', 'chat_type': 'private',
+          'message_id': 1769, 'forwarded': True}
+d29._resolve_forward_source(rec29e)
+assert rec29e.get('forward_chat') == '777000' \
+    and rec29e.get('forward_mid') == 42, rec29e
+assert api29e.calls == [(9020457300, 1769)], \
+    f'запрос не по peer бота: {api29e.calls}'
+# чужой личный чат (бот ↔ другой пользователь): сессия не видит —
+# без запроса, честная пометка
+api29f = _FakeUserApi29(res={'chat_id': 'x', 'message_id': 1})
+d29.user_api = api29f
+rec29f = {'chat_id': '716828753', 'chat_type': 'private',
+          'message_id': 5, 'forwarded': True}
+d29._resolve_forward_source(rec29f)
+assert rec29f.get('forward_source') == 'не определён' \
+    and api29f.calls == [], rec29f
+# группа: Bot API id == MTProto peer — запрос по chat_id записи
+api29g = _FakeUserApi29(res={'chat_id': '888000', 'message_id': 9})
+d29.user_api = api29g
+rec29g = {'chat_id': '-1002408886150', 'chat_type': 'supergroup',
+          'message_id': 7, 'forwarded': True}
+d29._resolve_forward_source(rec29g)
+assert rec29g.get('forward_chat') == '888000' \
+    and api29g.calls == [('-1002408886150', 7)], rec29g
+
 # 29c. рендер для модели: маркер пересылки (d17 — секция 17)
 assert d17._harness_input_text(
     {'text': 'пересланный текст', 'message_id': 10,
@@ -1890,8 +1924,9 @@ assert d17._harness_input_text(
 assert d17._harness_input_text(
     {'text': 'обычный', 'message_id': 12}) == '[сообщение #12] обычный'
 print('29. п97 OK: источник пересылки (канал — из Bot API; '
-      'user-пересылка — резолв user-сессии, сбой/нет сессии — '
-      'честная пометка; рендер: маркер «[переслано: ...]», '
+      'user-пересылка — резолв user-сессии с маппингом личного чата '
+      'на peer бота, чужой личный чат — без запроса; сбой/нет '
+      'сессии — честная пометка; рендер: маркер «[переслано: ...]», '
       'медиа без текста при пересылке видно)')
 
 files = sorted(p.name for p in TMP.iterdir())
