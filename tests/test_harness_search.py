@@ -133,13 +133,19 @@ check('grep: абсолютный путь вне workdir — разрешён',
       's.txt:1:hello sibling' in r)
 
 # 3. grep: окно длинной строки
+# Фиксация ширины окна (находка мутационного ревью 2026-12-22:
+# значение 300 не закреплялось литералом — мутация константы
+# выживала; граница длины ниже — литеральная, не тавтология)
+check('grep: ширина окна превью зафиксирована (300)',
+      harness_tools.GREP_LINE_WIDTH == 300)
 long_line = 'x' * 400 + 'needle' + 'y' * 400
 (TMP / 'long.txt').write_text(long_line + '\n', encoding='utf-8')
 r = execute('grep', {'pattern': 'needle', 'path': 'long.txt'}, WD)
 line = r.splitlines()[0]
 check('grep: длинная строка — окно с многоточием',
       '...' in line and 'needle' in line
-      and len(line) <= harness_tools.GREP_LINE_WIDTH + 20)
+      and len(line) <= 320)  # 300 (окно) + запас на «файл:строка:»
+                             # и многоточия (литерал — без тавтологии)
 
 # 3b. Кросс-дисковый поиск (п86, инцидент 2026-12-21): Windows
 # ntpath.relpath при разных дисках бросает ValueError («path is on
