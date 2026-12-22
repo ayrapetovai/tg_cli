@@ -199,9 +199,13 @@ HARNESS_TOOL_SCHEMAS = [
     _tool('allow_stranger', 'Разрешить незнакомцу писать (до конца '
                             'сессии)',
           {'author': {'type': 'string'}}, ('author',)),
-    _tool('sessions', 'Сессии харнеса: у каких чатов есть диалог', {}),
+    _tool('sessions', 'Сессии харнеса: у каких чатов есть диалог '
+                      '(в группах — сессия на автора: ключ '
+                      '«chat_id:author_id»)', {}),
     _tool('session_history', 'История сессии (диалог с чатом)',
-          {'chat': {'type': 'string', 'description': 'id чата'},
+          {'chat': {'type': 'string',
+                    'description': 'ключ сессии из sessions (chat_id; '
+                                   'в группах — «chat_id:author_id»)'},
            'limit': {'type': 'integer',
                      'description': 'хвост истории (по умолчанию 50)'}},
           ('chat',)),

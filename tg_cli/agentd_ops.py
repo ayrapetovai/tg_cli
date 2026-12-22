@@ -126,11 +126,15 @@ class OpsMixin:
 
     # ---- команда чата /status (п91) ------------------------------------------
 
-    def _status_summary(self, cid):
+    def _status_summary(self, cid, author_id=None):
         """Человеческая сводка статуса для /status (п91, владелец
         2026-12-22): поля демона (как op_status — без очереди/банов/
         расписания) + живая проба статуса модели. Проба — вне lock
-        (сеть может висеть до STATUS_MODEL_PROBE_SEC)."""
+        (сеть может висеть до STATUS_MODEL_PROBE_SEC).
+
+        author_id (п101): «Контекст: этот чат» — сессия АВТОРА
+        сообщения (в группе ключи «chat_id:author_id»; личный чат —
+        chat_id). Нет составного ключа — прежнее поле."""
         with self.lock:
             pid = os.getpid()
             started = self.started
@@ -159,7 +163,10 @@ class OpsMixin:
                 cu = h.context_usage(c)
                 if cu is not None and cu['pct'] > max_pct:
                     max_pct = cu['pct']
-            u = h.context_usage(cid)
+            u = h.context_usage(f'{cid}:{author_id}'
+                                if author_id is not None else cid)
+            if u is None:
+                u = h.context_usage(cid)
             if u is not None:
                 lines.append(f'Контекст: этот чат {u["pct"]}% '
                              f'({u["est"]}/{u["ceiling"]}), '
@@ -1342,18 +1349,31 @@ class OpsMixin:
 
     def op_sessions(self, req):
         """Сессии харнеса: у каких чатов есть диалог (число сообщений
-        истории). Харнес выключен — честная ошибка."""
+        истории). п101: в групповых чатах сессия на АВТОРА — ключ
+        «chat_id:author_id» разбирается на chat_id и author_id
+        (модель видит состав сессий группы). Харнес выключен —
+        честная ошибка."""
         if self.harness is None:
             raise CommandError('харнес не запущен (harness.enabled=false)')
         sessions = self.harness.sessions.chats()
-        return {'sessions': [{'chat_id': cid, 'messages': len(s.history)}
-                             for cid, s in sorted(sessions.items(),
-                                                  key=lambda kv: str(kv[0]))]}
+        out = []
+        for cid, s in sorted(sessions.items(), key=lambda kv: str(kv[0])):
+            ks = str(cid)
+            if ':' in ks:
+                chat_k, author_k = ks.split(':', 1)
+            else:
+                chat_k, author_k = ks, None
+            entry = {'chat_id': chat_k, 'messages': len(s.history)}
+            if author_k is not None:
+                entry['author_id'] = author_k
+            out.append(entry)
+        return {'sessions': out}
 
     def op_session_history(self, req):
         """История сессии харнеса: чтение чужого диалога («админу все
         сообщения и все истории»). limit — хвост истории (1..500, по
-        умолчанию 50). Ключ сессии — chat_id строкой."""
+        умолчанию 50). Ключ сессии — как в sessions: chat_id; в
+        групповых чатах (п101) — «chat_id:author_id»."""
         if self.harness is None:
             raise CommandError('харнес не запущен (harness.enabled=false)')
         cid = req.get('chat')

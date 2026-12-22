@@ -7,7 +7,9 @@
 удаляет старые и не трогает свежие; потолок размера — срезка самых
 старых до лимита + VACUUM (файл реально сжимается); маленький
 потолок удаляет всё; синхронизация с ОЗУ; режим ОЗУ (path=None)
-без изменений; откат при LLMError сохраняется согласованным.
+без изменений; откат при LLMError сохраняется согласованным;
+delete_chat (п101) — /wipe стирает все сессии чата (ключи авторов
+группы).
 
 Запуск: python test_harness_session_store.py (cwd не важен).
 """
@@ -206,6 +208,34 @@ hist = st2.get('7').history
 check('handle: история сохранена (user+assistant)',
       len(hist) == 2 and hist[0]['role'] == 'user'
       and hist[1]['role'] == 'assistant')
+
+# 11. delete_chat (п101, изоляция сессий в группах): /wipe стирает
+# ВСЕ сессии чата — точный ключ (личный чат / старая запись) и
+# составные «chat_id:author_id»; соседний чат с похожим id не тронут
+p = TMP / 'deletechat.session'
+st = SessionStore(p)
+for k32, txt32 in (('-100', 'старая'), ('-100:42', 'админ'),
+                   ('-100:777', 'член'), ('-1000', 'сосед')):
+    s32 = st.get(k32)      # реальный поток: get → мутация → persist
+    s32.history = [{'role': 'user', 'content': txt32}]
+    st.persist(k32, s32)
+n32 = st.delete_chat('-100')
+check('delete_chat: удалены точный ключ и составные (счётчик)',
+      n32 == 3)
+check('delete_chat: соседний чат не тронут', '-1000' in st.chats())
+st2 = SessionStore(p)
+check('delete_chat: из файла удалены те же строки',
+      set(st2.chats()) == {'-1000'})
+# ОЗУ-режим: работает без файла
+st_mem = SessionStore()
+s_mem = st_mem.get('-5')
+s_mem.history = [{'role': 'user', 'content': 'а'}]
+st_mem.persist('-5', s_mem)
+s_mem2 = st_mem.get('-5:1')
+s_mem2.history = [{'role': 'user', 'content': 'б'}]
+st_mem.persist('-5:1', s_mem2)
+check('delete_chat: ОЗУ-режим — без файла', st_mem.delete_chat('-5') == 2
+      and st_mem.chats() == {})
 
 # Итог
 print()

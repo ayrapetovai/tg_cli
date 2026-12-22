@@ -580,14 +580,26 @@ class HarnessMixin:
         «Steering»). Фильтр v1: только текст (text/транскрипт) —
         медиа и слэш-команды ждут хода в обычной очереди (внедрение
         медиа посреди хода требует механизма _with_images, команды
-        обрабатываются на входе handle — отдельный ход). Флаг и
-        inbox под self.lock — гонки с воркером нет; промах гонки
-        harmless: сообщение уходит в очередь и обрабатывается
+        обрабатываются на входе handle — отдельный ход).
+
+        Гейт по автору (п101, решение владельца 2026-12-22): steer —
+        только в ход ТОГО ЖЕ автора. Сообщение члена группы во время
+        хода владельца в очередь (свой ход, своя сессия) — иначе
+        модель видела бы чужие слова как свои (поверхность
+        инъекции). Автор неизвестен с обеих сторон (None — записи
+        без from.id, фикстуры тестов) — как раньше: steer.
+
+        Флаг и inbox под self.lock — гонки с воркером нет; промах
+        гонки harmless: сообщение уходит в очередь и обрабатывается
         следующим ходом (не теряется)."""
+        aid = d.get('author_id')
         if (self.cfg.harness_steer and self._steerable(d)
-                and self._harness_turn_chat == cid_s):
+                and self._harness_turn_chat == cid_s
+                and aid == getattr(self, '_harness_turn_author', None)):
             with self.lock:
-                if self._harness_turn_chat == cid_s:
+                if (self._harness_turn_chat == cid_s
+                        and aid == getattr(self, '_harness_turn_author',
+                                           None)):
                     self._harness_steer.setdefault(cid_s, deque()).append(d)
                     self.log.info('harness: steering чат=%s сообщение=%s '
                                   '— в текущий ход', cid_s,
@@ -669,6 +681,7 @@ class HarnessMixin:
             finally:
                 with self.lock:
                     self._harness_turn_chat = None
+                    self._harness_turn_author = None   # п101: гейт снят
                     leftover = self._harness_steer.pop(cid, None)
                 if crashed and leftover:
                     # обратно в очередь НЕ кладём: падение детерминиро-
@@ -894,6 +907,30 @@ class HarnessMixin:
             return src + '] '
         return '[переслано: источник оригинала не определён] '
 
+    @staticmethod
+    def _author_tag(d):
+        """Автор в маркере сообщения (п101, слой идентичности —
+        решение владельца 2026-12-22): в ГРУППОВЫХ чатах модель
+        должна видеть, чьи слова — команды даёт только владелец
+        (пометка «владелец»; авторитет — в правиле промпта).
+        Личный чат — '' (один участник: метка была бы шумом).
+        author_id — из Telegram (подделать нельзя); имя —
+        отображаемое имя записи (_agent_msg); когда имя совпало с
+        id (фолбэк _agent_msg) — только id без кавычек."""
+        if d.get('chat_type') not in ('group', 'supergroup'):
+            return ''
+        aid = d.get('author_id')
+        aid_s = str(aid) if aid is not None else None
+        name = d.get('author')
+        owner = ', владелец' if d.get('admin') else ''
+        if aid_s and name and name != aid_s:
+            return f' — автор «{name}» ({aid_s}{owner})'
+        if aid_s:
+            return f' — автор {aid_s}{owner}'
+        if name:
+            return f' — автор «{name}»'
+        return ' — автор неизвестен'
+
     def _media_label(self, d):
         """Метка медиа без текста («[видео: IMG_1885.mp4]») — для
         пересланных медиа-сообщений: модель должна видеть, что за
@@ -917,7 +954,9 @@ class HarnessMixin:
         текст; метка номера сообщения «[сообщение #N]» (решение
         владельца 2026-12-20: mid для react модель берёт сразу, без
         поиска по истории; для слитного хода — по одной на каждый
-        source); маркер пересылки «[переслано: ...]» с источником
+        source; п101 2026-12-22: в групповых чатах метка несёт
+        автора — «[сообщение #N — автор «Имя» (id, владелец)]»);
+        маркер пересылки «[переслано: ...]» с источником
         оригинала (запрос владельца 2026-12-22); если админ ответил на
         сообщение — префикс с номером и цитатой (reply_to/reply_text
         есть в записи inbox), чтобы модель видела, на что указал
@@ -958,12 +997,15 @@ class HarnessMixin:
                 # меткой (молчаливый пропуск скрыл бы сообщение от
                 # модели — запрос владельца 2026-12-22)
                 mid0 = d.get('message_id')
-                head0 = (f'[сообщение #{mid0}] '
+                head0 = (f'[сообщение #{mid0}'
+                         f'{self._author_tag(d)}] '
                          if mid0 is not None else '')
                 return head0 + fwd + self._media_label(d)
             return ''
         mid = d.get('message_id')
-        head = f'[сообщение #{mid}] ' if mid is not None else ''
+        # п101: в групповых чатах маркер несёт автора сообщения
+        head = (f'[сообщение #{mid}{self._author_tag(d)}] '
+                if mid is not None else '')
         head += fwd
         if d.get('reply_to'):
             frag = d.get('reply_text') or ''
@@ -997,9 +1039,11 @@ class HarnessMixin:
         if not text and images:
             # картинка без текста: метка вложения — модель видит
             # изображение частями запроса, в истории остаётся метка;
-            # метка номера сообщения — как у текста (mid для react)
+            # метка номера сообщения — как у текста (mid для react;
+            # п101: в группах — с автором)
             mid = d.get('message_id')
-            mark = f'[сообщение #{mid}] ' if mid is not None else ''
+            mark = (f'[сообщение #{mid}{self._author_tag(d)}] '
+                    if mid is not None else '')
             text = mark + '[приложено изображение: ' + ', '.join(
                 im['name'] for im in images) + ']'
         if not text:
@@ -1066,7 +1110,8 @@ class HarnessMixin:
                 # всегда показывал «непрочитанных 1» — себя;
                 # повторная пометка после хода идемпотентна)
                 self._harness_mark_read(self._turn_records(d))
-                r = {'text': self._status_summary(cid),
+                r = {'text': self._status_summary(cid,
+                                                  d.get('author_id')),
                      'iterations': 0,
                      'usage': {'prompt_tokens': 0,
                                'completion_tokens': 0,
@@ -1074,11 +1119,23 @@ class HarnessMixin:
                      'limited': False, 'sent': False, 'system': True}
                 answer = r['text']
             else:
+                # Ключ сессии (п101, изоляция в группах — решение
+                # владельца 2026-12-22): ход члена группы и ход
+                # владельца живут в РАЗНЫХ сессиях (истории не
+                # смешиваются: чужие тул-результаты и чужой текст
+                # не видны админ-ходу и наоборот). Личный чат —
+                # chat_id, как раньше (один участник)
+                skey = cid
+                if d.get('chat_type') in ('group', 'supergroup'):
+                    aid_s = d.get('author_id')
+                    if aid_s is not None:
+                        skey = f'{cid}:{aid_s}'
                 r = self.harness.handle(
                     cid, text, is_admin=bool(d.get('admin')),
                     author_id=d.get('author_id'),
                     images=images or None,
                     chat_title=d.get('chat'),
+                    session_key=skey,
                     steer_drain=_steer_drain,
                     steer_restore=_steer_restore)
                 answer = r.get('text') or ''
