@@ -2509,36 +2509,60 @@ class AgentDaemon:
                 f'Откуда: {frm_s}')
 
     def _schedule_preview(self, req):
-        """Превью schedule (add) для уведомления: инструкция + время
-        (п95). Время человекочитаемое: at — дата (format_when), in —
-        дельта («через 30 минут», format_delta), every — сырое
-        значение ('2h' / 'daily 09:00'); сбой парсинга — сырое
-        значение параметра."""
+        """Превью schedule (add) для уведомления: инструкция +
+        «Когда:» (п95, правка владельца 2026-12-22: абсолютное время
+        срабатывания и одноразовая ли задача или периодическая —
+        относительной дельты мало, не видно когда именно и повторится
+        ли). Сбой парсинга — сырое значение параметра."""
         parts = []
         name = str(req.get('name') or '').strip()
         if name:
             parts.append(f'Имя: {name}')
         parts.append(f'Текст:\n{req.get("text") or ""}')
-        when_raw = next((str(req[k]).strip()
-                         for k in ('in', 'at', 'every')
-                         if req.get(k) is not None
-                         and str(req[k]).strip()), '')
-        when_str = when_raw
-        try:
-            if when_raw and str(req.get('at') or '').strip():
-                when_str = (scheduler_mod.format_when(
-                    scheduler_mod.parse_at(req['at']))
-                    or when_raw)
-            elif when_raw and str(req.get('in') or '').strip():
-                when_str = (scheduler_mod.format_delta(
-                    time.time()
-                    + scheduler_mod.parse_duration(req['in']))
-                    or when_raw)
-        except Exception:
-            when_str = when_raw     # мусор в параметре — покажем сырым
-        if when_str:
-            parts.append(f'Когда: {when_str}')
+        parts.append(f'Когда: {self._schedule_when_str(req)}')
         return '\n'.join(parts)
+
+    def _schedule_when_str(self, req):
+        """Человекочитаемое «Когда:»: абсолютное время первого
+        срабатывания + одноразовая/периодическая (п95, правка
+        владельца 2026-12-22). at — дата; in — абсолютное время +
+        дельта; every — первое срабатывание + расписание повтора
+        (интервал или якорный). Мусор в параметре — сырое значение."""
+        now = time.time()
+        try:
+            at_raw = str(req.get('at') or '').strip()
+            in_raw = str(req.get('in') or '').strip()
+            every_raw = str(req.get('every') or '').strip()
+            if at_raw:
+                ts = scheduler_mod.parse_at(at_raw)
+                return (f'{scheduler_mod.format_when(ts)} — '
+                        f'одноразовая')
+            if in_raw:
+                ts = now + scheduler_mod.parse_duration(in_raw)
+                delta = scheduler_mod.format_delta(ts, now=now)
+                tail = f' ({delta})' if delta else ''
+                return (f'{scheduler_mod.format_when(ts)}{tail} — '
+                        f'одноразовая')
+            if every_raw:
+                kw = scheduler_mod.parse_every(every_raw)
+                if 'recur' in kw:
+                    ts = scheduler_mod.next_recur_time(kw['recur'],
+                                                       now)
+                    return (f'первое {scheduler_mod.format_when(ts)}, '
+                            f'затем '
+                            f'{scheduler_mod.format_recur(kw["recur"])}'
+                            f' — периодическая')
+                interval = int(kw['interval_sec'])
+                ts = now + interval
+                return (f'первое {scheduler_mod.format_when(ts)}, '
+                        f'затем каждые '
+                        f'{scheduler_mod.format_late(interval)} — '
+                        f'периодическая')
+        except Exception:
+            pass        # мусор в параметре — покажем сырым
+        return next((str(req[k]).strip() for k in ('in', 'at', 'every')
+                     if req.get(k) is not None
+                     and str(req[k]).strip()), '?')
 
     def _harness_save_media(self, req):
         """save_media (п58.2/п58.3): картинка → файл на диске.

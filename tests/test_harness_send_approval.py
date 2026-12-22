@@ -27,6 +27,7 @@ CommandError; админы не настроены — фича пропущен
 Запуск: python test_harness_send_approval.py (cwd не важен).
 """
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -485,11 +486,13 @@ d._harness_is_admin = True
 res, t = run_confirm(d, 'schedule',
                      {'action': 'add', 'chat': '123',
                       'text': 'напомни про погоду', 'in': '30m'})
-check('schedule: уведомление (Задание: Текст + Когда)',
+check('schedule: уведомление (Задание: Текст + Когда: дата + одноразовая)',
       wait_for(lambda: len(api.sent) == 1)
       and 'schedule' in api.sent[0][1]
       and 'напомни про погоду' in api.sent[0][1]
-      and 'Когда: через 30 минут' in api.sent[0][1])
+      and re.search(r'Когда: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2} '
+                    r'\(через 30 минут\) — одноразовая',
+                    api.sent[0][1]))
 d._confirm_resolve({'text': '/cancel'})
 t.join(5)
 check('schedule: отмена — задания нет',
@@ -505,23 +508,36 @@ t.join(5)
 check('schedule: ок — задание создано',
       len(d.scheduler.list_jobs()) == 1)
 
-# 22b. Когда: at — дата, every — сырое значение
+# 22b. Когда: at — дата + одноразовая; every — первое срабатывание +
+#      расписание повтора + периодическая (интервал и якорный)
 d, api = make_daemon(chat_label={'title': 'Цель'})
 d._harness_is_admin = True
 res, t = run_confirm(d, 'schedule',
                      {'action': 'add', 'chat': '123',
                       'text': 'x', 'at': '25.12.2026 09:00'})
 wait_for(lambda: len(api.sent) == 1)
-check('schedule: at — дата в Когда', '25.12.2026 09:00'
-      in api.sent[0][1])
+check('schedule: at — дата + одноразовая',
+      '25.12.2026 09:00 — одноразовая' in api.sent[0][1])
 d._confirm_resolve({'text': '/cancel'})
 t.join(5)
 res, t = run_confirm(d, 'schedule',
                      {'action': 'add', 'chat': '123',
                       'text': 'x', 'every': '2h'})
 wait_for(lambda: len(api.sent) == 2)
-check('schedule: every — сырое значение в Когда',
-      'Когда: 2h' in api.sent[1][1])
+check('schedule: every интервал — первое + каждые + периодическая',
+      'первое' in api.sent[1][1]
+      and 'затем каждые 2 часа' in api.sent[1][1]
+      and 'периодическая' in api.sent[1][1])
+d._confirm_resolve({'text': '/cancel'})
+t.join(5)
+res, t = run_confirm(d, 'schedule',
+                     {'action': 'add', 'chat': '123',
+                      'text': 'x', 'every': 'daily 09:00'})
+wait_for(lambda: len(api.sent) == 3)
+check('schedule: every якорный — расписание + периодическая',
+      'первое' in api.sent[2][1]
+      and 'затем ежедневно 09:00' in api.sent[2][1]
+      and 'периодическая' in api.sent[2][1])
 d._confirm_resolve({'text': '/cancel'})
 t.join(5)
 
