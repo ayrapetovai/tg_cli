@@ -596,21 +596,21 @@ def cmd_whoami(ctx, args, ui):
 # /stop — в группах только admin, в личках работает и у пользователя
 # (agentd._check_interrupt; решение владельца 2026-12-22), /wipe —
 # команды чата (harness.WIPE_COMMANDS; русские дублёры удалены тем же
-# решением), /start — приветствие от модели (harness.START_COMMANDS,
-# п89; в меню — решением владельца 2026-12-22, п90: «добавь»).
+# решением).
 # /status — меню ТОЛЬКО админа (владелец 2026-12-22, уточнение
 # v1.48.193: утреннее решение v1.48.188 понято неверно — /status
 # должен был убираться из меню у обычных пользователей, у админа
 # оставаться): базовое меню BOT_ADMIN_COMMANDS
-# (scope=all_private_chats — в группах не светим) — start/stop/wipe;
+# (scope=all_private_chats — в группах не светим) — stop/wipe;
 # личный чат каждого админа (BotCommandScopeChat — приоритет выше
 # all_private_chats) — BOT_ADMIN_CHAT_COMMANDS с /status.
+# /start в меню НЕ отображается (решение владельца 2026-12-22, п99:
+# ни у админа, ни у обычного пользователя) — сама команда продолжает
+# работать (harness.START_COMMANDS, п89: приветствие от модели).
 # Квитанция демона: статус + проба модели (agentd._status_summary,
 # п91; гейт admin — как у /stop).
 # Меню пушится автоматически демоном на старте (agentd._push_bot_menu;
 # решение владельца 2026-12-22 — ручной setcommands удалён).
-_CMD_START = {'command': 'start',
-              'description': 'поздороваться с ассистентом'}
 _CMD_STATUS = {'command': 'status',
                'description': 'статус бота: сессии, токены, проба модели'}
 _CMD_STOP = {'command': 'stop',
@@ -618,9 +618,9 @@ _CMD_STOP = {'command': 'stop',
 _CMD_WIPE = {'command': 'wipe',
              'description': 'стереть историю сессии текущего чата'}
 # Базовое меню — все личные чаты
-BOT_ADMIN_COMMANDS = (_CMD_START, _CMD_STOP, _CMD_WIPE)
+BOT_ADMIN_COMMANDS = (_CMD_STOP, _CMD_WIPE)
 # Меню личного чата каждого админа: базовое + /status
-BOT_ADMIN_CHAT_COMMANDS = (_CMD_START, _CMD_STATUS, _CMD_STOP, _CMD_WIPE)
+BOT_ADMIN_CHAT_COMMANDS = (_CMD_STATUS, _CMD_STOP, _CMD_WIPE)
 
 
 # ---- команды: сообщения -----------------------------------------------------------

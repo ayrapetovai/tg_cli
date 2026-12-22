@@ -9,10 +9,11 @@ TelegramApi.set_my_commands — проброс scope/language_code
 BotCommandScopeChat — пробрасывается как есть, v1.48.193;
 None — не отправляются); agentd._push_bot_menu — демон пушит меню
 на старте (решение владельца 2026-12-22: ручной setcommands
-удалён): базовое меню (start/stop/wipe, scope=all_private_chats) +
+удалён): базовое меню (stop/wipe, scope=all_private_chats) +
 личный чат каждого админа (BotCommandScopeChat, + /status —
-уточнение владельца 2026-12-22, v1.48.193); сбой каждого вызова
-демона не роняет (best-effort).
+уточнение владельца 2026-12-22, v1.48.193); /start в меню не
+светится ни у кого (решение владельца 2026-12-22, п99,
+v1.48.196); сбой каждого вызова демона не роняет (best-effort).
 
 Запуск: python test_bot_menu.py (cwd не важен).
 """
@@ -47,15 +48,17 @@ for c in BOT_ADMIN_COMMANDS + BOT_ADMIN_CHAT_COMMANDS:
           bool(NAME_RE.match(c['command'])))
     check(f'п88: описание «{c["command"]}» — 1-256 символов',
           1 <= len(c['description']) <= 256)
-check('базовый список — start, stop, wipe (/status у обычных '
+check('базовый список — stop, wipe (/status у обычных '
       'пользователей убран: уточнение владельца 2026-12-22, '
-      'v1.48.193)',
+      'v1.48.193; /start не светится ни у кого: решение '
+      'владельца 2026-12-22, п99)',
       [c['command'] for c in BOT_ADMIN_COMMANDS]
-      == ['start', 'stop', 'wipe'])
-check('список чата админа — start, status, stop, wipe (/status — '
-      'только в меню админа)',
+      == ['stop', 'wipe'])
+check('список чата админа — status, stop, wipe (/status — '
+      'только в меню админа; /start не светится ни у кого: '
+      'решение владельца 2026-12-22, п99)',
       [c['command'] for c in BOT_ADMIN_CHAT_COMMANDS]
-      == ['start', 'status', 'stop', 'wipe'])
+      == ['status', 'stop', 'wipe'])
 
 # 2. TelegramApi.set_my_commands: проброс параметров
 api = TelegramApi('123:fake-token')
@@ -111,13 +114,13 @@ check('демон-пуш: два вызова — базовое меню + ча
       len(d3.api.calls) == 2)
 cmds, scope, lang = d3.api.calls[0]
 check('демон-пуш база: список — BOT_ADMIN_COMMANDS',
-      [c['command'] for c in cmds] == ['start', 'stop', 'wipe'])
+      [c['command'] for c in cmds] == ['stop', 'wipe'])
 check('демон-пуш база: scope — all_private_chats',
       scope == 'all_private_chats')
 check('демон-пуш база: язык — ru', lang == 'ru')
 cmds, scope, lang = d3.api.calls[1]
 check('демон-пуш админ: список — BOT_ADMIN_CHAT_COMMANDS',
-      [c['command'] for c in cmds] == ['start', 'status', 'stop', 'wipe'])
+      [c['command'] for c in cmds] == ['status', 'stop', 'wipe'])
 check('демон-пуш админ: scope — BotCommandScopeChat с chat_id',
       scope == {'type': 'chat', 'chat_id': 473734258})
 # б. сбой вызовов — демон не падает (best-effort)
