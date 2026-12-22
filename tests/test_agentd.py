@@ -2372,6 +2372,43 @@ d32._harness_enqueue('-200', {'message_id': 3, 'text': 'чужой чат',
                               'author_id': '42'})
 assert d32._harness_q.qsize() == 1 and '-200' not in d32._harness_steer
 
+# в2. ПРОВODКА гейта (фикс v1.48.201): _harness_turn сам ставит
+#      автора сообщения хода в _harness_turn_author — секция «в»
+#      ставила его ВРУЧНУЮ, потому регресс п101 (автор никогда не
+#      устанавливался: гейт видел None — steer для реальных
+#      сообщений не работал; живой кейс 2026-12-22) тесты не
+#      поймали. Здесь ход идёт через _harness_turn (ответ — заглушка)
+d32w = _mk19()
+d32w.cfg = SN18(send_md=False, harness_steer=True)
+d32w._harness_q = queue18.Queue()
+d32w._harness_steer = {}
+d32w._harness_stop = threading.Event()
+d32w._harness_abort = None
+seen32, steer32, q32 = [], [], []
+
+
+def _answer32(cid, d, steer_out=None):
+    # «ход идёт»: снимаем состояние гейта и пробуем enqueue из него
+    seen32.append(d32w._harness_turn_author)
+    if len(seen32) == 1:
+        d32w._harness_enqueue('-100', {'message_id': 2, 'text': 'тот же',
+                                       'author_id': '42'})
+        d32w._harness_enqueue('-100', {'message_id': 3, 'text': 'чужой',
+                                       'author_id': '777'})
+        steer32.append([x['message_id']
+                        for x in d32w._harness_steer.get('-100', [])])
+        q32.append(d32w._harness_q.qsize())
+
+
+d32w._harness_answer = _answer32
+d32w._harness_turn('-100', {'message_id': 1, 'text': 'владелец',
+                            'author_id': '42'})
+assert seen32[0] == '42', seen32       # гейт заполнен во время хода
+assert seen32 == ['42', '42'], seen32  # остаток (#2) — ход с тем же автором
+assert steer32 == [[2]], steer32       # тот же автор — в steer-inbox
+assert q32 == [1], q32                 # чужой автор — в очередь
+assert d32w._harness_turn_author is None  # гейт снят после хода
+
 # г. e2e изоляции: ход члена группы — user-сессия «-100:777» (без
 #      тулов), ход владельца — admin-сессия «-100:42»; истории
 #      раздельны; в промпте владельца — правило авторитета
@@ -2459,7 +2496,8 @@ d32s2 = _mk26(H26(_Client32(['ок']), max_iters=5))
 d32s2._harness_chat = '100'
 assert d32s2._harness_session() is d32s2.harness.sessions.get('100')
 print('32. п101 OK: автор в маркере группы; steer-гейт по автору '
-      '(чужой — в очередь); сессии группы раздельны по авторам; '
+      '(чужой — в очередь; проводка гейта через _harness_turn — '
+      'фикс 1.48.201); сессии группы раздельны по авторам; '
       '/wipe: владелец — все сессии чата, член — только свою; '
       'правило авторитета в промпте; op_sessions разбирает '
       'составной ключ; _harness_session — сессия хода (фикс)')
