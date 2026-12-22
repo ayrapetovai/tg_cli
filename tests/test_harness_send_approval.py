@@ -4,7 +4,8 @@ send-тула в чате бота (решение владельца 2026-12-22
 
 Проверяет: гейт (_harness_send) — флаг выключен / освобождение
 (личка админа) / отправка напрямую; уведомление с кнопками в чат
-подтверждения;
+подтверждения (имя чата человекочитаемое — getChat, кэш, при сбое
+— сырой id; строки-подсказки /ok /cancel нет — решение владельца);
 резолв — текст /ok /cancel (регистр не важен) и нажатия кнопок
 (callback data); таймаут — авто-отмена; жёсткий /stop снимает
 задачу; сбой уведомления — CommandError; админы не настроены —
@@ -56,9 +57,12 @@ CFG_N = [0]
 
 
 class FakeAPI:
-    def __init__(self, fail_notify=False):
+    def __init__(self, fail_notify=False, chat_label=None):
         self.sent = []   # (chat, text, kwargs)
         self.fail_notify = fail_notify
+        # getChat-стаб: dict — ответ; None — сбой (сеть/нет доступа)
+        self.chat_label = chat_label
+        self.chat_calls = []   # id-чатов, к которым обращались
 
     def send_message(self, chat, text, **kw):
         markup = kw.get('reply_markup')   # JSON-строка или None
@@ -68,12 +72,18 @@ class FakeAPI:
         self.sent.append((chat, text, kw))
         return {'message_id': len(self.sent), 'text': text}
 
+    def get_chat(self, chat_id):
+        self.chat_calls.append(str(chat_id))
+        if self.chat_label is None:
+            raise TelegramError('чат боту не известен')
+        return dict(self.chat_label)
+
     def send_chat_action(self, chat):
         return True
 
 
 def make_daemon(confirm=True, timeout=30, admins=(ADMIN_ID,),
-                fail_notify=False):
+                fail_notify=False, chat_label=None):
     CFG_N[0] += 1
     p = TMP / f'cfg{CFG_N[0]}.json'
     data = {'token': 'x', 'admins': list(admins),
@@ -82,7 +92,7 @@ def make_daemon(confirm=True, timeout=30, admins=(ADMIN_ID,),
                         'confirm_timeout': timeout}}
     p.write_text(json.dumps(data, ensure_ascii=False),
                  encoding='utf-8')
-    api = FakeAPI(fail_notify=fail_notify)
+    api = FakeAPI(fail_notify=fail_notify, chat_label=chat_label)
     ctx = SimpleNamespace(config=Config(p), api=api)
     return agentd.AgentDaemon(ctx, None, 'allow'), api
 
@@ -134,14 +144,20 @@ check('освобождение: личка админа — напрямую, �
       and not api.sent[0][2].get('reply_markup'))
 
 # 3. /ok — уведомление с кнопками, отправка, квитанция
-d, api = make_daemon()
+d, api = make_daemon(chat_label={'first_name': 'Цель',
+                                 'username': 'target'})
 res, t = run_send(d)
 check('ок: уведомление в чат подтверждения (цель + текст)',
       wait_for(lambda: len(api.sent) == 1)
       and api.sent[0][0] == ADMIN_ID
       and 'Задача на подтверждение' in api.sent[0][1]
-      and 'В чат: 123' in api.sent[0][1]
+      and 'В чат: Цель (@target)' in api.sent[0][1]
       and 'привет' in api.sent[0][1])
+note3 = api.sent[0][1] if api.sent else ''
+check('ок: подсказки /ok /cancel в уведомлении нет (решение '
+      'владельца: шум)',
+      'Подтвердить' not in note3 and '/ok' not in note3
+      and 'таймаут' not in note3.lower())
 markup = json.loads(api.sent[0][2].get('reply_markup') or '{}')
 btns = (markup.get('inline_keyboard') or [[None]])[0]
 check('ок: кнопки ✅/❌ с callback data (JSON-строка)',
@@ -229,6 +245,23 @@ r = d._harness_send({'chat': '123', 'text': 'hi'})
 check('без админов: подтверждение пропущено — отправка напрямую',
       any(c == '123' for c, _, _ in api.sent)
       and (r or {}).get('message_id') is not None)
+
+# 12b. Имя чата в уведомлении (п95, решение владельца 2026-12-22):
+#      человекочитаемое (getChat), кэш, при сбое — сырой id
+d, api = make_daemon(chat_label={'title': 'Принц',
+                                 'username': 'elqelinho'})
+check('имя чата: группа — title + @username',
+      d._chat_label('-100500') == 'Принц (@elqelinho)')
+check('имя чата: кэш — get_chat один раз на чат',
+      d._chat_label('-100500') == 'Принц (@elqelinho)'
+      and api.chat_calls == ['-100500'])
+d, api = make_daemon(chat_label=None)   # get_chat падает
+res, t = run_send(d)
+wait_for(lambda: len(api.sent) == 1)
+d._confirm_resolve({'text': '/cancel'})
+t.join(5)
+check('имя чата: сбой getChat — сырой id в уведомлении',
+      'В чат: 123' in (api.sent[0][1] if api.sent else ''))
 
 # 13. _process_updates: /ok поглощён — inbox пуст, ход не запущен
 d, api = make_daemon()

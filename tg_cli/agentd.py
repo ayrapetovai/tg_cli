@@ -1080,6 +1080,9 @@ class AgentDaemon:
         # (_confirm_request), резолвит поток опроса (_confirm_resolve),
         # снимает жёсткий /stop (_confirm_cancel)
         self._confirm = None
+        # Кэш человекочитаемых имён чатов для уведомлений (п95):
+        # str(chat_id) → имя | None (отказ тоже кэшируется)
+        self._chat_labels = {}
         # п64: окно объединения сообщений (сек; 0 — выключено)
         self._merge_window = float(self.cfg.harness_merge_window)
         self.inbox = []             # принятые сообщения (list, порядок)
@@ -1823,6 +1826,35 @@ class AgentDaemon:
         (фича невыполнима: подтверждение пропускается с warning)."""
         return self.admins[0] if self.admins else None
 
+    def _chat_label(self, chat):
+        """Человекочитаемое имя чата для уведомления (п95, решение
+        владельца 2026-12-22: сырой id ничего не говорит): getChat —
+        группа/канал: title, личка: first_name; @username — по
+        наличию («Принц (@elqelinho)»). Кэш: имена стабильны, getChat
+        не долбить на каждый send; кэшируется и отказ. Сбой (сеть,
+        нет доступа, бот не знает чат) — None: вызов покажет сырой
+        id (best effort — уведомление не роняем)."""
+        key = str(chat)
+        cache = getattr(self, '_chat_labels', None)
+        if cache is None:
+            cache = self._chat_labels = {}
+        if key in cache:
+            return cache[key]
+        label = None
+        try:
+            data = self.api.get_chat(key) or {}
+            name = data.get('title') or data.get('first_name')
+            if name:
+                label = str(name)
+                uname = data.get('username')
+                if uname:
+                    label += f' (@{uname})'
+        except Exception:
+            pass    # best effort: имя декоративно, id достаточно
+        cache[key] = label
+        return label
+
+
     def _confirm_exempt(self, chat):
         """Освобождение: целевой чат — личка админа (группы не
         освобождаются: ID групп отрицательные, с ID админа не
@@ -1852,12 +1884,15 @@ class AgentDaemon:
             self._confirm = task
         preview = (text if len(text) <= CONFIRM_PREVIEW_CHARS
                    else text[:CONFIRM_PREVIEW_CHARS] + '…')
+        # Имя чата — человекочитаемое (решение владельца 2026-12-22:
+        # сырой id ничего не говорит о пункте назначения); сбой
+        # getChat — сырой id. Строки-подсказки /ok /cancel в
+        # уведомлении нет (решение владельца 2026-12-22: шум —
+        # кнопки самодостаточны; команды /ok /cancel работают)
+        label = self._chat_label(chat) or str(chat)
         note = (f'⏳ Задача на подтверждение: {kind}\n'
-                f'В чат: {chat}\n'
-                f'Текст:\n{preview}\n\n'
-                f'Подтвердить: /ok или ✅; отменить: /cancel или ❌'
-                + (f' (таймаут {timeout:g} с — авто-отмена)'
-                   if timeout > 0 else ' (без таймаута)'))
+                f'В чат: {label}\n'
+                f'Текст:\n{preview}')
         try:
             # reply_markup — JSON-строка (транспорт call — urlencode,
             # dict ушёл бы repr'ом; стиль commands.py --kb)
