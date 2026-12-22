@@ -58,8 +58,11 @@ GROUP = '-100'
 
 def make_daemon(address_only=True, mode='open'):
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID]}
+    # confirm: False — секция 6 проверяет маршрутизацию send (chat по
+    # умолчанию/явный); механизм подтверждения (п95) —
+    # test_harness_send_approval.py
     cfg_data['harness'] = {'enabled': True, 'api_key': 'k', 'model': 'm',
-                           'merge_window': 0,
+                           'merge_window': 0, 'confirm': False,
                            'group_address_only': address_only}
     p = TMP / f'cfg_{address_only}_{mode}.json'
     p.write_text(json.dumps(cfg_data, ensure_ascii=False),

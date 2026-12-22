@@ -147,6 +147,13 @@ HARNESS_DEFAULTS = {
                                 # ход на границе шага (opencode);
                                 # False — прежнее поведение (сообщение
                                 # ждёт конца хода, следующий ход)
+    'confirm': True,            # п95: задачи на подтверждение — send
+                                # тул подтверждается владельцем в чате
+                                # бота (уведомление с кнопками); False
+                                # — прежнее поведение (отправка сразу)
+    'confirm_timeout': 30,      # п95: потолок ожидания подтверждения
+                                # (сек); 0 — ждать вечно; по таймауту
+                                # — авто-отмена
     'mirror_user_chats': True,  # зеркало входящих user-чатов в историю
                                 # чата (решение владельца 2026-12-20,
                                 # отмена 5.1 «не зеркалируются»): сырой
@@ -851,6 +858,19 @@ class Config:
         внедряется в текущий ход на границе шага, как opencode;
         False — прежнее поведение: сообщение ждёт конца хода)."""
         return bool(self.harness.get('steer', True))
+
+    @property
+    def harness_confirm(self):
+        """Задачи на подтверждение (bool; дефолт True — п95: send-тул
+        подтверждается владельцем в чате бота; False — прежнее
+        поведение: отправка сразу)."""
+        return bool(self.harness.get('confirm', True))
+
+    @property
+    def harness_confirm_timeout(self):
+        """Потолок ожидания подтверждения (сек; дефолт 30; 0 — ждать
+        вечно; мусор/отрицательное — дефолт)."""
+        return self._harness_float('confirm_timeout')
 
     @property
     def harness_mirror_user_chats(self):

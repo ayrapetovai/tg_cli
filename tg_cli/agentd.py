@@ -268,6 +268,19 @@ HARNESS_TOOL_NAMES = frozenset({
 # Имя инструмента → имя оп демона (edit_message — это оп edit)
 HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
 
+# Задачи на подтверждение (п95, решение владельца 2026-12-22): единый
+# механизм — worker-поток блокирует вызов инструмента (пока send) и
+# ждёт подтверждения владельца в чате бота (личка первого админа:
+# уведомление с кнопками; конфиг-ключа нет — решение владельца:
+# выводим по ID админа). Резолвит поток опроса (_confirm_resolve):
+# текст /ok /cancel (точное совпадение) или нажатие кнопки (callback
+# data). Жёсткий /stop задачу снимает (_confirm_cancel). Будущие
+# тулы с подтверждением обслуживаются тем же механизмом.
+CONFIRM_OK_DATA = 'confirm:ok'          # кнопка «Отправить»
+CONFIRM_CANCEL_DATA = 'confirm:cancel'  # кнопка «Отменить»
+CONFIRM_PREFIX = 'confirm:'             # префикс данных кнопок
+CONFIRM_PREVIEW_CHARS = 3000            # превью текста в уведомлении
+
 
 def _tool(name, desc, props, required=()):
     """Схема инструмента в формате OpenAI function calling."""
@@ -1062,6 +1075,11 @@ class AgentDaemon:
         # http.client закрывает сокет); ставится при старте харнеса
         self._harness_stop = threading.Event()
         self._harness_abort = None
+        # Задача на подтверждение (п95): None | dict — текущая задача
+        # ({'kind', 'chat', 'event', 'result'}); ставит воркер
+        # (_confirm_request), резолвит поток опроса (_confirm_resolve),
+        # снимает жёсткий /stop (_confirm_cancel)
+        self._confirm = None
         # п64: окно объединения сообщений (сек; 0 — выключено)
         self._merge_window = float(self.cfg.harness_merge_window)
         self.inbox = []             # принятые сообщения (list, порядок)
@@ -1635,8 +1653,10 @@ class AgentDaemon:
             # админа начинается со стоп-слова → флаг прерывания + жёсткое
             # прерывание сессии OpenCode (в фоне). Само сообщение записывается
             # в inbox как обычно — флаг доедет квитанцией следующего poll/wait
+            consumed = False          # п95: /ok /cancel / кнопка задачи
             if d['admin']:
                 self._check_interrupt(d)
+                consumed = self._confirm_resolve(d)
             if d.get('media') == 'voice':
                 res = _agent_voice_transcript(self.ctx, d)
                 if res:
@@ -1656,6 +1676,11 @@ class AgentDaemon:
             # переживать удаление на сервере (в памяти/ходе видны)
             if self._chathistory is not None and not d.get('ttl'):
                 self._chathistory.record(d)
+            if consumed:
+                # п95: команда поглощена механизмом подтверждения —
+                # в inbox не кладём и ход не запускаем (в истории
+                # чата запись осталась — аудит)
+                continue
             if room:
                 with self.lock:
                     if not self._room(line_b):
@@ -1773,6 +1798,9 @@ class AgentDaemon:
             if abort is not None:
                 abort.fire()    # разрыв блокирующего вызова модели
             n_kill = harness_tools.kill_live_procs()   # shell/code-дерево
+            # п95: жёсткий /stop снимает и задачу на подтверждение —
+            # воркер висит на Event.wait, чекпоинты ему не светят
+            self._confirm_cancel(hit)
             self.log.info('interrupt: жёсткое прерывание хода чат=%s '
                           'shell-процессов убито=%s', cid_i, n_kill)
         self.log.info('interrupt: слово=%r author_id=%s message_id=%s',
@@ -1785,6 +1813,130 @@ class AgentDaemon:
         _check_interrupt), сбрасывается в начале хода (_harness_turn).
         """
         return self._harness_stop.is_set()
+
+    # ---- задачи на подтверждение (п95) ---------------------------------------
+
+    def _confirm_chat(self):
+        """Чат подтверждения: личка первого админа (в личке chat_id
+        == id пользователя; решение владельца 2026-12-22: конфиг-ключа
+        нет — выводим по ID админа). None — админы не настроены
+        (фича невыполнима: подтверждение пропускается с warning)."""
+        return self.admins[0] if self.admins else None
+
+    def _confirm_exempt(self, chat):
+        """Освобождение: целевой чат — личка админа (группы не
+        освобождаются: ID групп отрицательные, с ID админа не
+        совпадут)."""
+        return str(chat) in self.admins_set
+
+    def _confirm_request(self, kind, chat, text):
+        """Задача на подтверждение: уведомление в чат подтверждения
+        (кнопки ✅/❌ + команды /ok /cancel) + ожидание до потолка
+        (harness.confirm_timeout; 0 — вечно). Вызывается из
+        worker-потока (ход харнеса) — блокирует вызов инструмента;
+        резолвит поток опроса (_confirm_resolve), жёсткий /stop —
+        _confirm_cancel. Возврат: 'ok' | 'cancel' | 'timeout'; 'ok'
+        также при отсутствии админов (фича пропущена с warning)."""
+        confirm_chat = self._confirm_chat()
+        if confirm_chat is None:
+            self.log.warning('confirm: админы не настроены — '
+                             'подтверждение пропущено (kind=%s)', kind)
+            return 'ok'
+        timeout = float(self.cfg.harness_confirm_timeout)
+        self.log.info('confirm: задача kind=%s чат=%s текст=%d симв.',
+                      kind, chat, len(text))
+        ev = threading.Event()
+        task = {'kind': kind, 'chat': str(chat), 'event': ev,
+                'result': None}
+        with self.lock:
+            self._confirm = task
+        preview = (text if len(text) <= CONFIRM_PREVIEW_CHARS
+                   else text[:CONFIRM_PREVIEW_CHARS] + '…')
+        note = (f'⏳ Задача на подтверждение: {kind}\n'
+                f'В чат: {chat}\n'
+                f'Текст:\n{preview}\n\n'
+                f'Подтвердить: /ok или ✅; отменить: /cancel или ❌'
+                + (f' (таймаут {timeout:g} с — авто-отмена)'
+                   if timeout > 0 else ' (без таймаута)'))
+        try:
+            # reply_markup — JSON-строка (транспорт call — urlencode,
+            # dict ушёл бы repr'ом; стиль commands.py --kb)
+            self.api.send_message(
+                confirm_chat, note,
+                reply_markup=json.dumps(
+                    {'inline_keyboard': [[
+                        {'text': '✅ Отправить',
+                         'callback_data': CONFIRM_OK_DATA},
+                        {'text': '❌ Отменить',
+                         'callback_data': CONFIRM_CANCEL_DATA},
+                    ]]}, ensure_ascii=False))
+        except TelegramError as e:
+            with self.lock:
+                if self._confirm is task:
+                    self._confirm = None
+            raise CommandError(f'не удалось уведомить владельца: {e}')
+        if timeout > 0:
+            timed_out = not ev.wait(timeout)
+        else:
+            ev.wait()
+            timed_out = False
+        with self.lock:
+            result = task['result']
+            if result is None:
+                result = 'timeout' if timed_out else 'cancel'
+                task['result'] = result
+            if self._confirm is task:
+                self._confirm = None
+        self.log.info('confirm: задача kind=%s чат=%s исход=%s',
+                      kind, chat, result)
+        return result
+
+    def _confirm_resolve(self, d):
+        """Резолв задачи на подтверждение (поток опроса; вызывается
+        для сообщений админа). True — сообщение/нажатие поглощено
+        механизмом (в inbox не кладётся и ход не запускает).
+        Источники: текст /ok /cancel (точное совпадение после
+        strip/lower) или кнопка (callback data confirm:ok /
+        confirm:cancel). Просроченное нажатие (задачи нет) —
+        поглощается молча (шум в inbox не нужен); чужие кнопки и
+        /ok /cancel без задачи — как прежде (обычная обработка)."""
+        data = str(d.get('data') or '')
+        if data:
+            if not data.startswith(CONFIRM_PREFIX):
+                return False            # чужая кнопка — как прежде
+            with self.lock:
+                task = self._confirm
+                if task is None:
+                    return True         # просроченное нажатие — тихо
+                task['result'] = ('ok' if data == CONFIRM_OK_DATA
+                                  else 'cancel')
+                task['event'].set()
+            return True
+        text = (d.get('text') or '').strip().lower()
+        if text not in ('/ok', '/cancel'):
+            return False
+        with self.lock:
+            task = self._confirm
+            if task is None:
+                return False            # задачи нет — обычный текст
+            task['result'] = 'ok' if text == '/ok' else 'cancel'
+            task['event'].set()
+        return True
+
+    def _confirm_cancel(self, word):
+        """Снять задачу на подтверждение (жёсткий /stop, п95):
+        воркер висит на Event.wait — чекпоинты харнеса ему не
+        светят, событие ставится напрямую."""
+        with self.lock:
+            # getattr: голые демоны тестов (__new__ без __init__) —
+            # паттерн shutdown() (_mcp); у реального демона атрибут
+            # всегда есть (__init__)
+            task = getattr(self, '_confirm', None)
+            if task is None:
+                return
+            task['result'] = 'cancel'
+            task['event'].set()
+        self.log.info('confirm: задача снята жёстким /stop (%s)', word)
 
     # ---- поддержание индикатора и очередь отложенной отправки ------------------
 
@@ -2210,6 +2362,10 @@ class AgentDaemon:
                 api_key=self.cfg.harness_websearch_api_key,
                 fetch_max_chars=self.cfg.harness_webfetch_max_chars,
                 chat_id=getattr(self, '_harness_chat', None))
+        if op == 'send':
+            # п95: задача на подтверждение (гейт — _harness_send;
+            # op_send — прямой путь CLI и остальных вызовов)
+            return self._harness_send(req)
         if op == 'save_media':
             # п58.2: картинка текущего сообщения → файл на диске
             # (ветка демона, не harness_tools: нужны байты хода)
@@ -2219,6 +2375,27 @@ class AgentDaemon:
         if fn is None or not callable(fn):
             raise CommandError(f'неизвестный инструмент: {op}')
         return fn(req)
+
+    def _harness_send(self, req):
+        """send-тул с задачей на подтверждение (п95): если
+        подтверждение включено (harness.confirm) и целевой чат — не
+        личка админа, сначала спросить владельца (уведомление с
+        кнопками в чате подтверждения; /ok /cancel или кнопки;
+        таймаут — авто-отмена). Механизм единый (п95): будущие тулы
+        с подтверждением зовут _confirm_request тем же образом. CLI
+        agent send — op_send напрямую (без подтверждения)."""
+        if (not self.cfg.harness_confirm
+                or self._confirm_exempt(req['chat'])):
+            return self.op_send(req)
+        outcome = self._confirm_request('send', req['chat'],
+                                        req.get('text') or '')
+        if outcome == 'ok':
+            return self.op_send(req)
+        if outcome == 'cancel':
+            return 'Отменено владельцем'
+        timeout = float(self.cfg.harness_confirm_timeout)
+        return (f'Отменено: таймаут подтверждения ({timeout:g} с) — '
+                f'владелец не ответил')
 
     def _harness_save_media(self, req):
         """save_media (п58.2/п58.3): картинка → файл на диске.

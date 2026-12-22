@@ -562,7 +562,9 @@ check('исх.: getMe упал — запись без автора, out цел'
       and data.get('out') is True)
 
 # 25. Полный путь тула send: send_message → история
-cfg10 = make_cfg('d10')
+#     (confirm: False — секция проверяет путь тула send → история;
+#     механизм подтверждения п95 — test_harness_send_approval.py)
+cfg10 = make_cfg('d10', harness_extra={'confirm': False})
 d10 = agentd.AgentDaemon(SimpleNamespace(config=cfg10, api=FakeAPI()),
                          None, 'allow')
 d10._harness_tool('send', {'chat': 200, 'text': 'привет из тула'})
@@ -665,7 +667,9 @@ check('op_history: text — фолбэк на транскрипт',
 #      (решение владельца 2026-12-20 — «это не порядок»); без
 #      цитаты поля нет (семантика как у входящих: reply_to есть
 #      только при ответе)
-cfg12 = make_cfg('d12')
+cfg12 = make_cfg('d12', harness_extra={'confirm': False})
+# (confirm: False — секция проверяет reply_to в записи истории тула
+#  send; механизм подтверждения п95 — test_harness_send_approval.py)
 
 
 class FakeAPIMedia(FakeAPI):

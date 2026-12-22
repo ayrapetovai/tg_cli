@@ -115,8 +115,12 @@ _n_dirs = [0]
 
 
 def make_daemon():
+    # confirm: False — секции проверяют маршрутизацию/доставку
+    # (прежняя семантика send); механизм подтверждения (п95) —
+    # test_harness_send_approval.py
     cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
-                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
+                'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+                            'confirm': False}}
     _n_dirs[0] += 1
     d_dir = TMP / f'd{_n_dirs[0]}'
     d_dir.mkdir(exist_ok=True)

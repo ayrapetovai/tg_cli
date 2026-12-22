@@ -1067,6 +1067,18 @@ def _tool_failed(result):
                  or result == _TOOL_NO_EXECUTOR))
 
 
+# Маркер отмены подтверждения (п95): доставочный тул не сработал —
+# владелец отменил или таймаут. Отмена доставкой НЕ считается (п84:
+# финальный текст модели доставит демон сам)
+_TOOL_CANCELLED_PREFIX = 'Отменено'
+
+
+def _tool_cancelled(result):
+    """Был ли результат инструмента отменой подтверждения (п95)."""
+    return (isinstance(result, str)
+            and result.startswith(_TOOL_CANCELLED_PREFIX))
+
+
 # Честный ответ при исчерпании дневного токен-потолка (не тишина)
 BUDGET_TEXT = 'Дневной лимит токенов исчерпан — отвечу после сброса.'
 
@@ -1977,7 +1989,8 @@ class Harness:
                                               tool=call.get('name'))
                     result = self._run_tool(call)
                     if (call.get('name') in _DELIVERY_TOOLS
-                            and not _tool_failed(result)):
+                            and not _tool_failed(result)
+                            and not _tool_cancelled(result)):
                         sent = True   # п84: итог ушёл в чат этим тулом
                     if isinstance(result, dict) and isinstance(
                             result.get('image'), dict):
