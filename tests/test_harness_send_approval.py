@@ -486,16 +486,17 @@ d._harness_is_admin = True
 res, t = run_confirm(d, 'schedule',
                      {'action': 'add', 'chat': '123',
                       'text': 'напомни про погоду', 'in': '30m'})
-check('schedule: уведомление (Задание: Когда до Текста; дата + '
-      'одноразовая)',
+check('schedule: уведомление (Задание: Когда до инструкции '
+      '(метка «Задание:»); дата + одноразовая)',
       wait_for(lambda: len(api.sent) == 1)
       and 'schedule' in api.sent[0][1]
       and 'напомни про погоду' in api.sent[0][1]
       and re.search(r'Когда: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2} '
                     r'\(через 30 минут\) — одноразовая',
                     api.sent[0][1])
+      and 'Задание:\nнапомни про погоду' in api.sent[0][1]
       and api.sent[0][1].index('Когда:')
-      < api.sent[0][1].index('Текст:'))
+      < api.sent[0][1].index('Задание:\nнапомни'))
 d._confirm_resolve({'text': '/cancel'})
 t.join(5)
 check('schedule: отмена — задания нет',
