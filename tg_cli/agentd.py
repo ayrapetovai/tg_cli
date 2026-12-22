@@ -276,8 +276,10 @@ HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
 # forward, send_later (решение владельца 2026-12-22 после живого
 # теста отправки фото: send_later подтверждается при постановке в
 # очередь, доставка потом по расписанию) и schedule (add) —
-# постановка задания (решение владельца 2026-12-22); del/list —
-# напрямую. Резолвит поток опроса
+# постановка задания (решение владельца 2026-12-22: вызов add
+# сам всегда подтверждается — освобождение «личка админа» на
+# schedule не распространяется, живой кейс рестарта по расписанию);
+# del/list — напрямую. Резолвит поток опроса
 # (_confirm_resolve): текст /ok /cancel (точное совпадение) или
 # нажатие кнопки (callback data). Жёсткий /stop задачу снимает
 # (_confirm_cancel). Будущие тулы с подтверждением обслуживаются
@@ -2440,7 +2442,9 @@ class AgentDaemon:
         forward — номер/источник (человекочитаемое имя, если
         резолвится); schedule — инструкция + время. Чата нет — op
         сам честно донесёт об ошибке (спрашивать нечего).
-        Освобождение — личка админа."""
+        Освобождение (личка админа) — только доставочные тулы;
+        schedule add подтверждается всегда (решение владельца
+        2026-12-22)."""
         if op in ('send', 'send_later'):
             chat = req.get('chat')
             section, preview = 'Текст', req.get('text') or ''
@@ -2462,8 +2466,14 @@ class AgentDaemon:
             preview = self._forward_preview(req)
         if chat is None:
             return getattr(self, f'op_{op}')(req)
-        if (not self.cfg.harness_confirm
-                or self._confirm_exempt(chat)):
+        if not self.cfg.harness_confirm:
+            return getattr(self, f'op_{op}')(req)
+        if op != 'schedule' and self._confirm_exempt(chat):
+            # освобождение — личка админа (доставочные тулы);
+            # schedule НЕ освобождается: решение владельца
+            # 2026-12-22 — вызов add сам всегда подтверждается
+            # (задача — не ответ владельцу, а автономное действие
+            # в будущем)
             return getattr(self, f'op_{op}')(req)
         outcome = self._confirm_request(op, chat, preview,
                                         section=section)
