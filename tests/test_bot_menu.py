@@ -41,9 +41,10 @@ for c in BOT_ADMIN_COMMANDS:
           bool(NAME_RE.match(c['command'])))
     check(f'п88: описание «{c["command"]}» — 1-256 символов',
           1 <= len(c['description']) <= 256)
-check('п91: список — start, status, stop и wipe',
+check('список — start, stop и wipe (/status вне меню: решение '
+      'владельца 2026-12-22)',
       [c['command'] for c in BOT_ADMIN_COMMANDS]
-      == ['start', 'status', 'stop', 'wipe'])
+      == ['start', 'stop', 'wipe'])
 
 # 2. TelegramApi.set_my_commands: проброс параметров
 api = TelegramApi('123:fake-token')
@@ -86,7 +87,7 @@ d3._push_bot_menu()
 cmds, scope, lang = d3.api.calls[-1]
 check('демон-пуш: список — BOT_ADMIN_COMMANDS',
       [c['command'] for c in cmds]
-      == ['start', 'status', 'stop', 'wipe'])
+      == ['start', 'stop', 'wipe'])
 check('демон-пуш: scope — all_private_chats', scope == 'all_private_chats')
 check('демон-пуш: язык — ru', lang == 'ru')
 # б. сбой вызова — демон не падает (best-effort)

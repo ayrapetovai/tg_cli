@@ -1800,6 +1800,13 @@ class AgentDaemon:
             if d['admin']:
                 self._check_interrupt(d)
                 consumed = self._confirm_resolve(d)
+            elif d.get('chat_type') == 'private':
+                # /stop пользователя (решение владельца 2026-12-22):
+                # в личном чате стоп-слово работает у любого — только
+                # жёсткое прерывание, chat-scoped (рвёт ход СВОЕГО
+                # чата); soft-флаг (квитанция poll/wait) — только
+                # админ. В группах — только админ (как раньше)
+                self._check_interrupt(d, soft=False)
             if d.get('media') == 'voice':
                 res = _agent_voice_transcript(self.ctx, d)
                 if res:
@@ -2036,8 +2043,8 @@ class AgentDaemon:
 
     # ---- прерывание размышления агента ----------------------------------------
 
-    def _check_interrupt(self, d):
-        """Стоп-слово от админа: флаг прерывания (решение владельца,
+    def _check_interrupt(self, d, soft=True):
+        """Стоп-слово: флаг прерывания (решение владельца,
         2026-12-17) + жёсткое прерывание хода харнеса (п50, решение
         владельца 2026-12-21).
 
@@ -2054,7 +2061,13 @@ class AgentDaemon:
         (kill_live_procs). История хода откачивается к mark, в чат
         уйдёт квитанция «⏹ Ход прерван…». Фича жёсткого прерывания
         сессии opencode удалена (решение владельца, 2026-12-21:
-        больше не нужна)."""
+        больше не нужна).
+
+        soft — soft-флаг (поле interrupt квитанции poll/wait):
+        только админ (решение владельца 2026-12-22: /stop
+        пользователя в личном чате — жёсткое прерывание без
+        soft-флага; чужой стоп не должен дёргать квитанцию
+        CLI-агента)."""
         text = (d.get('text') or '').strip().lower()
         if not text:
             return
@@ -2066,9 +2079,10 @@ class AgentDaemon:
                 'chat_id': d.get('chat_id'),
                 'message_id': d.get('message_id')}
         with self.lock:
-            self.interrupt = True
-            self.interrupt_info = info
-            self.cond.notify_all()
+            if soft:
+                self.interrupt = True
+                self.interrupt_info = info
+                self.cond.notify_all()
             # п50: жёсткое прерывание — чат /stop == чат активного
             # хода? (_harness_turn_chat ставит воркер в начале хода;
             # идентификаторы — строки)

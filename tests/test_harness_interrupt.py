@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """Юнит-тесты жёсткого прерывания хода харнеса (п50, PROPOSALS.md):
-стоп-слово /stop от админа прерывает ход СВОЕГО чата (решение
-владельца 2026-12-21).
+стоп-слово /stop прерывает ход СВОЕГО чата (решение владельца
+2026-12-21); /stop пользователя в личном чате — жёсткое прерывание
+без soft-флага (решение владельца 2026-12-22; в группах — только
+админ).
 
 Проверяет: чекпоинты цикла харнеса (граница итерации, перед каждым
 тулом — TurnInterrupted с откатом истории к mark и steer_restore),
@@ -340,17 +342,41 @@ d._check_interrupt({'text': '/stop', 'chat_id': '100', 'message_id': 1,
 check('без хода: флаг поднят', d.interrupt is True)
 check('без хода: событие не установлено', not d._harness_stop.is_set())
 
-# 4c. Не-админ: гейт _process_updates ('if d['admin']') не пускает
-# /stop к _check_interrupt — ход не прерывается
+# 4c. Решение владельца 2026-12-22: /stop пользователя в ЛИЧНОМ
+# чате работает — жёсткое прерывание (chat-scoped), БЕЗ soft-флага
+# (квитанция poll/wait — только админ). В группах — только админ:
+# гейт _process_updates (не-админ + группа к _check_interrupt не
+# пускает)
+def _gate4c(d, rec):
+    """Ветка гейта _process_updates (решение 2026-12-22)."""
+    if rec.get('admin'):
+        d._check_interrupt(rec)
+    elif rec.get('chat_type') == 'private':
+        d._check_interrupt(rec, soft=False)
+
+
 d = _mk4()
+d.harness = Harness(FakeLLM([text_resp('ок')]))   # харнес включён
 d._harness_turn_chat = '100'
 rec = {'text': '/stop', 'chat_id': '100', 'message_id': 3,
-       'author_id': '777'}
+       'author_id': '777', 'chat_type': 'private'}
 rec['admin'] = rec['author_id'] in d.admins_set   # строка _process_updates
-if rec['admin']:
-    d._check_interrupt(rec)
-check('не-админ: событие не установлено', not d._harness_stop.is_set())
-check('не-админ: флаг не поднят', d.interrupt is False)
+_gate4c(d, rec)
+check('пользователь: личный чат — событие установлено',
+      d._harness_stop.is_set())
+check('пользователь: личный чат — soft-флаг не поднят',
+      d.interrupt is False)
+# группа — не-админ не доходит до _check_interrupt (как раньше)
+d = _mk4()
+d.harness = Harness(FakeLLM([text_resp('ок')]))
+d._harness_turn_chat = '100'
+rec = {'text': '/stop', 'chat_id': '100', 'message_id': 4,
+       'author_id': '777', 'chat_type': 'group'}
+rec['admin'] = rec['author_id'] in d.admins_set
+_gate4c(d, rec)
+check('пользователь: группа — событие не установлено',
+      not d._harness_stop.is_set())
+check('пользователь: группа — флаг не поднят', d.interrupt is False)
 
 # 4d. Ручка разрыва: /stop чата хода fire'ит LLMAbort сессии; чужой
 # чат — не fire'ит
