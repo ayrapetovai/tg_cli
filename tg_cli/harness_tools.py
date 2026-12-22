@@ -555,7 +555,15 @@ def _rel_path(abs_path, base):
 def glob_files(arguments, workdir):
     """glob: поиск путей файлов по шаблону (семантика opencode glob):
     шаблон сопоставляется с относительным путём и с именем файла;
-    результат — относительные пути, пометка усечения."""
+    результат — относительные пути, пометка усечения.
+
+    Ранний отсев (п55.5; прецедент ToolSearch.bounded /
+    Stream.take(limit+1) — opencode): обход прекращается при
+    достижении лимита (+1 — признак усечения), всё дерево более
+    не материализуется (раньше — list(_walk_files)); при усечении
+    общее число неизвестно — пометка «showing first N» (трейд-офф
+    opencode). Подмножество отсева сортируется (порядок обхода
+    детерминирован: dirnames сортируются)."""
     pattern = str(arguments.get('pattern') or '').strip()
     if not pattern:
         raise ToolError('pattern: шаблон не задан')
@@ -567,22 +575,27 @@ def glob_files(arguments, workdir):
     if os.path.isfile(root):
         candidates = [root]
     else:
-        candidates = list(_walk_files(root, hidden,
-                                      time.monotonic() + SEARCH_TIMEOUT))
+        candidates = _walk_files(root, hidden,
+                                 time.monotonic() + SEARCH_TIMEOUT)
     base = os.path.realpath(str(workdir or os.getcwd()))
     rels = []
+    truncated = False
     for abs_path in candidates:
         rel = _rel_path(abs_path, base)
         name = abs_path.rsplit(os.sep, 1)[-1]
         if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(name, pattern):
             rels.append(rel)
+            if len(rels) > limit:
+                truncated = True
+                break
+    rels = rels[:limit]
     rels.sort()
     if not rels:
         return '(no files matched the pattern)'
-    result = '\n'.join(rels[:limit])
-    if len(rels) > limit:
-        result += (f'\n(truncated: showing {limit} of {len(rels)} files; '
-                   'narrow the pattern)')
+    result = '\n'.join(rels)
+    if truncated:
+        result += (f'\n(truncated: showing first {limit} files; '
+                   'narrow the pattern or path)')
     return result
 
 
@@ -599,10 +612,39 @@ def _line_window(line, pos):
     return prefix + line[start:end] + suffix
 
 
+def _iter_text_lines(abs_path):
+    """Построчное чтение файла (п55.5): ленивый итератор вместо
+    f.read()+splitlines() — в памяти одна строка, а не весь файл
+    (grep раньше читал каждый файл целиком через _read_text без
+    потолка размера). Бинарный/нечитаемый — ToolError (вызов
+    пропускает файл). Границы строк — универсальные переводы
+    (\\r, \\n, \\r\\n); редкие Unicode-разделители splitlines()
+    (\\x0b, \\u2028 и т.п.) границей больше не считаются — номера
+    строк реальные."""
+    try:
+        with open(abs_path, 'r', encoding='utf-8') as f:
+            for i, line in enumerate(f, 1):
+                yield i, line.rstrip('\n')
+    except UnicodeDecodeError as e:
+        raise ToolError('файл не является текстом (бинарный)') from e
+    except OSError as e:
+        raise ToolError(f'не удалось прочитать файл: {e}') from e
+
+
 def grep_files(arguments, workdir):
     """grep: поиск по содержимому файлов (семантика opencode grep):
     регулярное выражение или литерал; результат — строки
-    «файл:строка:содержимое»."""
+    «файл:строка:содержимое».
+
+    Ранний отсев и ленивое чтение (п55.5): файлы читаются
+    построчно (_iter_text_lines), дедлайн SEARCH_TIMEOUT
+    проверяется на каждом файле; при достижении лимита обход
+    прекращается (прецедент ToolSearch.bounded у opencode), общее
+    число совпадений при усечении неизвестно — пометка «showing
+    first N» (трейд-офф opencode). Совпадения файла буферизуются и
+    фиксируются только при успехе: бинарный/нечитаемый файл
+    по-прежнему пропускается ЦЕЛИКОМ (частичных совпадений не
+    даёт — как раньше)."""
     pattern = arguments.get('pattern')
     if not isinstance(pattern, str) or not pattern:
         raise ToolError('pattern: регулярное выражение или текст не задан')
@@ -622,34 +664,44 @@ def grep_files(arguments, workdir):
     if arguments.get('limit') is not None:
         limit = _pos_int(arguments.get('limit'), 'limit')
     base = os.path.realpath(str(workdir or os.getcwd()))
+    deadline = time.monotonic() + SEARCH_TIMEOUT
     if os.path.isfile(root):
         candidates = [root]
     else:
-        candidates = list(_walk_files(root, False,
-                                      time.monotonic() + SEARCH_TIMEOUT))
+        candidates = _walk_files(root, False, deadline)
     matches = []
-    total = 0
+    truncated = False
     for abs_path in candidates:
+        if time.monotonic() > deadline:
+            raise ToolError(
+                f'поиск превысил таймаут {SEARCH_TIMEOUT:g} с: дерево '
+                f'каталогов слишком большое — сузь path или шаблон')
         name = abs_path.rsplit(os.sep, 1)[-1]
         if include and not fnmatch.fnmatch(name, include):
             continue
-        try:
-            text = _read_text(abs_path)
-        except ToolError:
-            continue          # бинарный/нечитаемый — пропускаем
         rel = _rel_path(abs_path, base)
-        for i, line in enumerate(text.splitlines(), 1):
-            m = rx.search(line)
-            if m:
-                total += 1
-                if len(matches) < limit:
-                    matches.append(f'{rel}:{i}:{_line_window(line, m.start())}')
-    if not total:
+        file_matches = []
+        try:
+            for i, line in _iter_text_lines(abs_path):
+                m = rx.search(line)
+                if m:
+                    file_matches.append(
+                        f'{rel}:{i}:{_line_window(line, m.start())}')
+                    if len(matches) + len(file_matches) > limit:
+                        truncated = True
+                        break
+        except ToolError:
+            continue          # бинарный/нечитаемый — файл пропускается
+        if truncated:
+            break
+        matches.extend(file_matches)
+    if not matches:
         return '(no matches)'
+    matches = matches[:limit]
     result = '\n'.join(matches)
-    if total > limit:
-        result += (f'\n(truncated: showing {limit} of {total} lines; '
-                   'refine the pattern)')
+    if truncated:
+        result += (f'\n(truncated: showing first {limit} lines; '
+                   'refine the pattern or path)')
     return result
 
 

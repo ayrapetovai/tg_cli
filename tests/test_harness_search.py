@@ -6,10 +6,12 @@
 доступ по всей системе, пустой шаблон, отсутствующий путь, корень-
 файл); grep (регулярка, литерал, регистр, include-фильтр, лимит,
 битая регулярка — ошибка без падения, бинарные файлы пропускаются,
-формат «файл:строка:содержимое», окно длинной строки); кросс-
-дисковый поиск (п86: Windows ValueError при разных дисках —
-абсолютный путь в результате); схемы glob/grep доходят до модели;
-диспетч демона.
+формат «файл:строка:содержимое», окно длинной строки); ранний отсев
+и ленивое чтение (п55.5: остановка обхода при лимите, пометка
+«showing first N», бинарный хвост исключает файл целиком, реальные
+номера строк CRLF); кросс-дисковый поиск (п86: Windows ValueError
+при разных дисках — абсолютный путь в результате); схемы glob/grep
+доходят до модели; диспетч демона.
 
 Запуск: python test_harness_search.py (cwd не важен).
 """
@@ -77,8 +79,8 @@ r = execute('glob', {'pattern': 'sub/*.py'}, WD)
 check('glob: шаблон по относительному пути',
       r.startswith('sub/c.py'))
 r = execute('glob', {'pattern': '*.py', 'limit': 1}, WD)
-check('glob: лимит — пометка усечения',
-      r.count('\n') == 1 and 'truncated: showing 1 of' in r)
+check('glob: лимит — пометка усечения (ранний отсев, п55.5)',
+      r.count('\n') == 1 and 'truncated: showing first 1' in r)
 r = execute('glob', {'pattern': '*'}, WD)
 check('glob: .git игнорируется', '.git' not in r)
 try:
@@ -120,8 +122,10 @@ r = execute('grep', {'pattern': 'hello', 'include': '*.py'}, WD)
 check('grep: include-фильтр — только .py',
       'a.py:' in r and 'b.txt' not in r)
 r = execute('grep', {'pattern': 'hello', 'limit': 1}, WD)
-check('grep: лимит — пометка усечения',
-      'truncated: showing 1 of' in r)
+check('grep: лимит — пометка усечения (ранний отсев, п55.5); '
+      'осталось первое совпадение обхода',
+      r.startswith('a.py:1:print("hello")')
+      and 'truncated: showing first 1' in r)
 r = execute('grep', {'pattern': 'зозор'}, WD)
 check('grep: нет совпадений — пометка', r == '(no matches)')
 (TMP / 'bin.dat').write_bytes(bytes([0, 1, 2, 255, 254]))
@@ -230,7 +234,9 @@ _saved_timeout = harness_tools.SEARCH_TIMEOUT
 harness_tools.SEARCH_TIMEOUT = 0.2
 try:
     t0 = time.monotonic()
-    execute('glob', {'pattern': '*'}, WD)
+    # паттерн без совпадений: ранний отсев по лимиту (п55.5) не
+    # срабатывает — дедлайн должен прервать бесконечный обход
+    execute('glob', {'pattern': 'zzz_never'}, WD)
     check('таймаут: glob прерван по дедлайну', False)
 except ToolError as e:
     check('таймаут: glob прерван по дедлайну',
@@ -250,6 +256,63 @@ check('таймаут: обычный поиск после проверки н�
       'a.py' in r and 'sub/c.py' in r)
 check('таймаут: SEARCH_TIMEOUT — 30 с (как SEARCH_TIMEOUT_MS у '
       'opencode)', harness_tools.SEARCH_TIMEOUT == 30.0)
+
+# 3c. Ранний отсев и ленивое чтение (п55.5, 2026-12-22; приём
+# opencode ToolSearch.bounded / Stream.take(limit+1)): при
+# достижении лимита обход ПРЕКРАЩАЕТСЯ — общее число при усечении
+# неизвестно, пометка «showing first N»; grep читает файлы
+# построчно (_iter_text_lines), дедлайн проверяется на каждом
+# файле.
+BIG = TMP.parent / 'tgcli_search_big'
+if BIG.exists():
+    shutil.rmtree(BIG, ignore_errors=True)
+BIG.mkdir(parents=True)
+for _i in range(300):
+    (BIG / ('f%03d.py' % _i)).write_text('x = %d\n' % _i,
+                                         encoding='utf-8')
+_walk_seen = {'n': 0}
+_real_wf = harness_tools._walk_files
+
+
+def _counting_walk(*a, **kw):
+    for p in _real_wf(*a, **kw):
+        _walk_seen['n'] += 1
+        yield p
+
+
+harness_tools._walk_files = _counting_walk
+try:
+    r = execute('glob', {'pattern': '*.py', 'limit': 10}, str(BIG))
+    check('п55.5: glob ранний отсев — 10 путей + пометка '
+          '«showing first»',
+          len(r.splitlines()) == 11 and 'showing first 10' in r)
+    check('п55.5: glob ранний отсев — обход остановлен при лимите '
+          '(не все 300 файлов)', _walk_seen['n'] <= 20)
+    _walk_seen['n'] = 0
+    r = execute('grep', {'pattern': 'x = ', 'limit': 5}, str(BIG))
+    check('п55.5: grep ранний отсев — 5 строк + пометка',
+          len(r.splitlines()) == 6 and 'showing first 5' in r
+          and 'f000.py:1:' in r)
+    check('п55.5: grep ранний отсев — обход остановлен при лимите',
+          _walk_seen['n'] <= 20)
+finally:
+    harness_tools._walk_files = _real_wf
+shutil.rmtree(BIG, ignore_errors=True)
+
+# Ленивое чтение: бинарный хвост — файл пропускается ЦЕЛИКОМ
+# (частичные совпадения не фиксируются; поведение как раньше)
+_bad = TMP / 'badtail.txt'
+_bad.write_bytes('needle line\n'.encode('utf-8') + b'\xff\xfe')
+r = execute('grep', {'pattern': 'needle', 'path': str(_bad)}, WD)
+check('п55.5: grep — файл с бинарным хвостом пропускается целиком',
+      r == '(no matches)')
+
+# Ленивое чтение: реальные номера строк в CRLF-файле
+_crlf = TMP / 'crlf.txt'
+_crlf.write_bytes(b'one\r\ntwo\r\nneedle\r\n')
+r = execute('grep', {'pattern': 'needle', 'path': str(_crlf)}, WD)
+check('п55.5: grep — CRLF: нумерация строк реальная (3)',
+      r.startswith('crlf.txt:3:needle'))
 
 # 4. Демон: схемы и диспетч
 ADMIN_ID = '777'

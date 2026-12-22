@@ -744,7 +744,13 @@ todowrite, skill, image/video-generate, persistent shell, механизм
   с числом вхождений.
 - glob/grep: только стандартная библиотека Python (os.walk +
   fnmatch/re), без зависимости от ripgrep; .git игнорируется;
-  limit дефолт 100; пометка усечения в формате opencode.
+  limit дефолт 100; пометка усечения в формате opencode. Ранний
+  отсев (п55.5, 2026-12-22): обход прекращается при достижении
+  лимита (прецедент ToolSearch.bounded / Stream.take(limit+1) —
+  opencode); общее число при усечении неизвестно — пометка
+  «showing first N» (трейд-офф opencode); grep читает файлы
+  построчно (ленивый итератор вместо f.read()+splitlines()),
+  дедлайн SEARCH_TIMEOUT проверяется на каждом файле.
 - shell: subprocess с таймаутом (дефолт 120 с, потолок 600 с — как
   у opencode); системный шелл (Windows: cmd.exe через shell=True;
   override — ключ конфига harness.shell, например powershell);
