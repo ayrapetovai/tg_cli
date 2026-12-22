@@ -2444,11 +2444,25 @@ d32g._harness_turn('-100', {'message_id': 15, 'text': '/wipe',
                             'chat': 'Группа'})
 assert (set(d32g.harness.sessions.chats()) == {'-100:42'},
         d32g.harness.sessions.chats())
+# ж. _harness_session (п101-фикс): ключ сессии хода — составной;
+#      cd/workdir группового хода пишут в сессию ХОДА, не в
+#      ghost-ключ чата; демон ставит ключ в ходе (после е — ход
+#      члена: '-100:777')
+assert d32g._harness_session_key == '-100:777', d32g._harness_session_key
+d32s = _mk26(H26(_Client32(['ок']), max_iters=5))
+d32s._harness_chat = '-100'
+d32s._harness_session_key = '-100:42'
+assert d32s._harness_session() is d32s.harness.sessions.get('-100:42')
+assert d32s._harness_session() is not d32s.harness.sessions.get('-100')
+# личный чат (ключа нет — getattr-страховка фикстур): chat_id
+d32s2 = _mk26(H26(_Client32(['ок']), max_iters=5))
+d32s2._harness_chat = '100'
+assert d32s2._harness_session() is d32s2.harness.sessions.get('100')
 print('32. п101 OK: автор в маркере группы; steer-гейт по автору '
       '(чужой — в очередь); сессии группы раздельны по авторам; '
       '/wipe: владелец — все сессии чата, член — только свою; '
       'правило авторитета в промпте; op_sessions разбирает '
-      'составной ключ')
+      'составной ключ; _harness_session — сессия хода (фикс)')
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)

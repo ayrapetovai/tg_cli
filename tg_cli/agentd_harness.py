@@ -35,12 +35,17 @@ class HarnessMixin:
 
     def _harness_session(self):
         """Текущая LLM-сессия хода (п56.2): один чат = одна сессия
-        (ключ — id чата; сессии изолированы). None — харнес выключен
-        или нет контекста хода."""
+        (ключ — id чата; сессии изолированы). п101-фикс: ключ хода
+        в групповом чате — «chat_id:author_id» (_harness_session_key
+        ставит _harness_answer рядом с _harness_chat) — cd/workdir
+        пишут в СЕССИЮ ХОДА, не в ghost-ключ чата. None — харнес
+        выключен или нет контекста хода."""
         cid = getattr(self, '_harness_chat', None)
         if cid is None or self.harness is None:
             return None
-        return self.harness.sessions.get(cid)
+        skey = getattr(self, '_harness_session_key', None)
+        return self.harness.sessions.get(skey if skey is not None
+                                         else cid)
 
     def _harness_cwd(self):
         """Рабочая директория текущего хода (п56.2): живёт в сессии
@@ -1056,6 +1061,17 @@ class HarnessMixin:
             raw_cmd = raw_cmd.split('] ', 1)[1].strip()
         status_cmd = raw_cmd == '/status' and bool(d.get('admin'))
         self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
+        # Ключ сессии хода (п101, изоляция в группах — решение
+        # владельца 2026-12-22): ход члена группы и ход владельца
+        # живут в РАЗНЫХ сессиях (истории не смешиваются: чужие
+        # тул-результаты и чужой текст не видны админ-ходу и
+        # наоборот). Личный чат — chat_id, как раньше (один
+        # участник). _harness_session/cd — про эту сессию
+        self._harness_session_key = cid
+        if d.get('chat_type') in ('group', 'supergroup'):
+            aid_s = d.get('author_id')
+            if aid_s is not None:
+                self._harness_session_key = f'{cid}:{aid_s}'
         self._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
         self._harness_msg = d       # п58.3: reply_to для save_media
         n_src = len(d.get('sources') or ())
@@ -1119,23 +1135,12 @@ class HarnessMixin:
                      'limited': False, 'sent': False, 'system': True}
                 answer = r['text']
             else:
-                # Ключ сессии (п101, изоляция в группах — решение
-                # владельца 2026-12-22): ход члена группы и ход
-                # владельца живут в РАЗНЫХ сессиях (истории не
-                # смешиваются: чужие тул-результаты и чужой текст
-                # не видны админ-ходу и наоборот). Личный чат —
-                # chat_id, как раньше (один участник)
-                skey = cid
-                if d.get('chat_type') in ('group', 'supergroup'):
-                    aid_s = d.get('author_id')
-                    if aid_s is not None:
-                        skey = f'{cid}:{aid_s}'
                 r = self.harness.handle(
                     cid, text, is_admin=bool(d.get('admin')),
                     author_id=d.get('author_id'),
                     images=images or None,
                     chat_title=d.get('chat'),
-                    session_key=skey,
+                    session_key=self._harness_session_key,
                     steer_drain=_steer_drain,
                     steer_restore=_steer_restore)
                 answer = r.get('text') or ''
