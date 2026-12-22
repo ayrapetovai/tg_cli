@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tg_cli import agentd
+from tg_cli import agentd, agentd_harness
 from tg_cli.api import TelegramError
 
 FAILED = []
@@ -56,9 +56,10 @@ def start(api, cap, done=None):
     return done, t
 
 
-# быстрый refresh для теста (возврат в finally)
-_old_refresh = agentd.AGENT_TYPING_REFRESH
-agentd.AGENT_TYPING_REFRESH = 0.05
+# быстрый refresh для теста (возврат в finally; константа читается в
+# agentd_harness — мишень патча переехала туда при разгрузке 2026-12-22)
+_old_refresh = agentd_harness.AGENT_TYPING_REFRESH
+agentd_harness.AGENT_TYPING_REFRESH = 0.05
 try:
     # 1. Подъём при старте хода + продления на всё время жизни хода
     api = FakeApi()
@@ -99,7 +100,7 @@ try:
           agentd.HARNESS_TYPING_SAFETY_CAP == 3600.0
           and agentd.AGENT_TYPING_CAP == 120.0)
 finally:
-    agentd.AGENT_TYPING_REFRESH = _old_refresh
+    agentd_harness.AGENT_TYPING_REFRESH = _old_refresh
 
 print()
 if FAILED:

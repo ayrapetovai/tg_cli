@@ -1,0 +1,404 @@
+"""Константы и чистые хелперы демона (вынесено из
+agentd.py 2026-12-22, разгрузка файла — решение владельца; принцип
+п82.1: перенос дословный, поведение не менялось).
+
+Состояние демона здесь НЕ живёт: только константы (кольца, потолки,
+окна, метки) и функции без self (формат, нормализация, распознавание
+голоса, метки ошибок Telegram). Реэкспорт из agentd.py сохранён:
+agentd.X работает как прежде."""
+
+import os
+import tempfile
+
+from . import scheduler as scheduler_mod
+
+# Кольцо СЫРЫХ апдейтов для диагностики (agent tail): что Telegram
+# прислал на самом деле — до фильтров демона (белый список, баны).
+# Видно, почему сообщение не дошло: незнакомец, бан, чужой чат.
+RAW_RING = 100
+
+# Индекс медиа-записей для agent download: ключ «chat:message_id» →
+# file_id. Ограничен (вытеснение старых): индекс — служебный, а не
+# хранилище; сам файл качается по требованию.
+MEDIA_INDEX_CAP = 500
+
+# Журнал исходящих (п43): кольцо в ОЗУ — диагностика доставки (инцидент
+# с планировщиком: модель не могла подтвердить, что сообщение доехало
+# в чат). Старые записи вытесняются; текст усечён — журнал для
+# опознания сообщений, а не хранилище.
+SENT_LOG_CAP = 500
+SENT_TEXT_CAP = 200
+# origin — путь отправки: значение записи журнала и фильтр op_sent
+# (неизвестный origin — ошибка с перечнем допустимых)
+SENT_ORIGINS = frozenset({'send', 'media', 'answer', 'schedule',
+                          'queue', 'edit', 'forward'})
+
+# Потолок диалогов аккаунта в туле chats (защита от тяжёлой выдачи:
+# модель просит список, а не всю историю аккаунта)
+CHATS_DIALOGS_CAP = 50
+
+# Адресная книга аккаунта — тул contacts (срез «контакты», решение
+# владельца 2026-12-20): гибрид — кеш в демоне с TTL + fresh=true
+# (живой вызов Telegram); поиск по релевантности (_rank_contacts).
+CONTACTS_CACHE_TTL = 600.0        # возраст кеша, сек (10 минут)
+CONTACTS_LIMIT_DEFAULT = 20       # потолок выдачи по умолчанию
+CONTACTS_LIMIT_CAP = 200          # жёсткий потолок limit
+
+
+def _contact_norm(s):
+    """Нормализация для поиска по контактам: нижний регистр, схлоп
+    пробелов (имена/username — строки)."""
+    return ' '.join(str(s or '').lower().split())
+
+
+def _rank_contacts(contacts, query, limit):
+    """Поиск по релевантности в адресной книге (срез «контакты»,
+    решение владельца 2026-12-20). Детерминированный скоринг, только
+    stdlib — воспроизводимость и тестируемость.
+
+    На каждый токен запроса — лучший балл по полям контакта: полное
+    имя или username совпал — 100; имя/фамилия совпал — 90; префикс
+    — 70; подстрока — 50; телефон содержит токен (>=3 зн.) — 80; id
+    совпал — 60. Балл контакта — сумма по токенам. Бонусы: весь
+    запрос внутри полного имени — +100; цифры запроса равны телефону
+    (>=4 зн.) — +120.
+
+    Сортировка: балл по убыванию, затем более короткое полное имя,
+    затем алфавит. Возврат: top-limit копий с полем score.
+    """
+    q = _contact_norm(query)
+    if not q:
+        return []
+    tokens = q.split()
+    q_digits = ''.join(ch for ch in q if ch.isdigit())
+    scored = []
+    for c in contacts or []:
+        first = _contact_norm(c.get('first_name'))
+        last = _contact_norm(c.get('last_name'))
+        uname = _contact_norm(c.get('username')).lstrip('@')
+        full = f'{first} {last}'.strip()
+        phone = ''.join(ch for ch in str(c.get('phone') or '')
+                        if ch.isdigit())
+        cid = str(c.get('id') or '')
+        score = 0
+        for t in tokens:
+            best = 0
+            if t == full or t == uname:
+                best = 100
+            elif t == first or t == last:
+                best = 90
+            elif first.startswith(t) or last.startswith(t) \
+                    or uname.startswith(t):
+                best = 70
+            elif t in first or t in last or t in uname:
+                best = 50
+            if len(t) >= 3 and phone and t in phone:
+                best = max(best, 80)
+            if cid and t == cid:
+                best = max(best, 60)
+            score += best
+        if q in full:
+            score += 100
+        if len(q_digits) >= 4 and phone and q_digits == phone:
+            score += 120
+        if score > 0:
+            scored.append((score, full, c))
+    scored.sort(key=lambda e: (-e[0], len(e[1]), e[1]))
+    out = []
+    for score, _full, c in scored[:max(1, int(limit or 0))]:
+        item = dict(c)
+        item['score'] = score
+        out.append(item)
+    return out
+
+
+# Пакетный режим (agent batch): потолок операций в пачке и белый
+# список быстрых операций. Блокирующие (poll/wait/stop) и вложенный
+# batch запрещены — пачка не должна вешать соединение.
+BATCH_CAP = 50
+
+# Ретрай ответа харнеса в чат при сетевом сбое Telegram: сколько попыток
+# и пауза между ними (сек). Ответ модели — ценный результат, терять его
+# из-за одного таймаута нельзя (инцидент 2026-12-18: WinError 10060).
+HARNESS_SEND_RETRIES = 3
+HARNESS_SEND_RETRY_DELAY = 5
+
+# Dual-режим демона (USER_ASISTANCE.md §9, v1.48.116): подключение
+# user-клиента при старте. Сбой соединения — повтор через
+# USER_LOGIN_RETRY_SEC (лог — только смена состояния); 'awaiting_login'
+# повтором не лечится — нужен логин через CLI при остановленном демоне.
+USER_LOGIN_RETRY_SEC = 60.0
+# Дренаж очереди user-апдейтов: live-апдейты user-чатов не зеркалируются
+# (решение 5.1: тулзы читают по запросу); дренаж не даёт очереди расти
+USER_UPDATES_DRAIN_SEC = 10.0
+
+# Vision харнеса (п58, решение владельца 2026-12-19): картинка
+# сообщения уходит модели частями OpenAI (image_url, data-URL
+# base64). Потолок размера: data-URL раздувает payload примерно на
+# 4/3, и payload повторяется каждый раунд инструментов; фото
+# Telegram (сервер сжимает) в лимит обычно влезают. Форматы:
+# media 'photo' (Telegram отдаёт JPEG) или документ с расширением
+# из списка. Скачивание — в момент ответа (worker-поток), запись
+# inbox остаётся лёгкой: base64 в аудит не пишем.
+HARNESS_VISION_MAX_BYTES = 10 * 1024 * 1024
+HARNESS_VISION_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.webp', '.gif'})
+HARNESS_VISION_MIME = {'.png': 'image/png', '.jpg': 'image/jpeg',
+                       '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+                       '.gif': 'image/gif'}
+
+# п64: окно объединения сообщений — жёсткие потолки ожидания (независимо
+# от конфига harness.merge_window): непрерывный поток сообщений не
+# задерживает ход вечно
+HARNESS_MERGE_MAX = 10        # максимум сообщений в одном слитном ходе
+HARNESS_MERGE_HARD_CAP = 5.0  # потолок ожидания окна, сек
+
+# п97-фикс v1.48.180: поиск оригинала пересылки личного чата в зеркале
+# (чат/номер Bot API и user-сессии в личках не совпадают — см.
+# _resolve_forward_private_mirror). Окно даты — от forward_date (дата
+# оригинала в записи; в живых тестах Δt=0 сек); потолок строк поиска —
+# с запасом на окно (пересылки редки, окно узкое)
+FORWARD_MIRROR_WINDOW_SEC = 2
+FORWARD_MIRROR_SEARCH_LIMIT = 50
+
+# Харнес: честный ответ в чат, когда модель недоступна (подробности —
+# в client.log; в чат не светим детали провайдера)
+HARNESS_ERROR_TEXT = ('Временно не могу ответить: модель недоступна. '
+                      'Попробуйте позже.')
+
+# Планировщик (п29): пометка сообщений планировщика в чате — админ и
+# модель (через контекст ответа) видят, что сообщение инициировано
+# планировщиком, а не человеком (решение владельца 2026-12-18)
+SCHED_TEXT_MARK = '[по расписанию] '
+
+# Планировщик (п54 v2): пометка события-задачи в сессии харнеса —
+# модель видит, что инструкция инициирована планировщиком (план
+# HARNESS.md «Версия 2 — задача для харнеса»)
+SCHED_TASK_MARK = '[scheduled] Задача: '
+
+# Отметка опоздания срабатывания (п55 ч.1 п.4, решение владельца
+# 2026-12-21): если демон спал в момент when, событие просрочено —
+# говорим об этом модели/админу. Порог 120 с: меньше — обычный jitter
+# тика (long-polling ~2 с), помечать нечего.
+def _sched_late_note(rec):
+    late = rec.get('late_sec')
+    if late is None or late < 120:
+        return ''
+    return f' (просрочено на {scheduler_mod.format_late(late)})'
+
+
+# Задачи на подтверждение (п95, решение владельца 2026-12-22): единый
+# механизм — worker-поток блокирует вызов инструмента и ждёт
+# подтверждения владельца в чате бота (личка первого админа:
+# уведомление с кнопками; конфиг-ключа нет — решение владельца:
+# выводим по ID админа). Гейт — доставочные тулы: send, send_media,
+# forward, send_later (решение владельца 2026-12-22 после живого
+# теста отправки фото: send_later подтверждается при постановке в
+# очередь, доставка потом по расписанию) и schedule (add) —
+# постановка задания (решение владельца 2026-12-22: вызов add
+# сам всегда подтверждается — освобождение «личка админа» на
+# schedule не распространяется, живой кейс рестарта по расписанию);
+# del/list — напрямую. Резолвит поток опроса
+# (_confirm_resolve): текст /ok /cancel (точное совпадение) или
+# нажатие кнопки (callback data). Жёсткий /stop задачу снимает
+# (_confirm_cancel). Будущие тулы с подтверждением обслуживаются
+# тем же механизмом.
+CONFIRM_OK_DATA = 'confirm:ok'          # кнопка «✅ Ок»
+CONFIRM_CANCEL_DATA = 'confirm:cancel'  # кнопка «❌ Отмена»
+CONFIRM_PREFIX = 'confirm:'             # префикс данных кнопок
+CONFIRM_PREVIEW_CHARS = 3000            # превью текста в уведомлении
+
+
+BATCH_OPS = frozenset({
+    'status', 'tail', 'download', 'search', 'send', 'send_later',
+    'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
+    'react', 'flag', 'allow_stranger', 'strangers', 'chats',
+    'export_records', 'sent', 'pin', 'unpin', 'pinned', 'history',
+    'stats'})
+
+
+# Типы апдейтов, которые демон просит у Telegram явно: сообщения
+# (и правки), посты каналов, нажатия кнопок и реакции. message_reaction
+# Telegram отдаёт только при явном списке (Bot API 7.0+).
+ALLOWED_UPDATES = ['message', 'edited_message', 'channel_post',
+                   'callback_query', 'message_reaction']
+
+# Поддержание «печатает…» в демоне (вариант Б, решение 2026-12-17): окно
+# «взято в работу, но ещё не отвечено» (cursor прошёл сообщения после
+# метки ответа) — индикатор продлевается каждые REFRESH секунд; потолок
+# CAP страхует от вечного тления, если ответа не будет.
+AGENT_TYPING_REFRESH = 4.0
+AGENT_TYPING_CAP = 120.0
+# Страховочный потолок harness-типинга (решение владельца 2026-12-18):
+# жизнь индикатора = жизнь хода (событие done), потолок страхует только
+# от аномального зависания (внутри у хода таймауты: HTTP-клиент LLM,
+# инструменты 120-600 с). AGENT_TYPING_CAP=120 остаётся у окна inbox
+# (внешний агент poll/wait).
+HARNESS_TYPING_SAFETY_CAP = 3600.0
+# agent ask (предложение п42, решение владельца 2026-12-18): прямой
+# запрос к LLM харнеса через сокет. Границы таймаута как у agent wait;
+# дефолт — простой ход укладывается, тяжёлому ходу (инструменты
+# 120-600 с) может понадобиться побольше --timeout.
+ASK_TIMEOUT_DEFAULT = 120.0
+ASK_TIMEOUT_MAX = 3600.0
+# Живая проба статуса модели для /status (п91, владелец 2026-12-22):
+# GET {base_url}/models — стандартный метод OpenAI API (список
+# моделей). Таймаут короткий — /status не должен вешать воркер;
+# локальный endpoint отвечает миллисекунды.
+STATUS_MODEL_PROBE_SEC = 3.0
+# Состояния user-клиента — по-русски для чата /status (п91)
+_USER_STATE_RU = {'connected': 'подключён', 'connecting': 'подключается',
+                  'error': 'ошибка', 'awaiting_login': 'ожидает логина',
+                  'disabled': 'выключен'}
+
+
+def _fmt_uptime(sec):
+    """Аптайм в секундах — по-человечески: «2д 3ч» / «5ч 12м» /
+    «42м 7с» (п91: /status)."""
+    sec = max(0, int(sec))
+    d, rem = divmod(sec, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    if d:
+        return f'{d}д {h}ч'
+    if h:
+        return f'{h}ч {m}м'
+    return f'{m}м {s}с'
+
+
+def _msg_plural(n):
+    """Форма слова «сообщение» для числа n (ru): 1 — «сообщение»,
+    2-4 — «сообщения», 5+ — «сообщений» (заголовок пачки склеенных
+    сообщений — решение владельца 2026-12-22)."""
+    if n % 10 == 1 and n % 100 != 11:
+        return 'сообщение'
+    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+        return 'сообщения'
+    return 'сообщений'
+
+
+# Устойчивость цикла демона: сбойный опрос не роняет сессию, а копит
+# паузу (экспоненциальный backoff от BASE до CAP) и повторяет. Пауза
+# дробится — остановка (agent stop) быстрая.
+AGENT_BACKOFF_BASE = 1.0
+AGENT_BACKOFF_CAP = 8.0
+
+
+# Перезапуск без гонки (фаза 16): agent stop асинхронна — старый демон
+# живёт ещё ~2 с (длинный get_updates + shutdown), и serve сразу после
+# получает «сессия уже работает». Решение: оп restart спавнит дочку с
+# флагом ожидания — дочка ждёт освобождения порта и поднимает serve;
+# старый демон останавливается после дренажа очереди харнеса (модель
+# успевает доехать ответом-подтверждением в чат).
+# Потолки КООРДИНИРУЮТСЯ (п46): старый демон дренирует до
+# self._drain_timeout (конфиг harness.restart_drain_timeout, дефолт
+# RESTART_DRAIN_TIMEOUT), потом форс-стоп; дочка ждёт порт до
+# дренаж + RESTART_PORT_MARGIN — она не должна сдаваться раньше, чем
+# старый демон гарантированно мёртв. Рассогласование старых чисел
+# (дочка 120 с, дренаж 150 с) давало окно 30 с, где дочка уже
+# сдавалась и пробовала bind у живого демона — и никто не обслуживал.
+# Значение флага RESTART_WAIT_ENV — секунды ожидания порта для дочки
+# (старый вид флага '1' — тоже валидно: 1 с).
+RESTART_WAIT_ENV = 'TG_CLI_RESTART_WAIT'
+
+# Флаг TG_CLI_RESTART_REPORT (фича, решение владельца 2026-12-22):
+# старый демон передаёт свой pid замене — новый демон после старта
+# подаёт отчёт в чат бота («Демон перезапущен: pid X → pid Y,
+# версия V»). Канал — окружение, не файл: живёт ровно столько,
+# сколько процесс-получатель. Тот же паттерн, что RESTART_WAIT_ENV:
+# дочка потребляет флаг (pop в _agent_serve) — не течёт в shell-дети.
+RESTART_REPORT_ENV = 'TG_CLI_RESTART_REPORT'
+
+# Потолок дренажа — больше дефолтного таймаута shell-инструмента (120 с,
+# harness_tools): рестарт не должен форс-стопить ход посреди дефолтной
+# команды (инцидент 2026-12-18: воркер висел на serve, дренаж 90 с
+# истёк — ответ потерян). Конфиг harness.restart_drain_timeout
+# перекрывает (дефолт HARNESS_DEFAULTS зеркалит это число).
+# п50 ч.2 (решение владельца 2026-12-22): эффективный потолок на
+# остановке — max(конфиг, SHELL_MAX_TIMEOUT 600 с): модель может
+# поставить команде таймаут до 600 с, дренаж не должен быть меньше —
+# иначе легитимная длинная команда форс-стопляется рестартом молча.
+RESTART_DRAIN_TIMEOUT = 150.0
+# Запас ожидания порта дочки поверх дренажа: shutdown старого демона
+# после дренажа (закрытие сокета) — секунды; 30 с с headroom.
+RESTART_PORT_MARGIN = 30.0
+
+
+# ---- хелперы отправки/правил и голос/видение ---------------------------
+
+def _looks_like_caption_error(e):
+    """«Текст не правится — это медиа»: нужен editMessageCaption.
+
+    editMessageText на сообщение с подписью Telegram отвергает
+    («there is no text in the message to edit», «message can't be
+    edited», «message is not a text message») — такие сообщения
+    правятся как подпись (caption).
+    """
+    s = str(getattr(e, 'description', None) or e).lower()
+    return ('no text in the message' in s or "can't be edited" in s
+            or 'cannot be edited' in s or 'not a text' in s)
+
+
+def _bot_cannot(e):
+    """True — бот ТОЧНО не может выполнить действие (оно не сделано):
+    403 (forbidden: нет прав / бот не может начать беседу) или 400
+    (запрос отклонён: чат не найден и т.п.). Сеть/таймаут/429 — False:
+    состояние неизвестно, повтор с аккаунта рискует двойной отправкой
+    (правила авто-маршрутизации — USER_ASISTANCE.md §5.2 rev, владелец
+    2026-12-20: одни и те же тулзы, аккаунт выбирает демон)."""
+    if getattr(e, 'is_timeout', False):
+        return False
+    return getattr(e, 'error_code', None) in (400, 403)
+
+
+def _agent_voice_transcript(ctx, d):
+    """Голосовое сообщение → {'text': ...} либо {'error': ...} (None — не голос).
+
+    Авто-разбор включён только после явной установки модели (voice
+    setup): без неё в ответе ошибка — клиент сам ничего не качает.
+    bot: getFile + download_file по file_id; user-режим: download_message
+    (chat, message_id). Сбой распознавания сессию не рвёт: ошибка уходит
+    в поле transcript_error записи inbox.
+    """
+    from . import voice as voice_mod
+    try:
+        if not voice_mod.engine_installed():
+            return {'error': 'движок распознавания не установлен — '
+                             'voice setup'}
+        if not voice_mod.model_installed(ctx.config):
+            return {'error': 'модель распознавания не установлена — '
+                             'voice setup [модель]'}
+        # Главный API демона — всегда Bot API (getattr: тестовые
+        # SimpleNamespace-фикстуры без bot_api); голосовые в inbox —
+        # из бот-потока, качаются по file_id
+        api = getattr(ctx, 'bot_api', None) or ctx.api
+        with tempfile.TemporaryDirectory(prefix='tgcli_voice_') as tdir:
+            if hasattr(api, 'download_message'):      # user-режим (MTProto)
+                if d.get('chat_id') is None or d.get('message_id') is None:
+                    return None
+                path, _info = api.download_message(d['chat_id'],
+                                                   d['message_id'], tdir)
+            elif d.get('file_id'):                    # bot: по file_id
+                path, _info = api.download_file(d['file_id'], tdir)
+            else:
+                return None
+            res = voice_mod.transcribe(ctx.config, path)
+            return {'text': res.get('text') or None}
+    except Exception as e:      # noqa: BLE001 — сбой движка/сети: сессия живёт
+        return {'error': f'{type(e).__name__}: {e}'}
+
+
+def _agent_image_info(d):
+    """Картинка сообщения для vision (п58): (имя, расширение) либо
+    None. media 'photo' — файл отдаёт Telegram (сжатый JPEG; имя
+    условное, file_name у фото нет); документ — только с расширением
+    изображения из HARNESS_VISION_EXTS (прочие документы — не трогаем).
+    """
+    media = d.get('media')
+    if media == 'photo':
+        return (d.get('file_name') or 'photo.jpg'), '.jpg'
+    if media == 'document':
+        fn = str(d.get('file_name') or '')
+        ext = os.path.splitext(fn)[1].lower()
+        if ext in HARNESS_VISION_EXTS:
+            return fn, ext
+    return None

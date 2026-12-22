@@ -44,7 +44,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tg_cli import agentd, harness_tools
+from tg_cli import agentd, agentd_harness, harness_tools
 from tg_cli.api import API_BASE, MockApi, TelegramApi, TelegramError
 from tg_cli.config import Config
 from tg_cli.harness import SYSTEM_PROMPT_ADMIN, Harness, SessionStore
@@ -318,8 +318,8 @@ d = make_daemon(api)
 llm = FakeLLM([text_resp('понял, файл велик')])
 d.harness.client = llm
 start_worker(d)
-old = agentd.HARNESS_VISION_MAX_BYTES
-agentd.HARNESS_VISION_MAX_BYTES = 10
+old = agentd_harness.HARNESS_VISION_MAX_BYTES
+agentd_harness.HARNESS_VISION_MAX_BYTES = 10
 try:
     d._process_updates([upd_doc(3, 'big.png', 'смотри файл')])
     # константу восстанавливаем ПОСЛЕ завершения хода: worker
@@ -327,7 +327,7 @@ try:
     ok = wait_for(lambda: api.sent)
     time.sleep(0.1)
 finally:
-    agentd.HARNESS_VISION_MAX_BYTES = old
+    agentd_harness.HARNESS_VISION_MAX_BYTES = old
 c = llm.calls[0]['messages'][1]['content']
 check('потолок: ответ дошёл', ok)
 check('потолок: пометка о лимите в тексте модели',
@@ -634,15 +634,15 @@ except Exception as e:
     check('save_media: без источника — ошибка с подсказкой',
           'export_records' in str(e))
 
-old_cap = agentd.HARNESS_VISION_MAX_BYTES
-agentd.HARNESS_VISION_MAX_BYTES = 10
+old_cap = agentd_harness.HARNESS_VISION_MAX_BYTES
+agentd_harness.HARNESS_VISION_MAX_BYTES = 10
 try:
     d._harness_tool('save_media', {'path': 'x.png', 'message_id': 631})
     check('save_media: потолок при докачке — ошибка', False)
 except Exception as e:
     check('save_media: потолок при докачке — ошибка', 'потолок' in str(e))
 finally:
-    agentd.HARNESS_VISION_MAX_BYTES = old_cap
+    agentd_harness.HARNESS_VISION_MAX_BYTES = old_cap
 
 # 23. User-режим: ответ на картинку — fetch_message (чат, message_id)
 api = FakeAPIUser()

@@ -1,0 +1,1109 @@
+"""Маршрутизация харнеса демона: очередь, ход, ответ, медиа,
+типы (вынесено из agentd.py 2026-12-22 — миксин AgentDaemon).
+
+Миксин: сессии, steer-inbox и окно объединения живут в AgentDaemon;
+методы используют их через self. Поведение не менялось (п50, п64,
+HARNESS.md)."""
+
+import os
+import json
+import time
+import threading
+import base64
+import queue
+from collections import deque
+
+from . import harness_tools
+from . import scheduler as scheduler_mod
+from .api import TelegramError
+from .commands import CommandError
+from .harness import LLMError, TurnInterrupted, interrupt_text
+from .mcp import MCP_TOOL_PREFIX
+from .agentd_util import (AGENT_TYPING_REFRESH, HARNESS_ERROR_TEXT,
+                          HARNESS_MERGE_HARD_CAP, HARNESS_MERGE_MAX,
+                          HARNESS_SEND_RETRIES, HARNESS_SEND_RETRY_DELAY,
+                          HARNESS_TYPING_SAFETY_CAP,
+                          HARNESS_VISION_MAX_BYTES, HARNESS_VISION_MIME,
+                          _agent_image_info, _msg_plural)
+from .agentd_tools import HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS
+
+
+class HarnessMixin:
+    """Миксин AgentDaemon: методы работают с состоянием демона через self."""
+
+    # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
+
+    def _harness_session(self):
+        """Текущая LLM-сессия хода (п56.2): один чат = одна сессия
+        (ключ — id чата; сессии изолированы). None — харнес выключен
+        или нет контекста хода."""
+        cid = getattr(self, '_harness_chat', None)
+        if cid is None or self.harness is None:
+            return None
+        return self.harness.sessions.get(cid)
+
+    def _harness_cwd(self):
+        """Рабочая директория текущего хода (п56.2): живёт в сессии
+        (Session.workdir), меняется инструментом cd; дефолт — из
+        конфига (harness.workdir)."""
+        session = self._harness_session()
+        if session is not None and session.workdir:
+            return session.workdir
+        return self.cfg.harness_workdir
+
+
+    def _harness_tool(self, name, arguments):
+        """Вызов инструмента моделью: имя → op демона, MCP-тул
+        (mcp__сервер__тул, план «MCP», фаза 3), файлово-оболочечный
+        инструмент (модуль harness_tools) или веб-инструмент
+        (webfetch/websearch, п48). Безопасность — как у сокет-
+        протокола: проверка набора символов + белый список (вне
+        subset админских инструментов модель не имеет доступа:
+        poll/wait/stop и прочее); MCP-имена динамические — ветка
+        стоит ДО обоих гейтов, диспетчеризация по реестру менеджера;
+        файловые/оболочные — по всей системе (относительные пути — от
+        harness.workdir); веб-поиск — под дневным потолком
+        (_web_search_budget). Ошибка — исключение: харнес превратит
+        его в строку для модели, цикл не падает."""
+        op = str(name or '').strip()
+        if op.startswith(MCP_TOOL_PREFIX):
+            # MCP (HARNESS.md «MCP: план поддержки», фаза 3): имена
+            # тулов серверов динамические — в статический белый
+            # список ниже не попадут никогда; диспетчеризация — по
+            # реестру менеджера. Только админ (страж как у cd).
+            mgr = getattr(self, '_mcp', None)
+            if mgr is None:
+                raise CommandError(f'неизвестный инструмент: {name}')
+            if not getattr(self, '_harness_is_admin', False):
+                raise CommandError(
+                    'MCP-инструменты доступны только администратору')
+            return mgr.call(op, arguments,
+                            chat_id=getattr(self, '_harness_chat', None))
+        if not op or not all(c.isalnum() or c == '_' for c in op):
+            raise CommandError(f'неизвестный инструмент: {name!r}')
+        if op not in HARNESS_TOOL_NAMES:
+            raise CommandError(f'инструмент модели недоступен: {op}')
+        req = arguments if isinstance(arguments, dict) else {}
+        if op in ('send', 'pin', 'unpin', 'pinned') and 'chat' not in req:
+            # п68/п70: нет chat — текущий чат хода (страховка: модель
+            # знает текущий чат из контекста и может не указывать id)
+            cur = getattr(self, '_harness_chat', None)
+            if cur is None:
+                raise CommandError(f'{op}: нет chat и нет контекста '
+                                   'текущего чата')
+            req = dict(req)
+            req['chat'] = cur
+        if op in harness_tools.TOOL_NAMES:
+            if op == 'cd':
+                # п56: смена рабочей директории — только админ
+                # (решение владельца 2026-12-18). Админ-ход
+                # гарантирован: неадмин получает промпт без
+                # инструментов (harness.handle), но проверяем явно.
+                # п56.2: смена живёт в сессии — сессии изолированы
+                # (один чат = одна сессия).
+                if not getattr(self, '_harness_is_admin', False):
+                    raise CommandError(
+                        'cd доступен только администратору')
+                session = self._harness_session()
+                new_wd = harness_tools.cd_workdir(
+                    req, self._harness_cwd(),
+                    chat_id=getattr(self, '_harness_chat', None))
+                if session is not None:
+                    session.workdir = json.loads(new_wd)['workdir']
+                return new_wd
+            return harness_tools.execute(
+                op, arguments, self._harness_cwd(),
+                chat_id=getattr(self, '_harness_chat', None),
+                shell_exe=self.cfg.harness_shell,
+                read_line_limit=self.cfg.harness_read_line_limit,
+                store=self.snapshots,
+                diff_context=self.cfg.harness_edit_diff_context,
+                diff_enabled=self.cfg.harness_edit_diff)
+        if op in harness_tools.WEB_TOOL_NAMES:
+            if op == 'websearch':
+                if not self._web_search_budget.allowed():
+                    raise CommandError(
+                        'дневной потолок websearch исчерпан '
+                        f'({self._web_search_budget.used_today()}/'
+                        f'{self._web_search_budget.cap}) — сообщи '
+                        'владельцу')
+                # Попытка учитывается сразу (включая упавшие —
+                # наблюдаемость, как расход токенов у админа)
+                self._web_search_budget.add()
+            return harness_tools.web_execute(
+                op, arguments,
+                provider=self.cfg.harness_websearch_provider,
+                api_key=self.cfg.harness_websearch_api_key,
+                fetch_max_chars=self.cfg.harness_webfetch_max_chars,
+                chat_id=getattr(self, '_harness_chat', None))
+        if op in ('send', 'send_media', 'forward', 'send_later'):
+            # п95: задача на подтверждение (решение владельца
+            # 2026-12-22: все доставочные тулы — send/send_media/
+            # forward/send_later; send_later подтверждается при
+            # постановке в очередь; op_* — прямой путь CLI)
+            return self._harness_confirm_dispatch(op, req)
+        if op == 'schedule':
+            # п95: подтверждение — только постановка задания (add;
+            # решение владельца 2026-12-22); del/list — напрямую
+            if str(req.get('action') or '').strip().lower() == 'add':
+                return self._harness_confirm_dispatch('schedule', req)
+        if op == 'save_media':
+            # п58.2: картинка текущего сообщения → файл на диске
+            # (ветка демона, не harness_tools: нужны байты хода)
+            return self._harness_save_media(req)
+        fn = getattr(self, 'op_' + HARNESS_TOOL_OP_ALIAS.get(op, op),
+                     None)
+        if fn is None or not callable(fn):
+            raise CommandError(f'неизвестный инструмент: {op}')
+        return fn(req)
+
+    def _harness_send(self, req):
+        """send-тул с задачей на подтверждение (п95): делегат
+        единого гейта _harness_confirm_dispatch. CLI agent send —
+        op_send напрямую (без подтверждения)."""
+        return self._harness_confirm_dispatch('send', req)
+
+    def _harness_confirm_dispatch(self, op, req):
+        """Гейт доставочных тулов и постановки задания (п95, решение
+        владельца 2026-12-22 — после живого теста отправки фото:
+        подтверждение нужно и send_media; постановка задания —
+        решение владельца 2026-12-22): целевой чат и превью по тулу.
+        send/send_later — текст; send_media — тип/файл/подпись;
+        forward — номер/источник (человекочитаемое имя, если
+        резолвится); schedule — инструкция + время. Чата нет — op
+        сам честно донесёт об ошибке (спрашивать нечего).
+        Освобождение (личка админа) — только доставочные тулы;
+        schedule add подтверждается всегда (решение владельца
+        2026-12-22)."""
+        if op in ('send', 'send_later'):
+            chat = req.get('chat')
+            section, preview = 'Текст', req.get('text') or ''
+        elif op == 'send_media':
+            chat = req.get('chat')
+            section, preview = 'Медиа', self._media_preview(req)
+        elif op == 'schedule':
+            # chat — как в op_schedule: req.chat или чат текущего
+            # хода; нигде нет — op сам честно донесёт об ошибке
+            chat = (str(req.get('chat') or '').strip()
+                    or str(getattr(self, '_harness_chat', '')
+                           or '').strip()) or None
+            # без заголовка блока (правка владельца 2026-12-22:
+            # первое «Задание:» убрано — в превью уже есть своя
+            # структура: Имя/Когда/Задание)
+            section, preview = None, self._schedule_preview(req)
+        else:                                    # forward
+            chat = req.get('to')
+            section = ('Копия'
+                       if str(req.get('mode') or 'forward') == 'copy'
+                       else 'Пересылка')
+            preview = self._forward_preview(req)
+        if chat is None:
+            return getattr(self, f'op_{op}')(req)
+        if not self.cfg.harness_confirm:
+            return getattr(self, f'op_{op}')(req)
+        if op != 'schedule' and self._confirm_exempt(chat):
+            # освобождение — личка админа (доставочные тулы);
+            # schedule НЕ освобождается: решение владельца
+            # 2026-12-22 — вызов add сам всегда подтверждается
+            # (задача — не ответ владельцу, а автономное действие
+            # в будущем)
+            return getattr(self, f'op_{op}')(req)
+        outcome = self._confirm_request(op, chat, preview,
+                                        section=section)
+        if outcome == 'ok':
+            return getattr(self, f'op_{op}')(req)
+        if outcome == 'cancel':
+            return 'Отменено владельцем'
+        timeout = float(self.cfg.harness_confirm_timeout)
+        return (f'Отменено: таймаут подтверждения ({timeout:g} с) — '
+                f'владелец не ответил')
+
+    def _media_preview(self, req):
+        """Превью send_media для уведомления: тип + файл + подпись
+        (п95)."""
+        kind = str(req.get('kind') or '?')
+        src = str(req.get('source') or '')
+        name = src.replace('\\', '/').rsplit('/', 1)[-1] if src else ''
+        line = kind + (f' ({name})' if name else '')
+        caption = req.get('caption')
+        if caption:
+            line += f'\nПодпись: {caption}'
+        return line
+
+    def _forward_preview(self, req):
+        """Превью forward для уведомления: номер сообщения + источник
+        (п95; имя человекаочитаемое, если резолвится). Режим — в
+        заголовке блока уведомления (Пересылка/Копия)."""
+        frm = req.get('from')
+        frm_s = ((self._chat_label(frm) or str(frm))
+                 if frm is not None else '?')
+        return (f'Сообщение #{req.get("mid")}\n'
+                f'Откуда: {frm_s}')
+
+    def _schedule_preview(self, req):
+        """Превью schedule (add) для уведомления: имя + «Когда:» +
+        инструкция (п95, правки владельца 2026-12-22: абсолютное
+        время срабатывания и одноразовая ли задача или периодическая
+        — относительной дельты мало; «Когда:» — до инструкции —
+        сначала WHEN, потом что делать; метка инструкции —
+        «Задание:» вместо «Текст:»). Сбой парсинга — сырое
+        значение параметра."""
+        parts = []
+        name = str(req.get('name') or '').strip()
+        if name:
+            parts.append(f'Имя: {name}')
+        parts.append(f'Когда: {self._schedule_when_str(req)}')
+        parts.append(f'Задание:\n{req.get("text") or ""}')
+        return '\n'.join(parts)
+
+    def _schedule_when_str(self, req):
+        """Человекочитаемое «Когда:»: абсолютное время первого
+        срабатывания + одноразовая/периодическая (п95, правка
+        владельца 2026-12-22). at — дата; in — абсолютное время +
+        дельта; every — первое срабатывание + расписание повтора
+        (интервал или якорный). Мусор в параметре — сырое значение."""
+        now = time.time()
+        try:
+            at_raw = str(req.get('at') or '').strip()
+            in_raw = str(req.get('in') or '').strip()
+            every_raw = str(req.get('every') or '').strip()
+            if at_raw:
+                ts = scheduler_mod.parse_at(at_raw)
+                return (f'{scheduler_mod.format_when(ts)} — '
+                        f'одноразовая')
+            if in_raw:
+                ts = now + scheduler_mod.parse_duration(in_raw)
+                delta = scheduler_mod.format_delta(ts, now=now)
+                tail = f' ({delta})' if delta else ''
+                return (f'{scheduler_mod.format_when(ts)}{tail} — '
+                        f'одноразовая')
+            if every_raw:
+                kw = scheduler_mod.parse_every(every_raw)
+                if 'recur' in kw:
+                    ts = scheduler_mod.next_recur_time(kw['recur'],
+                                                       now)
+                    return (f'первое {scheduler_mod.format_when(ts)}, '
+                            f'затем '
+                            f'{scheduler_mod.format_recur(kw["recur"])}'
+                            f' — периодическая')
+                interval = int(kw['interval_sec'])
+                ts = now + interval
+                return (f'первое {scheduler_mod.format_when(ts)}, '
+                        f'затем каждые '
+                        f'{scheduler_mod.format_late(interval)} — '
+                        f'периодическая')
+        except Exception:
+            pass        # мусор в параметре — покажем сырым
+        return next((str(req[k]).strip() for k in ('in', 'at', 'every')
+                     if req.get(k) is not None
+                     and str(req[k]).strip()), '?')
+
+    def _harness_save_media(self, req):
+        """save_media (п58.2/п58.3): картинка → файл на диске.
+        Инциденты владельца 2026-12-19: №1 (п58.2) — модель видела
+        картинку (vision), но «сохрани на диск» не смогла: байты
+        живут только в памяти хода (п58.1), пути к файлу нет, write —
+        текст. №2 (п58.3) — админ прислал картинку в одном
+        сообщении, а «сохрани на диск» ответил на него отдельным:
+        save_media не видел байты предыдущего хода («нет изображений
+        в текущем сообщении»).
+
+        Источник картинки (по порядку):
+        1) message_id в аргументах — конкретное сообщение (номер —
+           из export_records);
+        2) картинка текущего хода (self._harness_media, п58.2) —
+           выбор по name из метки вложения;
+        3) цель ответа — если текущее сообщение есть ответ на
+           картинку (d['reply_to']), байты цели докачиваются.
+
+        Для источников 1/3 — докачка из Telegram (fetch_file/
+        fetch_message — только в память, паттерн п58.1; на диск
+        автоматически ничего не пишется); потолок —
+        HARNESS_VISION_MAX_BYTES. Путь — _resolve (абсолютный или от
+        workdir сессии), родительские каталоги создаются, прежняя
+        версия — снимок (семантика write). Только админ (явная
+        проверка, как у cd — неадмин и так получает промпт без
+        инструментов). Ошибки — CommandError: харнес превратит в
+        строку для модели, цикл не падает; аудит — client.log."""
+        if not getattr(self, '_harness_is_admin', False):
+            raise CommandError('save_media доступен только '
+                               'администратору')
+        cid = getattr(self, '_harness_chat', None)
+        mid_req = req.get('message_id')
+        if mid_req is not None:
+            # 1) конкретное сообщение (п58.3)
+            d = self._harness_inbox_record(cid, mid_req)
+            if d is None:
+                raise CommandError(f'сообщение {mid_req} не найдено в '
+                                   'inbox — проверь номер (инструмент '
+                                   'export_records)')
+            if _agent_image_info(d) is None:
+                raise CommandError(f'сообщение {mid_req} — не картинка, '
+                                   'сохранять нечего')
+            data = self._harness_fetch_image_bytes(d)
+            src = f'сообщение {mid_req}'
+        elif getattr(self, '_harness_media', None):
+            # 2) картинка текущего хода (п58.2)
+            media = self._harness_media
+            name = str(req.get('name') or '').strip()
+            if name:
+                picked = [m for m in media if m['name'] == name]
+                if not picked:
+                    raise CommandError(f'нет изображения «{name}» — '
+                                       'доступны: '
+                                       + ', '.join(m['name'] for m in media))
+            elif len(media) > 1:
+                raise CommandError('в сообщении несколько изображений — '
+                                   'укажи name: '
+                                   + ', '.join(m['name'] for m in media))
+            else:
+                picked = media[:1]
+            data = picked[0]['data']
+            src = f'текущее сообщение ({picked[0]["name"]})'
+        else:
+            # 3) ответ на картинку (п58.3): байты предыдущего хода не
+            # живём — докачиваем цель ответа из inbox по file_id
+            cur = getattr(self, '_harness_msg', None) or {}
+            rt = cur.get('reply_to')
+            if rt is None:
+                raise CommandError('нет изображения для сохранения: в '
+                                   'текущем сообщении картинки нет, '
+                                   'ответа на картинку нет — передай '
+                                   'message_id (инструмент '
+                                   'export_records)')
+            d = self._harness_inbox_record(cid, rt)
+            if d is None:
+                raise CommandError(f'ответ на #{rt}: сообщение не '
+                                   'найдено в inbox — сохранять нечего')
+            if _agent_image_info(d) is None:
+                raise CommandError(f'ответ на #{rt}: в том сообщении '
+                                   'нет картинки — сохранять нечего')
+            data = self._harness_fetch_image_bytes(d)
+            src = f'ответ на #{rt}'
+        abs_path = harness_tools._resolve(req.get('path'),
+                                          self._harness_cwd())
+        existed = os.path.exists(abs_path)
+        snap_id = None
+        if existed:
+            snap_id = self.snapshots.snapshot(abs_path)
+        try:
+            parent = os.path.dirname(abs_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(abs_path, 'wb') as f:
+                f.write(data)
+        except OSError as e:
+            raise CommandError(f'не удалось записать файл: {e}') from e
+        self.log.info('harness save_media: чат=%s источник=%s путь=%s '
+                      'байт=%s%s',
+                      cid, src, abs_path, len(data),
+                      f' (snapshot {snap_id})' if snap_id else '')
+        word = 'Wrote' if existed else 'Created'
+        tail = f' (snapshot {snap_id})' if snap_id else ''
+        return f'{word} file successfully: {abs_path}{tail}'
+
+    def _harness_inbox_record(self, cid, message_id):
+        """Запись inbox по (чат, message_id) — для save_media (п58.3):
+        цель ответа или явный номер сообщения. Inbox правит poll-цикл
+        — поиск под lock; с конца (свежие сообщения вероятнее)."""
+        try:
+            mid = int(message_id)
+        except (TypeError, ValueError):
+            return None
+        cid_s = str(cid)
+        with self.lock:
+            for d in reversed(self.inbox):
+                if (str(d.get('chat_id')) == cid_s
+                        and d.get('message_id') == mid):
+                    return d
+        return None
+
+    def _harness_fetch_image_bytes(self, d):
+        """Байты картинки из записи inbox: скачивание только в память
+        (паттерн п58.1: bot — fetch_file по file_id, user-режим —
+        fetch_message), потолок HARNESS_VISION_MAX_BYTES. Проблема —
+        CommandError (строка для модели, цикл не падает)."""
+        if hasattr(self.api, 'download_message'):   # user-режим
+            data = self.api.fetch_message(d['chat_id'], d['message_id'])
+        elif d.get('file_id'):                      # bot: file_id
+            data = self.api.fetch_file(d['file_id'])
+        else:
+            raise CommandError('в записи нет file_id — скачивать нечего')
+        if data is None:
+            raise CommandError('скачивать нечего (в сообщении нет медиа)')
+        if len(data) > HARNESS_VISION_MAX_BYTES:
+            mib = 1024 * 1024
+            raise CommandError(f'изображение слишком большое '
+                               f'({len(data) // mib} МБ — потолок '
+                               f'{HARNESS_VISION_MAX_BYTES // mib} МБ)')
+        return data
+
+    def _bot_names(self):
+        """Имена бота для гейта адресации в группах (п68): getMe при
+        первом вызове, результат кешируется (username + first_name,
+        нижний регистр, с @ и без). Сбой сети/токена — None: гейт на
+        это сообщение выключен (прежнее поведение), повторная попытка
+        на следующем групповом сообщении."""
+        if self._bot_names_cache is not None:
+            return self._bot_names_cache
+        try:
+            me = self.api.get_me() or {}
+        except Exception as e:
+            self.log.warning('harness: getMe не удался — гейт адресации '
+                             'в группах выключен: %s', e)
+            return None
+        names = set()
+        for key in ('username', 'first_name'):
+            n = str(me.get(key) or '').strip().lower()
+            if n:
+                names.add(n)
+                names.add('@' + n)
+        self._bot_names_cache = frozenset(names)
+        return self._bot_names_cache
+
+    def _bot_identity(self):
+        """Id + отображаемое имя бота (автор исходящих в истории
+        чата, фаза 3): getMe при первом вызове, результат кешируется.
+        Сбой — (None, None): запись истории без автора (конвейер
+        жив), повторная попытка на следующей отправке."""
+        if self._bot_me is None:
+            try:
+                self._bot_me = self.api.get_me() or {}
+            except Exception:
+                return None, None
+        me = self._bot_me
+        name = (str(me.get('first_name') or '').strip()
+                or str(me.get('username') or '').strip())
+        return me.get('id'), (name or None)
+
+    def _group_addressed(self, d):
+        """Групповой чат — харнес только на сообщения, адресованные
+        боту: текст начинается с имени бота (п68, решение владельца
+        2026-12-19). Личный чат — всегда True (гейт не применяется).
+        Флаг group_address_only=false или сбой getMe — прежнее
+        поведение (True). Имя — токен: после префикса не должен идти
+        символ имени («@botпроверка» — не адресация, это другой
+        username)."""
+        if d.get('chat_type') not in ('group', 'supergroup'):
+            return True
+        if not self.cfg.harness_group_address_only:
+            return True
+        names = self._bot_names()
+        if not names:
+            return True
+        text = str(d.get('text') or '').strip().lower()
+        if not text:
+            return False
+        for n in names:
+            if text.startswith(n):
+                rest = text[len(n):]
+                if not rest or rest[0] not in (
+                        'abcdefghijklmnopqrstuvwxyz0123456789_+-'):
+                    return True
+        return False
+
+    def _harness_loop(self):
+        """Worker: очередь → окно объединения (п64) → ход с steering
+        (_harness_turn: сообщения, пришедшие во время хода, — в
+        steer-inbox чата, HARNESS.md «Steering»). Обработка
+        последовательная: порядок сообщений чата важен; сообщения
+        того же чата/автора, пришедшие близкими, сливаются в один
+        ход (_merge_burst). Любой сбой внутри _harness_answer
+        логируется и не убивает worker."""
+        while not self.stop_event.is_set():
+            try:
+                item = self._harness_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if item is None:
+                break
+            cid, d = item
+            # busy — для дренажа перезапуска (оп restart): старый демон
+            # не останавливается, пока ответ не доехал в чат (ожидание
+            # окна объединения — тоже busy: рестарт не уходит посреди
+            # пачки)
+            self._harness_busy = True
+            try:
+                mgr = getattr(self, '_mcp', None)
+                if mgr is not None:
+                    # MCP grace (HARNESS.md «MCP: план поддержки», фаза 4):
+                    # ждем первую попытку подключения нового сервера
+                    # (до 2 с от старта демона) — тулы медленного
+                    # сервера попадут в схемы первого хода; на
+                    # backoff-повторах не ждем
+                    mgr.wait_grace()
+                self._harness_turn(cid, self._merge_burst(cid, d))
+            except Exception as e:
+                self.log.error('harness: сбой обработки чата=%s: %s', cid, e)
+            finally:
+                self._harness_busy = False
+
+    def _harness_enqueue(self, cid_s, d):
+        """Сообщение → харнес: обычная очередь ИЛИ steer-inbox.
+
+        Пока ход этого чата активен (воркер внутри _harness_answer),
+        сообщение уходит в steer-inbox чата — харнес внедряет его в
+        текущий ход на границе следующего шага (opencode; HARNESS.md
+        «Steering»). Фильтр v1: только текст (text/транскрипт) —
+        медиа и слэш-команды ждут хода в обычной очереди (внедрение
+        медиа посреди хода требует механизма _with_images, команды
+        обрабатываются на входе handle — отдельный ход). Флаг и
+        inbox под self.lock — гонки с воркером нет; промах гонки
+        harmless: сообщение уходит в очередь и обрабатывается
+        следующим ходом (не теряется)."""
+        if (self.cfg.harness_steer and self._steerable(d)
+                and self._harness_turn_chat == cid_s):
+            with self.lock:
+                if self._harness_turn_chat == cid_s:
+                    self._harness_steer.setdefault(cid_s, deque()).append(d)
+                    self.log.info('harness: steering чат=%s сообщение=%s '
+                                  '— в текущий ход', cid_s,
+                                  d.get('message_id'))
+                    return
+        self._harness_q.put((cid_s, d))
+
+    @staticmethod
+    def _steerable(d):
+        """Фильтр steering v1: текст (или расшифровка голосового),
+        без медиа, не слэш-команда. Медиа/команды — обычная
+        очередь (см. _harness_enqueue)."""
+        text = (d.get('transcript') or d.get('text') or '').strip()
+        if not text or d.get('media') or text.startswith('/'):
+            return False
+        return True
+
+    def _steer_take(self, cid):
+        """Steer-inbox → список записей (потреблены; под lock)."""
+        out = []
+        while True:
+            with self.lock:
+                dq = self._harness_steer.get(cid)
+                if not dq:
+                    break
+                out.append(dq.popleft())
+                if not dq:
+                    self._harness_steer.pop(cid, None)
+        return out
+
+    def _steer_put_front(self, cid, records):
+        """Записи обратно в голову steer-inbox (откат хода —
+        LLMError; опencode: «Resume steering input...»). Пустой
+        список — no-op (не создаём пустой deque: restore вызывается
+        и когда box пуст — LLMError до первой границы шага)."""
+        if not records:
+            return
+        with self.lock:
+            dq = self._harness_steer.setdefault(cid, deque())
+            for r in reversed(records):
+                dq.appendleft(r)
+
+    def _harness_turn(self, cid, d):
+        """Ход сообщения + steer-остаток (HARNESS.md «Steering»).
+
+        Ход идёт с steer-inbox чата (воркер-колбэки _harness_answer);
+        после хода остаток — сообщения, пришедшие во время финальной
+        генерации LLM (тулов уже не было — границ шага не наступит) —
+        становится НЕМЕДЛЕННЫМ новым ходом (аналог doorbell opencode:
+        pending между ходами запускает следующий drain). Цикл
+        завершается: каждый ход потребляет inbox на границах;
+        новые сообщения во время остаточного хода — снова steer.
+        Аномальный крах хода (не LLMError): остаток не обрабатывается
+        и не возвращается в очередь (петля падений) — warning в лог;
+        сами сообщения переживают в истории чата (аудит)."""
+        while True:
+            with self.lock:
+                self._harness_turn_chat = cid
+            # п50: сброс жёсткого прерывания — событие и ручка
+            # разрыва живут только текущий ход (после установки
+            # чата хода: /stop между здесь и чекпоинтами поймаётся)
+            self._harness_stop.clear()
+            _abort = self._harness_abort
+            if _abort is not None:
+                _abort.reset()
+            crashed = False
+            try:
+                self._harness_answer(cid, d)
+            except Exception:
+                # аномальный сбой хода (LLMError _harness_answer гасит
+                # сам — сюда не доходит): остаток не переживёт падение
+                crashed = True
+                raise
+            finally:
+                with self.lock:
+                    self._harness_turn_chat = None
+                    leftover = self._harness_steer.pop(cid, None)
+                if crashed and leftover:
+                    # обратно в очередь НЕ кладём: падение детерминиро-
+                    # вано — остаток зациклил бы воркер; фиксируем
+                    # честно (сообщение в истории чата — аудит)
+                    self.log.warning('harness: steering чат=%s остаток=%s '
+                                     '— ход упал, остаток не обработан',
+                                     cid, len(leftover))
+            if not leftover:
+                return
+            self.log.info('harness: steering чат=%s остаток=%s — '
+                          'новый ход', cid, len(leftover))
+            d = (self._merge_records(list(leftover))
+                 if len(leftover) > 1 else leftover[0])
+
+    def _merge_burst(self, cid, d):
+        """Окно объединения сообщений (п64): сообщения того же чата и
+        автора, пришедшие в течение harness.merge_window после первого,
+        сливаются в один ход.
+
+        Зачем ожидание, а не группировка на приёме: long-polling
+        Bot API возвращается на ПЕРВОМ апдейте, поэтому пачка («сохрани
+        этот файл» + картинка в одну секунду) попадает в РАЗНЫЕ батчи
+        опроса; простаивающий воркер хватает первое сообщение раньше,
+        чем второе ляжет в очередь. Индикатор «печатает…» в фазе
+        ожидания НЕ поднимается (_harness_typing стартует в
+        _harness_answer — когда ход реально начался; решение
+        владельца 2026-12-19). Чужие чаты не ждут: их записи
+        возвращаются в очередь (порядок внутри чата сохранён — он
+        важен; перекрёстный порядок чатов не важен: сессии
+        независимы)."""
+        win = self._merge_window
+        if win <= 0:
+            return d
+        deadline = time.time() + min(win, HARNESS_MERGE_HARD_CAP)
+        sources = [d]
+        held = []
+        while (len(sources) < HARNESS_MERGE_MAX
+               and not self.stop_event.is_set()):
+            remain = deadline - time.time()
+            if remain <= 0:
+                break
+            try:
+                nxt = self._harness_q.get(timeout=min(remain, 0.5))
+            except queue.Empty:
+                continue
+            if nxt is None:            # сигнал остановки — не теряем
+                self._harness_q.put(nxt)
+                break
+            ncid, nd = nxt
+            if (ncid == cid
+                    and nd.get('author_id') == d.get('author_id')):
+                sources.append(nd)
+            else:
+                held.append(nxt)
+        for h in held:
+            self._harness_q.put(h)
+        if len(sources) == 1:
+            return d
+        self.log.info('harness: слитно чат=%s сообщений=%s',
+                      cid, len(sources))
+        return self._merge_records(sources)
+
+    @staticmethod
+    def _merge_records(sources):
+        """Склейка пачки в одну запись хода (п64).
+
+        Текст и картинки берутся из ВСЕХ сообщений (_harness_input_text
+        и _harness_images работают по sources — порядок прихода
+        сохранён). Осевой — последнее сообщение: message_id/reply_to/
+        медиа-поля указывают на самое свежее (save_media «текущее
+        сообщение» п58.2-п58.3 и контекст ответа — про него).
+        ask_slot — у каждого ask-сообщения свой: собираем в ask_slots
+        (ответ уйдёт всем CLI-клиентам пачки)."""
+        merged = dict(sources[-1])
+        merged.pop('ask_slot', None)
+        slots = [s['ask_slot'] for s in sources if s.get('ask_slot')]
+        if slots:
+            merged['ask_slots'] = slots
+        merged['sources'] = sources
+        return merged
+
+    def _send_answer(self, cid, text):
+        """Доставка ответа харнеса в чат с ретраями (сетевые сбои Telegram
+        transient): при TelegramError повтор через HARNESS_SEND_RETRY_DELAY,
+        всего HARNESS_SEND_RETRIES попыток. Если не вышло — ответ не теряется
+        молча: кладётся в очередь отложенной отправки (tries уже начислен),
+        очередь сама дошлёт через минуту или пометит error в статусе.
+
+        Markdown-политика как у инструмента send (_md_kwargs): конфиг
+        send_md по умолчанию true — ответ модели конвертируется в HTML
+        с parse_mode=HTML, иначе Telegram показывает разметку как есть."""
+        kwargs, need_md = self._md_kwargs({})
+        orig_text = text      # для журнала — оригинал до md-конвертации
+        text = self._md_text(text, need_md)
+        delay = HARNESS_SEND_RETRY_DELAY
+        for attempt in range(1, HARNESS_SEND_RETRIES + 1):
+            try:
+                msg = self.api.send_message(cid, text, **kwargs)
+                self._log_sent(cid, msg, orig_text, 'answer')
+                return True
+            except TelegramError as e:
+                self.log.error('harness: не отправлен ответ чат=%s (попытка %s/%s): %s',
+                               cid, attempt, HARNESS_SEND_RETRIES, e)
+                if attempt < HARNESS_SEND_RETRIES:
+                    # 429: серверная пауза (п73.3) — не жать, уважать её
+                    ra = getattr(e, 'retry_after', None)
+                    if ra and ra > delay:
+                        delay = ra
+                    time.sleep(delay)
+                    delay *= 2
+        # Все попытки исчерпаны — страховка через очередь отложенной отправки
+        with self.lock:
+            self.queue.append({
+                'send_at': time.time() + 60,
+                'chat': cid, 'text': text, 'kwargs': dict(kwargs),
+                'tries': 2
+            })
+        self.log.warning('harness: ответ чат=%s не доставлен, передан в '
+                         'очередь отложенной отправки', cid)
+        return False
+
+    def _harness_images(self, cid, d):
+        """Картинка сообщения → (images, notes) для харнеса (п58).
+
+        Слитный ход п64 (sources): картинка каждого сообщения пачки —
+        сбой/пропуск одного не мешает другим.
+
+        images: [{'name', 'mime', 'url'}] — url data-URL base64;
+        notes: честные пометки о пропуске/сбое (нет file_id, потолок
+        размера, ошибка скачивания) — текст уходит модели, ответ
+        остаётся честным, а не молчанием. Не-картинка → ([], []).
+
+        Скачивание ТОЛЬКО В ПАМЯТЬ (п58.1): bytes → base64 → data-URL,
+        на диск ничего не пишется (чувствительные образы не должны
+        оставлять следов; уборка temp-каталога при жёстком убийстве
+        процесса — best effort). bot: fetch_file по file_id;
+        user-режим (MTProto) — fetch_message (чат, message_id);
+        дисковые download_file/download_message не трогаем (agent
+        download, транскрипция голосовых — движку нужен путь файла).
+        Потолок размера — HARNESS_VISION_MAX_BYTES (data-URL
+        раздувает payload и повторяется каждый раунд хода);
+        mime — по расширению записи (photo — JPEG от Telegram,
+        документ — расширение file_name).
+
+        п58.2: байты успешно скачанных картинок копятся в
+        self._harness_media (сброс в начале каждого хода) — для
+        инструмента save_media: модель может записать картинку
+        текущего сообщения на диск по явному запросу (автоматически
+        на диск ничего не пишется — privacy п58.1 сохраняется).
+        """
+        self._harness_media = []   # п58.2: байты только текущего хода
+        images, notes = [], []
+        for s in (d.get('sources') or [d]):
+            info = _agent_image_info(s)
+            if info is None:
+                continue
+            name, ext = info
+            try:
+                if hasattr(self.api, 'download_message'):   # user-режим
+                    data = self.api.fetch_message(s['chat_id'],
+                                                  s['message_id'])
+                elif s.get('file_id'):                      # bot: file_id
+                    data = self.api.fetch_file(s['file_id'])
+                else:
+                    data = None
+                if data is None:
+                    notes.append(f'изображение {name}: нет file_id — '
+                                 'модели не отправлено')
+                    continue
+                size = len(data)
+                if size > HARNESS_VISION_MAX_BYTES:
+                    mib = 1024 * 1024
+                    notes.append(f'изображение {name}: {size // mib} МБ — '
+                                 f'потолок {HARNESS_VISION_MAX_BYTES // mib} '
+                                 'МБ, модели не отправлено')
+                    self.log.warning('harness: изображение пропущено '
+                                     'чат=%s сообщение=%s: размер %s байт',
+                                     cid, s.get('message_id'), size)
+                    continue
+                mime = HARNESS_VISION_MIME.get(ext, 'image/jpeg')
+                images.append({'name': name, 'mime': mime,
+                               'url': 'data:%s;base64,%s' % (
+                                   mime,
+                                   base64.b64encode(data).decode('ascii'))})
+                self._harness_media.append(
+                    {'name': name, 'mime': mime, 'data': data,
+                     'message_id': s.get('message_id')})   # п58.2: save_media
+                self.log.info('harness: изображение чат=%s сообщение=%s '
+                              'имя=%s mime=%s байт=%s',
+                              cid, s.get('message_id'), name, mime, size)
+            except Exception as e:   # noqa: BLE001 — сбой скачивания сессию не рвёт
+                notes.append(f'изображение {name}: не удалось скачать '
+                             f'({type(e).__name__}: {e})')
+                self.log.warning('harness: изображение пропущено чат=%s '
+                                 'сообщение=%s: %s',
+                                 cid, s.get('message_id'), e)
+        return images, notes
+
+    def _forward_marker(self, d):
+        """Маркер пересылки для модели (запрос владельца 2026-12-22):
+        «[переслано: ...]». С источником — «[переслано: оригинал —
+        чат C, сообщение #M, от <имя>]» (forward_chat/forward_mid — из
+        Bot API для каналов, из зеркала для личного чата — фикс
+        v1.48.180; автор — решение владельца 2026-12-22: из записи
+        зеркала, автор ОРИГИНАЛА); без источника — честное
+        «[переслано: источник оригинала не определён]» — модель не
+        спутает копию с оригиналом."""
+        if not d.get('forwarded'):
+            return ''
+        if (d.get('forward_chat') is not None
+                and d.get('forward_mid') is not None):
+            src = (f'[переслано: оригинал — чат {d["forward_chat"]}, '
+                   f'сообщение #{d["forward_mid"]}')
+            author = d.get('forward_author')
+            if author:
+                src += f', от {author}'
+            return src + '] '
+        return '[переслано: источник оригинала не определён] '
+
+    def _media_label(self, d):
+        """Метка медиа без текста («[видео: IMG_1885.mp4]») — для
+        пересланных медиа-сообщений: модель должна видеть, что за
+        сообщение (запрос владельца 2026-12-22). Ключи — как в
+        записи (Bot API); метки русские (как _REPLY_TYPE_LABELS,
+        п63); неизвестный тип — сырое значение."""
+        media = d.get('media')
+        if not media:
+            return ''
+        labels = {'photo': 'изображение', 'document': 'документ',
+                  'video_note': 'голосовое сообщение',
+                  'voice': 'голосовое сообщение', 'audio': 'аудио',
+                  'animation': 'анимация', 'video': 'видео',
+                  'sticker': 'стикер'}
+        label = labels.get(media, media)
+        name = d.get('file_name')
+        return f'[{label}: {name}]' if name else f'[{label}]'
+
+    def _harness_input_text(self, d):
+        """Текст сообщения для харнеса: расшифровка голосового, иначе
+        текст; метка номера сообщения «[сообщение #N]» (решение
+        владельца 2026-12-20: mid для react модель берёт сразу, без
+        поиска по истории; для слитного хода — по одной на каждый
+        source); маркер пересылки «[переслано: ...]» с источником
+        оригинала (запрос владельца 2026-12-22); если админ ответил на
+        сообщение — префикс с номером и цитатой (reply_to/reply_text
+        есть в записи inbox), чтобы модель видела, на что указал
+        админ. Медиа без текста — '' (молча пропускаем); исключение —
+        пересылка: маркер + метка медиа (модель должна видеть
+        пересланное сообщение). Слитный ход п64 (sources): текст
+        каждого сообщения — своей строкой в порядке прихода
+        (маркеры/расшифровки — как у одиночного); для пачки > 1 —
+        заголовок «[пачка: ...]» (решение владельца 2026-12-22:
+        демон сам связывает склеенные сообщения; выбор модели через
+        agent ask — ссылки вперёд/назад дублировали бы порядок
+        прихода и засоряли строки; заголовок даёт факт пачки +
+        установку «одно непрерывное сообщение» для ссылок вида
+        «это/то сообщение»)."""
+        srcs = d.get('sources')
+        if srcs:
+            lines = [p for p in (self._harness_input_text(s)
+                                 for s in srcs) if p]
+            if not lines:
+                return ''          # пачка без текста (всё медиа) — пусто
+            if len(srcs) > 1:
+                n = len(srcs)
+                ids = ', '.join(f'#{s["message_id"]}'
+                                for s in srcs
+                                if s.get('message_id') is not None)
+                seg = f'{n} {_msg_plural(n)} пришли слитно'
+                if ids:
+                    seg += f', порядок: {ids}'
+                head = (f'[пачка: {seg} — воспринимай как одно '
+                        'непрерывное сообщение]')
+                return '\n'.join([head] + lines)
+            return '\n'.join(lines)
+        text = (d.get('transcript') or d.get('text') or '').strip()
+        fwd = self._forward_marker(d)
+        if not text:
+            if fwd:
+                # пересланное медиа без текста — строка с маркером и
+                # меткой (молчаливый пропуск скрыл бы сообщение от
+                # модели — запрос владельца 2026-12-22)
+                mid0 = d.get('message_id')
+                head0 = (f'[сообщение #{mid0}] '
+                         if mid0 is not None else '')
+                return head0 + fwd + self._media_label(d)
+            return ''
+        mid = d.get('message_id')
+        head = f'[сообщение #{mid}] ' if mid is not None else ''
+        head += fwd
+        if d.get('reply_to'):
+            frag = d.get('reply_text') or ''
+            head += (f'[ответ на #{d["reply_to"]}: «{frag}»] ' if frag
+                     else f'[ответ на #{d["reply_to"]}] ')
+        return head + text
+
+    def _harness_answer(self, cid, d):
+        """Сообщение → LLM → ответ в чат. «Печатает…» держится всё
+        время хода (решение владельца 2026-12-18); ошибка модели —
+        честный ответ в чат (детали — в client.log, провайдер в чат не
+        светится).
+
+        Текст сообщения: _harness_input_text (расшифровка голосового /
+        текст + контекст ответа). Картинка (п58): _harness_images —
+        частями запроса модели; пометки о пропуске/сбое (потолок
+        размера, скачивание) — честный текст для модели. Медиа без
+        текста, кроме картинок, — не на что отвечать (молча
+        пропускаем, как раньше). Слитный ход п64 (sources): текст и
+        картинки всех сообщений пачки — один ход модели.
+        """
+        text = self._harness_input_text(d)
+        images, notes = self._harness_images(cid, d)
+        if notes:
+            text = (text + '\n' if text else '') + '\n'.join(notes)
+        if not text and images:
+            # картинка без текста: метка вложения — модель видит
+            # изображение частями запроса, в истории остаётся метка;
+            # метка номера сообщения — как у текста (mid для react)
+            mid = d.get('message_id')
+            mark = f'[сообщение #{mid}] ' if mid is not None else ''
+            text = mark + '[приложено изображение: ' + ', '.join(
+                im['name'] for im in images) + ']'
+        if not text:
+            return
+        # п91: /status — квитанция демона (гейт admin — как у /stop):
+        # строгое совпадение после strip и ведущей метки «[сообщение
+        # #N]» (как у команд харнеса); не-админу — обычный текст модели
+        raw_cmd = text.strip()
+        if raw_cmd.startswith('[сообщение #') and '] ' in raw_cmd:
+            raw_cmd = raw_cmd.split('] ', 1)[1].strip()
+        status_cmd = raw_cmd == '/status' and bool(d.get('admin'))
+        self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
+        self._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
+        self._harness_msg = d       # п58.3: reply_to для save_media
+        n_src = len(d.get('sources') or ())
+        self.log.info('harness: запрос чат=%s сообщение=%s админ=%s%s',
+                      cid, d.get('message_id'), bool(d.get('admin')),
+                      f' слитно={n_src}' if n_src else '')
+        done = threading.Event()
+        threading.Thread(target=self._harness_typing, args=(cid, done),
+                         daemon=True).start()
+        r = None
+        # п64: ask-слот у каждого сообщения пачки свой — ответ уйдёт всем
+        ask_slots = (d.get('ask_slots')
+                     or ([d['ask_slot']] if d.get('ask_slot') else []))
+        # Steering (HARNESS.md «Steering»): колбэки steer-inbox для
+        # границ шага хода (harness._loop). box — потреблённые записи
+        # хода: при откате LLMError restore кладёт их обратно в голову
+        # inbox (следующий ход повторит); при успехе box просто
+        # умирает вместе с вызовом
+        steer_box = []
+
+        def _steer_drain():
+            items = self._steer_take(cid)
+            if not items:
+                return []
+            steer_box.extend(items)
+            parts = [t for t in (self._harness_input_text(x)
+                                 for x in items) if t]
+            # несколько сообщений — одна user-строка (стиль п64)
+            return ['\n'.join(parts)] if parts else []
+
+        def _steer_restore():
+            self._steer_put_front(cid, steer_box)
+            steer_box.clear()
+
+        err = False
+        try:
+            if status_cmd:
+                # п91: /status — LLM не вызывается: сводка демона и
+                # проба статуса модели (system: доставка всегда,
+                # токенов ноль; история сессии не затрагивается)
+                r = {'text': self._status_summary(cid),
+                     'iterations': 0,
+                     'usage': {'prompt_tokens': 0,
+                               'completion_tokens': 0,
+                               'total_tokens': 0, 'cached_tokens': 0},
+                     'limited': False, 'sent': False, 'system': True}
+                answer = r['text']
+            else:
+                r = self.harness.handle(
+                    cid, text, is_admin=bool(d.get('admin')),
+                    author_id=d.get('author_id'),
+                    images=images or None,
+                    chat_title=d.get('chat'),
+                    steer_drain=_steer_drain,
+                    steer_restore=_steer_restore)
+                answer = r.get('text') or ''
+        except LLMError as e:
+            self.log.error('harness: ошибка модели чат=%s: %s', cid, e)
+            answer = HARNESS_ERROR_TEXT
+            err = True    # п66/п84: сбой модели — системное уведомление,
+                          # доставляется всегда
+        except TurnInterrupted as e:
+            # п50: страховка — handle сам гасит прерывание и
+            # возвращает квитанцию; сюда доходит лишь фаза вне
+            # чекпоинтов цикла. Квитанция — системная (доставка
+            # всегда); история уже откачена внутри handle
+            self.log.info('harness: ход прерван чат=%s: %s', cid, e)
+            answer = interrupt_text(e)
+            err = True
+        finally:
+            done.set()
+            self._harness_media = []   # п58.2: байты не держим после хода
+            self._harness_msg = None   # п58.3: запись хода тоже
+        for slot in ask_slots:
+            # ask (п42): результат уходит сокет-клиенту (CLI). done.set()
+            # ДО _send_answer — CLI не блокируется ретраями доставки в
+            # чат; ход при этом обычный (вариант А: ответ доедет и в
+            # чат). Ветка LLMError: CLI получает ту же ошибку, что чат.
+            # Аномальные сбои (не LLMError) слот не заполняют — CLI
+            # получит timed_out (безопасно by design, п42).
+            slot['result'] = {
+                'text': answer,
+                'iterations': (r or {}).get('iterations'),
+                'usage': (r or {}).get('usage')}
+            slot['done'].set()
+        if not answer:
+            return
+        # Доставка (п84, решение владельца 2026-12-21; п85 — стиль):
+        # системные ответы (сбой модели, квитанция /wipe, потолок
+        # токенов) доставляются всегда — модель их не видела и не
+        # отправит тулом. Ход модели: если в последнем тул-раунде был
+        # успешный доставочный вызов (r['sent']), финальный текст
+        # внутренний (единый канал, без дублей); иначе демон
+        # доставляет финальный текст сам — п85: это обычный путь
+        # админ-хода (просто текст), send остаётся для контроля
+        # (другой чат, цитата, account, квитанция). У user-роли
+        # тулов нет — их финал демон доставляет всегда.
+        is_admin_turn = bool(d.get('admin'))
+        r_sent = bool((r or {}).get('sent'))
+        system_answer = err or (r or {}).get('system')
+        if system_answer or not r_sent:
+            self._send_answer(cid, answer)
+            # доставка демоном в админском чате — наблюдаемое
+            # событие в логе (п85: обычный путь финала без send;
+            # п87: маркер переименован — «доставка=страховка» →
+            # «доставка=демон»: после п85 это норма, не страховка;
+            # старые записи client.log остаются со старым именем)
+            mark = (' доставка=демон' if is_admin_turn and not r_sent
+                    and not system_answer else '')
+        else:
+            # п69: итог доставлен send-тулом — финальный текст
+            # внутренний (единый канал, без дублей)
+            mark = ' доставка=тул'
+        # п71: токены — нетто (вал минус кэш-чтения), кэш отдельно
+        u = (r or {}).get('usage') or {}
+        cached = u.get('cached_tokens') or 0
+        net = max(0, (u.get('total_tokens') or 0) - cached)
+        self.log.info('harness: ответ чат=%s длина=%s итераций=%s токенов=%s (кэш=%s)%s',
+                      cid, len(answer), (r or {}).get('iterations'),
+                      net, cached, mark)
+
+    def _harness_typing(self, cid, done, cap=None):
+        """Поддержание «печатает…» на всё время жизни хода (решение
+        владельца 2026-12-18): первый вызов сразу (задача взята в
+        работу), затем продление раз в AGENT_TYPING_REFRESH секунд —
+        пока ход жив (событие done), а не wall-clock потолок.
+        HARNESS_TYPING_SAFETY_CAP — страховка от аномального зависания.
+        Команды «стоп печатает» у Telegram нет: после прекращения
+        продлений индикатор естественно угасает за ~5 секунд."""
+        if cap is None:
+            cap = HARNESS_TYPING_SAFETY_CAP
+        try:
+            self.api.send_chat_action(cid)
+        except TelegramError:
+            pass
+        deadline = time.time() + cap
+        while not done.wait(AGENT_TYPING_REFRESH):
+            if time.time() >= deadline:
+                return
+            try:
+                self.api.send_chat_action(cid)
+            except TelegramError:
+                pass
