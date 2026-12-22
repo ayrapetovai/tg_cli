@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Файловые инструменты харнеса (фазы 10–12): read / write / edit /
-glob / grep / shell; тул code — прямое исполнение Python-кода без
+glob / grep / shell; тул python — прямое исполнение Python-кода без
 файла на диске (п74); веб-инструменты (п48): webfetch / websearch
 (+ достройка SSL-цепочки через crypt32 Windows, п48.1).
 
@@ -81,7 +81,7 @@ SHELL_MAX_TIMEOUT = 600
 # это страховка от вечно живущего осиротевшего держателя
 SHELL_KILL_GRACE = 10
 
-# Тул code (п74, 2026-12-21): лимит размера кода (байты UTF-8) —
+# Тул python (п74, 2026-12-21): лимит размера кода (байты UTF-8) —
 # защита от случайного мегабайтного дампа (решение владельца 7B);
 # превью кода в аудите — первые 500 символов (4A; как %.200s у
 # shell-команд — полное восстановление кода из лога не гарантировано)
@@ -168,10 +168,10 @@ EDIT_DIFF_CONTEXT = 3
 
 # Имена файловых инструментов (как у opencode) + снимки/откат (п35:
 # страховка write/edit для файлов вне git-репозитория) + cd (п56:
-# смена рабочей директории сессии) + code (п74: прямое исполнение
-# Python-кода без файла на диске)
+# смена рабочей директории сессии) + python (п74: прямое исполнение
+# Python-кода без файла на диске; переименован из code, v1.48.162)
 TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep', 'shell',
-                        'code', 'snapshots', 'revert', 'cd',
+                        'python', 'snapshots', 'revert', 'cd',
                         'view_image'})
 
 # Веб-инструменты (п48 PROPOSALS.md, по образцу opencode webfetch/
@@ -870,7 +870,7 @@ def _kill_tree(proc):
         pass
 
 
-# Реестр живых shell/code-процессов (п50: жёсткое прерывание /stop).
+# Реестр живых shell/python-процессов (п50: жёсткое прерывание /stop).
 # Воркер харнеса последователен — все живые процессы принадлежат
 # активному ходу; демон убивает дерево по /stop (kill_live_procs),
 # communicate разблокируется, ход прерывается на ближайшем чекпоинте.
@@ -894,7 +894,7 @@ def _live_unregister(proc):
 
 
 def kill_live_procs():
-    """Убить деревья всех живых shell/code-процессов (п50: /stop
+    """Убить деревья всех живых shell/python-процессов (п50: /stop
     админа). Best effort: мёртвые процессы пропускаются; число
     убитых — в квитанцию демона. Возврат — число убитых."""
     with _LIVE_LOCK:
@@ -1015,8 +1015,8 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     return f'{head}\n{body}'
 
 
-def code_run(arguments, workdir, chat_id=None):
-    """code: прямое исполнение Python-кода без файла на диске (п74,
+def python_run(arguments, workdir, chat_id=None):
+    """python: прямое исполнение Python-кода без файла на диске (п74,
     тикет из чата с ботом, 2026-12-21): код передаётся интерпретатору
     через stdin (python -X utf8 -B -) — без экранирования, без лимита
     командной строки Windows, без __pycache__ (-B, решение 6A).
@@ -1036,14 +1036,14 @@ def code_run(arguments, workdir, chat_id=None):
         arguments = {}
     code = arguments.get('code')
     if not isinstance(code, str) or not code:
-        raise ToolError('code: код не задан')
+        raise ToolError('python: код не задан')
     try:
         code_bytes = code.encode('utf-8')
     except UnicodeEncodeError as e:
-        raise ToolError(f'code: некорректная кодировка (суррогаты): '
+        raise ToolError(f'python: некорректная кодировка (суррогаты): '
                         f'{e}') from e
     if len(code_bytes) > CODE_MAX_BYTES:
-        raise ToolError(f'code: размер превышает лимит '
+        raise ToolError(f'python: размер превышает лимит '
                         f'({CODE_MAX_BYTES // 1024} KB): '
                         f'{len(code_bytes)} байт')
     # Синтаксический пречек (п76): compile() до спавна процесса —
@@ -1052,9 +1052,9 @@ def code_run(arguments, workdir, chat_id=None):
     # от забытого import sys во вложенном коде, инцидент 2026-12-21)
     # закрывает правило само-ревью в промпте.
     try:
-        compile(code_bytes, '<code>', 'exec')
+        compile(code_bytes, '<python>', 'exec')
     except SyntaxError as e:
-        raise ToolError(f'code: синтаксическая ошибка в строке '
+        raise ToolError(f'python: синтаксическая ошибка в строке '
                         f'{e.lineno}: {e.msg}') from e
     cwd = os.path.realpath(str(workdir or os.getcwd()))
     if arguments.get('workdir') not in (None, ''):
@@ -1084,7 +1084,7 @@ def code_run(arguments, workdir, chat_id=None):
         start_preview += '…'
     # Старт — до исполнения: висящий скрипт иначе невидим в
     # диагностике (как у shell, инцидент 2026-12-18)
-    log.info('harness code: старт чат=%s код=%d симв. sha256=%s '
+    log.info('harness python: старт чат=%s код=%d симв. sha256=%s '
              'начало=%s cwd=%s таймаут=%gs',
              chat_id, len(code), sha, start_preview, cwd, timeout)
     # Убийство дерева по таймауту — два слоя как у shell: taskkill /T
@@ -1114,10 +1114,10 @@ def code_run(arguments, workdir, chat_id=None):
                 out = proc.communicate(timeout=SHELL_KILL_GRACE)[0]
             except subprocess.TimeoutExpired:
                 out = b''
-                log.warning('harness code: чат=%s: вывод после убийства '
+                log.warning('harness python: чат=%s: вывод после убийства '
                             'не собран (трубку держит осиротевший '
                             'процесс)', chat_id)
-            log.warning('harness code: чат=%s таймаут %gs sha256=%s',
+            log.warning('harness python: чат=%s таймаут %gs sha256=%s',
                         chat_id, timeout, sha)
             raise ToolError(f'код не завершился за {timeout:g} с; '
                             'процесс остановлен')
@@ -1131,7 +1131,7 @@ def code_run(arguments, workdir, chat_id=None):
     rc = proc.returncode
     output = _decode_shell_output(out or b'')
     shown, full_path = _shell_preview(output)
-    log.info('harness code: чат=%s sha256=%s (%d симв.) cwd=%s rc=%s%s',
+    log.info('harness python: чат=%s sha256=%s (%d симв.) cwd=%s rc=%s%s',
              chat_id, sha, len(code), cwd, rc,
              f' вывод→{full_path}' if full_path else '')
     head = f'exit code: {rc}'
@@ -1504,7 +1504,7 @@ def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
             read_line_limit=0, store=None, diff_context=None,
             diff_enabled=True):
     """Диспетч файлового инструмента по имени; неизвестное имя —
-    ToolError. chat_id — shell и code; shell_exe — только для shell;
+    ToolError. chat_id — shell и python; shell_exe — только для shell;
     read_line_limit — только для read (конфиг harness.read_line_limit);
     store — хранилище снимков (write/edit/snapshots/revert, п35);
     diff_context/diff_enabled — только для edit (п33, конфиг
@@ -1512,7 +1512,7 @@ def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
     key = str(name or '')
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
           'glob': glob_files, 'grep': grep_files,
-          'shell': shell_run, 'code': code_run,
+          'shell': shell_run, 'python': python_run,
           'snapshots': snapshots_list,
           'revert': revert_file, 'cd': cd_workdir,
           'view_image': view_image_file}.get(key)
@@ -1520,7 +1520,7 @@ def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
     if key == 'shell':
         return fn(arguments, workdir, chat_id=chat_id, shell_exe=shell_exe)
-    if key == 'code':
+    if key == 'python':
         return fn(arguments, workdir, chat_id=chat_id)
     args = arguments if isinstance(arguments, dict) else {}
     if key == 'cd':

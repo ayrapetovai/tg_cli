@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты п74: тул code — прямое исполнение Python-кода без
+"""Юнит-тесты п74: тул python — прямое исполнение Python-кода без
 файла на диске (тикет из чата с ботом, 2026-12-21).
 
 Проверяет: вывод и код возврата (формат как у shell, 2A), объединение
@@ -15,7 +15,7 @@ PYTHONIOENCODING, кириллицу в выводе, workdir (резолв + д
 превью ≤500 символов — 4A; полного кода в логе нет), схему и диспетч
 демона.
 
-Запуск: python test_harness_code.py (cwd не важен).
+Запуск: python test_harness_python.py (cwd не важен).
 """
 import json
 import logging
@@ -34,7 +34,7 @@ from tg_cli import agentd, harness_tools
 from tg_cli.config import Config
 from tg_cli.harness_tools import ToolError, execute
 
-TMP = Path(tempfile.gettempdir()) / 'tgcli_code_unit'
+TMP = Path(tempfile.gettempdir()) / 'tgcli_python_unit'
 if TMP.exists():
     shutil.rmtree(TMP, ignore_errors=True)
 # На Windows rmtree асинхронна: каталог может ещё «существовать»
@@ -59,55 +59,55 @@ def check(name, cond):
 
 
 # 1. Вывод и код возврата (2A: формат как у shell)
-r = execute('code', {'code': "print('hello')"}, WD)
-check('code: вывод и код возврата 0',
+r = execute('python', {'code': "print('hello')"}, WD)
+check('python: вывод и код возврата 0',
       r.startswith('exit code: 0') and 'hello' in r)
-r = execute('code', {'code': 'raise SystemExit(3)'}, WD)
-check('code: ненулевой код возврата виден модели',
+r = execute('python', {'code': 'raise SystemExit(3)'}, WD)
+check('python: ненулевой код возврата виден модели',
       r.startswith('exit code: 3'))
-r = execute('code', {'code':
+r = execute('python', {'code':
                      'import sys; sys.stderr.write("err\\n")'}, WD)
-check('code: stderr объединён с stdout', 'err' in r)
-r = execute('code', {'code': 'raise ValueError("boom")'}, WD)
-check('code: необработанное исключение — rc 1 + traceback',
+check('python: stderr объединён с stdout', 'err' in r)
+r = execute('python', {'code': 'raise ValueError("boom")'}, WD)
+check('python: необработанное исключение — rc 1 + traceback',
       r.startswith('exit code: 1') and 'Traceback' in r
       and 'boom' in r)
 
 # 2. Валидация аргументов
 try:
-    execute('code', {'code': ''}, WD)
-    check('code: пустой код — ошибка', False)
+    execute('python', {'code': ''}, WD)
+    check('python: пустой код — ошибка', False)
 except ToolError as e:
-    check('code: пустой код — ошибка', 'код не задан' in str(e))
+    check('python: пустой код — ошибка', 'код не задан' in str(e))
 try:
-    execute('code', {'code': 42}, WD)
-    check('code: код не строка — ошибка', False)
+    execute('python', {'code': 42}, WD)
+    check('python: код не строка — ошибка', False)
 except ToolError:
-    check('code: код не строка — ошибка', True)
-r = execute('code', {'code': '   \n  '}, WD)
-check('code: код из пробелов — no-op, код возврата 0',
+    check('python: код не строка — ошибка', True)
+r = execute('python', {'code': '   \n  '}, WD)
+check('python: код из пробелов — no-op, код возврата 0',
       r.startswith('exit code: 0'))
 
 # 3. Лимит размера (7B) и суррогаты
 try:
-    execute('code', {'code': '#' * (256 * 1024 + 1)}, WD)
-    check('code: размер свыше 256 KB — ошибка', False)
+    execute('python', {'code': '#' * (256 * 1024 + 1)}, WD)
+    check('python: размер свыше 256 KB — ошибка', False)
 except ToolError as e:
-    check('code: размер свыше 256 KB — ошибка',
+    check('python: размер свыше 256 KB — ошибка',
           'превышает лимит' in str(e))
 try:
-    execute('code', {'code': chr(0xD800)}, WD)
-    check('code: одиночный суррогат — ошибка', False)
+    execute('python', {'code': chr(0xD800)}, WD)
+    check('python: одиночный суррогат — ошибка', False)
 except ToolError as e:
-    check('code: одиночный суррогат — ошибка', 'кодировка' in str(e))
+    check('python: одиночный суррогат — ошибка', 'кодировка' in str(e))
 
 # 3b. Синтаксический пречек: compile() до спавна (п76, v1.48.128)
 try:
-    execute('code', {'code': 'def f(:\n    pass\n'}, WD)
-    check('code: синтаксическая ошибка — ошибка с номером строки',
+    execute('python', {'code': 'def f(:\n    pass\n'}, WD)
+    check('python: синтаксическая ошибка — ошибка с номером строки',
           False)
 except ToolError as e:
-    check('code: синтаксическая ошибка — ошибка с номером строки',
+    check('python: синтаксическая ошибка — ошибка с номером строки',
           'синтаксическая ошибка' in str(e) and 'строке 1' in str(e))
 _bomb = {'called': False}
 _orig_popen = subprocess.Popen
@@ -121,25 +121,25 @@ def _bomb_popen(*args, **kwargs):
 subprocess.Popen = _bomb_popen
 try:
     try:
-        execute('code', {'code': 'x === 1\n'}, WD)
+        execute('python', {'code': 'x === 1\n'}, WD)
     except ToolError:
         pass
 finally:
     subprocess.Popen = _orig_popen
-check('code: синтаксическая ошибка — процесс не спавнится',
+check('python: синтаксическая ошибка — процесс не спавнится',
       not _bomb['called'])
 
 # 4. Таймаут (убийство + grace, как у shell)
 t0 = time.time()
 try:
-    execute('code', {'code': 'import time; time.sleep(60)',
+    execute('python', {'code': 'import time; time.sleep(60)',
                      'timeout': 1}, WD)
-    check('code: таймаут — честная ошибка', False)
+    check('python: таймаут — честная ошибка', False)
 except ToolError as e:
-    check('code: таймаут — честная ошибка',
+    check('python: таймаут — честная ошибка',
           'не завершился' in str(e) and time.time() - t0 < 25)
-r = execute('code', {'code': 'print("ok")', 'timeout': 999999}, WD)
-check('code: таймаут сверх потолка — срезан, скрипт жив',
+r = execute('python', {'code': 'print("ok")', 'timeout': 999999}, WD)
+check('python: таймаут сверх потолка — срезан, скрипт жив',
       'exit code: 0' in r and 'ok' in r)
 # Валидация аргумента, а не болевой таймаут выполнения (мутационное
 # ревью 2026-12-22: ранний вариант ловил любой ToolError): сообщение
@@ -155,67 +155,67 @@ def _bomb_popen0(*args, **kwargs):
 
 subprocess.Popen = _bomb_popen0
 try:
-    execute('code', {'code': 'print(1)', 'timeout': 0}, WD)
-    check('code: нулевой таймаут — ошибка', False)
+    execute('python', {'code': 'print(1)', 'timeout': 0}, WD)
+    check('python: нулевой таймаут — ошибка', False)
 except ToolError as e:
-    check('code: нулевой таймаут — сообщение валидации',
+    check('python: нулевой таймаут — сообщение валидации',
           'положительным' in str(e))
 finally:
     subprocess.Popen = _orig_popen0
-check('code: нулевой таймаут — процесс не спавнился',
+check('python: нулевой таймаут — процесс не спавнился',
       not _bomb0['called'])
 
 # 5. stdin внутри скрипта пуст (1A)
-r = execute('code', {'code':
+r = execute('python', {'code':
                      'import sys; print(repr(sys.stdin.read()))'}, WD)
-check('code: stdin внутри скрипта пуст (EOF)', "''" in r)
+check('python: stdin внутри скрипта пуст (EOF)', "''" in r)
 
 # 6. Интерпретатор (3A) и окружение
-r = execute('code', {'code': 'import sys; print(sys.executable)'}, WD)
-check('code: интерпретатор — sys.executable (питон демона)',
+r = execute('python', {'code': 'import sys; print(sys.executable)'}, WD)
+check('python: интерпретатор — sys.executable (питон демона)',
       sys.executable in r)
-r = execute('code', {'code':
+r = execute('python', {'code':
                      'import os; print(os.environ.get('
                      '"TGCLI_CHAT_ID"))'}, WD, chat_id='42')
-check('code: TGCLI_CHAT_ID в окружении', '42' in r)
-r = execute('code', {'code':
+check('python: TGCLI_CHAT_ID в окружении', '42' in r)
+r = execute('python', {'code':
                      'import os; print(os.environ.get('
                      '"PYTHONIOENCODING"))'}, WD)
-check('code: PYTHONIOENCODING=utf-8 в окружении', 'utf-8' in r)
+check('python: PYTHONIOENCODING=utf-8 в окружении', 'utf-8' in r)
 
 # 7. Кириллица в выводе
-r = execute('code', {'code': "print('Привет мир')"}, WD)
-check('code: кириллица в выводе — читаемо', 'Привет мир' in r)
+r = execute('python', {'code': "print('Привет мир')"}, WD)
+check('python: кириллица в выводе — читаемо', 'Привет мир' in r)
 
 # 8. workdir (резолв + доступ по всей системе, как у shell)
-r = execute('code', {'code': 'import os; print(os.getcwd())',
+r = execute('python', {'code': 'import os; print(os.getcwd())',
                      'workdir': 'zzwork'}, WD)
-check('code: workdir — скрипт видит подкаталог', 'zzwork' in r)
-WIDE = TMP.parent / 'tgcli_code_wide'
+check('python: workdir — скрипт видит подкаталог', 'zzwork' in r)
+WIDE = TMP.parent / 'tgcli_python_wide'
 WIDE.mkdir(parents=True, exist_ok=True)
-r = execute('code', {'code': 'import os; print(os.getcwd())',
+r = execute('python', {'code': 'import os; print(os.getcwd())',
                      'workdir': str(WIDE)}, WD)
-check('code: абсолютный workdir вне — разрешён',
-      'tgcli_code_wide' in r)
+check('python: абсолютный workdir вне — разрешён',
+      'tgcli_python_wide' in r)
 
 # 9. -B: импорт локального модуля из cwd работает, __pycache__ нет
 moddir = TMP / 'modpkg'
 moddir.mkdir(exist_ok=True)
 (moddir / 'mymod.py').write_text('VALUE = 42\n', encoding='utf-8')
-r = execute('code', {'code':
+r = execute('python', {'code':
                      'import sys\n'
                      f'sys.path.insert(0, r"{moddir}")\n'
                      'import mymod\n'
                      'print(mymod.VALUE)'}, WD)
-check('code: импорт локального модуля из workdir — работает',
+check('python: импорт локального модуля из workdir — работает',
       'exit code: 0' in r and '42' in r)
-check('code: -B — __pycache__ рядом с модулем не создан',
+check('python: -B — __pycache__ рядом с модулем не создан',
       not (moddir / '__pycache__').exists())
 
 # 10. Большой вывод — усечение (переиспользование _shell_preview)
-r = execute('code', {'code':
+r = execute('python', {'code':
                      'for i in range(3000): print(f"line {i}")'}, WD)
-check('code: большой вывод — превью и пометка с путём файла',
+check('python: большой вывод — превью и пометка с путём файла',
       'truncated: showing 500 of 3000 lines' in r
       and 'full output saved to' in r)
 
@@ -235,28 +235,28 @@ h = Capture()
 log.addHandler(h)
 audit_code = "print('audit-me')"
 try:
-    execute('code', {'code': audit_code}, WD, chat_id='7')
+    execute('python', {'code': audit_code}, WD, chat_id='7')
     long_code = ('print(1)\n' * 2000) + '# TAIL_MARKER_XYZ\n'
-    execute('code', {'code': long_code}, WD, chat_id='8')
+    execute('python', {'code': long_code}, WD, chat_id='8')
 finally:
     log.removeHandler(h)
 start_idx = next((i for i, m in enumerate(records)
-                  if 'harness code: старт' in m and 'чат=7' in m),
+                  if 'harness python: старт' in m and 'чат=7' in m),
                  None)
 res_idx = next((i for i, m in enumerate(records)
-                if 'harness code:' in m and 'rc=0' in m
+                if 'harness python:' in m and 'rc=0' in m
                 and 'чат=7' in m), None)
-check('code: аудит — лог СТАРТА до результата (порядок)',
+check('python: аудит — лог СТАРТА до результата (порядок)',
       start_idx is not None and res_idx is not None
       and start_idx < res_idx)
-check('code: аудит — число символов, sha256, начало кода',
+check('python: аудит — число символов, sha256, начало кода',
       start_idx is not None
       and f'код={len(audit_code)} симв.' in records[start_idx]
       and 'sha256=' in records[start_idx]
       and 'audit-me' in records[start_idx])
 start8 = next((m for m in records
-               if 'harness code: старт' in m and 'чат=8' in m), None)
-check('code: аудит — превью ≤500 симв., полного кода в логе нет',
+               if 'harness python: старт' in m and 'чат=8' in m), None)
+check('python: аудит — превью ≤500 симв., полного кода в логе нет',
       start8 is not None and len(start8) < 1200
       and not any('TAIL_MARKER_XYZ' in m for m in records))
 
@@ -277,7 +277,7 @@ if sys.platform == 'win32':
             time.sleep(0.2)
         return not _pid_alive(pid)
 
-    pidfile = TMP / 'code_tree_pid.txt'
+    pidfile = TMP / 'python_tree_pid.txt'
     tree_code = (
         'import os, subprocess, sys, time\n'
         'child = subprocess.Popen([sys.executable, "-c", '
@@ -286,20 +286,20 @@ if sys.platform == 'win32':
         '    f.write(str(os.getpid()) + " " + str(child.pid))\n'
         'time.sleep(120)\n')
     try:
-        execute('code', {'code': tree_code, 'timeout': 3}, WD)
-        check('code: таймаут с потомком — ошибка', False)
-        check('code: таймаут — дерево убито (родитель+потомок)',
+        execute('python', {'code': tree_code, 'timeout': 3}, WD)
+        check('python: таймаут с потомком — ошибка', False)
+        check('python: таймаут — дерево убито (родитель+потомок)',
               False)
     except ToolError as e:
-        check('code: таймаут с потомком — ошибка',
+        check('python: таймаут с потомком — ошибка',
               'не завершился' in str(e))
         if pidfile.exists():
             parent_pid, child_pid = pidfile.read_text().split()
-            check('code: таймаут — дерево убито (родитель+потомок)',
+            check('python: таймаут — дерево убито (родитель+потомок)',
                   _wait_dead(int(child_pid))
                   and _wait_dead(int(parent_pid)))
         else:
-            check('code: таймаут — дерево убито (родитель+потомок)',
+            check('python: таймаут — дерево убито (родитель+потомок)',
                   False)
 
 # 13. Демон: схема и диспетч
@@ -322,21 +322,21 @@ p.write_text(json.dumps({'token': 'x', 'admins': [ADMIN_ID],
 cfg = Config(p)
 d = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
                        {ADMIN_ID}, 'allow')
-check('harness_tools: code в TOOL_NAMES',
-      'code' in harness_tools.TOOL_NAMES)
-check('agentd: code в HARNESS_TOOL_NAMES',
-      'code' in agentd.HARNESS_TOOL_NAMES)
+check('harness_tools: python в TOOL_NAMES',
+      'python' in harness_tools.TOOL_NAMES)
+check('agentd: python в HARNESS_TOOL_NAMES',
+      'python' in agentd.HARNESS_TOOL_NAMES)
 schema = next(s for s in agentd.HARNESS_TOOL_SCHEMAS
-              if s['function']['name'] == 'code')
-check('схема code: required=code, свойства code/workdir/timeout',
+              if s['function']['name'] == 'python')
+check('схема python: required=code, свойства code/workdir/timeout',
       schema['function']['parameters']['required'] == ['code']
       and set(schema['function']['parameters']['properties'])
       == {'code', 'workdir', 'timeout'})
 d._harness_chat = '99'
-r = d._harness_tool('code', {'code':
+r = d._harness_tool('python', {'code':
                              'import os; print(os.environ.get('
                              '"TGCLI_CHAT_ID"))'})
-check('диспетч: code через _harness_tool (чат из контекста)',
+check('диспетч: python через _harness_tool (чат из контекста)',
       'exit code: 0' in r and '99' in r)
 
 # Итог

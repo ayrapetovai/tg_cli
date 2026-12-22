@@ -4,10 +4,10 @@
 у detached-демона без флага каждый спавн всплывало видимое окно —
 Win11: хост Windows Terminal, CASCADIA_HOSTING_WINDOW_CLASS; замер
 зонда: +2 окна на спавн без флага, +0 с флагом; заметил владелец в
-живом тесте при использовании тула code).
+живом тесте при использовании тула python).
 
 Проверяет: константу _NO_WINDOW в модулях и что creationflags
-доходит до всех точек спавна: shell_run (обе ветки), code_run,
+доходит до всех точек спавна: shell_run (обе ветки), python_run,
 _kill_tree (taskkill), McpClient.start, security (whoami/icacls),
 voice/tts (pip install). Механика: подмена subprocess.Popen/run/
 check_output и os.killpg рекордерами (восстановление в finally).
@@ -90,9 +90,9 @@ check('shell_run: creationflags доходит (override шелла)',
       bool(FakeProc.instances)
       and FakeProc.instances[-1].kwargs.get('creationflags') == EXPECT)
 
-# 3. code_run
-with_popen(lambda: harness_tools.code_run({'code': 'print(1)'}, WD))
-check('code_run: creationflags доходит',
+# 3. python_run
+with_popen(lambda: harness_tools.python_run({'code': 'print(1)'}, WD))
+check('python_run: creationflags доходит',
       bool(FakeProc.instances)
       and FakeProc.instances[-1].kwargs.get('creationflags') == EXPECT)
 
