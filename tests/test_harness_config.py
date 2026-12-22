@@ -168,8 +168,8 @@ check('неизвестные ключи: предупреждение в лог
 err = harness_config_error({'enabled': True, 'model': 'm',
                             'workdir': 'x', 'context_tokens_user': 5})
 check('известные ключи (workdir/context_tokens_user): тихо', err is None)
-# п98: старый единый ключ context_tokens — известный, но игнорируется:
-# прицельное предупреждение об устаревании (а не «неизвестный ключ»)
+# п98.1: старый единый ключ context_tokens не обрабатывается —
+# как любой неизвестный ключ (решение владельца 2026-12-22)
 cap_dep = _Capture()
 _tglog.addHandler(cap_dep)
 try:
@@ -179,10 +179,9 @@ finally:
     _tglog.removeHandler(cap_dep)
 check('п98: старый ключ context_tokens — старт не блокируется',
       err is None)
-check('п98: старый ключ context_tokens — прицельное предупреждение',
-      any('context_tokens устарел' in m for m in cap_dep.messages))
-check('п98: старый ключ — без ложных «неизвестных ключей»',
-      not any('неизвестные ключи' in m for m in cap_dep.messages))
+check('п98: старый ключ — как неизвестный (общее предупреждение)',
+      any('неизвестные ключи' in m and 'context_tokens' in m
+          for m in cap_dep.messages))
 err = harness_config_error({'enabled': False, 'мусор': 1})
 check('enabled=false: неизвестные ключи игнорируются', err is None)
 

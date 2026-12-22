@@ -304,22 +304,10 @@ def harness_config_error(harness_section):
             return (f'enabled=true, но harness.temperature — не число '
                     f'в диапазоне 0–2 ({t_val!r})')
 
-    # Старый единый ключ context_tokens (п98): разбит на
-    # context_tokens_user/context_tokens_admin; ключ известный, но
-    # игнорируется — прицельное предупреждение (вместо «неизвестный
-    # ключ»: конфиги с живым context_tokens стартуют с понятной
-    # подсказкой, что делать)
-    if 'context_tokens' in harness_section:
-        from .logging_setup import get_logger
-        get_logger().warning(
-            'harness: context_tokens устарел — разбит на '
-            'context_tokens_user (окно обычных пользователей) и '
-            'context_tokens_admin (окно админа); ключ игнорируется, '
-            'удали его из конфига')
-
     # Неизвестные ключи — предупреждение в журнал, старт не блокируем
-    unknown = (set(harness_section.keys())
-               - set(HARNESS_DEFAULTS.keys()) - {'context_tokens'})
+    # (старый context_tokens не обрабатывается: как любой неизвестный —
+    # решение владельца 2026-12-22)
+    unknown = set(harness_section.keys()) - set(HARNESS_DEFAULTS.keys())
     if unknown:
         from .logging_setup import get_logger
         get_logger().warning('harness: неизвестные ключи в конфиге: %s',

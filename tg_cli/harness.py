@@ -1698,9 +1698,8 @@ class Harness:
 
     def __init__(self, client, sessions=None, executor=None,
                  max_iters=25, prompts=None, tool_schemas=None,
-                 budget=None, context_tokens=None,
-                 context_tokens_user=None, context_tokens_admin=None,
-                 compact_keep=8000,
+                 budget=None, context_tokens_user=16000,
+                 context_tokens_admin=32000, compact_keep=8000,
                  background=True, compact_buffer=None, summary_client=None,
                  interrupt_check=None, agents_md=True,
                  agents_md_global=None, agents_md_extra=None, workdir=None,
@@ -1730,18 +1729,9 @@ class Harness:
         # Окна контекста по ролям хода (п98): user — сессии обычных
         # пользователей, admin — сессии админа; окно выбирается по
         # роли хода (session.role: 'admin'/'user' — ставится в handle
-        # по admin-маркеру демона). context_tokens — старый единый
-        # ключ (совместимость): если окна ролей не заданы — обеими
-        # окнами считается он; дефолты 16k/32k. Потолок
-        # компактификации = окно минус буфер (compact_buffer; дефолт
-        # 15%, минимум 16k — как calculateCeiling у opencode):
-        # _ceiling(role)
-        if context_tokens_user is None:
-            context_tokens_user = (context_tokens if context_tokens
-                                   is not None else 16000)
-        if context_tokens_admin is None:
-            context_tokens_admin = (context_tokens if context_tokens
-                                    is not None else 32000)
+        # по admin-маркеру демона). Потолок компактификации = окно
+        # минус буфер (compact_buffer; дефолт 15%, минимум 16k — как
+        # calculateCeiling у opencode): _ceiling(role)
         self.context_tokens_user = int(context_tokens_user)
         self.context_tokens_admin = int(context_tokens_admin)
         self.compact_keep = compact_keep       # хвост после компактификации
