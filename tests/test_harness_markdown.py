@@ -11,7 +11,10 @@
   сбоях в очередь встаёт уже сконвертированный текст + parse_mode;
 - edit (op_edit): конвертация + parse_mode; фолбэк на caption —
   reply_markup отброшен, parse_mode сохранён;
-- медиа (op_send_media): подпись не тронута (plain).
+- медиа (op_send_media): подпись не тронута (plain);
+- п94: markdown-таблицы → <pre> с выравниванием колонок (шапка
+  жирным, эмодзи-ширина, инлайн-разметка в ячейках, \\| — литерал,
+  не-табличные строки с | не трогаются).
 
 Запуск: python test_harness_markdown.py (cwd не важен).
 """
@@ -27,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
 from tg_cli.api import TelegramError
+from tg_cli.commands import md_to_html
 from tg_cli.config import Config
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_markdown'
@@ -232,6 +236,36 @@ try:
           api.sent[0][1] == '<pre><code class="language-python">'
                             'if a &lt; b and c &gt; d:\n'
                             '    pass</code></pre>')
+
+    # 13. п94: markdown-таблицы → <pre> с выравниванием колонок
+    check('таблица: точный рендер, шапка жирным',
+          md_to_html('| a | b |\n|---|---|\n| 1 | 2 |')
+          == '<pre><b>| a | b |</b>\n| 1 | 2 |</pre>')
+    tbl = ('текст до\n| # | Задача | Выбор |\n|---|--------|-------|\n'
+           '| 1 | Дата | shell |\n| 2 | Арифм | python |\nтекст после')
+    check('таблица: рендер + текст вокруг сохранён, колонки ровны',
+          md_to_html(tbl) ==
+          'текст до\n<pre><b>| # | Задача | Выбор  |</b>\n'
+          '| 1 | Дата   | shell  |\n| 2 | Арифм  | python |</pre>\n'
+          'текст после')
+    check('таблица: разделитель |---| не виден',
+          '---' not in md_to_html(tbl))
+    check('таблица: эмодзи — ширина 2, колонки ровные',
+          md_to_html('| знак | x |\n|---|---|\n| ✅ | y |')
+          == '<pre><b>| знак | x |</b>\n| ✅   | y |</pre>')
+    check('таблица: инлайн-разметка в ячейках сконвертирована',
+          md_to_html('| `x` | b |\n|---|---|\n| **ж** | y |')
+          == '<pre><b>| <code>x</code> | b |</b>\n| <b>ж</b> | y |</pre>')
+    check('таблица: \\| — литеральный pipe в ячейке',
+          md_to_html('| a \\| b | c |\n|---|---|\n| 1 | 2 |')
+          == '<pre><b>| a | b | c |</b>\n| 1     | 2 |</pre>')
+    check('таблица: строки с | без разделителя — как есть',
+          md_to_html('| a | b\nc | d |') == '| a | b\nc | d |')
+    api, d = make_daemon()
+    d.op_send({'chat': '100',
+               'text': '| a | b |\n|---|---|\n| 1 | 2 |'})
+    check('таблица: путь демона op_send — <pre> в отправке',
+          api.sent[0][1] == '<pre><b>| a | b |</b>\n| 1 | 2 |</pre>')
 
 finally:
     time.sleep = _real_sleep

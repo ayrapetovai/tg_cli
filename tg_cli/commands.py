@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -2077,6 +2078,8 @@ def _agent_restart(ctx, args, ui):
 # только со схемой http/https/tg (остальные остаются литералами).
 _MD_URL = r'(?:https?://|tg://)[^\s)]+'
 _MD_LANG = re.compile(r'^[A-Za-z0-9_+-]{1,20}$')
+# Ячейка-разделитель markdown-таблицы (---, :--:, --:; п94)
+_MD_TABLE_SEP = re.compile(r'^:?-+:?$')
 
 
 def md_to_html(text):
@@ -2090,6 +2093,10 @@ def md_to_html(text):
     молча игнорирует (обычный моноширинный блок).
     Блоки кода и инлайн-код прячутся в плейсхолдеры до остальной
     конвертации — разметка внутри кода остаётся литералом.
+    Markdown-таблицы (шапка + разделитель |---| + строки) рисуются
+    моноширинным <pre>-блоком с выравниванием колонок (заголовок —
+    жирным): в Telegram нативных таблиц нет, а пейпы без выравнивания
+    «разъезжаются» в пропорциональном шрифте (п94).
     """
     text = (text.replace('&', '&amp;')
                 .replace('<', '&lt;')
@@ -2131,6 +2138,72 @@ def md_to_html(text):
     text = re.sub(r'(?<!\w)_(?!\s)([^_\n]+?)(?<!\s)_(?!\w)',
                   r'<i>\1</i>', text)
     text = re.sub(r'~~(?=\S)(.+?)(?<=\S)~~', r'<s>\1</s>', text)
+
+    # Markdown-таблицы → моноширинный <pre> с выравниванием колонок
+    # (п94). Детект: подряд идущие строки, начинающиеся и
+    # заканчивающиеся на |; вторая строка — разделитель ячеек из
+    # тире (---, :--:, --:). Колонки выравниваются по ширине
+    # отображения (широкие восточноазиатские/эмодзи — ширина 2);
+    # шапка — жирным; инлайн-разметка в ячейках уже сконвертирована
+    # (плейсхолдеры резолвятся и для ширины, и для сборки блока).
+    def _cell_width(html):
+        plain = re.sub(r'<[^>]+>', '',
+                       re.sub(r'\x00(\d+)\x00',
+                              lambda m: blocks[int(m.group(1))], html))
+        return sum(2 if unicodedata.east_asian_width(ch) in 'WF'
+                   else 1 for ch in plain)
+
+    def _table_cells(line):
+        s = line.strip()[1:-1].replace('\\|', '\x01')
+        return [c.replace('\x01', '|').strip() for c in s.split('|')]
+
+    def _is_table_line(line):
+        s = line.strip()
+        return len(s) >= 2 and s.startswith('|') and s.endswith('|')
+
+    lines = text.split('\n')
+    out = []
+    i = 0
+    while i < len(lines):
+        if not _is_table_line(lines[i]):
+            out.append(lines[i])
+            i += 1
+            continue
+        block = []
+        j = i
+        while j < len(lines) and _is_table_line(lines[j]):
+            block.append(lines[j])
+            j += 1
+        sep = _table_cells(block[1]) if len(block) >= 2 else []
+        if len(block) < 2 or not sep or not all(
+                _MD_TABLE_SEP.match(c) for c in sep):
+            out.extend(block)   # не таблица — строки как есть
+            i = j
+            continue
+        rows = [_table_cells(block[0])]
+        rows.extend(_table_cells(x) for x in block[2:])
+        n_cols = max(len(r) for r in rows)
+        widths = [max(_cell_width(r[c]) for r in rows if c < len(r))
+                  for c in range(n_cols)]
+        tbl = []
+        for k, r in enumerate(rows):
+            cells = []
+            for c in range(n_cols):
+                cell = r[c] if c < len(r) else ''
+                cells.append(cell
+                             + ' ' * max(widths[c] - _cell_width(cell),
+                                         0))
+            line = '| ' + ' | '.join(cells) + ' |'
+            tbl.append(('<b>' + line + '</b>') if k == 0 else line)
+        html = '<pre>' + '\n'.join(tbl) + '</pre>'
+        # Плейсхолдеры внутри блока резолвим сразу: финальный
+        # возврат уже вставленное содержимое не пересканирует
+        html = re.sub(r'\x00(\d+)\x00',
+                      lambda m: blocks[int(m.group(1))], html)
+        out.append(_stash(html))
+        i = j
+    text = '\n'.join(out)
+
     # Возврат кода на место (плейсхолдеры \x00N\x00 → собранный HTML)
     return re.sub(r'\x00(\d+)\x00', lambda m: blocks[int(m.group(1))], text)
 
