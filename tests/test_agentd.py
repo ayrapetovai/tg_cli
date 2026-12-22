@@ -1560,7 +1560,7 @@ d25._harness_steer = {}
 calls25 = []
 
 
-def fake_answer25(cid, rec):
+def fake_answer25(cid, rec, steer_out=None):
     calls25.append((cid, rec))
     if rec.get('message_id') == 1:
         # «пришли во время хода»: к концу хода inbox непуст
@@ -2149,6 +2149,170 @@ print('30. п53 ч.2 OK: offset персистится в agentd.offset.json р�
       'фолбэк 0; явный аргумент приоритетнее), запись на границе '
       'батча и при выключении, пустой батч/offset=0 — без записи; '
       'первая запись за жизнь демона — info-строка в журнал')
+
+# 31. п100 (решение владельца 2026-12-22): курсор «прочитано» движется
+#      по завершённым ходам харнеса — «непрочитанных» в /status реальный
+#      бэклог (живой кейс: 7 отвеченных сообщений — «непрочитанных 7»;
+#      курсор двигали только poll/wait). Соотнесение по идентичности
+#      объекта (тот же dict: конвейер → очередь → ход; слитая пачка —
+#      sources п64), монотонно; потреблённый steer покрыт; откат
+#      (LLMError) возвращает записи — курсор их не двигает (повторит
+#      остаточный ход); крах — бэклог виден; голый демон без inbox —
+#      no-op; в харнес-режиме ветка cursor _typing_tick выключена
+#      (фантомное «печатает…» после доставки ответа)
+
+# а. _turn_records: слитая пачка — sources; одиночная запись — [запись]
+assert agentd.AgentDaemon._turn_records({'sources': [1, 2]}) == [1, 2]
+assert agentd.AgentDaemon._turn_records({'message_id': 1}) \
+    == [{'message_id': 1}]
+
+# б. _harness_mark_read: идентичность, монотонность (назад не откат),
+#      записи вне inbox — no-op; голый демон без inbox / пустой inbox —
+#      no-op (фикстуры секций 18/25/26)
+d31 = _mk19()
+r31a = {'message_id': 1, 'text': 'а'}
+r31b = {'message_id': 2, 'text': 'б'}
+r31c = {'message_id': 3, 'text': 'в'}
+d31.inbox = [r31a, r31b, r31c]
+d31.cursor = 0
+d31._harness_mark_read([r31b])
+assert d31.cursor == 2, d31.cursor
+d31._harness_mark_read([r31a])            # старая запись — монотонно
+assert d31.cursor == 2, d31.cursor
+d31._harness_mark_read([r31c])
+assert d31.cursor == 3, d31.cursor
+d31._harness_mark_read([{'message_id': 99}])   # вне inbox — без движения
+assert d31.cursor == 3, d31.cursor
+d31b = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+d31b.lock = threading.Lock()
+d31b._harness_mark_read([r31a])           # без inbox — не падает
+d31empty = _mk19()
+d31empty.cursor = 0
+d31empty._harness_mark_read([r31a])
+assert d31empty.cursor == 0, d31empty.cursor
+
+# в. e2e успех: ход + потреблённый steer (граница шага) — курсор покрыл
+#      обе записи
+base31 = {'message_id': 54, 'text': 'основное', 'admin': True}
+inj31 = {'message_id': 55, 'text': 'а ещё вот это', 'admin': True}
+llm31 = _Client26([{'text': None,
+                    'tool_calls': [{'id': 'c', 'name': 'f',
+                                    'arguments': {}}],
+                    'usage': {}},
+                   {'text': 'учёл', 'tool_calls': [], 'usage': {}}],
+                  on_call=lambda n: _inject26(d31e2e, '100', inj31)
+                  if n == 1 else None)
+d31e2e = _mk26(H26(llm31, max_iters=5))
+d31e2e.inbox = [base31, inj31]
+d31e2e.cursor = 0
+d31e2e._harness_turn('100', base31)
+assert d31e2e.cursor == 2, d31e2e.cursor   # батч (#54) + steer (#55)
+assert d31e2e._harness_steer == {}, 'inbox потреблён'
+
+# г. LLMError: steer восстановлен (остаточный ход повторит) — курсор
+#      его НЕ двигает; остаточный ход потребил — двигает. Снимки курсора
+#      на вызовах LLM: 1-й — 0; сбой (restore очищает steer_out) — 0;
+#      остаточный ход — 1 (батч помечен после хода с ошибкой)
+base31d = {'message_id': 54, 'text': 'основное', 'admin': True}
+inj31d = {'message_id': 55, 'text': 'остаток', 'admin': True}
+cursors31 = []
+
+
+def _hook31d(n):
+    if n == 1:
+        _inject26(d31err, '100', inj31d)
+    cursors31.append(d31err.cursor)
+
+
+llm31d = _Client26([{'text': None,
+                     'tool_calls': [{'id': 'c', 'name': 'f',
+                                     'arguments': {}}],
+                     'usage': {}},
+                    LE26('провайдер лёг'),
+                    {'text': 'остаток обработан', 'tool_calls': [],
+                     'usage': {}}],
+                   on_call=_hook31d)
+d31err = _mk26(H26(llm31d, max_iters=5))
+d31err.inbox = [base31d, inj31d]
+d31err.cursor = 0
+d31err._harness_turn('100', base31d)
+assert cursors31 == [0, 0, 1], cursors31
+assert d31err.cursor == 2, d31err.cursor   # остаток потреблён — помечен
+
+# д. аномальный крах хода: курсор не движется (бэклог остаётся видимым)
+d31crash = _mk26(H26(_Client26([{'text': 'x', 'tool_calls': [],
+                                 'usage': {}}]), max_iters=5))
+rec31crash = {'message_id': 60, 'text': 'крах', 'admin': True}
+d31crash.inbox = [rec31crash]
+d31crash.cursor = 0
+
+
+def _boom31(cid, d, steer_out=None):
+    raise RuntimeError('boom')
+
+
+d31crash._harness_answer = _boom31
+try:
+    d31crash._harness_turn('100', rec31crash)
+    raise AssertionError('крах должен пробрасываться')
+except RuntimeError:
+    pass
+assert d31crash.cursor == 0, d31crash.cursor
+
+# е. слитая пачка (sources п64): покрыты все записи хода; невзятые —
+#      остаются непрочитанными
+r31f1 = {'message_id': 70, 'text': 'а'}
+r31f2 = {'message_id': 71, 'text': 'б'}
+r31f3 = {'message_id': 72, 'text': 'в'}
+d31merge = _mk26(H26(_Client26([{'text': 'ок', 'tool_calls': [],
+                                 'usage': {}}]), max_iters=5))
+d31merge.inbox = [r31f1, r31f2, r31f3]
+d31merge.cursor = 0
+d31merge._harness_answer = lambda cid, d, steer_out=None: None
+d31merge._harness_turn(
+    '100', {'message_id': 71, 'text': 'б',
+            'sources': [r31f1, r31f2], 'admin': True})
+assert d31merge.cursor == 2, d31merge.cursor   # #70, #71; #72 — не брался
+
+# ж. _typing_tick: в харнес-режиме ветка cursor выключена (иначе —
+#      фантомное «печатает…»: _send_answer не зовёт _mark_sent,
+#      sent_lines залипает); без харнеса — как раньше; getattr-страховка
+#      голого демона без атрибута harness
+class _Api31:
+    def __init__(self):
+        self.actions = []
+
+    def send_chat_action(self, chat_id, action='typing'):
+        self.actions.append(chat_id)
+        return True
+
+
+def _mk31tick(harness_obj):
+    d = _mk19()
+    d.api = _Api31()
+    d.tk = {'last_fire': 0.0, 'since': None}
+    d.inbox = [{'chat_id': 42, 'text': 'а'}, {'chat_id': 43, 'text': 'б'}]
+    d.cursor = 2
+    d.sent_lines = 0
+    d.harness = harness_obj
+    return d
+
+
+d31tick = _mk31tick(object())            # харнес включён — тишина
+d31tick._typing_tick()
+assert d31tick.api.actions == [], d31tick.api.actions
+assert d31tick.tk['since'] is None
+d31tick2 = _mk31tick(None)               # харнес выключен — как раньше
+d31tick2._typing_tick()
+assert d31tick2.api.actions == [42, 43], d31tick2.api.actions
+d31tick3 = _mk31tick(None)
+del d31tick3.harness                     # голый демон без атрибута
+d31tick3._typing_tick()
+assert d31tick3.api.actions == [42, 43], d31tick3.api.actions
+print('31. п100 OK: курсор движется по завершённым ходам — батч+sources, '
+      'потреблённый steer; откат LLMError курсор не двигает (остаточный '
+      'ход потребил); крах — бэклог виден; без inbox — no-op; '
+      '_typing_tick: ветка cursor в харнес-режиме выключена')
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)

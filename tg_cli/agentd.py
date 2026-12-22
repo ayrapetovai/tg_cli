@@ -261,7 +261,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # п64: окно объединения сообщений (сек; 0 — выключено)
         self._merge_window = float(self.cfg.harness_merge_window)
         self.inbox = []             # принятые сообщения (list, порядок)
-        self.cursor = 0             # позиция прочитанного (двигают poll/wait)
+        self.cursor = 0             # позиция прочитанного (двигают poll/
+                                    # wait и харнес по завершённым ходам,
+                                    # п100 — «прочитано» = обработано)
         self.sent_lines = 0         # метка ответа (send/skip)
         self.inbox_bytes = 0        # приблизительный объём inbox (байты)
         self.received = 0

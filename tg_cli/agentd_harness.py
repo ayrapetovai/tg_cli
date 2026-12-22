@@ -418,6 +418,39 @@ class HarnessMixin:
                     return d
         return None
 
+    @staticmethod
+    def _turn_records(d):
+        """Записи хода: слитая пачка (sources, п64) либо сама запись."""
+        return d.get('sources') or [d]
+
+    def _harness_mark_read(self, records):
+        """Курсор «прочитано» (inbox) вперёд по обработанным записям
+        (п100, решение владельца 2026-12-22). Раньше в харнес-режиме
+        курсор двигали только poll/wait — потому «непрочитанных» в
+        /status залипало на «принято с момента старта» (живой кейс
+        владельца: 7 отвеченных сообщений — «непрочитанных 7»). Теперь
+        харнес двигает курсор после завершённого хода («прочитано» =
+        обработано/отвечено). Соотнесение по идентичности объекта (тот
+        же dict идёт конвейер → очередь → ход; слитая пачка — sources
+        п64), обратный проход inbox (свежие вероятнее — прецедент
+        _harness_inbox_record), монотонно (назад не откатывается:
+        steer/burst могут переставлять порядок). Семантика poll/wait не
+        меняется. Голый демон без inbox (тесты) — no-op."""
+        if not records:
+            return
+        inbox = getattr(self, 'inbox', None)
+        if not inbox:
+            return
+        with self.lock:
+            top = getattr(self, 'cursor', 0)
+            for rec in records:
+                for i in range(len(inbox) - 1, -1, -1):
+                    if inbox[i] is rec:
+                        if i + 1 > top:
+                            top = i + 1
+                        break
+            self.cursor = top
+
     def _harness_fetch_image_bytes(self, d):
         """Байты картинки из записи inbox: скачивание только в память
         (паттерн п58.1: bot — fetch_file по file_id, user-режим —
@@ -621,8 +654,13 @@ class HarnessMixin:
             if _abort is not None:
                 _abort.reset()
             crashed = False
+            # п100: потреблённые ходом steer-записи (drain внутри
+            # _harness_answer) — для курсора «прочитано»; restore
+            # (откат LLMError/прерывание) сам очищает список —
+            # возвращённые записи повторит следующий ход
+            steer_out = []
             try:
-                self._harness_answer(cid, d)
+                self._harness_answer(cid, d, steer_out)
             except Exception:
                 # аномальный сбой хода (LLMError _harness_answer гасит
                 # сам — сюда не доходит): остаток не переживёт падение
@@ -639,6 +677,11 @@ class HarnessMixin:
                     self.log.warning('harness: steering чат=%s остаток=%s '
                                      '— ход упал, остаток не обработан',
                                      cid, len(leftover))
+            # п100: ход завершён — курсор «прочитано» вперёд по
+            # обработанным записям (батч+sources и потреблённый
+            # steer). До строки при крахе не доходим: бэклог
+            # остаётся видимым
+            self._harness_mark_read(self._turn_records(d) + steer_out)
             if not leftover:
                 return
             self.log.info('harness: steering чат=%s остаток=%s — '
@@ -928,11 +971,16 @@ class HarnessMixin:
                      else f'[ответ на #{d["reply_to"]}] ')
         return head + text
 
-    def _harness_answer(self, cid, d):
+    def _harness_answer(self, cid, d, steer_out=None):
         """Сообщение → LLM → ответ в чат. «Печатает…» держится всё
         время хода (решение владельца 2026-12-18); ошибка модели —
         честный ответ в чат (детали — в client.log, провайдер в чат не
         светится).
+
+        steer_out (п100) — список для потреблённых ходом steer-
+        записей (курсор «прочитано» двигает _harness_turn); restore
+        (откат) список очищает — возвращённые записи повторит
+        следующий ход.
 
         Текст сообщения: _harness_input_text (расшифровка голосового /
         текст + контекст ответа). Картинка (п58): _harness_images —
@@ -983,12 +1031,17 @@ class HarnessMixin:
         # inbox (следующий ход повторит); при успехе box просто
         # умирает вместе с вызовом
         steer_box = []
+        # п100: потреблённые записи — также в steer_out (для курсора);
+        # restore их очищает (записи вернулись в inbox чата —
+        # следующий ход повторит, «прочитано» их ещё не пометило)
 
         def _steer_drain():
             items = self._steer_take(cid)
             if not items:
                 return []
             steer_box.extend(items)
+            if steer_out is not None:
+                steer_out.extend(items)
             parts = [t for t in (self._harness_input_text(x)
                                  for x in items) if t]
             # несколько сообщений — одна user-строка (стиль п64)
@@ -997,6 +1050,8 @@ class HarnessMixin:
         def _steer_restore():
             self._steer_put_front(cid, steer_box)
             steer_box.clear()
+            if steer_out is not None:
+                steer_out.clear()
 
         err = False
         try:

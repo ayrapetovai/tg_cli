@@ -42,9 +42,16 @@ class TicksMixin:
         прошёл сообщения после метки ответа) — продлевает индикатор раз
         в AGENT_TYPING_REFRESH секунд; потолок AGENT_TYPING_CAP страхует
         от вечного тления, если ответа не будет. Состояние времени — в tk.
+        В харнес-режиме ветка cursor выключена (п100): «печатает…»
+        держит _harness_typing всё время хода, а курсор здесь двигает
+        харнес по завершённых ходах — ветка дала бы фантомное
+        «печатает…» после доставки ответа.
         """
         with self.lock:
-            active = (len(self.inbox) > self.sent_lines
+            # getattr: голые демоны тестов (__new__ без __init__) —
+            # атрибут harness есть только у реального демона
+            active = (getattr(self, 'harness', None) is None
+                      and len(self.inbox) > self.sent_lines
                       and self.cursor > self.sent_lines)
             chats = []
             if active:
