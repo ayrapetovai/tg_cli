@@ -175,6 +175,73 @@ def _bare_chat_dict(m, names=None):
     return d
 
 
+def _fwd_peer_id(peer):
+    """Peer заголовка пересылки → marked id строкой (конвенция
+    демона: пользователь — без знака, канал — «-100»-префикс,
+    базовая группа — минус). Duck-typing: TL Peer-объекты несут
+    user_id/channel_id/chat_id."""
+    uid = getattr(peer, 'user_id', None)
+    if uid is not None:
+        return str(int(uid))
+    cid = getattr(peer, 'channel_id', None)
+    if cid is not None:
+        return str(-(int(cid) + 1000000000000))
+    chid = getattr(peer, 'chat_id', None)
+    if chid is not None:
+        return str(-int(chid))
+    return None
+
+
+# Поля messageFwdHeader для detail-лока (фикс извлечения 2026-12-22:
+# реальные поля — from_id/channel_post/saved_from_*; прежний код
+# resolve_forward читал message_id/peer — пустота для всех user-
+# пересылок, живой кейс 2026-12-22 msg 1769/1773/1778)
+_FWD_HEADER_FIELDS = ('from_id', 'from_name', 'channel_post',
+                      'post_author', 'saved_from_peer',
+                      'saved_from_msg_id', 'saved_from_id',
+                      'saved_from_name', 'saved_date', 'psa_type')
+_FWD_PEER_FIELDS = ('from_id', 'saved_from_peer', 'saved_from_id')
+
+
+def _fwd_header_result(orig):
+    """messageFwdHeader → карта источника пересылки.
+
+    detail — непустые поля заголовка (для лога: одна строка на
+    пересылку, пересылки редки). Маппинг best-effort:
+    - saved_from_peer + saved_from_msg_id — оригинал из Избранного:
+      чат-оригинал и номер в нём;
+    - иначе from_id-канал/база + channel_post — номер и чат
+      оригинала;
+    - from_id-пользователь без saved_from_* — чат user-пересылки
+      заголовок не несёт («Переслано от <имя>» — автор без чата):
+      поля None, честная пометка у вызывающего."""
+    detail = {}
+    for name in _FWD_HEADER_FIELDS:
+        v = getattr(orig, name, None)
+        if v is None:
+            continue
+        if name in _FWD_PEER_FIELDS:
+            detail[name] = f'{_fwd_peer_id(v)} ({type(v).__name__})'
+        else:
+            detail[name] = str(v)
+    chat_out = mid_out = None
+    sfp = getattr(orig, 'saved_from_peer', None)
+    sfm = getattr(orig, 'saved_from_msg_id', None)
+    if sfp is not None and sfm is not None:
+        chat_out = _fwd_peer_id(sfp)
+        mid_out = int(sfm)
+    else:
+        fi = getattr(orig, 'from_id', None)
+        cp = getattr(orig, 'channel_post', None)
+        if fi is not None and cp is not None \
+                and (getattr(fi, 'channel_id', None) is not None
+                     or getattr(fi, 'chat_id', None) is not None):
+            chat_out = _fwd_peer_id(fi)
+            mid_out = int(cp)
+    return {'chat_id': chat_out, 'message_id': mid_out,
+            'detail': detail}
+
+
 def message_to_dict(m, chat=None, names=None):
     """Telethon Message → словарь в стиле Bot API (для ui.render_update).
 
@@ -815,11 +882,15 @@ class UserApi:
         """Заголовок пересылки сообщения (MTProto) — откуда переслано.
 
         Bot API для user-пересылок источник не отдаёт (чат/номер
-        оригинала несут только пересылки из каналов) — user-сессия
-        видит полный messageFwdHeader (запрос владельца 2026-12-22).
-        None — сообщения нет, заголовка нет или нет доступа; иначе
-        словарь {'chat_id': str|None, 'message_id': int|None} — поля
-        None, если заголовок без источника (анонимные пересылки).
+        оригинала несут только пересылки из каналов; часто и скрытый
+        источник — forward_origin 'hidden_user') — user-сессия видит
+        полный messageFwdHeader (запрос владельца 2026-12-22; фикс
+        извлечения 2026-12-22 — см. _fwd_header_result). Возвращает
+        словарь {'chat_id': str|None, 'message_id': int|None,
+        'detail': {...}} — detail: непустые поля заголовка для лога;
+        поля None — чат/номер неизвестны (автор-пользователь без
+        Избранного, анонимные пересылки). Исключение — нет доступа/
+        сессии (вызывающий помечает «не определён»).
         """
         entity = self._entity(chat_id)
         msgs = self._tl_call(lambda: self._client.get_messages(
@@ -830,23 +901,17 @@ class UserApi:
                 m = x
                 break
         if m is None:
-            return None
+            return {'chat_id': None, 'message_id': None,
+                    'detail': {'reason': 'сообщение не найдено'}}
         try:
             fw = m.forward    # ленивое свойство: на голом peer может пасть
         except Exception:
             fw = None
         if fw is None:
-            return None
-        out_mid = getattr(fw, 'message_id', None)
-        src = getattr(fw, 'chat_id', None)
-        if src is None:
-            peer = getattr(fw, 'peer', None)
-            src = (getattr(peer, 'user_id', None)
-                   or getattr(peer, 'channel_id', None)
-                   or getattr(peer, 'chat_id', None))
-        return {'chat_id': str(src) if src is not None else None,
-                'message_id': int(out_mid) if out_mid is not None
-                else None}
+            return {'chat_id': None, 'message_id': None,
+                    'detail': {'reason': 'заголовок отсутствует'}}
+        orig = getattr(fw, 'original_fwd', fw)
+        return _fwd_header_result(orig)
 
     def copy_message(self, from_chat_id, chat_id, message_id,
                      silent=False):

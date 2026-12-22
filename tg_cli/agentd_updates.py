@@ -150,10 +150,11 @@ def _forward_author(m):
     строкой, иначе None.
 
     Маркеры Bot API: forward_origin (type 'user' — sender_user,
-    'chat' — sender_chat, 'hidden_user' — отправитель не
-    раскрывается), устаревшие forward_from (пользователь) /
-    forward_from_chat (чат) и forward_sender_name (анонимный автор
-    канала). Имени нет — ID строкой; автора нет вовсе — None.
+    'chat' — sender_chat, 'hidden_user' — объект скрыт, имя — из
+    forward_sender_name, если отдал), устаревшие forward_from
+    (пользователь) / forward_from_chat (чат) и forward_sender_name
+    (анонимный автор канала). Имени нет — ID строкой; автора нет
+    вовсе — None.
     """
     fo = m.get('forward_origin')
     if isinstance(fo, dict):
@@ -167,7 +168,12 @@ def _forward_author(m):
             c = fo.get('sender_chat') or {}
             return (c.get('title') or c.get('first_name')
                     or c.get('username'))
-        return None                      # hidden_user / неизвестный тип
+        # hidden_user / неизвестный тип: объект скрыт, но имя Bot API
+        # мог отдать в forward_sender_name (живой кейс 2026-12-22:
+        # пересылка из Избранного — hidden_user + sender_user_name;
+        # официальный клиент показывает «Переслано от <имя>»)
+        name = m.get('forward_sender_name')
+        return str(name) if name else None
     s = m.get('forward_from')
     if isinstance(s, dict):
         return (_sender_name(s)

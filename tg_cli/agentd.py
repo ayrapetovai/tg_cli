@@ -1796,7 +1796,18 @@ class AgentDaemon:
                              'чат=%s сообщение=%s: %s',
                              d.get('chat_id'), d.get('message_id'), e)
             res = None
-        if res and res.get('chat_id') is not None \
+        if res is None:
+            d['forward_source'] = 'не определён'
+            self.log.info('пересылка: источник не определён чат=%s '
+                          'сообщение=%s (запрос не выполнен)',
+                          d.get('chat_id'), d.get('message_id'))
+            return
+        # структура заголовка — в лог (пересылки редки; диагностика
+        # маппинга источников — фикс извлечения 2026-12-22)
+        self.log.info('пересылка: заголовок чат=%s сообщение=%s: %s',
+                      d.get('chat_id'), d.get('message_id'),
+                      res.get('detail'))
+        if res.get('chat_id') is not None \
                 and res.get('message_id') is not None:
             d['forward_chat'] = res['chat_id']
             d['forward_mid'] = res['message_id']

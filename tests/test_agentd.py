@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
 from tg_cli import security
+from tg_cli import user_api
 from tg_cli.commands import Context
 from tg_cli.config import Config
 
@@ -1822,6 +1823,18 @@ assert r_ch['forwarded'] is True \
 # user-источник — Bot API не отдал: полей источника нет
 # (r722 — секция 22: forward_origin type=user)
 assert 'forward_chat' not in r722 and 'forward_mid' not in r722, r722
+# hidden_user: объект скрыт, но имя Bot API отдал в
+# forward_sender_name — автор из него (живой кейс 2026-12-22:
+# пересылка из Избранного — официальный клиент показывает
+# «Переслано от Artem»)
+r_hu2 = agentd._agent_msg({'message': {
+    'message_id': 12, 'date': 2, 'chat': {'id': 5}, 'from': {'id': 5},
+    'text': 'ф',
+    'forward_origin': {'type': 'hidden_user',
+                       'sender_user_name': 'Artem'},
+    'forward_sender_name': 'Artem', 'forward_date': 3}})
+assert r_hu2['forwarded'] is True \
+    and r_hu2['forward_author'] == 'Artem', r_hu2
 
 
 # 29b. _resolve_forward_source: юнит (фейковая user-сессия)
@@ -1900,6 +1913,42 @@ d29._resolve_forward_source(rec29g)
 assert rec29g.get('forward_chat') == '888000' \
     and api29g.calls == [('-1002408886150', 7)], rec29g
 
+# 29e. извлечение заголовка (фикс 2026-12-22: реальные поля
+# messageFwdHeader — from_id/channel_post/saved_from_*; прежний код
+# читал message_id/peer — пустота для всех user-пересылок, живой
+# кейс msg 1769/1773/1778)
+# оригинал из Избранного: saved_from_peer + saved_from_msg_id
+h1 = SimpleNamespace(from_id=SimpleNamespace(user_id=473734258),
+                     from_name='Artem', channel_post=None,
+                     post_author=None,
+                     saved_from_peer=SimpleNamespace(channel_id=2408886150),
+                     saved_from_msg_id=42, saved_from_id=None,
+                     saved_from_name=None, saved_date=None,
+                     psa_type=None)
+r1 = user_api._fwd_header_result(h1)
+assert r1['chat_id'] == '-1002408886150' and r1['message_id'] == 42, r1
+assert 'saved_from_msg_id' in r1['detail'], r1
+# канал: from_id-канал + channel_post — чат и номер оригинала
+h2 = SimpleNamespace(from_id=SimpleNamespace(channel_id=555),
+                     from_name=None, channel_post=77,
+                     post_author=None, saved_from_peer=None,
+                     saved_from_msg_id=None, saved_from_id=None,
+                     saved_from_name=None, saved_date=None,
+                     psa_type=None)
+r2 = user_api._fwd_header_result(h2)
+assert r2['chat_id'] == '-1000000000555' and r2['message_id'] == 77, r2
+# автор-пользователь без Избранного: чат заголовок не несёт —
+# поля None, detail есть (автор виден)
+h3 = SimpleNamespace(from_id=SimpleNamespace(user_id=473734258),
+                     from_name='Artem', channel_post=None,
+                     post_author=None, saved_from_peer=None,
+                     saved_from_msg_id=None, saved_from_id=None,
+                     saved_from_name=None, saved_date=None,
+                     psa_type=None)
+r3 = user_api._fwd_header_result(h3)
+assert r3['chat_id'] is None and r3['message_id'] is None, r3
+assert str(r3['detail'].get('from_id', '')).startswith('473734258'), r3
+
 # 29c. рендер для модели: маркер пересылки (d17 — секция 17)
 assert d17._harness_input_text(
     {'text': 'пересланный текст', 'message_id': 10,
@@ -1925,9 +1974,11 @@ assert d17._harness_input_text(
     {'text': 'обычный', 'message_id': 12}) == '[сообщение #12] обычный'
 print('29. п97 OK: источник пересылки (канал — из Bot API; '
       'user-пересылка — резолв user-сессии с маппингом личного чата '
-      'на peer бота, чужой личный чат — без запроса; сбой/нет '
-      'сессии — честная пометка; рендер: маркер «[переслано: ...]», '
-      'медиа без текста при пересылке видно)')
+      'на peer бота, чужой личный чат — без запроса; извлечение '
+      'заголовка: saved_from_*/from_id+channel_post; hidden_user — '
+      'автор из sender_name; сбой/нет сессии — честная пометка; '
+      'рендер: маркер «[переслано: ...]», медиа без текста при '
+      'пересылке видно)')
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)

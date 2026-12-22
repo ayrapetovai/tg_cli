@@ -1974,6 +1974,23 @@ id == MTProto peer id). Лишних вызовов API нет: getMe кешир
 резолв — точечный get_messages по id (limit=1), без поиска по
 истории.
 
+Фикс извлечения (v1.48.178, живой тест 2026-12-22, msg
+1773/1778): после маппинга чата резолв дал пустоту — код
+resolve_forward читал поля message_id/peer, которых в
+messageFwdHeader нет: реальные поля — from_id (Peer автора
+оригинала), channel_post (номер оригинала), saved_from_peer/
+saved_from_msg_id (оригинал из Избранного); Forward.chat_id
+заполняется Telethon только для CHAT/CHANNEL from_id.
+Извлечение (_fwd_header_result): saved_from_* прежде всего
+(чат-оригинал + номер в нём), иначе from_id-канал/база +
+channel_post; from_id-пользователь без Избранного — чат
+user-пересылки заголовок не несёт («Переслано от <имя>» —
+автор без чата). Структура непустых полей заголовка — в лог
+(одна строка на пересылку). Скрытый источник (forward_origin
+'hidden_user' — Bot API не отдал объект): автор из
+forward_sender_name (_forward_author — фолбэк; официальный
+клиент в этом случае показывает «Переслано от <имя>»).
+
 ## Telegram API: условия использования и п73 (2026-12-20)
 
 Позиция по пункту 1.5 условий Telegram API (Terms of Service for
