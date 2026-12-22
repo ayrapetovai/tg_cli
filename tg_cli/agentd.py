@@ -895,6 +895,10 @@ RESTART_REPORT_ENV = 'TG_CLI_RESTART_REPORT'
 # команды (инцидент 2026-12-18: воркер висел на serve, дренаж 90 с
 # истёк — ответ потерян). Конфиг harness.restart_drain_timeout
 # перекрывает (дефолт HARNESS_DEFAULTS зеркалит это число).
+# п50 ч.2 (решение владельца 2026-12-22): эффективный потолок на
+# остановке — max(конфиг, SHELL_MAX_TIMEOUT 600 с): модель может
+# поставить команде таймаут до 600 с, дренаж не должен быть меньше —
+# иначе легитимная длинная команда форс-стопляется рестартом молча.
 RESTART_DRAIN_TIMEOUT = 150.0
 # Запас ожидания порта дочки поверх дренажа: shutdown старого демона
 # после дренажа (закрытие сокета) — секунды; 30 с с headroom.
@@ -1101,8 +1105,14 @@ class AgentDaemon:
         self._restart_report_from = restart_report_from
         # Потолок дренажа (п46): конфиг harness.restart_drain_timeout
         # (мусор/отсутствие — дефолт RESTART_DRAIN_TIMEOUT внутри
-        # свойства); дочка перезапуска ждёт порт на этот потолок + запас
-        self._drain_timeout = float(self.cfg.harness_restart_drain_timeout)
+        # свойства); дочка перезапуска ждёт порт на этот потолок + запас.
+        # п50 ч.2 (решение владельца 2026-12-22): при остановке демон
+        # берёт БОЛЬШИЙ таймаут — max(конфиг, SHELL_MAX_TIMEOUT): ход
+        # с длинной shell/code-командой (до 600 с) доедет, а не будет
+        # форс-стоплен посреди команды
+        self._drain_timeout = max(
+            float(self.cfg.harness_restart_drain_timeout),
+            float(harness_tools.SHELL_MAX_TIMEOUT))
         self._harness_busy = False  # worker отвечает прямо сейчас
         # Steering (HARNESS.md «Steering: сообщения во время хода — в
         # LLM», план 2026-12-20): чей ход активен (воркер внутри
@@ -5455,8 +5465,10 @@ class AgentDaemon:
     def _restart_stop(self):
         """Стоп после дренажа: пока worker отвечает или очередь не пуста
         — ждём (ответ-подтверждение должен доехать в чат); потолок
-        self._drain_timeout (конфиг harness.restart_drain_timeout, п46)
-        — потом форс-стоп (демон не висит вечно).
+        self._drain_timeout (п46: конфиг harness.restart_drain_timeout;
+        п50 ч.2: эффективный потолок = max(конфиг, SHELL_MAX_TIMEOUT) —
+        «при остановке демон выбирает больший таймаут», решение
+        владельца 2026-12-22) — потом форс-стоп (демон не висит вечно).
         """
         deadline = time.time() + self._drain_timeout
         while time.time() < deadline:

@@ -11,7 +11,10 @@
 фазы 16 — дочка ждёт порт ДО конструирования демона (порядок
 wait -> daemon); фикс 2026-12-18 — флаг RESTART_WAIT потребляется
 из environ (не течёт в shell-дети) и потолок дренажа больше
-дефолтного таймаута shell; п46 — координация потолков (значение
+дефолтного таймаута shell; п50 ч.2 — эффективный потолок дренажа
+на остановке = max(конфиг harness.restart_drain_timeout,
+SHELL_MAX_TIMEOUT), «демон выбирает больший таймаут» (решение
+владельца 2026-12-22); п46 — координация потолков (значение
 флага = дренаж + запас, конфиг harness.restart_drain_timeout),
 информативный отказ при повторном restart; п59 — гонка TIME_WAIT на
 порту перезапуска (повторы bind у server_socket, отказ сразу при
@@ -316,10 +319,12 @@ check('фикс 2026-12-18: RESTART_WAIT_ENV потреблён из environ',
 # 14. Инвариант: потолок дренажа > дефолтного таймаута shell —
 #     рестарт не форс-стопит ход посреди дефолтной команды
 #     (инцидент 2026-12-18: воркер висел на serve, дренаж 90 с истёк)
-from tg_cli.harness_tools import SHELL_DEFAULT_TIMEOUT
+from tg_cli.harness_tools import SHELL_DEFAULT_TIMEOUT, SHELL_MAX_TIMEOUT
 
 check('дренаж: потолок > дефолтного таймаута shell',
       agentd.RESTART_DRAIN_TIMEOUT > SHELL_DEFAULT_TIMEOUT)
+check('п50 ч.2: потолок дренажа < максимума shell — max решает демон',
+      agentd.RESTART_DRAIN_TIMEOUT < SHELL_MAX_TIMEOUT)
 
 # 15. п46: повторный restart — информативный отказ: что держит дренаж
 #     (занятый ход / очередь) и сколько до форс-стопа. Сухое «уже
@@ -380,7 +385,9 @@ check('п46: мусор в конфиге — дефолт',
       Config(str(p16b)).harness_restart_drain_timeout
       == agentd.RESTART_DRAIN_TIMEOUT)
 # демон берёт потолок из конфига (harness выключен — конфиг-секция
-# без enabled: валидна, Harness не строится)
+# без enabled: валидна, Harness не строится); п50 ч.2 (решение
+# владельца 2026-12-22): эффективный потолок — max(конфиг,
+# SHELL_MAX_TIMEOUT): «при остановке демон выбирает больший таймаут»
 p16c = TMP / 'cfg16c.json'
 p16c.write_text(json.dumps({'token': 'X', 'admins': ['42'],
                             'agent_port': free_port(),
@@ -390,8 +397,26 @@ p16c.write_text(json.dumps({'token': 'X', 'admins': ['42'],
 ctx16 = SimpleNamespace(config=Config(str(p16c)), api=FakeApi(),
                         demo=False, backend='bot', token_override=None)
 d16 = agentd.AgentDaemon(ctx16, None, 'allow')
-check('п46: демон берёт потолок дренажа из конфига',
-      d16._drain_timeout == 42.0)
+check('п50 ч.2: конфиг 42 < максимума shell — потолок = 600',
+      d16._drain_timeout == float(SHELL_MAX_TIMEOUT))
+# дефолтный конфиг (150) — потолок тоже 600 (максимум shell больше)
+ctx16d = SimpleNamespace(config=cfg, api=FakeApi(),
+                         demo=False, backend='bot', token_override=None)
+d16d = agentd.AgentDaemon(ctx16d, None, 'allow')
+check('п50 ч.2: дефолтный конфиг — потолок = max(конфиг, shell max)',
+      d16d._drain_timeout == float(SHELL_MAX_TIMEOUT))
+# конфиг больше максимума shell — побеждает конфиг (max в обе стороны)
+p16e = TMP / 'cfg16e.json'
+p16e.write_text(json.dumps({'token': 'X', 'admins': ['42'],
+                            'agent_port': free_port(),
+                            'harness': {'enabled': False,
+                                        'restart_drain_timeout': 900}}),
+               encoding='utf-8')
+ctx16e = SimpleNamespace(config=Config(str(p16e)), api=FakeApi(),
+                         demo=False, backend='bot', token_override=None)
+d16e = agentd.AgentDaemon(ctx16e, None, 'allow')
+check('п50 ч.2: конфиг 900 > максимума shell — потолок = 900',
+      d16e._drain_timeout == 900.0)
 
 # 17. п59: гонка TIME_WAIT на порту перезапуска (инцидент 2026-12-19) —
 #     замена после restart умирала тихо: bind не проходил (остаток
