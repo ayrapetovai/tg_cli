@@ -230,19 +230,37 @@ check('None: сообщение обработано', r6.get('sources') is None
 check('None: сигнал возвращён в очередь', d6._harness_q.qsize() == 1)
 
 # 7. _harness_input_text: sources — строки в порядке прихода,
-# маркеры/расшифровки как у одиночного, медиа без текста пропускается
+# маркеры/расшифровки как у одиночного, медиа без текста пропускается;
+# пачка > 1 — заголовок «[пачка: ...]» (решение владельца 2026-12-22:
+# демон сам связывает склеенные сообщения; формат — выбор модели через
+# agent ask: строки чистые, порядок и количество — в заголовке)
 import logging
 d7 = bare_daemon(0)
 d7.log = logging.getLogger('test_merge7')
 rec = {'sources': [
-    {'text': 'Сохрани этот файл', 'author_id': ADMIN_ID},
-    {'media': 'document', 'file_name': 'pic.png', 'author_id': ADMIN_ID},
-    {'text': 'вопрос', 'reply_to': 5, 'reply_text': 'цитата'},
-    {'text': 'сырой', 'transcript': 'расшифровка'},
+    {'text': 'Сохрани этот файл', 'author_id': ADMIN_ID,
+     'message_id': 101},
+    {'media': 'document', 'file_name': 'pic.png', 'author_id': ADMIN_ID,
+     'message_id': 102},
+    {'text': 'вопрос', 'reply_to': 5, 'reply_text': 'цитата',
+     'message_id': 103},
+    {'text': 'сырой', 'transcript': 'расшифровка', 'message_id': 104},
 ]}
-check('sources: склейка строк',
+check('sources: пачка — заголовок + склейка строк',
       d7._harness_input_text(rec) ==
-      'Сохрани этот файл\n[ответ на #5: «цитата»] вопрос\nрасшифровка')
+      '[пачка: 4 сообщения пришли слитно, порядок: #101, #102, #103, '
+      '#104 — воспринимай как одно непрерывное сообщение]\n'
+      '[сообщение #101] Сохрани этот файл\n'
+      '[сообщение #103] [ответ на #5: «цитата»] вопрос\n'
+      '[сообщение #104] расшифровка')
+check('sources: один source — без заголовка',
+      d7._harness_input_text({'sources': [
+          {'text': 'а', 'message_id': 1}]}) == '[сообщение #1] а')
+check('sources: пачка без message_id — заголовок без порядка',
+      d7._harness_input_text({'sources': [
+          {'text': 'а'}, {'text': 'б'}]}) ==
+      '[пачка: 2 сообщения пришли слитно — воспринимай как одно '
+      'непрерывное сообщение]\nа\nб')
 
 # 8. _merge_records: ask_slot у каждого свой — ask_slots собран
 slot1 = {'done': threading.Event()}
@@ -267,17 +285,19 @@ check('e2e склейка: один вызов модели',
       wait_for(lambda: len(api9.sent) == 1) and len(llm9.calls) == 1)
 c9 = llm9.calls[0]['messages']
 user9 = [m for m in c9 if m.get('role') == 'user'][0]
+# пачка из двух сообщений (#681 текст + #682 документ) — заголовок
+pack9 = ('[пачка: 2 сообщения пришли слитно, порядок: #681, #682 — '
+         'воспринимай как одно непрерывное сообщение]\n'
+         '[сообщение #681] Сохрани этот файл')
 check('e2e склейка: текст + картинка частями',
       isinstance(user9.get('content'), list)
-      and user9['content'][0] == {'type': 'text',
-                                  'text': '[сообщение #681] '
-                                          'Сохрани этот файл'}
+      and user9['content'][0] == {'type': 'text', 'text': pack9}
       and any(p.get('type') == 'image_url'
               for p in user9['content']))
 hist9 = d9.harness.sessions.get(CHAT).history
 check('e2e склейка: история — один user-message (текст)',
       sum(1 for m in hist9 if m['role'] == 'user') == 1
-      and hist9[0]['content'] == '[сообщение #681] Сохрани этот файл')
+      and hist9[0]['content'] == pack9)
 check('e2e склейка: картинка скачана по file_id',
       api9.fetches == ['doc1'])
 

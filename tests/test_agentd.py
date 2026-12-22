@@ -709,9 +709,29 @@ assert d17._harness_input_text(
      'reply_text': 'цитата'}) == \
     '[сообщение #42] [ответ на #5: «цитата»] вопрос'
 assert d17._harness_input_text(
+    {'sources': [{'text': 'а', 'message_id': 1}]}) == \
+    '[сообщение #1] а'   # один source — без заголовка пачки
+# пачка > 1: заголовок (решение владельца 2026-12-22 — выбор модели
+# через agent ask); source без message_id не ломает заголовок (в
+# порядке — только источники с номерами)
+assert d17._harness_input_text(
     {'sources': [{'text': 'а', 'message_id': 1},
                  {'text': 'б', 'message_id': 2}]}) == \
-    '[сообщение #1] а\n[сообщение #2] б'
+    '[пачка: 2 сообщения пришли слитно, порядок: #1, #2 — воспринимай '\
+    'как одно непрерывное сообщение]\n[сообщение #1] а\n[сообщение #2] б'
+assert d17._harness_input_text(
+    {'sources': [{'text': ''}, {'text': 'а', 'message_id': 2},
+                 {'text': 'б', 'message_id': 3}]}) == \
+    '[пачка: 3 сообщения пришли слитно, порядок: #2, #3 — воспринимай '\
+    'как одно непрерывное сообщение]\n[сообщение #2] а\n[сообщение #3] б'
+assert agentd._msg_plural(1) == 'сообщение' \
+    and agentd._msg_plural(2) == 'сообщения' \
+    and agentd._msg_plural(5) == 'сообщений' \
+    and agentd._msg_plural(11) == 'сообщений' \
+    and agentd._msg_plural(21) == 'сообщение'
+assert d17._harness_input_text(
+    {'sources': [{'text': '', 'media': 'photo'},
+                 {'text': '', 'media': 'photo'}]}) == ''  # всё медиа — пусто
 assert d17._harness_input_text({'text': 'а', 'message_id': None}) == 'а'
 
 # 17b. _schedule_tick: текст в чат с пометкой «[по расписанию]»
