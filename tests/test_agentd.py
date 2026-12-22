@@ -1799,6 +1799,101 @@ assert consumed28, 'флаг утёк бы в детей демона'
 print('28. DETACH_ENV потреблён из environ: кеш + уборка (юнит); '
       'serve foreground потребляет флаг (serve-уровень)')
 
+# 29. п97: источник пересылки (запрос владельца 2026-12-22) — демон
+# сам подставляет чат-оригинал и message_id. Bot API не отдаёт
+# источник для user-пересылок — демон добирает из user-сессии
+# (MTProto видит полный заголовок); каналы — из Bot API сразу.
+# Рендер для модели: маркер «[переслано: ...]»; медиа без текста
+# при пересылке видно (иначе модель не понимает, на что указывает
+# владелец — живой кейс 2026-12-22: «поставь палец оригиналу»)
+
+# 29a. _agent_msg: пересылка из канала — источник из Bot API
+r_ch = agentd._agent_msg({'message': {
+    'message_id': 9, 'date': 2, 'chat': {'id': 5}, 'from': {'id': 5},
+    'text': 'из канала',
+    'forward_origin': {'type': 'channel',
+                       'chat': {'id': -100123456, 'title': 'Канал'},
+                       'message_id': 777,
+                       'author': 'Автор', 'date': 1},
+    'forward_date': 3}})
+assert r_ch['forwarded'] is True \
+    and r_ch['forward_chat'] == '-100123456' \
+    and r_ch['forward_mid'] == 777, r_ch
+# user-источник — Bot API не отдал: полей источника нет
+# (r722 — секция 22: forward_origin type=user)
+assert 'forward_chat' not in r722 and 'forward_mid' not in r722, r722
+
+
+# 29b. _resolve_forward_source: юнит (фейковая user-сессия)
+class _FakeUserApi29:
+    def __init__(self, res=None, boom=False):
+        self.res = res
+        self.boom = boom
+        self.calls = []
+
+    def resolve_forward(self, chat_id, message_id):
+        self.calls.append((chat_id, message_id))
+        if self.boom:
+            raise RuntimeError('сессия отвалилась')
+        return self.res
+
+
+d29 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+d29.log = logging.getLogger('tg_cli.test29')
+d29.log.addHandler(logging.NullHandler())
+d29.log.propagate = False    # без шума в выводе тестов
+rec29 = {'chat_id': '473734258', 'message_id': 1761,
+         'forwarded': True}
+d29.user_api = _FakeUserApi29(res={'chat_id': '777000',
+                                   'message_id': 42})
+d29._resolve_forward_source(rec29)
+assert rec29['forward_chat'] == '777000' and rec29['forward_mid'] == 42 \
+    and 'forward_source' not in rec29, rec29
+# резолв без источника (анонимная пересылка) — честная пометка
+rec29b = {'chat_id': '5', 'message_id': 2, 'forwarded': True}
+d29.user_api = _FakeUserApi29(res={'chat_id': None, 'message_id': None})
+d29._resolve_forward_source(rec29b)
+assert rec29b.get('forward_source') == 'не определён' \
+    and 'forward_chat' not in rec29b, rec29b
+# сбой user-сессии — не роняем конвейер: пометка
+rec29c = {'chat_id': '5', 'message_id': 3, 'forwarded': True}
+d29.user_api = _FakeUserApi29(boom=True)
+d29._resolve_forward_source(rec29c)
+assert rec29c.get('forward_source') == 'не определён', rec29c
+# user-сессии нет — пометка, без вызова
+rec29d = {'chat_id': '5', 'message_id': 4, 'forwarded': True}
+d29.user_api = None
+d29._resolve_forward_source(rec29d)
+assert rec29d.get('forward_source') == 'не определён', rec29d
+
+# 29c. рендер для модели: маркер пересылки (d17 — секция 17)
+assert d17._harness_input_text(
+    {'text': 'пересланный текст', 'message_id': 10,
+     'forwarded': True, 'forward_chat': '777000',
+     'forward_mid': 42}) == \
+    '[сообщение #10] [переслано: оригинал — чат 777000, ' \
+    'сообщение #42] пересланный текст'
+assert d17._harness_input_text(
+    {'text': 'ф', 'message_id': 11, 'forwarded': True}) == \
+    '[сообщение #11] [переслано: источник оригинала не определён] ф'
+# медиа без текста: НЕ переслано — по-прежнему пусто (молча)
+assert d17._harness_input_text(
+    {'text': '', 'media': 'video', 'file_name': 'a.mp4'}) == ''
+# медиа без текста + пересылка — строка с маркером и меткой
+assert d17._harness_input_text(
+    {'text': '', 'media': 'video', 'file_name': 'IMG_1885.mp4',
+     'message_id': 1761, 'forwarded': True,
+     'forward_chat': '777000', 'forward_mid': 42}) == \
+    '[сообщение #1761] [переслано: оригинал — чат 777000, ' \
+    'сообщение #42] [видео: IMG_1885.mp4]'
+# не переслано — маркера нет
+assert d17._harness_input_text(
+    {'text': 'обычный', 'message_id': 12}) == '[сообщение #12] обычный'
+print('29. п97 OK: источник пересылки (канал — из Bot API; '
+      'user-пересылка — резолв user-сессии, сбой/нет сессии — '
+      'честная пометка; рендер: маркер «[переслано: ...]», '
+      'медиа без текста при пересылке видно)')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 assert files == ['config.json'], f'лишние файлы: {files}'

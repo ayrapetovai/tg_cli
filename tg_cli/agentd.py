@@ -359,7 +359,12 @@ HARNESS_TOOL_SCHEMAS = [
           {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'}},
           ('chat', 'mid')),
     _tool('react', 'Поставить реакцию на сообщение. mid — номер из '
-                   'метки «[сообщение #N]» в тексте сообщения. '
+                   'метки «[сообщение #N]» в тексте сообщения. Если '
+                   'сообщение переслано — реакция ставится на '
+                   'оригинал: чат и номер из маркера «[переслано: '
+                   'оригинал — чат C, сообщение #M]» (chat=C, mid=M); '
+                   '«источник не определён» — попроси владельца '
+                   'указать чат и номер. '
                    'emoji — любое, например: 👍 👎 ❤️ 🔥 💯 😂 😁 🥰 '
                    '😮 🙏 👏 ✅ 🎉 🤔 😢 🤩',
           {'chat': {'type': 'integer'}, 'mid': {'type': 'integer'},
@@ -1678,6 +1683,15 @@ class AgentDaemon:
             # author_id приходит из Telegram (в тексте подделать нельзя);
             # LLM исполняет команды только по admin:true
             d['admin'] = aid_s in self.admins_set
+            # Источник пересылки (запрос владельца 2026-12-22): Bot
+            # API для user-пересылок чат/номер оригинала не отдаёт —
+            # демон добирает их из user-сессии (MTProto видит полный
+            # заголовок): forward_chat/forward_mid — чтобы операции
+            # (react и пр.) шли на оригинал, а не на копию в чате.
+            # Не удалось — честная пометка forward_source (модель не
+            # спутает копию с оригиналом)
+            if d.get('forwarded') and 'forward_mid' not in d:
+                self._resolve_forward_source(d)
             # Стоп-слово (решение владельца, 2026-12-17): текст сообщения
             # админа начинается со стоп-слова → флаг прерывания + жёсткое
             # прерывание сессии OpenCode (в фоне). Само сообщение записывается
@@ -1735,6 +1749,43 @@ class AgentDaemon:
                                   'адресовано боту — пропуск',
                                   cid_s, d.get('message_id'))
         return new
+
+    def _resolve_forward_source(self, d):
+        """Добор источника пересылки из user-сессии (запрос владельца
+        2026-12-22). Bot API для user-пересылок чат/номер оригинала
+        не отдаёт (только каналы — их _agent_msg берёт сразу из
+        forward_origin); user-сессия (MTProto) видит полный
+        messageFwdHeader. Итог — в полях записи: forward_chat/
+        forward_mid при успехе; forward_source='не определён' при
+        неудаче (нет сессии/доступа/заголовка) — честная пометка для
+        модели, чтобы она не приняла копию за оригинал. Вызывается
+        из _process_updates (главный поток опроса): запрос к серверу
+        короткий, пересылки редки."""
+        api = self.user_api
+        if api is None:
+            d['forward_source'] = 'не определён'
+            return
+        try:
+            res = api.resolve_forward(d.get('chat_id'),
+                                      d.get('message_id'))
+        except Exception as e:
+            self.log.warning('пересылка: резолв источника не удался '
+                             'чат=%s сообщение=%s: %s',
+                             d.get('chat_id'), d.get('message_id'), e)
+            res = None
+        if res and res.get('chat_id') is not None \
+                and res.get('message_id') is not None:
+            d['forward_chat'] = res['chat_id']
+            d['forward_mid'] = res['message_id']
+            self.log.info('пересылка: источник определён чат=%s '
+                          'сообщение=%s — оригинал чат=%s сообщение=%s',
+                          d.get('chat_id'), d.get('message_id'),
+                          res['chat_id'], res['message_id'])
+        else:
+            d['forward_source'] = 'не определён'
+            self.log.info('пересылка: источник не определён чат=%s '
+                          'сообщение=%s', d.get('chat_id'),
+                          d.get('message_id'))
 
     def _room(self, line_b):
         """Есть ли место в inbox для нового сообщения (жёсткий потолок).
@@ -3129,26 +3180,72 @@ class AgentDaemon:
                                  cid, s.get('message_id'), e)
         return images, notes
 
+    def _forward_marker(self, d):
+        """Маркер пересылки для модели (запрос владельца 2026-12-22):
+        «[переслано: ...]». С источником — «[переслано: оригинал —
+        чат C, сообщение #M]» (forward_chat/forward_mid — из Bot API
+        для каналов или резолв user-сессии); без источника — честное
+        «[переслано: источник оригинала не определён]» — модель не
+        спутает копию с оригиналом."""
+        if not d.get('forwarded'):
+            return ''
+        if (d.get('forward_chat') is not None
+                and d.get('forward_mid') is not None):
+            return (f'[переслано: оригинал — чат {d["forward_chat"]}, '
+                    f'сообщение #{d["forward_mid"]}] ')
+        return '[переслано: источник оригинала не определён] '
+
+    def _media_label(self, d):
+        """Метка медиа без текста («[видео: IMG_1885.mp4]») — для
+        пересланных медиа-сообщений: модель должна видеть, что за
+        сообщение (запрос владельца 2026-12-22). Ключи — как в
+        записи (Bot API); метки русские (как _REPLY_TYPE_LABELS,
+        п63); неизвестный тип — сырое значение."""
+        media = d.get('media')
+        if not media:
+            return ''
+        labels = {'photo': 'изображение', 'document': 'документ',
+                  'video_note': 'голосовое сообщение',
+                  'voice': 'голосовое сообщение', 'audio': 'аудио',
+                  'animation': 'анимация', 'video': 'видео',
+                  'sticker': 'стикер'}
+        label = labels.get(media, media)
+        name = d.get('file_name')
+        return f'[{label}: {name}]' if name else f'[{label}]'
+
     def _harness_input_text(self, d):
         """Текст сообщения для харнеса: расшифровка голосового, иначе
         текст; метка номера сообщения «[сообщение #N]» (решение
         владельца 2026-12-20: mid для react модель берёт сразу, без
         поиска по истории; для слитного хода — по одной на каждый
-        source); если админ ответил на сообщение — префикс с номером и
-        цитатой (reply_to/reply_text есть в записи inbox), чтобы модель
-        видела, на что указал админ. Медиа без текста — '' (молча
-        пропускаем). Слитный ход п64 (sources): текст каждого сообщения
-        — своей строкой в порядке прихода (маркеры/расшифровки — как
-        у одиночного)."""
+        source); маркер пересылки «[переслано: ...]» с источником
+        оригинала (запрос владельца 2026-12-22); если админ ответил на
+        сообщение — префикс с номером и цитатой (reply_to/reply_text
+        есть в записи inbox), чтобы модель видела, на что указал
+        админ. Медиа без текста — '' (молча пропускаем); исключение —
+        пересылка: маркер + метка медиа (модель должна видеть
+        пересланное сообщение). Слитный ход п64 (sources): текст
+        каждого сообщения — своей строкой в порядке прихода
+        (маркеры/расшифровки — как у одиночного)."""
         srcs = d.get('sources')
         if srcs:
             parts = [self._harness_input_text(s) for s in srcs]
             return '\n'.join(p for p in parts if p)
         text = (d.get('transcript') or d.get('text') or '').strip()
+        fwd = self._forward_marker(d)
         if not text:
+            if fwd:
+                # пересланное медиа без текста — строка с маркером и
+                # меткой (молчаливый пропуск скрыл бы сообщение от
+                # модели — запрос владельца 2026-12-22)
+                mid0 = d.get('message_id')
+                head0 = (f'[сообщение #{mid0}] '
+                         if mid0 is not None else '')
+                return head0 + fwd + self._media_label(d)
             return ''
         mid = d.get('message_id')
         head = f'[сообщение #{mid}] ' if mid is not None else ''
+        head += fwd
         if d.get('reply_to'):
             frag = d.get('reply_text') or ''
             head += (f'[ответ на #{d["reply_to"]}: «{frag}»] ' if frag

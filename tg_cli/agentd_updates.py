@@ -189,7 +189,9 @@ def _agent_msg(u):
     сообщения, reply_text — его текстовый фрагмент либо имя файла/
     метка типа (п63; bot-режим; user-режим — только номер).
     Пересылка: forwarded/forward_author/forward_date — факт
-    пересылки и источник оригинала (п65; bot-режим).
+    пересылки и источник оригинала (п65; bot-режим); forward_chat/
+    forward_mid — чат и номер оригинала, если Bot API их отдал
+    (пересылки из каналов; запрос владельца 2026-12-22).
     Нажатие кнопки — запись type=callback;
     реакция на сообщение — запись type=reaction. Правка
     (edited_message) — та же запись с метками edited/edit_date.
@@ -271,4 +273,16 @@ def _agent_msg(u):
             d['forward_author'] = fa
         if m.get('forward_date') is not None:
             d['forward_date'] = m['forward_date']
+        # Источник оригинала, если Bot API его отдал (запрос
+        # владельца 2026-12-22): только пересылки из каналов —
+        # forward_origin type 'channel' несёт chat + message_id.
+        # User/chat-пересылки источника не несут — демон добирает
+        # из user-сессии (_resolve_forward_source)
+        fo = m.get('forward_origin')
+        if isinstance(fo, dict) and fo.get('type') == 'channel':
+            c = fo.get('chat') or {}
+            if c.get('id') is not None:
+                d['forward_chat'] = _id_str(c['id'])
+            if fo.get('message_id') is not None:
+                d['forward_mid'] = fo['message_id']
     return d

@@ -811,6 +811,43 @@ class UserApi:
             dst, [int(message_id)], from_peer=src), retry_on_flood=True)
         return message_to_dict(msgs[0], dst) if msgs else True
 
+    def resolve_forward(self, chat_id, message_id):
+        """Заголовок пересылки сообщения (MTProto) — откуда переслано.
+
+        Bot API для user-пересылок источник не отдаёт (чат/номер
+        оригинала несут только пересылки из каналов) — user-сессия
+        видит полный messageFwdHeader (запрос владельца 2026-12-22).
+        None — сообщения нет, заголовка нет или нет доступа; иначе
+        словарь {'chat_id': str|None, 'message_id': int|None} — поля
+        None, если заголовок без источника (анонимные пересылки).
+        """
+        entity = self._entity(chat_id)
+        msgs = self._tl_call(lambda: self._client.get_messages(
+            entity, ids=[int(message_id)], limit=1))
+        m = None
+        for x in (msgs or ()):
+            if x is not None:
+                m = x
+                break
+        if m is None:
+            return None
+        try:
+            fw = m.forward    # ленивое свойство: на голом peer может пасть
+        except Exception:
+            fw = None
+        if fw is None:
+            return None
+        out_mid = getattr(fw, 'message_id', None)
+        src = getattr(fw, 'chat_id', None)
+        if src is None:
+            peer = getattr(fw, 'peer', None)
+            src = (getattr(peer, 'user_id', None)
+                   or getattr(peer, 'channel_id', None)
+                   or getattr(peer, 'chat_id', None))
+        return {'chat_id': str(src) if src is not None else None,
+                'message_id': int(out_mid) if out_mid is not None
+                else None}
+
     def copy_message(self, from_chat_id, chat_id, message_id,
                      silent=False):
         raise UserApiError(

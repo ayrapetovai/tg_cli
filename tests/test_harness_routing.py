@@ -308,6 +308,61 @@ check('п84 user: ход случился, роль без инструмент�
 check('п84 user: финал доставлен страховкой (не потерялся)',
       wait_for(lambda: api.sent == [(CHAT, 'ответ пользователю')]))
 
+# 10. п97: проводка источника пересылки в _process_updates (запрос
+#     владельца 2026-12-22): user-пересылка — резолв через user-
+#     сессию; канал — источник из Bot API сразу; нет сессии —
+#     честная пометка
+
+class _FakeUserApi10:
+    def resolve_forward(self, chat_id, message_id):
+        return {'chat_id': '777000', 'message_id': 42}
+
+
+d10, api10 = make_daemon(harness_on=False)
+d10.user_api = _FakeUserApi10()
+upd10 = upd(20, ADMIN_ID, 'пересланный текст')
+upd10['message']['forward_origin'] = {'type': 'user',
+                                      'sender_user': {'id': 9}}
+upd10['message']['forward_date'] = 1700000000
+d10._process_updates([upd10])
+rec10 = d10.inbox[0] if d10.inbox else {}
+check('п97: user-пересылка — источник из user-сессии в записи',
+      rec10.get('forwarded') is True
+      and rec10.get('forward_chat') == '777000'
+      and rec10.get('forward_mid') == 42
+      and 'forward_source' not in rec10)
+calls10 = []
+
+
+class _CountingUserApi10:
+    def resolve_forward(self, chat_id, message_id):
+        calls10.append((chat_id, message_id))
+        return {'chat_id': 'x', 'message_id': 1}
+
+
+d10b, api10b = make_daemon(harness_on=False)
+d10b.user_api = _CountingUserApi10()
+upd10b = upd(21, ADMIN_ID, 'из канала')
+upd10b['message']['forward_origin'] = {
+    'type': 'channel', 'chat': {'id': -100, 'title': 'Канал'},
+    'message_id': 55, 'date': 1}
+upd10b['message']['forward_date'] = 1700000000
+d10b._process_updates([upd10b])
+rec10b = d10b.inbox[0] if d10b.inbox else {}
+check('п97: канал — источник из Bot API, резолв не вызван',
+      rec10b.get('forward_chat') == '-100'
+      and rec10b.get('forward_mid') == 55 and calls10 == [])
+d10c, api10c = make_daemon(harness_on=False)
+d10c.user_api = None
+upd10c = upd(22, ADMIN_ID, 'ф')
+upd10c['message']['forward_origin'] = {'type': 'user',
+                                       'sender_user': {'id': 9}}
+d10c._process_updates([upd10c])
+rec10c = d10c.inbox[0] if d10c.inbox else {}
+check('п97: нет user-сессии — пометка «не определён»',
+      rec10c.get('forward_source') == 'не определён'
+      and 'forward_chat' not in rec10c)
+
 # Итог
 print()
 if FAILED:
