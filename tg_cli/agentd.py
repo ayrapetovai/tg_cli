@@ -284,8 +284,8 @@ HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
 # нажатие кнопки (callback data). Жёсткий /stop задачу снимает
 # (_confirm_cancel). Будущие тулы с подтверждением обслуживаются
 # тем же механизмом.
-CONFIRM_OK_DATA = 'confirm:ok'          # кнопка «Ок»
-CONFIRM_CANCEL_DATA = 'confirm:cancel'  # кнопка «Отмена»
+CONFIRM_OK_DATA = 'confirm:ok'          # кнопка «✅ Ок»
+CONFIRM_CANCEL_DATA = 'confirm:cancel'  # кнопка «❌ Отмена»
 CONFIRM_PREFIX = 'confirm:'             # префикс данных кнопок
 CONFIRM_PREVIEW_CHARS = 3000            # превью текста в уведомлении
 
@@ -1871,8 +1871,8 @@ class AgentDaemon:
 
     def _confirm_request(self, kind, chat, preview, section='Текст'):
         """Задача на подтверждение: уведомление в чат подтверждения
-        (кнопки Ок/Отмена — решение владельца 2026-12-22; section —
-        блок содержимого: Текст/Медиа/
+        (кнопки ✅ Ок / ❌ Отмена — решение владельца 2026-12-22;
+        section — блок содержимого: Текст/Медиа/
         Пересылка) + ожидание до потолка (harness.confirm_timeout;
         0 — вечно). Вызывается из worker-потока (ход харнеса) —
         блокирует вызов инструмента; резолвит поток опроса
@@ -1910,9 +1910,9 @@ class AgentDaemon:
                 confirm_chat, note,
                 reply_markup=json.dumps(
                     {'inline_keyboard': [[
-                        {'text': 'Ок',
+                        {'text': '✅ Ок',
                          'callback_data': CONFIRM_OK_DATA},
-                        {'text': 'Отмена',
+                        {'text': '❌ Отмена',
                          'callback_data': CONFIRM_CANCEL_DATA},
                     ]]}, ensure_ascii=False))
         except TelegramError as e:

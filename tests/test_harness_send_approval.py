@@ -201,8 +201,8 @@ check('ок: подсказки /ok /cancel в уведомлении нет (р
       and 'таймаут' not in note3.lower())
 markup = json.loads(api.sent[0][2].get('reply_markup') or '{}')
 btns = (markup.get('inline_keyboard') or [[None]])[0]
-check('ок: кнопки «Ок»/«Отмена» с callback data (JSON-строка)',
-      [b.get('text') for b in btns] == ['Ок', 'Отмена']
+check('ок: кнопки «✅ Ок»/«❌ Отмена» с callback data (JSON-строка)',
+      [b.get('text') for b in btns] == ['✅ Ок', '❌ Отмена']
       and [b.get('callback_data') for b in btns]
       == [agentd.CONFIRM_OK_DATA, agentd.CONFIRM_CANCEL_DATA])
 check('ок: /ok поглощён механизмом',
