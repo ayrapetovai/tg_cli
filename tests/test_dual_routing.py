@@ -424,6 +424,20 @@ r = d.op_react({'chat': 42, 'mid': 7, 'emoji': '👍'})
 check('react: 403 — фолбэк на аккаунт',
       r['account'] == 'user'
       and d.user_api.calls[-1][0] == 'set_message_reaction')
+# react-аудит (запрос владельца 2026-12-22): строка в логе при
+# КАЖДОЙ реакции — раньше успешная реакция ботом не оставляла
+# следа в client.log (виден был только фолбэк-маршрутизация)
+_LOGCAP.msgs.clear()
+d.api.exc_queue = []
+r = d.op_react({'chat': 42, 'mid': 7, 'emoji': '👍'})
+check('react: аудит — успех ботом залогирован',
+      any('react: чат=42 сообщение=7 эмодзи=👍 аккаунт=bot' in m
+          for m in _LOGCAP.msgs))
+d.api.exc_queue = [TelegramError('Forbidden', 403)]
+r = d.op_react({'chat': 42, 'mid': 8, 'emoji': '🔥'})
+check('react: аудит — фолбэк на аккаунт залогирован',
+      any('react: чат=42 сообщение=8 эмодзи=🔥 аккаунт=user' in m
+          for m in _LOGCAP.msgs))
 
 d.api.exc_queue = [TelegramError('Not enough rights', 403)]
 r = d.op_pin({'chat': 42, 'mid': 7})

@@ -4609,6 +4609,12 @@ class AgentDaemon:
             lambda: self.api.set_message_reaction(chat, mid, emoji),
             lambda u: u.set_message_reaction(chat, mid, emoji),
             chat=chat)
+        # Аудит (запрос владельца 2026-12-22): до этого в client.log
+        # попадала только фолбэк-маршрутизация — успешная реакция
+        # ботом не оставляла следа (у send есть _log_sent). Строка —
+        # при КАЖДОЙ реакции, независимо от пути (бот/аккаунт)
+        self.log.info('react: чат=%s сообщение=%s эмодзи=%s '
+                      'аккаунт=%s', chat, mid, emoji, account)
         return {'chat_id': chat, 'message_id': mid, 'reaction': emoji,
                 'account': account}
 
