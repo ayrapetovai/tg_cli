@@ -1872,8 +1872,10 @@ class AgentDaemon:
     def _confirm_request(self, kind, chat, preview, section='Текст'):
         """Задача на подтверждение: уведомление в чат подтверждения
         (кнопки ✅ Ок / ❌ Отмена — решение владельца 2026-12-22;
-        section — блок содержимого: Текст/Медиа/
-        Пересылка) + ожидание до потолка (harness.confirm_timeout;
+        section — заголовок блока содержимого: Текст/Медиа/
+        Пересылка/Копия; None — без заголовка, превью идёт сразу
+        после «В чат:» — правка владельца 2026-12-22 для schedule)
+        + ожидание до потолка (harness.confirm_timeout;
         0 — вечно). Вызывается из worker-потока (ход харнеса) —
         блокирует вызов инструмента; резолвит поток опроса
         (_confirm_resolve), жёсткий /stop — _confirm_cancel.
@@ -1900,9 +1902,17 @@ class AgentDaemon:
         # уведомлении нет (решение владельца 2026-12-22: шум —
         # кнопки самодостаточны; команды /ok /cancel работают)
         chat_label = self._chat_label(chat) or str(chat)
-        note = (f'⏳ Задача на подтверждение: {kind}\n'
-                f'В чат: {chat_label}\n'
-                f'{section}:\n{body}')
+        if section:
+            note = (f'⏳ Задача на подтверждение: {kind}\n'
+                    f'В чат: {chat_label}\n'
+                    f'{section}:\n{body}')
+        else:
+            # без заголовка блока (правка владельца 2026-12-22:
+            # schedule — первое «Задание:» убрано, превью со своей
+            # структурой идёт сразу после «В чат:»)
+            note = (f'⏳ Задача на подтверждение: {kind}\n'
+                    f'В чат: {chat_label}\n'
+                    f'{body}')
         try:
             # reply_markup — JSON-строка (транспорт call — urlencode,
             # dict ушёл бы repr'ом; стиль commands.py --kb)
@@ -2458,7 +2468,10 @@ class AgentDaemon:
             chat = (str(req.get('chat') or '').strip()
                     or str(getattr(self, '_harness_chat', '')
                            or '').strip()) or None
-            section, preview = 'Задание', self._schedule_preview(req)
+            # без заголовка блока (правка владельца 2026-12-22:
+            # первое «Задание:» убрано — в превью уже есть своя
+            # структура: Имя/Когда/Задание)
+            section, preview = None, self._schedule_preview(req)
         else:                                    # forward
             chat = req.get('to')
             section = ('Копия'
