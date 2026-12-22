@@ -74,7 +74,7 @@ OPTIONAL_COMPONENTS = (
 RUNTIME_FILE_GLOBS = ('config.json*', 'client.log*', 'harness.session*',
                       'chat_history.db*', 'harness.mcp.json*',
                       'user.session*', 'history.txt', 'schedule.json',
-                      'harness.usage.json*')
+                      'harness.usage.json*', 'agentd.offset.json*')
 RUNTIME_DIRS = ('file_snapshots', 'models')
 
 # Чистка __pycache__ в репозитории: в эти каталоги не спускаемся

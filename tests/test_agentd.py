@@ -4,7 +4,8 @@
 Проверяет: старт на порту конфига, poll/cursor, send, send_later (очередь),
 wait (таймаут), flag/бан, admin-маркер, chats, export_records, status (pid),
 typing, skip, stop; SessionNotRunning после остановки; файлов сессии нет
-(в каталоге только config.json).
+(в каталоге config.json; agentd.offset.json — п53 ч.2, персист offset
+демона).
 """
 import json
 import socket
@@ -2059,8 +2060,66 @@ print('29. п97 OK: источник пересылки (канал — из Bot
       'рендер: маркер «[переслано: ...]» с автором оригинала, '
       'медиа без текста при пересылке видно)')
 
+# 30. п53 ч.2: персист offset апдейтов (решение владельца
+# 2026-12-22) — демон пишет next_offset в файл рядом с конфигом
+# (agentd.offset.json, прецедент harness.usage.json п92) и
+# восстанавливает на старте: окно крэша между получением батча и
+# подтверждением серверу больше не даёт повторной доставки
+# обработанных апдейтов. Битый/отсутствующий файл — фолбэк 0;
+# явный offset (аргумент) приоритетнее файла (тесты)
+import shutil as _sh30
+
+off30 = TMP / 'off30'
+off30.mkdir()
+p30 = off30 / 'config.json'
+p30.write_text(json.dumps({'token': 'X', 'admins': ['42'],
+                           'agent_port': PORT}), encoding='utf-8')
+ctx30 = SimpleNamespace(config=Config(str(p30)), api=FakeApi())
+# а. нет файла — offset 0 (чистый старт)
+d30 = agentd.AgentDaemon(ctx30, None, 'open')
+assert d30.offset == 0 and not d30.offset_path.exists()
+# б. восстановление на старте: файл с offset 42
+d30.offset_path.write_text('{"offset": 42}', encoding='utf-8')
+assert agentd.AgentDaemon(ctx30, None, 'open').offset == 42
+# в. битый файл — фолбэк 0
+d30.offset_path.write_text('мусор', encoding='utf-8')
+assert agentd.AgentDaemon(ctx30, None, 'open').offset == 0
+# г. мусор в значении — фолбэк 0
+d30.offset_path.write_text('{"offset": "abc"}', encoding='utf-8')
+assert agentd.AgentDaemon(ctx30, None, 'open').offset == 0
+# д. явный offset (аргумент) приоритетнее файла
+d30.offset_path.write_text('{"offset": 42}', encoding='utf-8')
+assert agentd.AgentDaemon(ctx30, None, 'open', 7).offset == 7
+# е. граница батча: _process_updates продвигает offset и пишет файл
+d30.offset_path.unlink()
+d30e = agentd.AgentDaemon(ctx30, None, 'open')
+d30e._process_updates([{'update_id': 100}])   # минимальный апдейт
+assert d30e.offset == 101, d30e.offset
+assert json.loads(d30.offset_path.read_text(encoding='utf-8')) \
+    == {'offset': 101}
+# ж. пустой батч и offset=0 — не пишем (нечего персистить)
+d30.offset_path.unlink()
+d30g = agentd.AgentDaemon(ctx30, None, 'open', 0)
+d30g._process_updates([])
+d30g._persist_offset()
+assert not d30.offset_path.exists()
+# з. shutdown сохраняет offset (помимо персиста на границе батча)
+d30h = agentd.AgentDaemon(ctx30, None, 'open', 0)
+d30h.offset = 55
+d30h.shutdown()
+assert json.loads(d30.offset_path.read_text(encoding='utf-8')) \
+    == {'offset': 55}
+_sh30.rmtree(off30)
+print('30. п53 ч.2 OK: offset персистится в agentd.offset.json рядом с '
+      'конфигом — восстановление на старте (битый/отсутствующий — '
+      'фолбэк 0; явный аргумент приоритетнее), запись на границе '
+      'батча и при выключении, пустой батч/offset=0 — без записи')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
-assert files == ['config.json'], f'лишние файлы: {files}'
+# п53 ч.2: agentd.offset.json — легитимный runtime-файл демона
+# (персист offset; installer RUNTIME_FILE_GLOBS покрывает)
+assert files == ['agentd.offset.json', 'config.json'], \
+    f'лишние файлы: {files}'
 assert not (TMP / 'agent').exists(), 'каталога agent быть не должно!'
 print('ВСЕ ЮНИТ-ТЕСТЫ ПРОШЛИ')

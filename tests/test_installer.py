@@ -153,7 +153,7 @@ for name in ('config.json', 'client.log', 'client.log.1', 'harness.session',
              'harness.session-wal', 'chat_history.db', 'chat_history.db-wal',
              'chat_history.db-shm', 'harness.mcp.json', 'harness.usage.json',
              'history.txt', 'schedule.json', 'user.session',
-             'config.json.tmp'):
+             'agentd.offset.json', 'config.json.tmp'):
     (u_dir2 / name).write_text('x', encoding='utf-8')
 (u_dir2 / 'file_snapshots').mkdir()
 (u_dir2 / 'file_snapshots' / 'a.bin').write_bytes(b'123')

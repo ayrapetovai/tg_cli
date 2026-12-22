@@ -1026,7 +1026,7 @@ class AgentDaemon:
     живёт в памяти и сбрасывается при перезапуске демона.
     """
 
-    def __init__(self, ctx, filt_allow, mode, offset=0,
+    def __init__(self, ctx, filt_allow, mode, offset=None,
                  restart_report_from=None):
         self.ctx = ctx
         self.cfg = ctx.config
@@ -1056,8 +1056,18 @@ class AgentDaemon:
         self.mode = mode
         self.admins = list(self.cfg.admins or [])
         self.admins_set = set(self.admins)
-        self.offset = offset
         self.log = _get_log()
+        # Offset апдейтов (п53 ч.2, решение владельца 2026-12-22):
+        # персистится в файл рядом с конфигом (прецедент
+        # harness.usage.json, п92); восстановление на старте — крэш
+        # между получением батча и подтверждением серверу больше не
+        # даёт повторной доставки обработанных апдейтов. Битый/
+        # отсутствующий файл — фолбэк 0. Явный offset (аргумент)
+        # приоритетнее файла (тесты)
+        self.offset_path = (Path(self.cfg.path).parent
+                            / 'agentd.offset.json')
+        self.offset = (self._load_offset() if offset is None
+                       else offset)
         # п73.1: user-режим без throttle — риск ограничений аккаунта:
         # warning на старте (дефолт с v1.48.113 — 3/10; 0/0 — только
         # явная настройка `user throttle off` или старый конфиг)
@@ -1424,6 +1434,10 @@ class AgentDaemon:
         h = getattr(self, 'harness', None)
         if h is not None:
             h.persist_usage()
+        # Offset апдейтов (п53 ч.2): сохранить при выключении (помимо
+        # персиста на границе батча в _process_updates) — последний
+        # батч гарантированно записан
+        self._persist_offset()
         # MCP-дочки (HARNESS.md «MCP: план поддержки», фазы 3-4):
         # останавливаем до выхода — иначе сироты при дренаже/
         # рестарте (паттерн — как у shell-инструмента)
@@ -1614,6 +1628,44 @@ class AgentDaemon:
             time.sleep(step)
             slept += step
 
+    # ---- offset апдейтов: персист (п53 ч.2) ----------------------------------
+
+    def _load_offset(self):
+        """Восстановить offset из файла (п53 ч.2, решение владельца
+        2026-12-22): нет файла/битый JSON/отрицательный — 0 (чистый
+        старт: getUpdates без offset вернёт неподтверждённые
+        апдейты сервера)."""
+        try:
+            data = json.loads(self.offset_path.read_text(encoding='utf-8'))
+            off = int(data['offset'])
+        except (OSError, ValueError, TypeError, KeyError):
+            return 0
+        if off < 0:
+            return 0
+        if off > 0:
+            self.log.info('демон: offset восстановлен: %d (%s)', off,
+                          self.offset_path)
+        return off
+
+    def _persist_offset(self):
+        """Записать offset в файл (п53 ч.2): атомарно (tmp+replace —
+        прецедент persist_usage, п92), best-effort — сбой записи не
+        роняет конвейер (warning). offset=0 — не пишем (пока нечего
+        персистить). Вызывается на границе батча (_process_updates)
+        и при выключении (shutdown)."""
+        # getattr: голые демоны тестов (__new__ без __init__) —
+        # паттерн _confirm_cancel
+        path = getattr(self, 'offset_path', None)
+        if path is None or not self.offset:
+            return
+        try:
+            tmp = path.with_name(path.name + '.tmp')
+            tmp.write_text(json.dumps({'offset': self.offset}),
+                           encoding='utf-8')
+            tmp.replace(path)
+        except OSError as e:
+            self.log.warning('демон: offset не сохранён: %s', e)
+
     # ---- обработка апдейтов (главный поток) ------------------------------------
 
     def _process_updates(self, ups):
@@ -1777,6 +1829,12 @@ class AgentDaemon:
                     self.log.info('harness: чат=%s сообщение=%s не '
                                   'адресовано боту — пропуск',
                                   cid_s, d.get('message_id'))
+        if new > 0:
+            # п53 ч.2: граница батча — offset консистентен (весь батч
+            # обработан), сохраняем: крэш между батчами не оставит
+            # обработанные апдейты неподтверждёнными (повторная
+            # доставка на старте закрыта)
+            self._persist_offset()
         return new
 
     def _resolve_forward_source(self, d):
