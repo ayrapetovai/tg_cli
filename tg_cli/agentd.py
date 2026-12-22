@@ -78,7 +78,8 @@ from .agentd_tools import (HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS,
                            HARNESS_TOOL_SCHEMAS)
 
 from .api import TelegramError
-from .commands import BOT_ADMIN_COMMANDS, CommandError, _agent_out
+from .commands import (BOT_ADMIN_CHAT_COMMANDS, BOT_ADMIN_COMMANDS,
+                       CommandError, _agent_out)
 from .config import harness_config_error, token_placeholder_error
 from .harness import (Harness, LLMClient, SessionStore, TokenBudget,
                       WebSearchBudget)
@@ -1671,21 +1672,44 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
     def _push_bot_menu(self):
         """Пуш меню команд бота на старте (решение владельца
         2026-12-22: ручной setcommands удалён — меню пушится само).
-        Админ-список (start/status/stop/wipe), только личные чаты
-        (scope=all_private_chats — в группах админ-меню не светим),
-        описания по-русски. Best-effort: сбой вызова — warning в лог,
-        демон жив (меню не критично для конвейера). Идемпотентно —
-        перезапуск перезатирает меню тем же списком. Вызывается из
-        run() в фоне (прецедент _report_restart)."""
+        Двухуровневая схема (уточнение владельца 2026-12-22,
+        v1.48.193 — утреннее решение v1.48.188 убирало /status у
+        ВСЕХ, а нужно было только у обычных пользователей):
+        базовое меню (start/stop/wipe) — все личные чаты
+        (scope=all_private_chats — в группах не светим); личный чат
+        каждого админа (BotCommandScopeChat — приоритет выше
+        all_private_chats) — базовое + /status. Описания по-русски.
+        Best-effort: сбой каждого вызова — warning в лог, демон жив
+        (меню не критично для конвейера), базовый пуш не блокирует
+        админские. Идемпотентно — перезапуск перезатирает меню тем
+        же списком. Вызывается из run() в фоне (прецедент
+        _report_restart)."""
         try:
             self.api.set_my_commands([dict(c) for c in BOT_ADMIN_COMMANDS],
                                      scope='all_private_chats',
                                      language_code='ru')
-            names = ', '.join('/' + c['command'] for c in BOT_ADMIN_COMMANDS)
+            base_names = ', '.join('/' + c['command']
+                                   for c in BOT_ADMIN_COMMANDS)
             self.log.info('демон: меню бота запушено: %s (личные чаты)',
-                          names)
+                          base_names)
         except Exception as e:
             self.log.warning('демон: меню бота не запушено: %s', e)
+        # Меню личного чата каждого админа: базовое + /status.
+        # Bot API ждёт chat_id Integer — admin-идентификаторы в конфиге
+        # строки; сбой конвертации/вызова — warning, цикл продолжается.
+        for aid in self.admins:
+            try:
+                self.api.set_my_commands(
+                    [dict(c) for c in BOT_ADMIN_CHAT_COMMANDS],
+                    scope={'type': 'chat', 'chat_id': int(aid)},
+                    language_code='ru')
+                admin_names = ', '.join('/' + c['command']
+                                        for c in BOT_ADMIN_CHAT_COMMANDS)
+                self.log.info('демон: меню админа запушено (чат %s): %s',
+                              aid, admin_names)
+            except Exception as e:
+                self.log.warning('демон: меню админа не запушено '
+                                 '(чат %s): %s', aid, e)
 
     def _restart_busy_hint(self):
         """Подсказка при повторном restart (п46): что держит дренаж
