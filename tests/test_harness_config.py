@@ -79,9 +79,10 @@ check('нет файла: base_url по умолчанию',
 check('нет файла: API-ключ/модель не заданы',
       c.harness_api_key is None and c.harness_model is None)
 check('нет файла: числа по умолчанию',
-      (c.harness_context_tokens, c.harness_compact_keep,
-       c.harness_token_cap_per_day, c.harness_max_iters)
-      == (100000, 8000, 500000, 25))
+      (c.harness_context_tokens_user, c.harness_context_tokens_admin,
+       c.harness_compact_keep, c.harness_token_cap_per_day,
+       c.harness_max_iters)
+      == (16000, 32000, 8000, 500000, 25))
 check('нет файла: mcp по умолчанию', c.harness_mcp == {}
       and c.harness_mcp_call_timeout == 60)
 
@@ -165,8 +166,23 @@ check('неизвестные ключи: старт не блокируется
 check('неизвестные ключи: предупреждение в лог',
       any('неизвестные ключи' in m for m in cap.messages))
 err = harness_config_error({'enabled': True, 'model': 'm',
-                            'workdir': 'x', 'context_tokens': 5})
-check('известные ключи (workdir/context_tokens): тихо', err is None)
+                            'workdir': 'x', 'context_tokens_user': 5})
+check('известные ключи (workdir/context_tokens_user): тихо', err is None)
+# п98: старый единый ключ context_tokens — известный, но игнорируется:
+# прицельное предупреждение об устаревании (а не «неизвестный ключ»)
+cap_dep = _Capture()
+_tglog.addHandler(cap_dep)
+try:
+    err = harness_config_error({'enabled': True, 'model': 'm',
+                                'context_tokens': 256000})
+finally:
+    _tglog.removeHandler(cap_dep)
+check('п98: старый ключ context_tokens — старт не блокируется',
+      err is None)
+check('п98: старый ключ context_tokens — прицельное предупреждение',
+      any('context_tokens устарел' in m for m in cap_dep.messages))
+check('п98: старый ключ — без ложных «неизвестных ключей»',
+      not any('неизвестные ключи' in m for m in cap_dep.messages))
 err = harness_config_error({'enabled': False, 'мусор': 1})
 check('enabled=false: неизвестные ключи игнорируются', err is None)
 
@@ -306,16 +322,18 @@ check('секция-мусор: числа по умолчанию', c.harness_m
 
 # 8. Частичная секция — пропущенные ключи = дефолты через свойства
 c = cfg_with({'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
-                          'context_tokens': 5000}})
-check('частичная секция: заданное читается', c.harness_context_tokens == 5000)
-check('частичная секция: пропущенные — дефолты',
-      (c.harness_compact_keep, c.harness_token_cap_per_day,
-       c.harness_max_iters) == (8000, 500000, 25))
+                          'context_tokens_user': 5000}})
+check('частичная секция: заданное читается',
+      c.harness_context_tokens_user == 5000)
+check('частичная секция: пропущенные — дефолты (п98: раздельные окна)',
+      (c.harness_context_tokens_admin, c.harness_compact_keep,
+       c.harness_token_cap_per_day, c.harness_max_iters)
+      == (32000, 8000, 500000, 25))
 
 # 9. Числа: мусор и отрицательные — дефолт; 0 для потолка — выключен
-c = cfg_with({'harness': {'context_tokens': 'abc', 'compact_keep': -5,
+c = cfg_with({'harness': {'context_tokens_user': 'abc', 'compact_keep': -5,
                           'max_iters': 0, 'token_cap_per_day': 0}})
-check('мусорное число: дефолт', c.harness_context_tokens == 100000)
+check('мусорное число: дефолт', c.harness_context_tokens_user == 16000)
 check('отрицательное число: дефолт', c.harness_compact_keep == 8000)
 check('max_iters=0: дефолт (итерации нужны)', c.harness_max_iters == 25)
 check('token_cap_per_day=0: выключен', c.harness_token_cap_per_day == 0)
@@ -441,9 +459,10 @@ except Exception:
 
 # 12c. Проводка: ключи компактификации доходят до Harness (мутационное
 #      ревью v1.48.95: убери проводку — тесты молчали; ключи конфига
-#      могли тихо не работать)
+#      могли тихо не работать); п98 — окна ролей раздельные
 w = cfg_with({'token': 'x', 'harness': {
-    'enabled': True, 'model': 'm', 'context_tokens': 100000,
+    'enabled': True, 'model': 'm',
+    'context_tokens_user': 100000, 'context_tokens_admin': 50000,
     'compaction_background': False, 'compact_buffer': '20%',
     'compaction_model': 'sum-model'}})
 try:
@@ -451,8 +470,12 @@ try:
     hw = d.harness
     check('проводка: compaction_background=False дошёл до Harness',
           hw.background is False)
-    check('проводка: compact_buffer дошёл (потолок 80000)',
-          hw.compact_buffer == '20%' and hw._ceiling() == 80000)
+    check('проводка: окна ролей дошли (п98)',
+          hw.context_tokens_user == 100000
+          and hw.context_tokens_admin == 50000)
+    check('проводка: compact_buffer дошёл (потолок по роли)',
+          hw.compact_buffer == '20%' and hw._ceiling('user') == 80000
+          and hw._ceiling('admin') == 40000)
     check('проводка: compaction_model — клиент суммаризации',
           hw.summary_client is not None
           and hw.summary_client.model == 'sum-model')

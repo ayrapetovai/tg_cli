@@ -16,7 +16,9 @@ tool-ход), хвост до compact_keep, чекпоинт первым соо
 Секция 18 — пробелы мутационного ревью: пересборка payload при
 ретрае, защита свежего обмена транскрипта, резерв под пометку,
 кап лида фонового саммари, дедупликация валидного hold,
-фингерпринт старта истории.
+фингерпринт старта истории. Секция 19 — п98: окна контекста по
+ролям (context_tokens_user/context_tokens_admin), потолок по
+роли сессии, совместимость старого единого ключа.
 
 Запуск: python test_harness_compaction.py (cwd не важен).
 """
@@ -203,7 +205,8 @@ check('обновление: первая — чекпоинт',
       h.sessions.get(5).history[0]['content'].startswith(CHECKPOINT_MARK))
 sess = h.sessions.get(5)
 sess.history.append(msg('user', 'в' * 42))
-h.context_tokens = 10000                  # чекпоинт влезает в окно
+h.context_tokens_user = 10000            # чекпоинт влезает в окно
+h.context_tokens_admin = 10000           # (п98: обе роли)
 h.maybe_compact(sess, force=True)         # компактификация 2 — обязательная
 calls = llm.calls
 update_prompts = [c['messages'][-1]['content'] for c in calls
@@ -269,12 +272,12 @@ check('оценка: запрос включает историю с tool_calls'
 # 9. Потолок — окно минус буфер (opencode calculateCeiling: 15%,
 #    но для окон >= 32k не менее 16k)
 h_big = Harness(FakeLLM([txt('ок')]), context_tokens=256192)
-check('потолок: 15% окна', h_big._ceiling() == 256192 - 38428)
+check('потолок: 15% окна', h_big._ceiling('user') == 256192 - 38428)
 h_mid = Harness(FakeLLM([txt('ок')]), context_tokens=32000)
 check('потолок: окно >= 32k — буфер не менее 16k',
-      h_mid._ceiling() == 16000)
+      h_mid._ceiling('user') == 16000)
 h_small = Harness(FakeLLM([txt('ок')]), context_tokens=20)
-check('потолок: малое окно — 15%', h_small._ceiling() == 17)
+check('потолок: малое окно — 15%', h_small._ceiling('user') == 17)
 
 # 10. Триггер посреди хода: длинный tool-ход (~55 оценок за итерацию;
 #     потолок 510 при окне 600 — достижим на 10-й итерации):
@@ -558,29 +561,29 @@ check('фон: ключ выключен — hold и вызов суммариз
 # 16. Конфиг-ключи (фаза 5): compact_buffer и compaction_model
 # 16a. compact_buffer: дефолт (None) — 15%, минимум 16k для окон >= 32k
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS)
-check('buffer: дефолт — минимум 16k для окна >= 32k', h._ceiling() == 84000)
+check('buffer: дефолт — минимум 16k для окна >= 32k', h._ceiling('user') == 84000)
 h = Harness(FakeLLM([txt('ок')]), context_tokens=20000, prompts=PROMPTS)
-check('buffer: дефолт — 15% для малого окна', h._ceiling() == 17000)
+check('buffer: дефолт — 15% для малого окна', h._ceiling('user') == 17000)
 
 # 16b. compact_buffer: процент «20%» — 20% окна
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
             compact_buffer='20%')
-check('buffer: процент «20%» — 20% окна', h._ceiling() == 80000)
+check('buffer: процент «20%» — 20% окна', h._ceiling('user') == 80000)
 
 # 16c. compact_buffer: число токенов
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
             compact_buffer=30000)
-check('buffer: число токенов — окно минус буфер', h._ceiling() == 70000)
+check('buffer: число токенов — окно минус буфер', h._ceiling('user') == 70000)
 
 # 16d. Буфер без места (>= окна) игнорируется — дефолт
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
             compact_buffer=150000)
-check('buffer: без места — игнор, дефолт', h._ceiling() == 84000)
+check('buffer: без места — игнор, дефолт', h._ceiling('user') == 84000)
 
 # 16e. Мусорная строка — дефолт
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
             compact_buffer='abc')
-check('buffer: мусор — дефолт', h._ceiling() == 84000)
+check('buffer: мусор — дефолт', h._ceiling('user') == 84000)
 
 # 16f. compaction_model: суммаризация — отдельный клиент сессии
 session_llm = FakeLLM([txt('ок')])
@@ -613,22 +616,22 @@ check('модель: без summary_client — суммаризация у кл�
 # 17a. Отрицательный буфер — мусор: потолок не выходит за окно
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
             compact_buffer=-5000)
-check('buffer: отрицательный — мусор, дефолт', h._ceiling() == 84000)
+check('buffer: отрицательный — мусор, дефолт', h._ceiling('user') == 84000)
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
             compact_buffer='-20%')
-check('buffer: отрицательный процент — мусор, дефолт', h._ceiling() == 84000)
+check('buffer: отрицательный процент — мусор, дефолт', h._ceiling('user') == 84000)
 
 # 17b. Нечисловой мусор (nan/inf) — дефолт без падения
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
             compact_buffer='nan')
-check('buffer: nan — мусор, дефолт (без падения)', h._ceiling() == 84000)
+check('buffer: nan — мусор, дефолт (без падения)', h._ceiling('user') == 84000)
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
             compact_buffer='inf')
-check('buffer: inf — мусор, дефолт (без падения)', h._ceiling() == 84000)
+check('buffer: inf — мусор, дефолт (без падения)', h._ceiling('user') == 84000)
 h = Harness(FakeLLM([txt('ок')]), context_tokens=100000, prompts=PROMPTS,
             compact_buffer=float('nan'))
 check('buffer: nan числом — мусор, дефолт (без падения)',
-      h._ceiling() == 84000)
+      h._ceiling('user') == 84000)
 
 # 17c. Пустые обмены не завышают счётчик «пропущено»
 tr = _shrink_transcript([msg('user', ''), msg('assistant', ''),
@@ -757,6 +760,56 @@ sess.history[0] = msg('user', 'совсем другое начало')
 h.maybe_compact(sess, force=True, chat_key='18f')
 check('фон: старт истории подменён — hold отброшен, саммари заново',
       len(llm.calls) == 3 and GOOD18 in sess.history[0]['content'])
+
+# 19. п98: окна контекста по ролям (context_tokens_user /
+#     context_tokens_admin): окно выбирается по роли хода
+#     (session.role); старый единый ключ context_tokens — обеими
+#     окнами (совместимость)
+# 19a. Дефолты без параметров: 16k / 32k
+h = Harness(FakeLLM([txt('ок')]), prompts=PROMPTS)
+check('п98: дефолтные окна — user 16k / admin 32k',
+      h.context_tokens_user == 16000 and h.context_tokens_admin == 32000)
+# Потолки при дефолтном буфере: user — 15% (окно < 32k — минимума
+# буфера нет): 16000 - 2400 = 13600; admin — буфер max(15%, 16k)
+# = 16000: 32000 - 16000 = 16000
+check('п98: потолок по роли (буфер дефолтный)',
+      h._ceiling('user') == 13600 and h._ceiling('admin') == 16000)
+# 19b. Старый единый ключ context_tokens — обеими окнами
+h = Harness(FakeLLM([txt('ок')]), context_tokens=50000, prompts=PROMPTS)
+check('п98: context_tokens — совместимость: обе роли',
+      h.context_tokens_user == 50000 and h.context_tokens_admin == 50000)
+# 19c. Явные окна ролей
+h = Harness(FakeLLM([txt('ок')]), context_tokens_user=60,
+            context_tokens_admin=200, prompts=PROMPTS)
+check('п98: окна ролей — потолок по каждой',
+      h._ceiling('user') == 51 and h._ceiling('admin') == 170)
+# 19d. Триггер компактификации по роли сессии: ОДИНАКОВАЯ история
+#      (как в секции 1: оценка 57) компактифицируется в user-сессии
+#      (потолок 51) и не трогается в admin-сессии (потолок 170)
+llm = FakeLLM([txt(GOOD)])
+h = Harness(llm, context_tokens_user=60, context_tokens_admin=200,
+            compact_keep=10, prompts=PROMPTS)
+hist4 = [msg('user', 'у' * 42), msg('assistant', 'о' * 42),
+         msg('user', 'а' * 42), msg('assistant', 'а' * 42)]
+su = h.sessions.get('19d-u')
+su.role = 'user'
+su.history = list(hist4)
+sa = h.sessions.get('19d-a')
+sa.role = 'admin'
+sa.history = list(hist4)
+check('п98: user-сессия — компактификация срабатывает (потолок 51)',
+      h.maybe_compact(su) is True
+      and su.history[0]['content'].startswith(CHECKPOINT_MARK))
+check('п98: admin-сессия — та же история не тронута (потолок 170)',
+      h.maybe_compact(sa) is False and len(sa.history) == 4)
+# 19e. context_usage (agent status): потолок по роли сессии
+h2 = Harness(FakeLLM([txt('ок')]), context_tokens_user=60,
+             context_tokens_admin=200, prompts=PROMPTS)
+h2.sessions.get('19e-u').role = 'user'
+h2.sessions.get('19e-a').role = 'admin'
+check('п98: context_usage — потолок по роли сессии',
+      h2.context_usage('19e-u')['ceiling'] == 51
+      and h2.context_usage('19e-a')['ceiling'] == 170)
 
 # Итог
 print()

@@ -29,7 +29,10 @@ HARNESS_DEFAULTS = {
     'api_key': None,              # ключ endpoint (опционален: локальный
                                   # endpoint может не требовать ключ)
     'model': None,                # имя модели (обязательно при enabled)
-    'context_tokens': 100000,     # бюджет компактификации (оценка по символам)
+    'context_tokens_user': 16000,  # окно контекста сессий обычных
+                                   # пользователей (п98; оценка по
+                                   # символам)
+    'context_tokens_admin': 32000, # окно контекста сессии админа (п98)
     'compact_keep': 8000,         # хвост после компактификации (токены)
     'compaction_background': True,  # фоновая прекомпактификация
                                   # (opencode V2: саммари пишется
@@ -301,8 +304,22 @@ def harness_config_error(harness_section):
             return (f'enabled=true, но harness.temperature — не число '
                     f'в диапазоне 0–2 ({t_val!r})')
 
+    # Старый единый ключ context_tokens (п98): разбит на
+    # context_tokens_user/context_tokens_admin; ключ известный, но
+    # игнорируется — прицельное предупреждение (вместо «неизвестный
+    # ключ»: конфиги с живым context_tokens стартуют с понятной
+    # подсказкой, что делать)
+    if 'context_tokens' in harness_section:
+        from .logging_setup import get_logger
+        get_logger().warning(
+            'harness: context_tokens устарел — разбит на '
+            'context_tokens_user (окно обычных пользователей) и '
+            'context_tokens_admin (окно админа); ключ игнорируется, '
+            'удали его из конфига')
+
     # Неизвестные ключи — предупреждение в журнал, старт не блокируем
-    unknown = set(harness_section.keys()) - set(HARNESS_DEFAULTS.keys())
+    unknown = (set(harness_section.keys())
+               - set(HARNESS_DEFAULTS.keys()) - {'context_tokens'})
     if unknown:
         from .logging_setup import get_logger
         get_logger().warning('harness: неизвестные ключи в конфиге: %s',
@@ -715,9 +732,15 @@ class Config:
         return v if v >= minimum else HARNESS_DEFAULTS[key]
 
     @property
-    def harness_context_tokens(self):
-        """Бюджет компактификации (токены, оценка по символам)."""
-        return self._harness_num('context_tokens')
+    def harness_context_tokens_user(self):
+        """Окно контекста сессий обычных пользователей (токены,
+        оценка по символам; п98)."""
+        return self._harness_num('context_tokens_user')
+
+    @property
+    def harness_context_tokens_admin(self):
+        """Окно контекста сессии админа (токены; п98)."""
+        return self._harness_num('context_tokens_admin')
 
     @property
     def harness_compact_keep(self):

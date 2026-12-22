@@ -185,7 +185,10 @@ d.harness.client = ScriptLLM()
 # админскому промпту — арифметика оценок прежняя
 d.harness.prompts = {'admin': 'S', 'user': 'S'}
 d.harness.tool_schemas = []
-d.harness.context_tokens = 26
+# п98: окна ролей — ставим обе (ходы не-админа, но Setup не зависит
+# от роли хода)
+d.harness.context_tokens_user = 26
+d.harness.context_tokens_admin = 26
 d.harness.compact_keep = 10
 threading.Thread(target=d._harness_loop, daemon=True).start()
 # метка «[сообщение #N]» (15 симв.) вошла в длину сообщения:
@@ -209,7 +212,8 @@ d.harness.prompts = {'admin': 'S', 'user': 'S'}
 d.harness.tool_schemas = [{'type': 'function',
                            'function': {'name': 'z',
                                         'description': 'd' * 300}}]
-d.harness.context_tokens = 100000
+d.harness.context_tokens_user = 100000   # п98: обе роли
+d.harness.context_tokens_admin = 100000
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(10, 'б' * 30, author='777', chat=100)])
 d._process_updates([upd(11, 'б' * 30, author='888', chat=200)])

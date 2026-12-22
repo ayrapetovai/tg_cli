@@ -1353,8 +1353,9 @@ class WebSearchBudget:
 # Механизм — по образцу opencode (HARNESS.md, «Компактификация
 # контекста»): шаблон, правила, NUDGE и формат чекпоинта — дословно
 # из источника (английские якоря); содержание резюме — на языке
-# разговора. Триггер — оценка истории по символам >= бюджет
-# (context_tokens); хвост свежей истории — compact_keep токенов.
+# разговора. Триггер — оценка запроса по символам >= потолок роли
+# (окно context_tokens_user/context_tokens_admin минус буфер —
+# _ceiling(role), п98); хвост свежей истории — compact_keep токенов.
 
 CHECKPOINT_MARK = '<conversation-checkpoint>'
 
@@ -1697,7 +1698,9 @@ class Harness:
 
     def __init__(self, client, sessions=None, executor=None,
                  max_iters=25, prompts=None, tool_schemas=None,
-                 budget=None, context_tokens=100000, compact_keep=8000,
+                 budget=None, context_tokens=None,
+                 context_tokens_user=None, context_tokens_admin=None,
+                 compact_keep=8000,
                  background=True, compact_buffer=None, summary_client=None,
                  interrupt_check=None, agents_md=True,
                  agents_md_global=None, agents_md_extra=None, workdir=None,
@@ -1724,10 +1727,23 @@ class Harness:
         self.workdir = workdir
         self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
         self.budget = budget          # TokenBudget или None (без потолка)
-        # Окно контекста модели; потолок компактификации = окно минус
-        # буфер (compact_buffer; дефолт 15%, минимум 16k — как
-        # calculateCeiling у opencode): _ceiling()
-        self.context_tokens = context_tokens
+        # Окна контекста по ролям хода (п98): user — сессии обычных
+        # пользователей, admin — сессии админа; окно выбирается по
+        # роли хода (session.role: 'admin'/'user' — ставится в handle
+        # по admin-маркеру демона). context_tokens — старый единый
+        # ключ (совместимость): если окна ролей не заданы — обеими
+        # окнами считается он; дефолты 16k/32k. Потолок
+        # компактификации = окно минус буфер (compact_buffer; дефолт
+        # 15%, минимум 16k — как calculateCeiling у opencode):
+        # _ceiling(role)
+        if context_tokens_user is None:
+            context_tokens_user = (context_tokens if context_tokens
+                                   is not None else 16000)
+        if context_tokens_admin is None:
+            context_tokens_admin = (context_tokens if context_tokens
+                                    is not None else 32000)
+        self.context_tokens_user = int(context_tokens_user)
+        self.context_tokens_admin = int(context_tokens_admin)
         self.compact_keep = compact_keep       # хвост после компактификации
         self.compact_buffer = compact_buffer   # буфер: «20%» или токены
         # Клиент суммаризации (фаза 5): второй клиент тем же endpoint;
@@ -2156,14 +2172,21 @@ class Harness:
             return None
         return tokens if tokens >= 0 else None
 
-    def _ceiling(self):
-        """Потолок компактификации: окно минус буфер — как calculateCeiling
-        у opencode. Буфер — зазор под ответ модели и ошибку оценки
-        (инцидент 2026-12-18: порог, равный окну, — переполнение посреди
-        хода). compact_buffer (фаза 5): «20%» или токены; буфер, от
-        которого не остаётся места (>= окна), игнорируется; дефолт —
-        15% окна, но для окон >= 32k не менее 16k токенов."""
-        w = self.context_tokens
+    def _window(self, role):
+        """Окно контекста по роли хода (п98): 'admin' — окно админа,
+        иначе — окно обычных пользователей."""
+        return (self.context_tokens_admin if role == 'admin'
+                else self.context_tokens_user)
+
+    def _ceiling(self, role):
+        """Потолок компактификации: окно роли минус буфер — как
+        calculateCeiling у opencode. Буфер — зазор под ответ модели и
+        ошибку оценки (инцидент 2026-12-18: порог, равный окну, —
+        переполнение посреди хода). compact_buffer (фаза 5): «20%» или
+        токены; буфер, от которого не остаётся места (>= окна),
+        игнорируется; дефолт — 15% окна, но для окон >= 32k не менее
+        16k токенов."""
+        w = self._window(role)
         buf = self._buffer_tokens(self.compact_buffer, w)
         if buf is None or buf >= w:
             buf = w * 3 // 20
@@ -2171,10 +2194,11 @@ class Harness:
                 buf = max(buf, 16000)
         return max(1, w - buf)
 
-    def _summary_target(self, frame):
-        """Бюджет запроса суммаризации: окно минус промпт, NUDGE и запас
-        на ошибку оценки (sys/схемы инструментов в запрос не входят)."""
-        return (self.context_tokens - _est_tokens(_summary_prompt(frame))
+    def _summary_target(self, frame, role):
+        """Бюджет запроса суммаризации: окно роли минус промпт, NUDGE
+        и запас на ошибку оценки (sys/схемы инструментов в запрос не
+        входят)."""
+        return (self._window(role) - _est_tokens(_summary_prompt(frame))
                 - _est_tokens(NUDGE) - 16)
 
     def _est_request(self, sys_text, tools, history):
@@ -2214,7 +2238,7 @@ class Harness:
         if is_admin and self.executor and self.tool_schemas:
             tools = self.tool_schemas
         est = self._est_request(sys_text, tools, s.history)
-        ceil = self._ceiling()
+        ceil = self._ceiling(s.role)
         return {'est': est, 'ceiling': ceil,
                 'pct': round(est * 100.0 / ceil, 1)}
 
@@ -2234,7 +2258,7 @@ class Harness:
         chat_key (фаза 4) — ключ сессии для held-саммари: на потолке
         оно подменяется без вызова модели (_bg_swap)."""
         est = self._est_request(sys_text, tools, session.history)
-        if not force and est < self._ceiling():
+        if not force and est < self._ceiling(session.role):
             return False
         if self._bg_swap(session, chat_key):
             return True
@@ -2301,7 +2325,7 @@ class Harness:
         start = 1 if has_checkpoint else 0
         # Бюджет запроса суммаризации: окно минус промпт, NUDGE и запас
         # на ошибку оценки (sys/схемы инструментов в запрос не входят)
-        target = self._summary_target(frame)
+        target = self._summary_target(frame, session.role)
         prompt_msgs = list(msgs) + [{'role': 'user', 'content': prompt}]
         if target > 0 and _est_msgs(prompt_msgs) > target:
             # Ступень 2: история без хвоста (opencode withoutTail)
@@ -2381,10 +2405,11 @@ class Harness:
             return
         # Окно не помещает промпт суммаризации — фон бессмыслен
         # (вырожденное окно; тесты используют крошечные окна)
-        if self._summary_target(SUMMARY_FRAME_PRIMARY) <= 0:
+        if self._summary_target(SUMMARY_FRAME_PRIMARY,
+                                session.role) <= 0:
             return
         est = self._est_request(sys_text, tools, session.history)
-        ceiling = self._ceiling()
+        ceiling = self._ceiling(session.role)
         # Опережение: фиксированные 60k, но не больше половины пути до
         # потолка (opencode: на малом окне саммари всё равно покрывает
         # больше предыдущего; у нас нет измеренных токенов провайдера —
@@ -2455,7 +2480,8 @@ class Harness:
         if not self._bg_valid(hold, msgs):
             return False                # старт истории изменился — отброс
         tail = msgs[hold['cut']:]
-        if _est_msgs(tail) > int(self._ceiling() * PRECOMPUTED_TAIL_SHARE):
+        if _est_msgs(tail) > int(self._ceiling(session.role)
+                                 * PRECOMPUTED_TAIL_SHARE):
             return False                # хвост вырос слишком — суммаризация заново
         hold['thread'].join(BG_JOIN_TIMEOUT)
         text = hold['text']
