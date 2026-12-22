@@ -1455,6 +1455,10 @@ def _agent_serve(ctx, args, ui):
     # с DETACH_ENV, такой процесс всегда идёт в foreground-ветку и
     # detached-дочку без флага не спавнит.
     restart_wait = os.environ.pop(agentd.RESTART_WAIT_ENV, None)
+    # Флаг отчёта о перезапуске (фича 2026-12-22): pid старого демона —
+    # замена пошлёт отчёт в чат бота; потребляется так же (не течёт в
+    # shell-дети харнеса)
+    restart_report = os.environ.pop(agentd.RESTART_REPORT_ENV, None)
     serve_args = list(args)   # для detached-дочки (REPL-запуск)
     args, detach = _pop_flag(args, ('--detach',))
     args, allow_spec = _pop_opt(args, '--allow')
@@ -1557,7 +1561,8 @@ def _agent_serve(ctx, args, ui):
                                '%g с — пробуем bind',
                                ctx.config.agent_port, port_wait)
     try:
-        agentd.AgentDaemon(ctx, filt_allow, mode).run()
+        agentd.AgentDaemon(ctx, filt_allow, mode,
+                           restart_report_from=restart_report).run()
     except Exception:
         # Сбой до главного цикла: у detached-дочки (и замены после
         # restart) stdio — /dev/null, traceback иначе теряется —

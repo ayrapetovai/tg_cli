@@ -16,11 +16,14 @@ wait -> daemon); фикс 2026-12-18 — флаг RESTART_WAIT потребля�
 информативный отказ при повторном restart; п59 — гонка TIME_WAIT на
 порту перезапуска (повторы bind у server_socket, отказ сразу при
 живом слушателе) и traceback сбоя запуска в client.log (тихая смерть
-detached-дочки).
+detached-дочки); фича 2026-12-22 — отчёт о перезапуске в чат бота
+(флаг RESTART_REPORT_ENV = pid старого демона, _report_restart,
+проводка _agent_serve).
 
 Запуск: python test_harness_restart.py (cwd не важен).
 """
 import json
+import os
 import queue
 import socket
 import sys
@@ -151,9 +154,10 @@ check('op_restart: квитанция restarting',
       resp.get('restarting') is True and resp.get('pid')
       and resp.get('child_pid') == 999
       and resp.get('port') == cfg.agent_port)
-check('op_restart: spawn с флагом RESTART_WAIT_ENV',
+check('op_restart: spawn с флагами RESTART_WAIT_ENV и '
+      'RESTART_REPORT_ENV',
       set(spawned.get('args', (None, None, {}))[2] or {})
-      == {agentd.RESTART_WAIT_ENV})
+      == {agentd.RESTART_WAIT_ENV, agentd.RESTART_REPORT_ENV})
 # п46: значение флага — секунды ожидания порта для дочки
 # (дренаж + запас): дочка не сдаётся раньше, чем старый демон
 # гарантированно мёртв (координация потолков)
@@ -166,6 +170,10 @@ check('п46: флаг = дренаж + запас (координация пот
       abs(wait_val - (d._drain_timeout + agentd.RESTART_PORT_MARGIN)) < 1e-9)
 check('п46: квитанция содержит drain_sec',
       abs(resp.get('drain_sec', -1.0) - d._drain_timeout) < 1e-9)
+# фича 2026-12-22: отчёт о перезапуске — второй флаг спавна:
+# pid старого демона (замена пошлёт отчёт в чат бота)
+check('фича 2026-12-22: RESTART_REPORT_ENV = pid старого демона',
+      spawn_env.get(agentd.RESTART_REPORT_ENV) == str(os.getpid()))
 
 # 5. Защита от повторного запуска (флаг _restarting)
 try:
@@ -597,6 +605,113 @@ check('сбой запуска: traceback в client.log',
       any(r.levelno >= logging.ERROR
           and 'сбой запуска' in r.getMessage()
           and r.exc_info is not None for r in cap17))
+
+# 18. фича 2026-12-22: отчёт о перезапуске в чат бота — демон с
+#     restart_report_from шлёт отчёт в чат подтверждения (личка
+#     первого админа): «pid старого → pid новый, версия»; без
+#     флага — тишина; сбой отправки — warning в лог (демон не
+#     падает); проводка _agent_serve: флаг → конструктор демона
+#     (restart_report_from), потреблён из environ
+
+class _ReportApi:
+    def __init__(self, boom=False):
+        self.sent = []
+        self.boom = boom
+
+    def get_updates(self, **kw):
+        time.sleep(0.05)
+        return []
+
+    def send_message(self, chat, text, **kw):
+        if self.boom:
+            raise OSError('сеть отвалилась')
+        self.sent.append((chat, text))
+        return {'message_id': 1, 'text': text}
+
+    def send_chat_action(self, chat):
+        return True
+
+
+class _ReportCtx:
+    def __init__(self, boom=False):
+        self.config = cfg
+        self.api = _ReportApi(boom=boom)
+        self.demo = False
+        self.backend = 'bot'
+        self.token_override = None
+
+
+d18 = agentd.AgentDaemon(_ReportCtx(), None, 'allow',
+                         restart_report_from='111')
+d18._report_restart()
+check('отчёт: ушёл в чат первого админа',
+      len(d18.ctx.api.sent) == 1
+      and d18.ctx.api.sent[0][0] == cfg.admins[0])
+note18 = d18.ctx.api.sent[0][1] if d18.ctx.api.sent else ''
+check('отчёт: формат — pid старого → pid новый + версия',
+      f'Демон перезапущен: pid 111 → pid {os.getpid()}' in note18
+      and f'версия v{agentd.__version__}' in note18)
+d18b = agentd.AgentDaemon(_ReportCtx(), None, 'allow')
+d18b._report_restart()
+check('отчёт: без флага — ничего не отправлено',
+      len(d18b.ctx.api.sent) == 0)
+cap18 = []
+
+
+class _Capture18(logging.Handler):
+    def emit(self, record):
+        cap18.append(record)
+
+
+log18 = logging.getLogger('tg_cli')
+h18 = _Capture18()
+log18.addHandler(h18)
+try:
+    d18c = agentd.AgentDaemon(_ReportCtx(boom=True), None, 'allow',
+                              restart_report_from='111')
+    d18c._report_restart()
+    raised18 = False
+except Exception:
+    raised18 = True
+finally:
+    log18.removeHandler(h18)
+check('отчёт: сбой отправки — демон не падает', raised18 is False)
+check('отчёт: сбой отправки — warning в лог',
+      any(r.levelno >= logging.WARNING
+          and 'отчёт о перезапуске' in r.getMessage()
+          for r in cap18))
+# проводка _agent_serve: флаг → конструктор демона; потреблён из
+# environ (тот же паттерн, что фикс 2026-12-18 для RESTART_WAIT_ENV)
+real_wait18 = agentd.wait_port_free
+real_daemon_cls18 = agentd.AgentDaemon
+agentd.wait_port_free = lambda port, timeout=None: True
+
+
+class FakeDaemonCls18:
+    kw = {}
+
+    def __init__(self, *a, **kw):
+        FakeDaemonCls18.kw = kw
+
+    def run(self):
+        pass
+
+
+agentd.AgentDaemon = FakeDaemonCls18
+os.environ[agentd.RESTART_REPORT_ENV] = '111'
+consumed18 = None
+try:
+    commands_mod._agent_serve(ctx13, ['--open'], None)
+    # Захват до safety-pop в finally: проверка должна падать без проводки
+    consumed18 = agentd.RESTART_REPORT_ENV not in os.environ
+finally:
+    os.environ.pop(agentd.RESTART_REPORT_ENV, None)
+    agentd.wait_port_free = real_wait18
+    agentd.AgentDaemon = real_daemon_cls18
+check('отчёт: _agent_serve передаёт флаг демону '
+      '(restart_report_from)',
+      FakeDaemonCls18.kw.get('restart_report_from') == '111')
+check('отчёт: флаг потреблён из environ', consumed18 is True)
 
 # Итог
 print()

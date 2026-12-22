@@ -858,6 +858,14 @@ AGENT_BACKOFF_CAP = 8.0
 # (старый вид флага '1' — тоже валидно: 1 с).
 RESTART_WAIT_ENV = 'TG_CLI_RESTART_WAIT'
 
+# Флаг TG_CLI_RESTART_REPORT (фича, решение владельца 2026-12-22):
+# старый демон передаёт свой pid замене — новый демон после старта
+# подаёт отчёт в чат бота («Демон перезапущен: pid X → pid Y,
+# версия V»). Канал — окружение, не файл: живёт ровно столько,
+# сколько процесс-получатель. Тот же паттерн, что RESTART_WAIT_ENV:
+# дочка потребляет флаг (pop в _agent_serve) — не течёт в shell-дети.
+RESTART_REPORT_ENV = 'TG_CLI_RESTART_REPORT'
+
 # Потолок дренажа — больше дефолтного таймаута shell-инструмента (120 с,
 # harness_tools): рестарт не должен форс-стопить ход посреди дефолтной
 # команды (инцидент 2026-12-18: воркер висел на serve, дренаж 90 с
@@ -990,7 +998,8 @@ class AgentDaemon:
     живёт в памяти и сбрасывается при перезапуске демона.
     """
 
-    def __init__(self, ctx, filt_allow, mode, offset=0):
+    def __init__(self, ctx, filt_allow, mode, offset=0,
+                 restart_report_from=None):
         self.ctx = ctx
         self.cfg = ctx.config
         # Плейсхолдер токена в конфиге — отказ старта с понятной
@@ -1062,6 +1071,10 @@ class AgentDaemon:
         self._restarting = False    # перезапуск запрошен (оп restart)
         self._restart_deadline = None  # момент форс-стопа дренажа (п46:
                                        # подсказка при повторном restart)
+        # Pid старого демона для отчёта о перезапуске (фича 2026-12-22):
+        # ставит дочка перезапуска (флаг RESTART_REPORT_ENV, _agent_serve);
+        # None — отчёт не нужен (обычный старт)
+        self._restart_report_from = restart_report_from
         # Потолок дренажа (п46): конфиг harness.restart_drain_timeout
         # (мусор/отсутствие — дефолт RESTART_DRAIN_TIMEOUT внутри
         # свойства); дочка перезапуска ждёт порт на этот потолок + запас
@@ -1318,6 +1331,11 @@ class AgentDaemon:
                       'admins=%s порт=%s', os.getpid(), self.mode,
                       receipt.get('allow'),
                       self.admins or None, self.cfg.agent_port)
+        if self._restart_report_from:
+            # Отчёт о перезапуске (фича 2026-12-22): в фоне — сеть не
+            # блокирует старт главного цикла; сбой — warning в лог
+            threading.Thread(target=self._report_restart,
+                             daemon=True).start()
         try:
             while not self.stop_event.is_set():
                 # Поддержание «печатает…»: окно «взято в работу, но не
@@ -5090,11 +5108,15 @@ class AgentDaemon:
         try:
             # п46: значение флага — секунды ожидания порта для дочки
             # (дренаж + запас): дочка не сдаётся раньше, чем старый
-            # демон гарантированно мёртв (координация потолков)
+            # демон гарантированно мёртв (координация потолков).
+            # RESTART_REPORT_ENV: pid старого демона для отчёта замены
+            # (фича 2026-12-22: отчёт на ЛЮБОЙ перезапуск — вызов
+            # инструмента и CLI agent restart сходятся здесь)
             proc = spawn_detached(
                 [], self.ctx,
                 extra_env={RESTART_WAIT_ENV:
-                           str(self._drain_timeout + RESTART_PORT_MARGIN)})
+                           str(self._drain_timeout + RESTART_PORT_MARGIN),
+                           RESTART_REPORT_ENV: str(os.getpid())})
         except OSError as e:
             with self.lock:
                 self._restarting = False
@@ -5107,6 +5129,30 @@ class AgentDaemon:
         return {'restarting': True, 'pid': os.getpid(),
                 'child_pid': proc.pid, 'port': self.cfg.agent_port,
                 'drain_sec': self._drain_timeout}
+
+    def _report_restart(self):
+        """Отчёт о перезапуске демона в чат бота (фича, решение
+        владельца 2026-12-22: демон перезапущен — замена подаёт отчёт;
+        охват — ЛЮБОЙ перезапуск: вызов инструмента restart и CLI
+        agent restart сходятся в op_restart, который ставит флаг
+        RESTART_REPORT_ENV). Канал — _confirm_chat() (личка первого
+        админа, тот же канал, что у задач на подтверждение). Вызывается
+        из run() в фоне. Сбой отправки — warning в лог (отчёт
+        декоративен, демон от него не падает)."""
+        if not self._restart_report_from:
+            return    # обычный старт — отчёт не нужен
+        chat = self._confirm_chat()
+        if chat is None:
+            self.log.warning('отчёт о перезапуске: админы не настроены '
+                             '— отчёт пропущен')
+            return
+        note = (f'🔄 Демон перезапущен: pid {self._restart_report_from}'
+                f' → pid {os.getpid()}, версия v{__version__}')
+        try:
+            self.api.send_message(chat, note)
+            self.log.info('отчёт о перезапуске: отправлен в чат %s', chat)
+        except Exception as e:
+            self.log.warning('отчёт о перезапуске: сбой отправки: %s', e)
 
     def _restart_busy_hint(self):
         """Подсказка при повторном restart (п46): что держит дренаж
