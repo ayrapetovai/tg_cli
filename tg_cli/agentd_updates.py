@@ -186,11 +186,16 @@ def _forward_author(m):
     return str(name) if name else None
 
 
-def _agent_msg(u):
+def _agent_msg(u, allow_out=False):
     """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
 
     Свои сообщения (out=True — эхо в user-режиме) отсеиваются: агенту
-    нужны входящие. Медиа: photo — file_id самого большого размера,
+    нужны входящие. allow_out=True — НЕ отсеивать: дренаж user-очереди
+    (_user_drain_once) зеркалит и исходящие владельца с телефона
+    (решение владельца 2026-12-22 — иначе пересылка своего сообщения
+    не резолвилась: оригинала в зеркале нет); запись исходящего — с
+    маркером out: true (та же форма, что у _chathistory_record_out).
+    Медиа: photo — file_id самого большого размера,
     у документов — имя файла. Ответ: reply_to — номер цитируемого
     сообщения, reply_text — его текстовый фрагмент либо имя файла/
     метка типа (п63; bot-режим; user-режим — только номер).
@@ -212,7 +217,9 @@ def _agent_msg(u):
     if cq:
         return _agent_callback(cq)
     m = _upd_msg(u)
-    if not m or m.get('out'):
+    if not m:
+        return None
+    if m.get('out') and not allow_out:
         return None
     chat = m.get('chat') or {}
     sender = m.get('from') or {}
@@ -265,6 +272,11 @@ def _agent_msg(u):
         # сообщения (тот же message_id); поле есть только у правок
         d['edited'] = True
         d['edit_date'] = m.get('edit_date')
+    if m.get('out'):
+        # исходящее (allow_out — дренаж user-очереди): маркер как у
+        # записи отправки (_chathistory_record_out) — честная форма
+        # записи («моё исходящее», автор — владелец)
+        d['out'] = True
     # Пересылка (п65, решение владельца 2026-12-19 — только пункт 1):
     # факт пересылки и источник — в полях записи (inbox →
     # export_records); текст пересланного сообщения НЕ трогаем —

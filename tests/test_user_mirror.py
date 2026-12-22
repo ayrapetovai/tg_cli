@@ -2,11 +2,14 @@
 """Юнит-тесты зеркала входящих user-чатов в историю чата (решение
 владельца 2026-12-20, отмена прежнего 5.1 «не зеркалируются»):
 UserApi.drain_queue возвращает список апдейтов, AgentDaemon._user_drain_once
-зеркалит входящие в персистентный стор (chat_history) с сырым chat_id +
-маркером account:'user'.
+зеркалит сообщения (входящие и, с 2026-12-22, исходящие владельца) в
+персистентный стор (chat_history) с сырым chat_id + маркером
+account:'user'.
 
 Покрытие: drain_queue (список); зеркало входящего (маркер, сырой chat_id,
-автор/текст); TTL не персистится; исходящие (out) и служебные отсеиваются;
+автор/текст); TTL не персистится; исходящие владельца с телефона тоже
+зеркалятся (решение 2026-12-22: маркер out, дедуп с путём отправки
+has(), правки — всегда); служебные без контента отсеиваются;
 правка (edited) и медиа (photo/caption) зеркалятся; гейты (нет стора /
 флаг выключен / нет клиента / пустая очередь); не-словарные элементы
 пропускаются без падения; счётчик дренажа; «голые» апдейты
@@ -58,7 +61,9 @@ _LOG.propagate = False          # не шуметь в вывод тестов
 
 
 class FakeStore:
-    """chathistory: record — captura записей; mark_deleted — журнал."""
+    """chathistory: record — captura записей; mark_deleted — журнал;
+    has — проверка (чат, сообщение) по записям (зеркало
+    ChatHistoryStore.has)."""
 
     def __init__(self):
         self.records = []
@@ -69,6 +74,10 @@ class FakeStore:
 
     def mark_deleted(self, chat, mid):
         self.deleted.append((chat, mid))
+
+    def has(self, chat, mid):
+        return any(r.get('chat_id') == str(chat)
+                   and r.get('message_id') == mid for r in self.records)
 
 
 class FakeDrain:
@@ -155,29 +164,79 @@ check('TTL: записей нет (не персистим)', len(store.records)
 check('TTL: вычерпанное всё равно посчитано', n == 1 and d._user_drained == 1)
 
 
-# 4. Исходящие (out) и служебные отсеиваются ---------------------------------------
+# 4. Исходящие зеркалятся (решение владельца 2026-12-22); служебные — нет ---------
+# Кейс «3д принтер» 2026-12-22: пересылка своего сообщения с телефона —
+# оригинала в зеркале нет (исходящие отсеивались), резолв отвечал
+# «не определён». Теперь исходящие владельца пишутся (маркер out,
+# автор — владелец); без контента — по-прежнему не пишем.
 
 store = FakeStore()
 d = make_daemon(store=store, user=FakeDrain([
-    upd(mid=3, out=True, text='моё исходящее'),       # out — не входящее
+    upd(mid=3, out=True, text='моё исходящее',
+        from_id=473734258, from_name='Артем'),       # исходящее — зеркалируется
     upd(mid=4, text=''),                              # без текста/медиа — служебное
 ]))
 n = d._user_drain_once()
-check('out/служебное: записей нет', len(store.records) == 0)
+check('out/служебное: записано одно (исходящее, без служебного)',
+      len(store.records) == 1)
+rec3 = store.records[0] if store.records else {}
+check("out: маркер account='user' + out",
+      rec3.get('account') == 'user' and rec3.get('out') is True)
+check('out: автор — владелец (не собеседник)',
+      rec3.get('author') == 'Артем'
+      and rec3.get('author_id') == '473734258')
 check('out/служебное: число вычерпанного = 2', n == 2)
 
 
-# 5. Смешанная пачка: зеркалятся только входящие с контентом ----------------------
+# 4b. Дедуп исходящих: отправка демона уже записана — зеркало пропускает -----------
+
+store = FakeStore()
+store.record({'chat_id': '716828753', 'message_id': 40,
+              'author': 'Артем', 'out': True, 'origin': 'send',
+              'account': 'user', 'text': 'отправка демона'})
+d = make_daemon(store=store, user=FakeDrain([
+    upd(mid=40, out=True, text='отправка демона',
+        from_id=473734258, from_name='Артем'),       # дубль — пропуск
+    upd(mid=41, out=True, text='новое исходящее',
+        from_id=473734258, from_name='Артем'),       # записи нет — зеркало
+]))
+d._user_drain_once()
+check('дедуп out: дубль пропущен, новое записано',
+      len(store.records) == 2
+      and store.records[1].get('message_id') == 41
+      and store.records[1].get('out') is True)
+
+
+# 4c. Правка исходящего: пишется с меткой edited (дедуп не мешает — аудит) ---------
+
+store = FakeStore()
+edited_out = {'update_id': 42, 'date': 1700000042, 'edited_message': {
+    'message_id': 42, 'date': 1700000042,
+    'chat': {'id': 716828753, 'type': 'private', 'first_name': 'Принц Кель'},
+    'from': {'id': 473734258, 'first_name': 'Артем'},
+    'out': True, 'text': 'исходящее с правкой'}}
+d = make_daemon(store=store, user=FakeDrain([edited_out]))
+d._user_drain_once()
+check('правка исходящего: записана с edited + out',
+      len(store.records) == 1
+      and store.records[0].get('edited') is True
+      and store.records[0].get('out') is True
+      and store.records[0].get('account') == 'user')
+
+
+# 5. Смешанная пачка: входящие + исходящие, TTL — нет -------------------------------
 
 store = FakeStore()
 d = make_daemon(store=store, user=FakeDrain([
     upd(mid=5, text='привет'),                        # входящее — зеркалируется
     upd(mid=6, ttl=10, text='секретно'),              # TTL — нет
-    upd(mid=7, out=True, text='исх'),                 # исходящее — нет
+    upd(mid=7, out=True, text='исх'),                 # исходящее — да (2026-12-22)
 ]))
 n = d._user_drain_once()
-check('пачка: записана одна (только входящее без TTL)',
-      len(store.records) == 1 and store.records[0].get('text') == 'привет')
+check('пачка: записаны два (входящее + исходящее, без TTL)',
+      len(store.records) == 2
+      and store.records[0].get('text') == 'привет'
+      and store.records[1].get('out') is True)
 check('пачка: число вычерпанного = 3', n == 3)
 
 

@@ -386,6 +386,31 @@ class ChatHistoryStore:
             return
         self._maybe_cleanup()
 
+    def has(self, chat_id, message_id):
+        """Есть ли в истории запись (чат, сообщение) — индексная
+        проверка (idx_ch_mid: chat_id, message_id). Нужна дренажу
+        user-очереди (решение владельца 2026-12-22): исходящие,
+        отправленные самим демоном, уже записаны путём отправки
+        (_chathistory_record_out) — зеркальная запись того же
+        сообщения была бы дублем. Ошибка/мусор — False: пробуем
+        записать (потеря записи хуже дубля; дубль-строки правок и
+        так легальны). Режим ОЗУ (path=None) — False (record no-op).
+        """
+        if not self._path or chat_id is None or message_id is None:
+            return False
+        try:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    'SELECT 1 FROM chat_history WHERE chat_id = ? '
+                    'AND message_id = ? LIMIT 1',
+                    (str(chat_id), int(message_id))).fetchone()
+                return row is not None
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            return False
+
     # ---- метка удаления --------------------------------------------------------
 
     def mark_deleted(self, chat_id, message_id, when=None):

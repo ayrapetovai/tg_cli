@@ -1086,6 +1086,24 @@ except agentd.CommandError as e:
           'тайм-аут' in str(e))
 ch41.REGEX_TIMEOUT_SEC = _orig_to41
 
+# 42. has(): проверка (чат, сообщение) для дедупа зеркальных исходящих
+#      (решение владельца 2026-12-22): отправка демона уже записана —
+#      дренаж user-очереди пропускает дубль (индекс idx_ch_mid)
+
+p42 = TMP / 'has.db'
+st42 = ChatHistoryStore(p42)
+st42.record(rec(1, 'первое'))
+st42.record(rec(2, 'второе', chat='200'))
+check('has: запись есть (чат+message_id)', st42.has('100', 1))
+check('has: message_id из другого чата — нет', not st42.has('200', 1))
+check('has: нет сообщения в чате — нет', not st42.has('100', 3))
+check('has: chat_id строкой — работает', st42.has('100', 1))
+check('has: мусор (None/мусор) — False, без падения',
+      not st42.has(None, 1) and not st42.has('100', None)
+      and not st42.has('100', 'мусор'))
+st_ram = ChatHistoryStore(None)
+check('has: режим ОЗУ — False (record no-op)', not st_ram.has('100', 1))
+
 # Итог
 print()
 if FAILED:
