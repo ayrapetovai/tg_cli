@@ -309,9 +309,10 @@ check('п84 user: финал доставлен страховкой (не по�
       wait_for(lambda: api.sent == [(CHAT, 'ответ пользователю')]))
 
 # 10. п97: проводка источника пересылки в _process_updates (запрос
-#     владельца 2026-12-22): user-пересылка — резолв через user-
-#     сессию (личный чат — запрос по peer бота, фикс 2026-12-22);
-#     канал — источник из Bot API сразу; нет сессии — честная пометка
+#     владельца 2026-12-22; фикс v1.48.180): личный чат — локальное
+#     зеркало (Bot API и user-сессия нумеруют личный чат по-разному —
+#     поиск по id бесполезен; ноль API); канал — источник из Bot API
+#     сразу; нет зеркала — честная пометка
 
 class _FakeUserApi10:
     def __init__(self):
@@ -322,26 +323,41 @@ class _FakeUserApi10:
         return {'chat_id': '777000', 'message_id': 42}
 
 
+class _FakeHistory10:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def record(self, d):
+        pass          # пайплайн пишет записи — для проверки не нужно
+
+    def search(self, query=None, since=None, until=None, limit=50):
+        return self.rows
+
+
 d10, api10 = make_daemon(harness_on=False)
 api10u = _FakeUserApi10()
 d10.user_api = api10u
-# личный чат: id чата = id владельца; в сессии тот же чат — peer
-# бота (маппинг п97-фикс 2026-12-22)
-d10._user_me = {'id': int(CHAT), 'first_name': 'Юзер'}
-d10._bot_me = {'id': 999001, 'first_name': 'Bot'}
+# личный чат: поиск в зеркале (текст + дата в окне forward_date);
+# user-сессия не вызывается; автор — из зеркала (перезапись
+# недостоверного Bot API forward_author)
+d10._chathistory = _FakeHistory10([
+    (1700000000, '200', 42, 'Юзер2', None,
+     json.dumps({'account': 'user', 'text': 'пересланный текст'},
+                ensure_ascii=False), 1)])
 upd10 = upd(20, ADMIN_ID, 'пересланный текст')
 upd10['message']['forward_origin'] = {'type': 'user',
                                       'sender_user': {'id': 9}}
 upd10['message']['forward_date'] = 1700000000
 d10._process_updates([upd10])
 rec10 = d10.inbox[0] if d10.inbox else {}
-check('п97: user-пересылка — источник из user-сессии в записи',
+check('п97: личный чат — источник из зеркала в записи',
       rec10.get('forwarded') is True
-      and rec10.get('forward_chat') == '777000'
+      and rec10.get('forward_chat') == '200'
       and rec10.get('forward_mid') == 42
+      and rec10.get('forward_author') == 'Юзер2'
       and 'forward_source' not in rec10)
-check('п97: личный чат — запрос по peer бота, не по chat_id',
-      api10u.calls == [(999001, 20)])
+check('п97: личный чат — user-сессия не вызывается',
+      api10u.calls == [])
 calls10 = []
 
 
@@ -363,29 +379,32 @@ rec10b = d10b.inbox[0] if d10b.inbox else {}
 check('п97: канал — источник из Bot API, резолв не вызван',
       rec10b.get('forward_chat') == '-100'
       and rec10b.get('forward_mid') == 55 and calls10 == [])
+# нет зеркала (харнес выключен) — личный чат: честная пометка,
+# user-сессия не нужна
 d10c, api10c = make_daemon(harness_on=False)
 d10c.user_api = None
 upd10c = upd(22, ADMIN_ID, 'ф')
 upd10c['message']['forward_origin'] = {'type': 'user',
                                        'sender_user': {'id': 9}}
+upd10c['message']['forward_date'] = 1700000000
 d10c._process_updates([upd10c])
 rec10c = d10c.inbox[0] if d10c.inbox else {}
-check('п97: нет user-сессии — пометка «не определён»',
+check('п97: личный чат без зеркала — «не определён»',
       rec10c.get('forward_source') == 'не определён'
       and 'forward_chat' not in rec10c)
-# чужой личный чат (бот ↔ другой пользователь): владелец ≠ чат —
-# сессия его не видит, без запроса (фикс 2026-12-22)
+# чужой личный чат — тот же путь зеркала: в зеркале владельца
+# совпадений нет — честная пометка, без запросов
 d10d, api10d = make_daemon(harness_on=False)
 api10u2 = _FakeUserApi10()
 d10d.user_api = api10u2
-d10d._user_me = {'id': 777, 'first_name': 'Юзер'}
-d10d._bot_me = {'id': 999001, 'first_name': 'Bot'}
+d10d._chathistory = _FakeHistory10([])
 upd10d = upd(23, ADMIN_ID, 'ф')
 upd10d['message']['forward_origin'] = {'type': 'user',
                                        'sender_user': {'id': 9}}
+upd10d['message']['forward_date'] = 1700000000
 d10d._process_updates([upd10d])
 rec10d = d10d.inbox[0] if d10d.inbox else {}
-check('п97: чужой личный чат — без запроса, пометка',
+check('п97: чужой личный чат — в зеркале совпадений нет, пометка',
       rec10d.get('forward_source') == 'не определён'
       and api10u2.calls == [])
 

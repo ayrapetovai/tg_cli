@@ -1899,31 +1899,81 @@ d29.user_api = None
 d29._resolve_forward_source(rec29d)
 assert rec29d.get('forward_source') == 'не определён', rec29d
 
-# 29d. маппинг личного чата (фикс 2026-12-22, живой кейс msg 1769):
-# Bot API id личного чата = id собеседника (владельца); в user-сессии
-# тот же чат — peer БОТА. Запрос по chat_id владельца попадал бы в
-# Избранное — демон спрашивает peer бота; чужой личный чат сессия не
-# видит — без запроса (по chat_id попался бы другой чат владельца)
-d29._user_me = {'id': 473734258, 'first_name': 'Артем'}
-d29._bot_me = {'id': 9020457300, 'first_name': 'AyrapetovAIBot'}
-api29e = _FakeUserApi29(res={'chat_id': '777000', 'message_id': 42})
+# 29d. личный чат — поиск в локальном зеркале (фикс v1.48.180,
+# решение владельца 2026-12-22, живой кейс: Bot API нумерует
+# сообщения личного чата иначе, чем user-сессия — 4 пары одних
+# сообщений #1783 ↔ #183974 — поиск по id бесполезен; оригинал в
+# зеркале: текст + дата (forward_date = дата оригинала, Δt=0 сек),
+# ноль API; user-сессия для личного чата не вызывается)
+class _FakeHistory29:
+    def __init__(self, rows):
+        self.rows = rows
+        self.calls = []
+
+    def search(self, query=None, since=None, until=None, limit=50):
+        self.calls.append((query, since, until, limit))
+        return self.rows
+
+
+def _row29(cid, mid, author, text, fdate, account='user',
+           deleted=None):
+    return (fdate, cid, mid, author, deleted,
+            json.dumps({'account': account, 'text': text},
+                       ensure_ascii=False), 1)
+
+
+d29._chathistory = _FakeHistory29([
+    _row29('716828753', 184006, 'Принц Кель',
+           'Да, но они не исчезали', 1700000000),
+    # вид бота — исключается (account != 'user'), уникальность не ломает
+    _row29('716828753', 555, None, 'Да, но они не исчезали',
+           1700000000, account=None),
+])
+api29e = _FakeUserApi29(res={'chat_id': 'x', 'message_id': 1})
 d29.user_api = api29e
 rec29e = {'chat_id': '473734258', 'chat_type': 'private',
-          'message_id': 1769, 'forwarded': True}
+          'message_id': 1787, 'forwarded': True,
+          'text': 'Да, но они не исчезали', 'forward_date': 1700000000}
 d29._resolve_forward_source(rec29e)
-assert rec29e.get('forward_chat') == '777000' \
-    and rec29e.get('forward_mid') == 42, rec29e
-assert api29e.calls == [(9020457300, 1769)], \
-    f'запрос не по peer бота: {api29e.calls}'
-# чужой личный чат (бот ↔ другой пользователь): сессия не видит —
-# без запроса, честная пометка
-api29f = _FakeUserApi29(res={'chat_id': 'x', 'message_id': 1})
-d29.user_api = api29f
+assert rec29e.get('forward_chat') == '716828753' \
+    and rec29e.get('forward_mid') == 184006 \
+    and rec29e.get('forward_author') == 'Принц Кель', rec29e
+assert api29e.calls == [], f'user-сессия не вызывается: {api29e.calls}'
+assert d29._chathistory.calls[0][1] == 1700000000 - 2 \
+    and d29._chathistory.calls[0][2] == 1700000000 + 2, \
+    d29._chathistory.calls
+# совпадений нет — честная пометка (чужой личный чат — тот же путь:
+# в зеркале владельца оригинала чужого чата нет)
+d29._chathistory = _FakeHistory29([])
 rec29f = {'chat_id': '716828753', 'chat_type': 'private',
-          'message_id': 5, 'forwarded': True}
+          'message_id': 5, 'forwarded': True, 'text': 'нет такого',
+          'forward_date': 1700000000}
 d29._resolve_forward_source(rec29f)
-assert rec29f.get('forward_source') == 'не определён' \
-    and api29f.calls == [], rec29f
+assert rec29f.get('forward_source') == 'не определён', rec29f
+# неоднозначность (два совпадения) — демон не угадывает
+d29._chathistory = _FakeHistory29([
+    _row29('111', 1, 'А', 'одинаковый текст', 1700000000),
+    _row29('222', 2, 'Б', 'одинаковый текст', 1700000001),
+])
+rec29h = {'chat_id': '473734258', 'chat_type': 'private',
+          'message_id': 6, 'forwarded': True,
+          'text': 'одинаковый текст', 'forward_date': 1700000000}
+d29._resolve_forward_source(rec29h)
+assert rec29h.get('forward_source') == 'не определён', rec29h
+# чат, где пересылка, исключается (единственное совпадение — не оно)
+d29._chathistory = _FakeHistory29([
+    _row29('473734258', 9, 'Копия', 'тот же текст', 1700000000),
+])
+rec29i = {'chat_id': '473734258', 'chat_type': 'private',
+          'message_id': 7, 'forwarded': True,
+          'text': 'тот же текст', 'forward_date': 1700000000}
+d29._resolve_forward_source(rec29i)
+assert rec29i.get('forward_source') == 'не определён', rec29i
+# нет forward_date — без поиска
+rec29j = {'chat_id': '473734258', 'chat_type': 'private',
+          'message_id': 8, 'forwarded': True, 'text': 'ф'}
+d29._resolve_forward_source(rec29j)
+assert rec29j.get('forward_source') == 'не определён', rec29j
 # группа: Bot API id == MTProto peer — запрос по chat_id записи
 api29g = _FakeUserApi29(res={'chat_id': '888000', 'message_id': 9})
 d29.user_api = api29g
@@ -1969,13 +2019,21 @@ r3 = user_api._fwd_header_result(h3)
 assert r3['chat_id'] is None and r3['message_id'] is None, r3
 assert str(r3['detail'].get('from_id', '')).startswith('473734258'), r3
 
-# 29c. рендер для модели: маркер пересылки (d17 — секция 17)
+# 29c. рендер для модели: маркер пересылки (d17 — секция 17);
+# автор в маркере — решение владельца 2026-12-22 (из зеркала —
+# автор ОРИГИНАЛА)
 assert d17._harness_input_text(
     {'text': 'пересланный текст', 'message_id': 10,
      'forwarded': True, 'forward_chat': '777000',
      'forward_mid': 42}) == \
     '[сообщение #10] [переслано: оригинал — чат 777000, ' \
     'сообщение #42] пересланный текст'
+assert d17._harness_input_text(
+    {'text': 'ф', 'message_id': 13, 'forwarded': True,
+     'forward_chat': '716828753', 'forward_mid': 184006,
+     'forward_author': 'Принц Кель'}) == \
+    '[сообщение #13] [переслано: оригинал — чат 716828753, ' \
+    'сообщение #184006, от Принц Кель] ф'
 assert d17._harness_input_text(
     {'text': 'ф', 'message_id': 11, 'forwarded': True}) == \
     '[сообщение #11] [переслано: источник оригинала не определён] ф'
@@ -1992,13 +2050,14 @@ assert d17._harness_input_text(
 # не переслано — маркера нет
 assert d17._harness_input_text(
     {'text': 'обычный', 'message_id': 12}) == '[сообщение #12] обычный'
-print('29. п97 OK: источник пересылки (канал — из Bot API; '
-      'user-пересылка — резолв user-сессии с маппингом личного чата '
-      'на peer бота, чужой личный чат — без запроса; извлечение '
-      'заголовка: saved_from_*/from_id+channel_post; hidden_user — '
+print('29. п97 OK: источник пересылки (канал — из Bot API; личный '
+      'чат — поиск в локальном зеркале: текст+дата, строгая '
+      'уникальность, ноль API — Bot API и user-сессия нумеруют '
+      'личку по-разному; группы — user-сессия, извлечение '
+      'заголовка saved_from_*/from_id+channel_post; hidden_user — '
       'автор из sender_name; сбой/нет сессии — честная пометка; '
-      'рендер: маркер «[переслано: ...]», медиа без текста при '
-      'пересылке видно)')
+      'рендер: маркер «[переслано: ...]» с автором оригинала, '
+      'медиа без текста при пересылке видно)')
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
