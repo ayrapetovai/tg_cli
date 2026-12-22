@@ -1068,6 +1068,10 @@ class AgentDaemon:
                             / 'agentd.offset.json')
         self.offset = (self._load_offset() if offset is None
                        else offset)
+        # Первая запись за жизнь демона — info-строка в журнал
+        # (владелец 2026-12-22): наблюдаемость персиста; последующие
+        # записи молчат (каждая пачка — было бы спамом)
+        self._offset_logged = False
         # п73.1: user-режим без throttle — риск ограничений аккаунта:
         # warning на старте (дефолт с v1.48.113 — 3/10; 0/0 — только
         # явная настройка `user throttle off` или старый конфиг)
@@ -1651,8 +1655,10 @@ class AgentDaemon:
         """Записать offset в файл (п53 ч.2): атомарно (tmp+replace —
         прецедент persist_usage, п92), best-effort — сбой записи не
         роняет конвейер (warning). offset=0 — не пишем (пока нечего
-        персистить). Вызывается на границе батча (_process_updates)
-        и при выключении (shutdown)."""
+        персистить). Первая запись за жизнь демона — info-строка в
+        журнал (владелец 2026-12-22); последующие молчат. Вызывается
+        на границе батча (_process_updates) и при выключении
+        (shutdown)."""
         # getattr: голые демоны тестов (__new__ без __init__) —
         # паттерн _confirm_cancel
         path = getattr(self, 'offset_path', None)
@@ -1665,6 +1671,14 @@ class AgentDaemon:
             tmp.replace(path)
         except OSError as e:
             self.log.warning('демон: offset не сохранён: %s', e)
+            return
+        # Наблюдаемость (владелец 2026-12-22): первая запись за жизнь
+        # демона — info; дальше молчим (каждая пачка — спам). getattr:
+        # голые демоны тестов (__new__) — флаг может отсутствовать
+        if not getattr(self, '_offset_logged', False):
+            self._offset_logged = True
+            self.log.info('демон: offset сохранён: %d (%s)',
+                          self.offset, path)
 
     # ---- обработка апдейтов (главный поток) ------------------------------------
 

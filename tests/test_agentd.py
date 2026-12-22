@@ -2109,11 +2109,41 @@ d30h.offset = 55
 d30h.shutdown()
 assert json.loads(d30.offset_path.read_text(encoding='utf-8')) \
     == {'offset': 55}
+# и. первая запись за жизнь демона — одна info-строка в журнал
+# (владелец 2026-12-22): последующие записи молчат
+import logging as _log30
+recs30 = []
+
+
+class _Cap30(_log30.Handler):
+    def emit(self, record):
+        recs30.append(record.getMessage())
+
+
+_logg30 = agentd._get_log()
+_lvl30 = _logg30.level
+# В тест-процессе setup_logging не вызывался — уровень WARNING:
+# info отбрасывается до хендлеров; на время проверки поднимаем
+_logg30.setLevel(_log30.INFO)
+_cap30 = _Cap30()
+_logg30.addHandler(_cap30)
+try:
+    d30i = agentd.AgentDaemon(ctx30, None, 'open', 0)
+    d30i.offset = 77
+    d30i._persist_offset()
+    d30i.offset = 78
+    d30i._persist_offset()
+finally:
+    _logg30.removeHandler(_cap30)
+    _logg30.setLevel(_lvl30)
+saved30 = [m for m in recs30 if 'offset сохранён' in m]
+assert len(saved30) == 1 and '77' in saved30[0], recs30
 _sh30.rmtree(off30)
 print('30. п53 ч.2 OK: offset персистится в agentd.offset.json рядом с '
       'конфигом — восстановление на старте (битый/отсутствующий — '
       'фолбэк 0; явный аргумент приоритетнее), запись на границе '
-      'батча и при выключении, пустой батч/offset=0 — без записи')
+      'батча и при выключении, пустой батч/offset=0 — без записи; '
+      'первая запись за жизнь демона — info-строка в журнал')
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
