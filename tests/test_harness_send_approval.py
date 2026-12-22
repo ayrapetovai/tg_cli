@@ -15,7 +15,9 @@ schedule не распространяется).
 (Текст/Медиа/Пересылка/Копия; schedule — без заголовка блока,
 правка владельца 2026-12-22); резолв — текст /ok /cancel
 (регистр не важен) и нажатия кнопок (callback data); таймаут —
-авто-отмена; жёсткий /stop снимает задачу; сбой уведомления —
+авто-отмена; кнопки сообщения гасятся после резолва (кнопка/
+текст), просроченного нажатия и таймаута (запрос владельца
+2026-12-22); жёсткий /stop снимает задачу; сбой уведомления —
 CommandError; админы не настроены — фича пропущена; _process_updates
 — /ok поглощён (в inbox не кладётся, ход не запускается), /ok без
 задачи — обычное сообщение; просроченное нажатие поглощается тихо,
@@ -74,6 +76,8 @@ class FakeAPI:
         # getChat-стаб: dict — ответ; None — сбой (сеть/нет доступа)
         self.chat_label = chat_label
         self.chat_calls = []   # id-чатов, к которым обращались
+        self.kbd_drops = []   # (chat, message_id) — снятие клавиатуры
+        self.fail_drop = False   # сбой editMessageReplyMarkup
 
     def send_message(self, chat, text, **kw):
         markup = kw.get('reply_markup')   # JSON-строка или None
@@ -90,6 +94,13 @@ class FakeAPI:
         return dict(self.chat_label)
 
     def send_chat_action(self, chat):
+        return True
+
+    def edit_message_reply_markup(self, chat, message_id):
+        # снятие inline-кнопок (запрос владельца 2026-12-22)
+        if self.fail_drop:
+            raise TelegramError('сбой снятия клавиатуры')
+        self.kbd_drops.append((chat, message_id))
         return True
 
     # доставочные тулы (п95: гейт на send_media/forward/send_later)
@@ -208,6 +219,8 @@ check('ок: кнопки «✅ Ок»/«❌ Отмена» с callback data (JS
       == [agentd.CONFIRM_OK_DATA, agentd.CONFIRM_CANCEL_DATA])
 check('ок: /ok поглощён механизмом',
       d._confirm_resolve({'text': '/ok', 'admin': True}) is True)
+check('ок: кнопки сообщения гасятся при резолве текстом',
+      api.kbd_drops == [(ADMIN_ID, 1)])
 t.join(5)
 check('ок: отправка выполнена после подтверждения',
       any(c == '123' for c, _, _ in api.sent[1:]))
@@ -224,6 +237,8 @@ d._confirm_resolve({'text': ' /CANCEL '})   # strip + регистр
 t.join(5)
 check('отмена: статус «Отменено владельцем»',
       res.get('r') == 'Отменено владельцем')
+check('отмена: кнопки сообщения гасятся (текст /cancel)',
+      api.kbd_drops == [(ADMIN_ID, 1)])
 check('отмена: в целевой чат ничего не ушло',
       all(c != '123' for c, _, _ in api.sent))
 
@@ -235,6 +250,8 @@ d._confirm_resolve({'data': agentd.CONFIRM_CANCEL_DATA})
 t.join(5)
 check('кнопка: confirm:cancel резолвит задачу',
       res.get('r') == 'Отменено владельцем')
+check('кнопка: нажатие — кнопки сообщения гасятся',
+      api.kbd_drops == [(ADMIN_ID, 1)])
 
 # 6. Таймаут — авто-отмена с честным статусом
 d, api = make_daemon(timeout=0.3)
@@ -244,6 +261,8 @@ t.join(5)
 check('таймаут: авто-отмена, статус честный',
       str(res.get('r')).startswith('Отменено: таймаут подтверждения'))
 check('таймаут: задача завершена', d._confirm is None)
+check('таймаут: кнопки сообщения гасятся (задача протухла)',
+      api.kbd_drops == [(ADMIN_ID, 1)])
 
 # 7. Жёсткий /stop снимает задачу (воркер на Event.wait)
 d, api = make_daemon()
@@ -263,13 +282,29 @@ d, api = make_daemon()
 check('без задачи: /ok не поглощён',
       d._confirm_resolve({'text': '/ok'}) is False)
 
-# 9. Просроченное нажатие кнопки — поглощается тихо
+# 9. Просроченное нажатие кнопки — поглощается тихо; кнопки гасятся
+#    по id из самого колбэка (сообщение висит без задачи)
 check('просрочка: нажатие confirm-кнопки без задачи поглощено',
       d._confirm_resolve({'data': agentd.CONFIRM_OK_DATA}) is True)
+check('просрочка: кнопки сняты по id из колбэка',
+      d._confirm_resolve({'data': agentd.CONFIRM_OK_DATA,
+                          'chat_id': '555', 'message_id': 42}) is True
+      and api.kbd_drops == [('555', 42)])
 
 # 10. Чужая кнопка — как прежде
 check('чужая кнопка: не наше дело',
       d._confirm_resolve({'data': 'menu:x'}) is False)
+
+# 10b. Сбой снятия кнопок — best-effort: резолв и отправка живы
+d, api = make_daemon()
+res, t = run_send(d)
+wait_for(lambda: len(api.sent) == 1)
+api.fail_drop = True
+check('сбой кнопок: резолв /ok не ломается (best-effort)',
+      d._confirm_resolve({'text': '/ok', 'admin': True}) is True)
+t.join(5)
+check('сбой кнопок: отправка выполнена после подтверждения',
+      any(c == '123' for c, _, _ in api.sent[1:]))
 
 # 11. Сбой уведомления — CommandError (решение владельца: отправка
 #     падает с честной ошибкой), задача не висит

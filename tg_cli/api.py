@@ -221,6 +221,15 @@ class TelegramApi:
     def delete_message(self, chat_id, message_id):
         return self.call('deleteMessage', chat_id=chat_id, message_id=message_id)
 
+    def edit_message_reply_markup(self, chat_id, message_id):
+        # Снятие inline-кнопок: пустая клавиатура убирает кнопки с
+        # сообщения, текст остаётся (запрос владельца 2026-12-22:
+        # кнопки запроса на подтверждение исчезают после нажатия
+        # текстом/кнопкой и по таймауту)
+        return self.call('editMessageReplyMarkup', chat_id=chat_id,
+                         message_id=message_id,
+                         reply_markup='{"inline_keyboard": []}')
+
     def set_message_reaction(self, chat_id, message_id, emoji):
         # ReactionType emoji: [{"type":"emoji","emoji":"👍"}]. Установка
         # — живой тест 2026-12-20 в личном чате (True; старый комментарий

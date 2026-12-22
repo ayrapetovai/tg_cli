@@ -2077,7 +2077,8 @@ class AgentDaemon:
                       kind, chat, len(preview))
         ev = threading.Event()
         task = {'kind': kind, 'chat': str(chat), 'event': ev,
-                'result': None}
+                'result': None, 'msg_chat': str(confirm_chat),
+                'msg_id': None}
         with self.lock:
             self._confirm = task
         body = (preview if len(preview) <= CONFIRM_PREVIEW_CHARS
@@ -2102,7 +2103,7 @@ class AgentDaemon:
         try:
             # reply_markup — JSON-строка (транспорт call — urlencode,
             # dict ушёл бы repr'ом; стиль commands.py --kb)
-            self.api.send_message(
+            sent = self.api.send_message(
                 confirm_chat, note,
                 reply_markup=json.dumps(
                     {'inline_keyboard': [[
@@ -2111,6 +2112,9 @@ class AgentDaemon:
                         {'text': '❌ Отмена',
                          'callback_data': CONFIRM_CANCEL_DATA},
                     ]]}, ensure_ascii=False))
+            with self.lock:
+                if self._confirm is task:
+                    task['msg_id'] = (sent or {}).get('message_id')
         except TelegramError as e:
             with self.lock:
                 if self._confirm is task:
@@ -2128,6 +2132,10 @@ class AgentDaemon:
                 task['result'] = result
             if self._confirm is task:
                 self._confirm = None
+        if result == 'timeout':
+            # кнопки гасятся и по таймауту (запрос владельца
+            # 2026-12-22): задача протухла, жать уже нечего
+            self._drop_confirm_kbd(task['msg_chat'], task['msg_id'])
         self.log.info('confirm: задача kind=%s чат=%s исход=%s',
                       kind, chat, result)
         return result
@@ -2140,7 +2148,11 @@ class AgentDaemon:
         strip/lower) или кнопка (callback data confirm:ok /
         confirm:cancel). Просроченное нажатие (задачи нет) —
         поглощается молча (шум в inbox не нужен); чужие кнопки и
-        /ok /cancel без задачи — как прежде (обычная обработка)."""
+        /ok /cancel без задачи — как прежде (обычная обработка).
+        После резолва кнопкой или текстом кнопки сообщения
+        подтверждения гасятся (запрос владельца 2026-12-22: после
+        нажатия обе исчезают); просроченное нажатие — гасит по
+        id из самого колбэка."""
         data = str(d.get('data') or '')
         if data:
             if not data.startswith(CONFIRM_PREFIX):
@@ -2148,10 +2160,13 @@ class AgentDaemon:
             with self.lock:
                 task = self._confirm
                 if task is None:
-                    return True         # просроченное нажатие — тихо
-                task['result'] = ('ok' if data == CONFIRM_OK_DATA
-                                  else 'cancel')
-                task['event'].set()
+                    drop = (d.get('chat_id'), d.get('message_id'))
+                else:
+                    task['result'] = ('ok' if data == CONFIRM_OK_DATA
+                                      else 'cancel')
+                    task['event'].set()
+                    drop = (task.get('msg_chat'), task.get('msg_id'))
+            self._drop_confirm_kbd(*drop)
             return True
         text = (d.get('text') or '').strip().lower()
         if text not in ('/ok', '/cancel'):
@@ -2162,7 +2177,22 @@ class AgentDaemon:
                 return False            # задачи нет — обычный текст
             task['result'] = 'ok' if text == '/ok' else 'cancel'
             task['event'].set()
+            drop = (task.get('msg_chat'), task.get('msg_id'))
+        self._drop_confirm_kbd(*drop)
         return True
+
+    def _drop_confirm_kbd(self, chat_id, message_id):
+        """Снять кнопки подтверждения (запрос владельца
+        2026-12-22): пустая inline-клавиатура — обе кнопки
+        исчезают, текст сообщения остаётся. Best-effort: сбой не
+        фатален (задача уже решена/протухла), отметка в лог."""
+        if chat_id is None or message_id is None:
+            return
+        try:
+            self.api.edit_message_reply_markup(chat_id, message_id)
+        except TelegramError as e:
+            self.log.info('confirm: кнопки не сняты чат=%s msg=%s: %s',
+                          chat_id, message_id, e)
 
     def _confirm_cancel(self, word):
         """Снять задачу на подтверждение (жёсткий /stop, п95):
