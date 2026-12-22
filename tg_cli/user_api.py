@@ -820,16 +820,36 @@ class UserApi:
         Индикатор виден несколько секунд (зависит от клиента); продлить —
         повторным вызовом. Семантика: вызывается при взятии сообщения в
         работу (команда agent typing), wait/poll его не поднимают.
-        Вживую не проверено (Telethon в тестовом окружении отсутствует).
+        'cancel' гасит индикатор; остальные действия — карта ниже;
+        неизвестное действие — откат на 'typing'. Имена классов действий
+        сверены с Telethon 1.46 (все — types.SendMessage*Action; слияние
+        дублей п55.1: у старой карты upload_*/record_* имена
+        functions.messages.* не существуют — вызов падал AttributeError);
+        record_voice/upload_voice — аудио-действия (отдельного voice в
+        схеме нет), video_note — «round». Вживую не проверено (Telethon
+        в тестах только стабами).
         """
         _, _, functions, types, _ = _telethon()
         entity = self._entity(chat_id)
         self._throttle()
-        act = (types.SendMessageCancelAction() if action == 'cancel'
-               else types.SendMessageTypingAction())
+        actions = {
+            'typing': types.SendMessageTypingAction,
+            'cancel': types.SendMessageCancelAction,
+            'upload_photo': types.SendMessageUploadPhotoAction,
+            'record_video': types.SendMessageRecordVideoAction,
+            'upload_video': types.SendMessageUploadVideoAction,
+            'record_voice': types.SendMessageRecordAudioAction,
+            'upload_voice': types.SendMessageUploadAudioAction,
+            'upload_document': types.SendMessageUploadDocumentAction,
+            'choose_sticker': types.SendMessageChooseStickerAction,
+            'find_location': types.SendMessageGeoLocationAction,
+            'record_video_note': types.SendMessageRecordRoundAction,
+            'upload_video_note': types.SendMessageUploadRoundAction,
+        }
+        cls = actions.get(action, types.SendMessageTypingAction)
         return self._tl_call(
             lambda: self._client(
-                functions.messages.SetTypingRequest(entity, act)),
+                functions.messages.SetTypingRequest(entity, cls())),
             retry_on_flood=True)
 
     def edit_message_text(self, chat_id, message_id, text, **extra):
@@ -932,26 +952,6 @@ class UserApi:
         self._tl_call(lambda: self._client.unpin_message(
             entity, int(message_id) if message_id else None),
             retry_on_flood=True)
-        return True
-
-    def send_chat_action(self, chat_id, action='typing'):
-        entity = self._entity(chat_id)
-        _, _, functions, _, _ = _telethon()
-        actions = {
-            'typing': functions.messages.SendMessageTypingAction,
-            'upload_photo': functions.messages.UploadPhotoAction,
-            'record_video': functions.messages.RecordVideoAction,
-            'upload_video': functions.messages.UploadVideoAction,
-            'record_voice': functions.messages.RecordVoiceAction,
-            'upload_voice': functions.messages.UploadVoiceAction,
-            'upload_document': functions.messages.UploadDocumentAction,
-            'choose_sticker': functions.messages.ChooseStickerAction,
-            'record_video_note': functions.messages.RecordVideoNoteAction,
-            'upload_video_note': functions.messages.UploadVideoNoteAction,
-        }
-        cls = actions.get(action, functions.messages.SendMessageTypingAction)
-        self._tl_call(lambda: self._client(
-            functions.messages.SetTypingRequest(peer=entity, action=cls())))
         return True
 
     def leave_chat(self, chat_id):
@@ -1219,9 +1219,6 @@ class MockUserApi:
         return {'message_id': mid, 'date': int(time.time()),
                 'chat': {'id': chat_id, 'type': 'private',
                          'first_name': f'Чат {chat_id}'}, 'text': text}
-
-    def send_chat_action(self, chat_id, action='typing'):
-        return True
 
     def _fire_read(self):
         """Срабатывает из get_updates: «прочтение» по истечении задержки."""

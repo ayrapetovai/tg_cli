@@ -276,9 +276,6 @@ class TelegramApi:
     def get_chat_member_count(self, chat_id):
         return self.call('getChatMemberCount', chat_id=chat_id)
 
-    def send_chat_action(self, chat_id, action='typing'):
-        return self.call('sendChatAction', chat_id=chat_id, action=action)
-
     def leave_chat(self, chat_id):
         return self.call('leaveChat', chat_id=chat_id)
 
