@@ -1096,7 +1096,8 @@ class UserApi:
         return out
 
     def set_my_commands(self, commands):
-        raise UserApiError('setcommands доступен только в режиме Bot API')
+        raise UserApiError('set_my_commands доступен только в режиме '
+                           'Bot API')
 
     def download_file(self, file_id, dest_dir='.'):
         raise UserApiError('file_id — сущность Bot API. В user-режиме: '
@@ -1365,7 +1366,8 @@ class MockUserApi:
         return demo[:limit] if limit else demo
 
     def set_my_commands(self, commands):
-        raise UserApiError('setcommands доступен только в режиме Bot API')
+        raise UserApiError('set_my_commands доступен только в режиме '
+                           'Bot API')
 
     def download_file(self, file_id, dest_dir='.'):
         raise UserApiError('file_id — сущность Bot API. В user-режиме: '

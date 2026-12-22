@@ -265,7 +265,7 @@ user-клиентом (Telethon/MTProto) **и** бот продолжает ра
 - скачивание медиа из сообщения: `filemsg <chat_id> <message_id> [папка]`
   (message_id виден в `watch`/`updates`: `(msg 512)`; chat_id можно
   печатать форматом `имя/id` с Tab-дополнением);
-- `setcommands` и `file` (getFile) — только для Bot API.
+- `file` (getFile) — только для Bot API.
 
 ### Как скачать файл из чата
 
@@ -325,7 +325,7 @@ user-клиентом (Telethon/MTProto) **и** бот продолжает ра
     сразу печатать аргументы: `sen` + Tab → `send `;
   - при нескольких совпадениях выводится список кандидатов, а строка
     доводится до общего префикса: `s` + Tab → `send  set-token  setchat
-    setcommands  status`;
+    status`;
   - работают и алиасы: `ms` + Tab → `msg `.
 - **Tab — автодополнение чатов** (второе слово команд с chat_id: `send`,
   `forward`, `reply`, `edit`, `delete`, `pin`, `chat`, `typing`, `setchat`…):
@@ -357,7 +357,7 @@ user-клиентом (Telethon/MTProto) **и** бот продолжает ра
 - **Префиксы команд как в gdb**: достаточно набрать уникальное начало —
   `wh` = `whoami`, `unp` = `unpin`, `st` = `status`. Работает и в CLI:
   `python main.py sen 123 "привет"`. При неоднозначности диспетчер
-  покажет кандидатов: `s` → `login, send, setchat, setcommands, status`.
+  покажет кандидатов: `s` → `login, send, setchat, status`.
 - **История и стрелки** — Up/Down листают историю (`~/.tg_cli/history.txt`).
 
 Backend'ы автодополнения: readline (Unix) или pyreadline3 (Windows,
@@ -381,8 +381,11 @@ Backend'ы автодополнения: readline (Unix) или pyreadline3 (Win
 | Команда | Описание |
 |---|---|
 | `whoami` | информация о боте (getMe) |
-| `setcommands` | отправить список команд в меню Telegram (setMyCommands); без аргумента — реестр CLI-команд |
-| `setcommands bot` | админ-меню бота: /start, /status, /stop и /wipe, только личные чаты (п88, п90, п91) |
+
+Меню команд бота (п88) пушится автоматически демоном на старте:
+/start, /status, /stop и /wipe, только личные чаты (решение
+владельца 2026-12-22 — ручной `setcommands` удалён; сбой пуша —
+warning в журнале, демон жив).
 
 ### Сообщения
 | Команда | Описание |

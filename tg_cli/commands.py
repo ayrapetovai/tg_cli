@@ -600,6 +600,8 @@ def cmd_whoami(ctx, args, ui):
 # в меню — решением владельца 2026-12-22, п90: «добавь»),
 # /status — квитанция демона: статус + проба модели
 # (agentd._status_summary, п91; гейт admin — как у /stop).
+# Меню пушится автоматически демоном на старте (agentd._push_bot_menu;
+# решение владельца 2026-12-22 — ручной setcommands удалён).
 BOT_ADMIN_COMMANDS = (
     {'command': 'start',
      'description': 'поздороваться с ассистентом'},
@@ -610,32 +612,6 @@ BOT_ADMIN_COMMANDS = (
     {'command': 'wipe',
      'description': 'стереть историю сессии текущего чата'},
 )
-
-
-@command('setcommands', 'setcommands [bot]',
-         'Отправить список команд в меню Telegram (setMyCommands). '
-         'Без аргумента — реестр CLI-команд; bot — админ-меню '
-         '(start/status/stop/wipe, только личные чаты)')
-def cmd_setcommands(ctx, args, ui):
-    target = str(args[0]).strip().lower() if args else ''
-    if target in ('', 'cli'):
-        cmds = []
-        for c in registry.visible():
-            name = c.name.replace('-', '_')[:32]
-            desc = (c.description or c.usage)[:256]
-            cmds.append({'command': name, 'description': desc})
-        cmds = cmds[:100]
-        ctx.api.set_my_commands(cmds)
-        ui.success(f'В меню бота отправлено команд: {len(cmds)}')
-    elif target == 'bot':
-        ctx.api.set_my_commands([dict(c) for c in BOT_ADMIN_COMMANDS],
-                                scope='all_private_chats',
-                                language_code='ru')
-        ui.success('В меню бота отправлено админ-меню (личные чаты): '
-                   + ', '.join('/' + c['command']
-                               for c in BOT_ADMIN_COMMANDS))
-    else:
-        raise CommandError('Использование: setcommands [bot]')
 
 
 # ---- команды: сообщения -----------------------------------------------------------

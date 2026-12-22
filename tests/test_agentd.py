@@ -114,6 +114,11 @@ class FakeApi:
         self.actions.append(chat_id)
         return True
 
+    def set_my_commands(self, commands, scope=None, language_code=None):
+        # п88: демон пушит меню бота на старте (решение владельца
+        # 2026-12-22) — фейк принимает фоновый best-effort вызов
+        return True
+
     def answer_callback_query(self, callback_query_id, text=None):
         return True
 

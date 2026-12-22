@@ -66,8 +66,8 @@ from .agentd_updates import (REPLY_TEXT_LIMIT, _REPLY_TYPE_LABELS,
                              _reply_label)
 
 from .api import TelegramError
-from .commands import (CommandError, _agent_out, default_download_dir,
-                       md_to_html)
+from .commands import (BOT_ADMIN_COMMANDS, CommandError, _agent_out,
+                       default_download_dir, md_to_html)
 from .config import harness_config_error, token_placeholder_error
 from .harness import (Harness, LLMClient, LLMError, SessionStore,
                       TokenBudget, TurnInterrupted, WebSearchBudget,
@@ -1379,6 +1379,11 @@ class AgentDaemon:
                       'admins=%s порт=%s', os.getpid(), self.mode,
                       receipt.get('allow'),
                       self.admins or None, self.cfg.agent_port)
+        # Меню команд бота (решение владельца 2026-12-22: ручной
+        # setcommands удалён — меню пушится автоматически на каждом
+        # старте); в фоне — сеть не блокирует старт (прецедент
+        # _report_restart ниже)
+        threading.Thread(target=self._push_bot_menu, daemon=True).start()
         if self._restart_report_from:
             # Отчёт о перезапуске (фича 2026-12-22): в фоне — сеть не
             # блокирует старт главного цикла; сбой — warning в лог
@@ -5511,6 +5516,25 @@ class AgentDaemon:
             self.log.info('отчёт о перезапуске: отправлен в чат %s', chat)
         except Exception as e:
             self.log.warning('отчёт о перезапуске: сбой отправки: %s', e)
+
+    def _push_bot_menu(self):
+        """Пуш меню команд бота на старте (решение владельца
+        2026-12-22: ручной setcommands удалён — меню пушится само).
+        Админ-список (start/status/stop/wipe), только личные чаты
+        (scope=all_private_chats — в группах админ-меню не светим),
+        описания по-русски. Best-effort: сбой вызова — warning в лог,
+        демон жив (меню не критично для конвейера). Идемпотентно —
+        перезапуск перезатирает меню тем же списком. Вызывается из
+        run() в фоне (прецедент _report_restart)."""
+        try:
+            self.api.set_my_commands([dict(c) for c in BOT_ADMIN_COMMANDS],
+                                     scope='all_private_chats',
+                                     language_code='ru')
+            names = ', '.join('/' + c['command'] for c in BOT_ADMIN_COMMANDS)
+            self.log.info('демон: меню бота запушено: %s (личные чаты)',
+                          names)
+        except Exception as e:
+            self.log.warning('демон: меню бота не запушено: %s', e)
 
     def _restart_busy_hint(self):
         """Подсказка при повторном restart (п46): что держит дренаж
