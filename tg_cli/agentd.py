@@ -269,13 +269,17 @@ HARNESS_TOOL_NAMES = frozenset({
 HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
 
 # Задачи на подтверждение (п95, решение владельца 2026-12-22): единый
-# механизм — worker-поток блокирует вызов инструмента (пока send) и
-# ждёт подтверждения владельца в чате бота (личка первого админа:
+# механизм — worker-поток блокирует вызов инструмента и ждёт
+# подтверждения владельца в чате бота (личка первого админа:
 # уведомление с кнопками; конфиг-ключа нет — решение владельца:
-# выводим по ID админа). Резолвит поток опроса (_confirm_resolve):
-# текст /ok /cancel (точное совпадение) или нажатие кнопки (callback
-# data). Жёсткий /stop задачу снимает (_confirm_cancel). Будущие
-# тулы с подтверждением обслуживаются тем же механизмом.
+# выводим по ID админа). Гейт — доставочные тулы: send, send_media,
+# forward, send_later (решение владельца 2026-12-22 после живого
+# теста отправки фото: send_later подтверждается при постановке в
+# очередь, доставка потом по расписанию). Резолвит поток опроса
+# (_confirm_resolve): текст /ok /cancel (точное совпадение) или
+# нажатие кнопки (callback data). Жёсткий /stop задачу снимает
+# (_confirm_cancel). Будущие тулы с подтверждением обслуживаются
+# тем же механизмом.
 CONFIRM_OK_DATA = 'confirm:ok'          # кнопка «Отправить»
 CONFIRM_CANCEL_DATA = 'confirm:cancel'  # кнопка «Отменить»
 CONFIRM_PREFIX = 'confirm:'             # префикс данных кнопок
@@ -1861,38 +1865,39 @@ class AgentDaemon:
         совпадут)."""
         return str(chat) in self.admins_set
 
-    def _confirm_request(self, kind, chat, text):
+    def _confirm_request(self, kind, chat, preview, section='Текст'):
         """Задача на подтверждение: уведомление в чат подтверждения
-        (кнопки ✅/❌ + команды /ok /cancel) + ожидание до потолка
-        (harness.confirm_timeout; 0 — вечно). Вызывается из
-        worker-потока (ход харнеса) — блокирует вызов инструмента;
-        резолвит поток опроса (_confirm_resolve), жёсткий /stop —
-        _confirm_cancel. Возврат: 'ok' | 'cancel' | 'timeout'; 'ok'
-        также при отсутствии админов (фича пропущена с warning)."""
+        (кнопки ✅/❌; section — блок содержимого: Текст/Медиа/
+        Пересылка) + ожидание до потолка (harness.confirm_timeout;
+        0 — вечно). Вызывается из worker-потока (ход харнеса) —
+        блокирует вызов инструмента; резолвит поток опроса
+        (_confirm_resolve), жёсткий /stop — _confirm_cancel.
+        Возврат: 'ok' | 'cancel' | 'timeout'; 'ok' также при
+        отсутствии админов (фича пропущена с warning)."""
         confirm_chat = self._confirm_chat()
         if confirm_chat is None:
             self.log.warning('confirm: админы не настроены — '
                              'подтверждение пропущено (kind=%s)', kind)
             return 'ok'
         timeout = float(self.cfg.harness_confirm_timeout)
-        self.log.info('confirm: задача kind=%s чат=%s текст=%d симв.',
-                      kind, chat, len(text))
+        self.log.info('confirm: задача kind=%s чат=%s превью=%d симв.',
+                      kind, chat, len(preview))
         ev = threading.Event()
         task = {'kind': kind, 'chat': str(chat), 'event': ev,
                 'result': None}
         with self.lock:
             self._confirm = task
-        preview = (text if len(text) <= CONFIRM_PREVIEW_CHARS
-                   else text[:CONFIRM_PREVIEW_CHARS] + '…')
+        body = (preview if len(preview) <= CONFIRM_PREVIEW_CHARS
+                else preview[:CONFIRM_PREVIEW_CHARS] + '…')
         # Имя чата — человекочитаемое (решение владельца 2026-12-22:
         # сырой id ничего не говорит о пункте назначения); сбой
         # getChat — сырой id. Строки-подсказки /ok /cancel в
         # уведомлении нет (решение владельца 2026-12-22: шум —
         # кнопки самодостаточны; команды /ok /cancel работают)
-        label = self._chat_label(chat) or str(chat)
+        chat_label = self._chat_label(chat) or str(chat)
         note = (f'⏳ Задача на подтверждение: {kind}\n'
-                f'В чат: {label}\n'
-                f'Текст:\n{preview}')
+                f'В чат: {chat_label}\n'
+                f'{section}:\n{body}')
         try:
             # reply_markup — JSON-строка (транспорт call — urlencode,
             # dict ушёл бы repr'ом; стиль commands.py --kb)
@@ -2397,10 +2402,12 @@ class AgentDaemon:
                 api_key=self.cfg.harness_websearch_api_key,
                 fetch_max_chars=self.cfg.harness_webfetch_max_chars,
                 chat_id=getattr(self, '_harness_chat', None))
-        if op == 'send':
-            # п95: задача на подтверждение (гейт — _harness_send;
-            # op_send — прямой путь CLI и остальных вызовов)
-            return self._harness_send(req)
+        if op in ('send', 'send_media', 'forward', 'send_later'):
+            # п95: задача на подтверждение (решение владельца
+            # 2026-12-22: все доставочные тулы — send/send_media/
+            # forward/send_later; send_later подтверждается при
+            # постановке в очередь; op_* — прямой путь CLI)
+            return self._harness_confirm_dispatch(op, req)
         if op == 'save_media':
             # п58.2: картинка текущего сообщения → файл на диске
             # (ветка демона, не harness_tools: нужны байты хода)
@@ -2412,25 +2419,67 @@ class AgentDaemon:
         return fn(req)
 
     def _harness_send(self, req):
-        """send-тул с задачей на подтверждение (п95): если
-        подтверждение включено (harness.confirm) и целевой чат — не
-        личка админа, сначала спросить владельца (уведомление с
-        кнопками в чате подтверждения; /ok /cancel или кнопки;
-        таймаут — авто-отмена). Механизм единый (п95): будущие тулы
-        с подтверждением зовут _confirm_request тем же образом. CLI
-        agent send — op_send напрямую (без подтверждения)."""
+        """send-тул с задачей на подтверждение (п95): делегат
+        единого гейта _harness_confirm_dispatch. CLI agent send —
+        op_send напрямую (без подтверждения)."""
+        return self._harness_confirm_dispatch('send', req)
+
+    def _harness_confirm_dispatch(self, op, req):
+        """Гейт доставочных тулов (п95, решение владельца
+        2026-12-22 — после живого теста отправки фото: подтверждение
+        нужно и send_media): целевой чат и превью по тулу.
+        send/send_later — текст; send_media — тип/файл/подпись;
+        forward — режим/номер/источник (человекочитаемое имя, если
+        резолвится). Чата нет — op сам честно донесёт об ошибке
+        (спрашивать нечего). Освобождение — личка админа."""
+        if op in ('send', 'send_later'):
+            chat = req.get('chat')
+            section, preview = 'Текст', req.get('text') or ''
+        elif op == 'send_media':
+            chat = req.get('chat')
+            section, preview = 'Медиа', self._media_preview(req)
+        else:                                    # forward
+            chat = req.get('to')
+            section = ('Копия'
+                       if str(req.get('mode') or 'forward') == 'copy'
+                       else 'Пересылка')
+            preview = self._forward_preview(req)
+        if chat is None:
+            return getattr(self, f'op_{op}')(req)
         if (not self.cfg.harness_confirm
-                or self._confirm_exempt(req['chat'])):
-            return self.op_send(req)
-        outcome = self._confirm_request('send', req['chat'],
-                                        req.get('text') or '')
+                or self._confirm_exempt(chat)):
+            return getattr(self, f'op_{op}')(req)
+        outcome = self._confirm_request(op, chat, preview,
+                                        section=section)
         if outcome == 'ok':
-            return self.op_send(req)
+            return getattr(self, f'op_{op}')(req)
         if outcome == 'cancel':
             return 'Отменено владельцем'
         timeout = float(self.cfg.harness_confirm_timeout)
         return (f'Отменено: таймаут подтверждения ({timeout:g} с) — '
                 f'владелец не ответил')
+
+    def _media_preview(self, req):
+        """Превью send_media для уведомления: тип + файл + подпись
+        (п95)."""
+        kind = str(req.get('kind') or '?')
+        src = str(req.get('source') or '')
+        name = src.replace('\\', '/').rsplit('/', 1)[-1] if src else ''
+        line = kind + (f' ({name})' if name else '')
+        caption = req.get('caption')
+        if caption:
+            line += f'\nПодпись: {caption}'
+        return line
+
+    def _forward_preview(self, req):
+        """Превью forward для уведомления: номер сообщения + источник
+        (п95; имя человекаочитаемое, если резолвится). Режим — в
+        заголовке блока уведомления (Пересылка/Копия)."""
+        frm = req.get('from')
+        frm_s = ((self._chat_label(frm) or str(frm))
+                 if frm is not None else '?')
+        return (f'Сообщение #{req.get("mid")}\n'
+                f'Откуда: {frm_s}')
 
     def _harness_save_media(self, req):
         """save_media (п58.2/п58.3): картинка → файл на диске.

@@ -1,18 +1,23 @@
 # -*- coding: utf-8 -*-
 """Юнит-тесты задач на подтверждение (п95, PROPOSALS.md): подтверждение
-send-тула в чате бота (решение владельца 2026-12-22).
+доставочных тулов (send, send_media, forward, send_later) в чате бота
+(решение владельца 2026-12-22; расширение на все доставочные тулы —
+после живого теста отправки фото).
 
-Проверяет: гейт (_harness_send) — флаг выключен / освобождение
-(личка админа) / отправка напрямую; уведомление с кнопками в чат
-подтверждения (имя чата человекочитаемое — getChat, кэш, при сбое
-— сырой id; строки-подсказки /ok /cancel нет — решение владельца);
-резолв — текст /ok /cancel (регистр не важен) и нажатия кнопок
-(callback data); таймаут — авто-отмена; жёсткий /stop снимает
-задачу; сбой уведомления — CommandError; админы не настроены —
-фича пропущена; _process_updates — /ok поглощён (в inbox не кладётся,
-ход не запускается), /ok без задачи — обычное сообщение; просроченное
-нажатие поглощается тихо, чужие кнопки — как прежде; п84 — отмена
-доставкой не считается (sent False, финал доставит демон).
+Проверяет: гейт (_harness_send/_harness_confirm_dispatch) — флаг
+выключен / освобождение (личка админа) / отправка напрямую;
+уведомление с кнопками в чат подтверждения (имя чата
+человекочитаемое — getChat, кэш, при сбое — сырой id; строки-
+подсказки /ok /cancel нет — решение владельца); превью по тулу
+(Текст/Медиа/Пересылка/Копия); резолв — текст /ok /cancel (регистр
+не важен) и нажатия кнопок (callback data); таймаут — авто-отмена;
+жёсткий /stop снимает задачу; сбой уведомления — CommandError;
+админы не настроены — фича пропущена; _process_updates — /ok
+поглощён (в inbox не кладётся, ход не запускается), /ok без задачи
+— обычное сообщение; просроченное нажатие поглощается тихо, чужие
+кнопки — как прежде; send_later — гейт при постановке в очередь;
+п84 — отмена доставкой не считается (sent False, финал доставит
+демон).
 
 Стабы: FakeAPI, FakeLLM, потоки.
 Запуск: python test_harness_send_approval.py (cwd не важен).
@@ -81,6 +86,20 @@ class FakeAPI:
     def send_chat_action(self, chat):
         return True
 
+    # доставочные тулы (п95: гейт на send_media/forward/send_later)
+    def send_photo(self, chat, src, caption=None, reply_id=None,
+                   silent=None):
+        self.sent.append((chat, f'[photo {src}]', {}))
+        return {'message_id': 501, 'date': 1}
+
+    def forward_message(self, frm, to, mid):
+        self.sent.append((to, f'[fwd {frm}:{mid}]', {}))
+        return {'message_id': 502, 'date': 1}
+
+    def copy_message(self, frm, to, mid):
+        self.sent.append((to, f'[copy {frm}:{mid}]', {}))
+        return {'message_id': 503, 'date': 1}
+
 
 def make_daemon(confirm=True, timeout=30, admins=(ADMIN_ID,),
                 fail_notify=False, chat_label=None):
@@ -122,6 +141,18 @@ def run_send(d, chat='123', text='привет'):
 
     def _run():
         res['r'] = d._harness_send({'chat': chat, 'text': text})
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    return res, t
+
+
+def run_confirm(d, op, req):
+    """Гейт доставочного тула в потоке; результат — res['r']."""
+    res = {}
+
+    def _run():
+        res['r'] = d._harness_confirm_dispatch(op, req)
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()
@@ -325,6 +356,115 @@ h = Harness(llm, executor=lambda n, a: {'chat_id': '123',
                                         'message_id': 1})
 r = h.handle('100', 'отправь', is_admin=True)
 check('п84: успех-квитанция — sent True', r.get('sent') is True)
+
+# 17. send_media: гейт — уведомление (Медиа: тип/файл/подпись),
+#     отмена — статус, в целевой чат ничего
+d, api = make_daemon(chat_label={'title': 'Цель'})
+res, t = run_confirm(d, 'send_media',
+                     {'kind': 'photo', 'chat': '123',
+                      'source': 'C:\\tmp\\фото.jpg',
+                      'caption': 'взгляни'})
+check('send_media: уведомление (Медиа: тип + файл + подпись)',
+      wait_for(lambda: len(api.sent) == 1)
+      and 'send_media' in api.sent[0][1]
+      and 'photo (фото.jpg)' in api.sent[0][1]
+      and 'Подпись: взгляни' in api.sent[0][1])
+d._confirm_resolve({'text': '/cancel'})
+t.join(5)
+check('send_media: отмена — статус, в целевой чат ничего',
+      res.get('r') == 'Отменено владельцем'
+      and all(c != '123' for c, _, _ in api.sent))
+
+# 17b. send_media: ок — отправка выполнена
+d, api = make_daemon(chat_label={'title': 'Цель'})
+res, t = run_confirm(d, 'send_media',
+                     {'kind': 'photo', 'chat': '123',
+                      'source': 'x.jpg'})
+wait_for(lambda: len(api.sent) == 1)
+d._confirm_resolve({'text': '/ok'})
+t.join(5)
+check('send_media: ок — отправка выполнена',
+      api.sent[-1][0] == '123'
+      and api.sent[-1][1] == '[photo x.jpg]'
+      and (res.get('r') or {}).get('message_id') == 501)
+
+# 18. forward: гейт — уведомление (Пересылка: номер/источник),
+#     ок — forwardMessage
+d, api = make_daemon(chat_label={'title': 'Цель'})
+res, t = run_confirm(d, 'forward', {'to': '123', 'from': '456',
+                                    'mid': 42})
+check('forward: уведомление (Пересылка + номер + источник)',
+      wait_for(lambda: len(api.sent) == 1)
+      and 'forward' in api.sent[0][1]
+      and 'Пересылка:' in api.sent[0][1]
+      and 'Сообщение #42' in api.sent[0][1]
+      and 'Откуда:' in api.sent[0][1])
+d._confirm_resolve({'data': agentd.CONFIRM_OK_DATA})
+t.join(5)
+check('forward: ок — forwardMessage выполнена',
+      api.sent[-1] == ('123', '[fwd 456:42]', {}))
+
+# 18b. forward copy: заголовок блока «Копия»
+d, api = make_daemon(chat_label={'title': 'Цель'})
+res, t = run_confirm(d, 'forward', {'to': '123', 'from': '456',
+                                    'mid': 7, 'mode': 'copy'})
+wait_for(lambda: len(api.sent) == 1)
+check('forward copy: заголовок блока «Копия»',
+      'Копия:' in api.sent[0][1] and 'Пересылка:' not in api.sent[0][1])
+d._confirm_resolve({'text': '/cancel'})
+t.join(5)
+
+# 19. send_later: гейт при постановке в очередь (доставка потом)
+d, api = make_daemon(chat_label={'title': 'Цель'})
+res, t = run_confirm(d, 'send_later',
+                     {'send_at': 0, 'chat': '123', 'text': 'отложенное'})
+check('send_later: уведомление (блок Текст)',
+      wait_for(lambda: len(api.sent) == 1)
+      and 'send_later' in api.sent[0][1]
+      and 'отложенное' in api.sent[0][1])
+d._confirm_resolve({'text': '/cancel'})
+t.join(5)
+check('send_later: отмена — очередь пуста',
+      res.get('r') == 'Отменено владельцем' and d.queue == [])
+res, t = run_confirm(d, 'send_later',
+                     {'send_at': 0, 'chat': '123', 'text': 'отложенное 2'})
+wait_for(lambda: len(api.sent) == 2)
+d._confirm_resolve({'text': '/ok'})
+t.join(5)
+check('send_later: ок — в очереди', len(d.queue) == 1
+      and d.queue[0]['text'] == 'отложенное 2')
+
+# 20. Флаг выкл / освобождение (личка админа) — все доставочные тулы
+#     напрямую (без уведомления)
+cases = [
+    ('send', {'chat': '123', 'text': 'a'}, 'sent'),
+    ('send_media', {'kind': 'photo', 'chat': '123', 'source': 'x.jpg'},
+     'sent'),
+    ('forward', {'to': '123', 'from': '456', 'mid': 1}, 'sent'),
+    ('send_later', {'send_at': 0, 'chat': '123', 'text': 'b'}, 'queue'),
+]
+for op, req, where in cases:
+    d, api = make_daemon(confirm=False)
+    d._harness_confirm_dispatch(op, req)
+    ok = ((len(d.queue) == 1) if where == 'queue'
+          else any(c == '123' for c, _, _ in api.sent))
+    check(f'флаг выкл: {op} — напрямую ({where})', ok)
+    d, api = make_daemon()
+    req2 = dict(req)
+    req2['to' if op == 'forward' else 'chat'] = ADMIN_ID
+    d._harness_confirm_dispatch(op, req2)
+    ok = ((len(d.queue) == 1) if where == 'queue'
+          else any(c == ADMIN_ID for c, _, _ in api.sent))
+    check(f'освобождение: {op} (личка админа) — напрямую', ok)
+
+# 21. Чата нет в аргументах — op сам честно доносит (спрашивать нечего)
+d, api = make_daemon()
+try:
+    d._harness_confirm_dispatch('forward', {'from': '456', 'mid': 1})
+    check('forward: нет to — CommandError, без уведомления', False)
+except CommandError as e:
+    check('forward: нет to — CommandError, без уведомления',
+          'нужны to' in str(e) and api.sent == [])
 
 print(f'всего проверок: {TOTAL}')
 if FAILED:
