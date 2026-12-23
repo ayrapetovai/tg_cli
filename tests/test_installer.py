@@ -7,8 +7,10 @@
 (стабы: ответ демона и auth-отказ — консервативный отказ), удаление
 runtime-файлов (sidecar'ы SQLite, кэш MCP, models/), чистку __pycache__ без
 касания .git и venv, подтверждение [y/N], пометку history.txt вне
-каталога, идемпотентность, битый конфиг. Сети нет, живой демон и
-реальный ~/.tg_cli не трогаются — всё во временном каталоге.
+каталога, идемпотентность, битый конфиг. Проба хранилища keyring
+после установки (п103): сбой — отказ установки с подсказкой по ОС.
+Сети нет, живой демон и реальный ~/.tg_cli не трогаются — всё во
+временном каталоге.
 """
 import builtins
 import contextlib
@@ -77,6 +79,7 @@ cfg1 = TMP / 'cfg1'
 rc, out = quiet(installer.do_install, cfg1, installer.REPO_DIR,
                 dry_run=False)
 assert rc == 0, out
+assert 'keyring (проба хранилища): работает' in out, out
 written = json.loads((cfg1 / 'config.json').read_text(encoding='utf-8'))
 assert written == tpl, 'config.json — не шаблон'
 # повторный запуск — существующий конфиг НЕ перезаписан
@@ -91,7 +94,8 @@ assert kept['token'] == 'KEEP', kept
 dry1 = TMP / 'cfg_dry'
 rc, out = quiet(installer.do_install, dry1, installer.REPO_DIR,
                 dry_run=True)
-assert rc == 0 and not dry1.exists() and 'dry-run' in out, out
+assert (rc == 0 and not dry1.exists() and 'dry-run' in out
+        and 'проба keyring пропущена' in out), out
 print('2. install OK: копирование шаблона, чужой конфиг не перезаписан,'
       ' dry-run чист')
 
@@ -133,6 +137,33 @@ try:
 finally:
     installer.check_keyring = orig_check_keyring
 print('2c. п103 OK: keyring обязателен — установка без него отклонена')
+
+# 2d. п103 (запрос владельца 2026-12-23): функциональная проба
+#     хранилища после установки — сбой отклоняет установку с
+#     понятным текстом (стаб: check_keyring_store → (False, ...))
+orig_probe = installer.check_keyring_store
+installer.check_keyring_store = lambda: (False, 'синтетический сбой')
+try:
+    pr_dir = TMP / 'cfg_probe_fail'
+    rc, out = quiet(installer.do_install, pr_dir, installer.REPO_DIR,
+                    dry_run=False)
+    assert rc == 1, out
+    assert 'синтетический сбой' in out and 'keyring' in out, out
+    assert 'далее:' not in out, out   # до инструкций не доходим
+finally:
+    installer.check_keyring_store = orig_probe
+print('2d. п103 OK: проба хранилища — сбой отклоняет установку')
+
+# 2e. подсказка исправления: диагностика + блок по текущей ОС
+hint = installer._keyring_fix_hint(RuntimeError('тест'))
+assert 'python -m keyring --list-backends' in hint, hint
+if sys.platform == 'win32':
+    assert 'Credential Manager' in hint, hint
+elif sys.platform == 'darwin':
+    assert 'Keychain' in hint, hint
+else:
+    assert 'SecretService' in hint, hint
+print('2e. п103 OK: подсказка исправления по ОС + диагностика')
 
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'

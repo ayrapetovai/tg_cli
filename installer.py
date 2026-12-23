@@ -11,7 +11,13 @@ install (решение владельца, п47 PROPOSALS.md):
   3. копирование шаблона конфига (config.template.json — под контролем
      версий в репозитории) в config.json. СУЩЕСТВУЮЩИЙ конфиг никогда
      не перезаписывается;
-  4. отчёт о правах каталога конфига и файла.
+  4. отчёт о правах каталога конфига и файла;
+  5. функциональная проба хранилища секретов (п103 уровень 1,
+     запрос владельца 2026-12-23): запись/чтение/удаление тестовой
+     записи в keyring — установленного пакета мало, на машине может
+     не работать служба хранилища ОС (Windows: Credential Manager;
+     Linux: SecretService/KWallet; macOS: Keychain). Сбой — понятная
+     ошибка и пути исправления, установка отклоняется.
   Демон НЕ запускается автоматически (решение владельца): заполнив
   плейсхолдеры в конфиге (<Telegram bot API KEY>, <LLM API URL>,
   <LLM API KEY>, <имя модели>), запусти вручную —
@@ -129,6 +135,61 @@ def check_keyring():
                  'уровень 1): pip install keyring')
 
 
+def _keyring_fix_hint(err):
+    """Понятное описание сбоя хранилища секретов + пути исправления
+    по ОС (после установки, п103 уровень 1; запрос владельца
+    2026-12-23: если keyring не работает из-за отсутствия служб
+    системы — понятная ошибка и пути исправления)."""
+    plat = sys.platform
+    if plat == 'win32':
+        os_hint = ('Windows: служба «Учетные данные» (Credential'
+                   ' Manager, VaultSvc) должна работать — services.msc;\n'
+                   '         панель: control.exe /name'
+                   ' Microsoft.CredentialManager')
+    elif plat == 'darwin':
+        os_hint = ('macOS: Keychain (Keychain Access); если хранилище'
+                   ' заблокировано — security unlock-keychain,\n'
+                   '         если повреждено — пересоздать login'
+                   ' keychain')
+    else:
+        os_hint = ('Linux: нужен SecretService/KWallet через dbus-сессию'
+                   ' (запущенные gnome-keyring-daemon\n'
+                   '         или kwalld); на headless-сервере без'
+                   ' сессионной шины — файловый бэкенд'
+                   ' (keyrings.cryptfile)')
+    return (f'хранилище секретов не работает: {err}\n'
+            f'         Пути исправления:\n{os_hint}\n'
+            '         Диагностика: python -m keyring --list-backends')
+
+
+def check_keyring_store():
+    """Функциональная проба хранилища секретов — ПОСЛЕ установки
+    (п103 уровень 1): пакета keyring недостаточно — на машине может
+    отсутствовать или не работать служба хранилища ОС. Проба:
+    запись/чтение/удаление тестовой записи. Возвращает (ok,
+    описание); при сбое — понятная ошибка и пути исправления."""
+    from tg_cli.secrets_store import default_store
+    store = default_store()
+    probe = 'installer_probe'   # поле вне реестра SECRET_FIELDS
+    val, err = None, None
+    try:
+        store.set(probe, 'probe-ok')
+        val = store.get(probe)
+    except Exception as e:
+        err = e
+    finally:
+        try:
+            store.delete(probe)
+        except Exception:
+            pass   # best-effort: тестовая запись, чистка не критична
+    if err is not None:
+        return False, _keyring_fix_hint(err)
+    if val != 'probe-ok':
+        return False, _keyring_fix_hint(
+            RuntimeError(f'чтение вернуло {val!r} вместо тестовой записи'))
+    return True, 'работает (запись/чтение/удаление тестовой записи)'
+
+
 def check_repo(repo_dir):
     """Целостность репозитория: список отсутствующих элементов."""
     missing = []
@@ -213,6 +274,21 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
     if config_dir.is_dir():
         for prob in security.check_permissions(config_dir):
             print(f'  [!!] права: {prob}')
+    # Функциональная проба хранилища секретов (п103 уровень 1, запрос
+    # владельца 2026-12-23): пакета keyring мало — на машине может не
+    # работать служба хранилища ОС. Dry-run — пропуск (без изменений).
+    if dry_run:
+        print('  [dry-run] проба keyring пропущена (без изменений)')
+    else:
+        ok, detail = check_keyring_store()
+        print(f'  [{"ok" if ok else "FAIL"}] keyring (проба хранилища): '
+              f'{detail}')
+        if not ok:
+            print('  [FAIL] установка не завершена: без рабочего'
+                  ' хранилища секретов демон не стартует (п103\n'
+                  '         уровень 1). Конфиг оставлен — после'
+                  ' исправления keyring запусти install повторно.')
+            return 1
     print('  далее:')
     if found:
         print('    1. заполни плейсхолдеры в config.json: '

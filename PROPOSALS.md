@@ -4208,9 +4208,13 @@ migrate_secrets — однократная идемпотентная мигра
 телефон/api_id — видимый prompt, идентификаторы, не пароли);
 флаг --token и ctx.token_override удалены (argv виден всем
 процессам — Win32_Process CommandLine); installer: check_keyring
-— обязательная проверка до установки, uninstall — purge записей
-keyring сервиса (решение владельца); requirements.txt — keyring
-в обязательные. Тесты: tests/test_secrets_store.py (44 проверки).
+— обязательная проверка до установки, после установки —
+функциональная проба хранилища (запись/чтение/удаление тестовой
+записи): сбой службы ОС — понятная ошибка и пути исправления,
+установка отклоняется (запрос владельца 2026-12-23); uninstall —
+purge записей keyring сервиса (решение владельца); requirements.txt
+— keyring в обязательные. Тесты: tests/test_secrets_store.py
+(44 проверки).
 
 Точки решения владельца (ответ 2026-12-23):
 - скоуп полей: token, user_api_id, user_api_hash, user_phone,
