@@ -14,10 +14,15 @@ import builtins
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
+
+# Герметичность секретов (п103 уровень 1): MemoryStore вместо keyring
+# ОС — uninstall не вычистит настоящее хранилище (run_all.py ставит то же)
+os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -114,6 +119,21 @@ assert 'плейсхолдеры в конфиге' not in out, out
 print('2b. п72 OK: отчёт о плейсхолдерах (шаблон — все 4 поля;'
       ' заполненный конфиг — отчёта нет)')
 
+# 2c. п103 уровень 1: keyring — ОБЯЗАТЕЛЬНАЯ зависимость: установка
+#     без него отклоняется (проверка до создания конфига)
+orig_check_keyring = installer.check_keyring
+installer.check_keyring = lambda: (False, 'не установлен')
+try:
+    kr_dir = TMP / 'cfg_no_keyring'
+    rc, out = quiet(installer.do_install, kr_dir, installer.REPO_DIR,
+                    dry_run=False)
+    assert rc == 1, out
+    assert 'keyring' in out and 'pip install keyring' in out, out
+    assert not kr_dir.exists(), 'каталог создан вопреки отказу!'
+finally:
+    installer.check_keyring = orig_check_keyring
+print('2c. п103 OK: keyring обязателен — установка без него отклонена')
+
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'
 u_dir.mkdir()
@@ -177,6 +197,7 @@ finally:
     installer.agentd.client_call = ORIG_CALL
 assert rc == 0, out
 assert not u_dir2.exists(), 'каталог конфига должен быть пуст и удалён'
+assert 'keyring' in out, out   # п103: purge записей keyring при uninstall
 assert (repo2 / 'main.py').is_file(), 'репозиторий тронут!'
 assert not (repo2 / 'tg_cli' / '__pycache__').exists()
 assert (repo2 / '.git' / 'HEAD').is_file(), '.git тронут!'

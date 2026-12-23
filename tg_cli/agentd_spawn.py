@@ -28,8 +28,10 @@ def spawn_detached(sub_args, ctx, extra_env=None):
 
     Аргументы дочери: CLI-запуск — argv как есть (глобальные флаги +
     agent serve …); REPL-запуск — глобальные флаги восстанавливаются
-    из состояния сессии (demo/user/token/config) + agent serve
-    sub_args. Windows: DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP —
+    из состояния сессии (demo/user/config) + agent serve
+    sub_args. Секреты через argv не передаются (п103 уровень 1):
+    дочь читает их из keyring/env сама. Windows: DETACHED_PROCESS +
+    CREATE_NEW_PROCESS_GROUP —
     без консоли, Ctrl+C родителя демона не берёт; POSIX: новая
     сессия (start_new_session). stdio — /dev/null: демон логирует
     в client.log. extra_env — дополнительные переменные окружения
@@ -67,8 +69,6 @@ def spawn_detached(sub_args, ctx, extra_env=None):
             child.append('--demo')
         if ctx.backend == 'user':
             child.append('--user')
-        if ctx.token_override:
-            child += ['--token', ctx.token_override]
         from .config import DEFAULT_PATH
         if Path(ctx.config.path) != DEFAULT_PATH:
             child += ['--config', str(ctx.config.path)]

@@ -26,6 +26,12 @@ HERE = Path(__file__).resolve().parent
 PER_TEST_TIMEOUT = 600      # секунд на набор (shell-тесты медленнее всех)
 WORKERS = min(8, max(1, os.cpu_count() or 4))   # пул: сна/IO-bound тесты
 
+# Герметичность секретов (п103 уровень 1): тесты НЕ должны трогать
+# настоящий keyring ОС (чтение реальных секретов/запись в сервис
+# tg-harness) — все подпроцессы получают MemoryStore через хук
+# окружения (secrets_store.default_store)
+os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
+
 
 def run_one(f):
     """Один набор: подпроцесс, код возврата + хвост вывода при провале;

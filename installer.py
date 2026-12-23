@@ -116,6 +116,19 @@ def check_optional_components():
     return res
 
 
+def check_keyring():
+    """keyring — ОБЯЗАТЕЛЬНАЯ зависимость (п103 уровень 1, решение
+    владельца 2026-12-23: секреты хранятся только в keyring ОС):
+    (установлен?, описание)."""
+    try:
+        has = importlib.util.find_spec('keyring') is not None
+    except (ImportError, ValueError):
+        has = False
+    return has, ('установлен' if has else
+                 'не установлен — обязательная зависимость (п103 '
+                 'уровень 1): pip install keyring')
+
+
 def check_repo(repo_dir):
     """Целостность репозитория: список отсутствующих элементов."""
     missing = []
@@ -143,6 +156,14 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
     ok, detail = check_python()
     print(f'  [{"ok" if ok else "FAIL"}] Python: {detail}')
     if not ok:
+        return 1
+    ok, detail = check_keyring()
+    print(f'  [{"ok" if ok else "FAIL"}] keyring (хранилище секретов ОС): '
+          f'{detail}')
+    if not ok:
+        print('  [FAIL] установка отклонена: keyring — обязательная '
+              'зависимость (секреты хранятся только в keyring, п103 '
+              'уровень 1). Установка: pip install keyring')
         return 1
     missing = check_repo(repo_dir)
     if missing:
@@ -195,10 +216,14 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
     print('  далее:')
     if found:
         print('    1. заполни плейсхолдеры в config.json: '
-              + ', '.join(found))
+              + ', '.join(found)
+              + ' (токен и api_key — командами login / secrets set:'
+              ' хранятся в keyring, не в config.json)')
     else:
-        print('    1. заполни config.json: token; секция harness '
-              '(base_url, api_key, model) при enabled: true')
+        print('    1. токен бота: команда login (скрытый ввод,'
+              ' хранится в keyring); harness: секция в config.json'
+              ' (base_url, model) при enabled: true, ключ endpoint\'а —'
+              ' secrets set harness.api_key')
     print('    2. запусти демона: python main.py agent serve --detach'
           ' --allow ID')
     return 0
@@ -276,6 +301,22 @@ def collect_uninstall_targets(config_dir, repo_dir):
     return targets
 
 
+def _purge_keyring_records():
+    """Вычистить секретные записи сервиса tg-harness из keyring
+    (п103 уровень 1, решение владельца 2026-12-23: purge при
+    uninstall). Best-effort: сбой/отсутствие keyring — отчёт,
+    удаление файлов не отменяем."""
+    try:
+        from tg_cli.secrets_store import SecretError, default_store
+        n = default_store().purge()
+        print(f'  [ok] keyring: purge секретных записей сервиса '
+              f'tg-harness ({n} шт.)')
+    except SecretError as e:
+        print(f'  [!!] keyring не вычищен: {e}')
+    except Exception as e:
+        print(f'  [!!] keyring не вычищен: {e}')
+
+
 def do_uninstall(config_dir, repo_dir=REPO_DIR, yes=False, dry_run=False):
     """Удаление. Возвращает код возврата (0 — успех/отмена, 1 — отказ)."""
     print(f'Установщик tg-cli v{__version__}: uninstall')
@@ -292,6 +333,7 @@ def do_uninstall(config_dir, repo_dir=REPO_DIR, yes=False, dry_run=False):
     targets = collect_uninstall_targets(config_dir, repo_dir)
     if not targets:
         print('  удалять нечего — чисто')
+        _purge_keyring_records()
         return 0
     total = 0
     print('  к удалению:')
@@ -327,6 +369,9 @@ def do_uninstall(config_dir, repo_dir=REPO_DIR, yes=False, dry_run=False):
             errors.append(f'{p}: {e}')
     for msg in errors:
         print(f'  [FAIL] не удалось удалить: {msg}')
+    # п103 уровень 1 (решение владельца 2026-12-23): purge записей
+    # keyring при uninstall — даже если удаление файлов дало ошибки
+    _purge_keyring_records()
     try:
         if config_dir.is_dir() and not any(config_dir.iterdir()):
             config_dir.rmdir()

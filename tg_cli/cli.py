@@ -21,8 +21,6 @@ def build_parser():
                    help='демо-режим: офлайн-симуляция API без токена')
     p.add_argument('--user', action='store_true',
                    help='стартовать в user-режиме (MTProto/Telethon)')
-    p.add_argument('--token', metavar='TOKEN',
-                   help='токен бота (перекрывает env и конфиг)')
     p.add_argument('--config', metavar='PATH',
                    help='путь к файлу конфигурации')
     p.add_argument('--no-color', action='store_true',
@@ -61,7 +59,6 @@ def main(argv=None):
     ctx = Context(config)
     ctx.ui = ui  # для сообщений анти-flood (user-режим)
     ctx.demo = ns.demo
-    ctx.token_override = ns.token
     if ns.user:
         ctx.backend = 'user'  # флажок — на эту сессию, без записи в конфиг
 

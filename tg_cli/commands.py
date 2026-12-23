@@ -20,8 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .api import MockApi, TelegramApi, TelegramError
-from .config import mask_token
+from .config import ENV_TOKEN, is_placeholder, mask_token
 from .logging_setup import get_logger as _get_log
+from .secrets_store import SecretError
 from .ui import Colors
 from .user_api import MockUserApi, UserApi
 
@@ -75,7 +76,6 @@ class Context:
     def __init__(self, config):
         self.config = config
         self.demo = False
-        self.token_override = None  # --token из CLI
         self.backend = config.backend  # 'bot' | 'user'
         self.ui = None             # UI для сообщений анти-flood (ставит cli)
         self.exit_code = 0         # код возврата one-shot режима (agent)
@@ -94,12 +94,12 @@ class Context:
         return self._api
 
     def _make_bot_api(self):
-        token = self.token_override or self.config.token
+        token = self.config.token
         if not token:
             raise CommandError(
-                'Токен бота не задан. Сделай "login <токен>" '
-                '(получить: @BotFather), запусти с --demo, '
-                'или включи user-режим: user login')
+                'Токен бота не задан. Сделай "login" '
+                '(токен введут скрытым вводом; получить: @BotFather), '
+                'запусти с --demo, или включи user-режим: user login')
         return TelegramApi(token)
 
     @property
@@ -126,7 +126,8 @@ class Context:
         if not self.config.user_api_id or not self.config.user_api_hash:
             raise CommandError(
                 'User-режим: не заданы api_id/api_hash. Получи их на '
-                'https://my.telegram.org и сохрани: user api <api_id> <api_hash>')
+                'https://my.telegram.org и сохрани: user api [api_id] '
+                '(api_hash введут скрытым prompt\'ом)')
         notify = None
         if self.ui is not None:
             notify = lambda text: self.ui.dim(f'анти-flood: {text}')
@@ -315,50 +316,156 @@ FILE_ARG_CMDS = frozenset({'file', 'voice'})
 
 
 # ---- команды: сессия ---------------------------------------------------------
-@command('login', 'login [токен]',
-         'Сохранить токен бота и проверить его (getMe). '
-         'Без аргумента — войти по уже сохранённому токену',
+@command('login', 'login',
+         'Сохранить токен бота и проверить его (getMe). Токен вводится '
+         'скрытым prompt\'ом (через командную строку запрещён — п103 '
+         'уровень 1)',
          aliases=('set-token',))
 def cmd_login(ctx, args, ui):
-    if not args:
-        # Повторный вход без ввода токена: он уже есть в env или конфиге
-        token = ctx.token_override or ctx.config.token
-        if not token:
-            raise CommandError(
-                'Сохранённого токена нет. Использование: login <токен> '
-                '(токен выдаёт @BotFather)')
+    import getpass
+
+    if args:
+        raise CommandError(
+            'Токен через командную строку запрещён (виден всем процессам '
+            'системы; п103 уровень 1). Использование: login — токен '
+            'запросят скрытым вводом')
+    token = ctx.config.token
+    if token and is_placeholder(token):
+        token = None    # плейсхолдер шаблона — не задан
+    if token:
+        # Повторный вход без ввода токена: он уже есть в env или хранилище
         who = ctx.api.get_me()  # бросит TelegramError при невалидном токене
-        src = 'CLI --token' if ctx.token_override else ctx.config.token_source
+        src = ctx.config.token_source
         ui.success(f'Уже залогинен: {who.get("first_name", "?")} '
                    f'(@{who.get("username", "?")}), токен {mask_token(token)} '
                    f'(источник: {src})')
         return
-    token = args[0]
+    if not sys.stdin.isatty():
+        raise CommandError(
+            f'Сохранённого токена нет и интерактивного ввода нет: задай '
+            f'переменную окружения {ENV_TOKEN} или запусти login в '
+            'терминале (токен введут скрытым prompt\'ом)')
+    token = getpass.getpass('Токен бота (@BotFather, скрытый ввод): ')
+    token = token.strip() if token else ''
+    if not token:
+        raise CommandError('Токен не введён')
     if ctx.demo:
         who = {'username': 'demo_bot', 'first_name': 'Демо-бот'}
     else:
         api = TelegramApi(token)  # бросит TelegramError при неверном токене
         who = api.get_me()
-    ctx.config.set_token(token)
+    try:
+        ctx.config.set_token(token)
+    except SecretError as e:
+        raise CommandError(str(e)) from None
     ctx._api = None
-    ui.success(f'Токен сохранён ({mask_token(token)}, источник: '
+    ui.success(f'Токен сохранён в keyring ({mask_token(token)}, источник: '
                f'{ctx.config.token_source}). '
                f'Бот: {who.get("first_name", "?")} (@{who.get("username", "?")})')
 
 
-@command('logout', 'logout', 'Удалить сохранённый токен')
+@command('logout', 'logout', 'Удалить сохранённый токен (keyring и конфиг)')
 def cmd_logout(ctx, args, ui):
-    if not ctx.config.data.get('token'):
-        ui.warn('Токен в конфиге и так не задан')
-    else:
+    src = ctx.config.token_source or ''
+    if not src or src.startswith('env'):
+        # переменная окружения — не «сохранённый» токен
+        ui.warn('Токен и так не задан')
+        return
+    if is_placeholder(ctx.config.token):
+        ui.warn('Токен в конфиге — плейсхолдер шаблона, не задан')
+        return
+    try:
         ctx.config.clear_token()
-        ui.success('Токен удалён из конфига')
+    except SecretError as e:
+        raise CommandError(str(e)) from None
+    ui.success('Токен удалён (keyring и конфиг)')
+
+
+@command('secrets', 'secrets list|set <поле>|delete <поле>|migrate',
+         'Секреты (keyring, сервис tg-harness; п103 уровень 1): '
+         'list — что задано; set <поле> — скрытый ввод значения; '
+         'delete <поле> — удалить; migrate — перенести plaintext из '
+         'config.json в keyring')
+def cmd_secrets(ctx, args, ui):
+    import getpass
+
+    from .secrets_store import FIELD_NAMES, SECRET_FIELDS, VISIBLE_FIELDS
+
+    sub = (args[0] if args else 'list').lower()
+    by_name = {name: (desc) for name, _path, desc in SECRET_FIELDS}
+
+    if sub in ('list', 'ls', 'show'):
+        if len(args) > 1:
+            raise CommandError('Использование: secrets list')
+        ui.print('Секреты (keyring, сервис tg-harness):')
+        states = {'keyring': 'задан (keyring)',
+                  'config': 'задан (конфиг — легаси; secrets migrate)',
+                  'placeholder': 'плейсхолдер (заполни: secrets set '
+                                 '/ login)'}
+        for name, _path, desc in SECRET_FIELDS:
+            st = ctx.config.secret_status(name)
+            ui.print(f'  {name:<20} {states.get(st, "не задан"):<44}'
+                     f'({desc})')
+        return
+
+    if sub == 'migrate':
+        if len(args) > 1:
+            raise CommandError('Использование: secrets migrate')
+        try:
+            moved = ctx.config.migrate_secrets()
+        except SecretError as e:
+            raise CommandError(str(e)) from None
+        if moved:
+            ui.success('В keyring перенесено: ' + ', '.join(moved)
+                       + '; открытые тексты срезаны из config.json')
+        else:
+            ui.print('Мигрировать нечего — plaintext-секретов в '
+                     'config.json нет')
+        return
+
+    if len(args) < 2 or args[1] not in by_name:
+        raise CommandError(
+            'Использование: secrets set <поле> / secrets delete <поле> '
+            '(поля: ' + ', '.join(FIELD_NAMES) + ')')
+    name = args[1]
+    desc = by_name[name]
+
+    if sub in ('set', 'add', 'new'):
+        if not sys.stdin.isatty():
+            raise CommandError(
+                f'secrets set {name}: ввод значения требует терминала '
+                '(интерактивный режим)')
+        if name in VISIBLE_FIELDS:
+            # идентификаторы (телефон, api_id) — видимый prompt
+            value = input(f'{desc} ({name}): ')
+        else:
+            value = getpass.getpass(f'{desc} ({name}, скрытый ввод): ')
+        value = value.strip() if value else ''
+        if not value:
+            raise CommandError('Значение не введено')
+        try:
+            ctx.config.set_secret(name, value)
+        except SecretError as e:
+            raise CommandError(str(e)) from None
+        ui.success(f'Секрет {name} сохранён (keyring)')
+        return
+
+    if sub in ('delete', 'del', 'rm', 'remove'):
+        try:
+            ctx.config.delete_secret(name)
+        except SecretError as e:
+            raise CommandError(str(e)) from None
+        ui.success(f'Секрет {name} удалён')
+        return
+
+    raise CommandError(
+        'Использование: secrets list|set <поле>|delete <поле>|migrate')
 
 
 @command('status', 'status', 'Текущие настройки сессии')
 def cmd_status(ctx, args, ui):
-    token = ctx.token_override or ctx.config.token
-    src = 'CLI --token' if ctx.token_override else ctx.config.token_source
+    token = ctx.config.token
+    src = ctx.config.token_source
     backend = 'user (MTProto/Telethon)' if ctx.backend == 'user' \
         else 'bot (Telegram Bot API)'
     ui.print(f'Конфиг:      {ctx.config.path}')
@@ -414,7 +521,7 @@ def cmd_user(ctx, args, ui):
     if sub in ('on', 'вкл', 'true', '1'):
         ctx.set_backend('user')
         ui.success('User-режим включён (MTProto). Если ещё не входил — '
-                   'user login <+79991234567>')
+                   'user login (телефон запросят prompt\'ом)')
         return
     if sub in ('off', 'выкл', 'false', '0'):
         ctx.set_backend('bot')
@@ -422,17 +529,40 @@ def cmd_user(ctx, args, ui):
         return
 
     if sub == 'api':
-        if len(args) < 3:
+        if len(args) > 2:
             raise CommandError(
-                'Использование: user api <api_id> <api_hash>\n'
-                '   api_id/api_hash бесплатны: https://my.telegram.org '
-                '→ API development tools')
+                'api_hash через командную строку запрещён (виден всем '
+                'процессам системы; п103 уровень 1). Использование: '
+                'user api [api_id] — api_hash запросят скрытым prompt\'ом')
+        api_id = None
+        if len(args) == 2:
+            try:
+                api_id = int(args[1])
+            except ValueError:
+                raise CommandError('api_id должен быть целым числом') from None
+        if not sys.stdin.isatty():
+            raise CommandError(
+                'Использование: user api <api_id> в терминале '
+                '(api_hash вводится скрытым prompt\'ом; api_id/api_hash '
+                'бесплатны: https://my.telegram.org → API development '
+                'tools)')
+        if api_id is None:
+            # api_id — идентификатор (не пароль): видимый prompt
+            s = input('api_id (my.telegram.org): ').strip()
+            try:
+                api_id = int(s)
+            except ValueError:
+                raise CommandError('api_id должен быть целым числом') from None
+        api_hash = getpass.getpass('api_hash (скрытый ввод): ')
+        api_hash = api_hash.strip() if api_hash else ''
+        if not api_hash:
+            raise CommandError('api_hash не введён')
         try:
-            api_id = int(args[1])
-        except ValueError:
-            raise CommandError('api_id должен быть целым числом') from None
-        ctx.config.set_user_api(args[1], args[2])
-        ui.success(f'API-реквизиты сохранены (api_id={api_id})')
+            ctx.config.set_user_api(api_id, api_hash)
+        except SecretError as e:
+            raise CommandError(str(e)) from None
+        ui.success(f'API-реквизиты сохранены (api_id={api_id}; '
+                   'api_id/api_hash — в keyring)')
         return
 
     if sub == 'status':
@@ -444,7 +574,8 @@ def cmd_user(ctx, args, ui):
             ui.print(f'API:          api_id={ctx.config.user_api_id} '
                      '(api_hash сохранён)')
         else:
-            ui.print('API:          не задан — user api <api_id> <api_hash>')
+            ui.print('API:          не задан — user api [api_id] '
+                     '(api_hash — скрытый prompt)')
         ui.print(f'Сессия:       {session} '
                  + ('(есть)' if session.exists() else '(не создана)'))
         if ctx.config.user_phone:
@@ -481,17 +612,25 @@ def cmd_user(ctx, args, ui):
             raise CommandError(busy)
         if not ctx.config.user_api_id or not ctx.config.user_api_hash:
             raise CommandError(
-                'Сначала сохрани API-реквизиты: user api <api_id> <api_hash>\n'
-                '   (бесплатно на https://my.telegram.org)')
-        phone = args[1] if len(args) > 1 else ctx.config.user_phone
+                'Сначала сохрани API-реквизиты: user api [api_id] '
+                '(api_hash введут скрытым prompt\'ом; бесплатно на '
+                'https://my.telegram.org)')
+        if len(args) > 1:
+            raise CommandError(
+                'Телефон через командную строку запрещён (виден всем '
+                'процессам системы; п103 уровень 1). Использование: '
+                'user login — телефон запросят prompt\'ом (или заранее: '
+                'secrets set user_phone)')
+        phone = ctx.config.user_phone
         if not phone:
             if not sys.stdin.isatty():
-                raise CommandError('Использование: user login <телефон> '
-                                   '(в интерактивном режиме телефон '
-                                   'можно не указывать)')
+                raise CommandError(
+                    'Телефон не сохранён и интерактивного ввода нет: '
+                    'запусти user login в терминале (телефон запросят '
+                    'prompt\'ом)')
             phone = input('Телефон (+79991234567): ').strip()
         if not phone:
-            raise CommandError('Телефон не указан: user login <+79991234567>')
+            raise CommandError('Телефон не введён')
 
         api = _new_user_api(ctx, notify=lambda t: ui.dim(f'анти-flood: {t}'))
 
@@ -509,7 +648,12 @@ def cmd_user(ctx, args, ui):
             api.close()
             raise
         ctx._api = api  # сохранить подключённый клиент (в памяти сессии)
-        ctx.config.set_user_phone(phone)
+        try:
+            ctx.config.set_user_phone(phone)
+        except SecretError as e:
+            raise CommandError(
+                f'Вход выполнен, но телефон не сохранён в keyring: {e}'
+                ) from None
         # Решение владельца 2026-12-20: логин НЕ переключает backend —
         # сессия аккаунта сохраняется, режим переключают только явно
         # (user on/off). Инцидент 2026-12-20: переключение при логине
@@ -1481,7 +1625,11 @@ def _agent_serve(ctx, args, ui):
                                'сначала agent stop')
         except agentd.SessionNotRunning:
             pass
-    ctx.config.ensure_agent_auth()   # auth-токен сокета — в конфиге
+    try:
+        # auth-токен сокета — keyring (п103 уровень 1)
+        ctx.config.ensure_agent_auth()
+    except SecretError as e:
+        raise CommandError(str(e)) from None
     # Токен/бэкенд проверяем ЗДЕСЬ (в родителе): ошибка конфига — сразу,
     # а не «демон не стартовал» в detached-режиме
     ctx.api

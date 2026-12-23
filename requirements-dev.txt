@@ -1,5 +1,7 @@
 # tg-cli: зависимости для тестов полного прогона (tests/run_all.py).
-# Сам продукт — только стандартная библиотека (requirements.txt).
+# Сам продукт: keyring — обязательная зависимость (requirements.txt);
+# тесты его не требуют (секреты — MemoryStore, хук TG_CLI_SECRETS_MEMORY
+# ставит run_all.py).
 #
 # telethon — тесты user-режима (test_contacts, test_tos_p73,
 # test_user_mirror, test_user_login): без него эти файлы пропускаются,

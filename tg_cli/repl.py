@@ -163,14 +163,14 @@ def run_repl(ctx, ui):
     ui.print(BANNER.format(version=__version__), Colors.CYAN, Colors.BOLD)
     mode = 'демо (офлайн)' if ctx.demo else 'боевой'
     backend = 'user (MTProto)' if ctx.backend == 'user' else 'bot (Bot API)'
-    token = ctx.token_override or ctx.config.token
+    token = ctx.config.token
     if not ctx.demo and not token and ctx.backend != 'user':
-        ui.warn('Токен не задан: login <токен>, user login <телефон> '
+        ui.warn('Токен не задан: login (скрытый ввод), user login '
                 'или demo on (офлайн-режим)')
     elif not ctx.demo and ctx.backend != 'user' and token:
-        src = 'CLI --token' if ctx.token_override else ctx.config.token_source
+        src = ctx.config.token_source
         ui.print(f'Токен загружен ({src}): {mask_token(token)} — '
-                 'вход выполнен, login <токен> не нужен')
+                 'вход выполнен, login не нужен')
     ui.dim(f'Конфиг: {ctx.config.path} | режим: {mode} | бэкенд: {backend}')
 
     readline = _setup_readline(ctx.config)

@@ -11,12 +11,17 @@ CLI-гейт user login/logout при живом демоне (_user_session_bus
 Запуск: python test_user_login.py (cwd не важен).
 """
 import json
+import os
 import queue
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
+
+# Герметичность секретов (п103 уровень 1): MemoryStore вместо keyring
+# ОС — тесты не трогают настоящее хранилище (run_all.py ставит то же)
+os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -157,7 +162,7 @@ try:
     check('попытка: путь сессии — каталог конфига/user.session',
           str(fake.args[0]).endswith(str(Path(config.path).parent
                                          / 'user.session')))
-    check('попытка: реквизиты переданы', fake.args[1] == '123'
+    check('попытка: реквизиты переданы', fake.args[1] == 123
           and fake.args[2] == 'hash')
     check('попытка: throttle из конфига (дефолт 3/10)',
           fake.throttle_min == 3.0 and fake.throttle_max == 10.0)
@@ -470,16 +475,30 @@ class _FakeLoginApi:
 
 _orig_new_user_api = commands_mod._new_user_api
 _orig_backend = ctx.backend
-_saved_phone = config.data.get('user_phone')
+_saved_phone = config.user_phone
 try:
     config.data['user_login_enabled'] = False   # session-файл свободен
     commands_mod._new_user_api = lambda c, notify=None: _FakeLoginApi()
 
-    # Боевой логин: backend не переключается
+    # Телефон через командную строку запрещён (п103 уровень 1: argv
+    # виден всем процессам) — отказ с подсказкой
     ctx.backend = 'bot'
     ctx._api = None
     ui = _FakeUI()
-    commands_mod.cmd_user(ctx, ['login', '+79001234567'], ui)
+    try:
+        commands_mod.cmd_user(ctx, ['login', '+79001234567'], ui)
+        check('login: телефон через argv — отказ', False)
+    except CommandError as e:
+        check('login: телефон через argv — отказ',
+              'командную строку' in str(e))
+
+    # Боевой логин: backend не переключается (телефон заранее сохранён:
+    # prompt его спросит, argv-формы больше нет)
+    config.set_user_phone('+79001234567')
+    ctx.backend = 'bot'
+    ctx._api = None
+    ui = _FakeUI()
+    commands_mod.cmd_user(ctx, ['login'], ui)
     check('login: backend не переключён (остался bot)',
           ctx.backend == 'bot'
           and config.data.get('backend') in (None, 'bot'))
@@ -487,8 +506,9 @@ try:
           any('backend не переключён' in m for m in ui.msgs))
     check('login: клиент сохранён в ctx._api',
           isinstance(ctx._api, _FakeLoginApi))
-    check('login: телефон сохранён', config.data.get('user_phone')
-          == '+79001234567')
+    check('login: телефон сохранён (keyring, не config.json)',
+          config.user_phone == '+79001234567'
+          and config.data.get('user_phone') is None)
 
     # Демо-логин: backend не переключается
     ctx.demo = True
@@ -513,9 +533,9 @@ finally:
     ctx.backend = _orig_backend
     ctx._api = object()
     if _saved_phone is None:
-        config.data.pop('user_phone', None)
+        config.delete_secret('user_phone')
     else:
-        config.data['user_phone'] = _saved_phone
+        config.set_user_phone(_saved_phone)
 
 # bot_api — Bot API независимо от backend (демон его использует);
 # инъекция _api не мешает: на время проверок клиент «голый»

@@ -4147,7 +4147,7 @@ prompt-инъекции»):
 чат молчит; диагностика «бот пропал из группы» без рытья в
 сырых апдейтах.
 
-## п103. Ужесточение хранения секретов: уровень 0 (а, в, г) + уровень 1 через keyring (2026-12-23; решения записаны, не реализовано)
+## п103. Ужесточение хранения секретов: уровень 0 (а, в, г) + уровень 1 через keyring (2026-12-23; РЕАЛИЗОВАНО: уровень 0 — v1.48.205, уровень 1 — v1.48.206)
 
 Источник: разбор п81 (пункты 4-6: client.log как хранилище
 секретов, history.txt, schedule.json/models вне списка защиты) +
@@ -4184,14 +4184,49 @@ DPAPI через ctypes, как предлагалось в разборе. Па
   пользователем не покрывается (честное ограничение — как и у
   DACL).
 
-Статус: уровень 0 — решения записаны, реализация следующей
-партией; уровень 1 — реализация после одобрения анализа
-(SecretStore-абстракция, миграция config.json → keyring,
-зависимости/installer, первичная аутентификация — анализ
-представлен в чате 2026-12-23). Точки решения владельца: скоуп
-полей (креды vs идентификаторы phone/api_id), именование сервиса,
-ввод секретов через argv → скрытый prompt, 2FA-пароль — не
-хранить или в keyring.
+Статус: РЕАЛИЗОВАНО (2026-12-23).
+
+Уровень 0 — v1.48.205 (коммит 7f434fe): mask_secret_line
+(config.py) + _SecretMaskFilter (logging_setup.py) — маскировка
+записей client.log; маскировка истории REPL (загрузка/запись +
+переприсваивание readline-истории); schedule.json и models/ в
+security.sensitive_targets. Тесты: tests/test_secret_hygiene.py.
+
+Уровень 1 — v1.48.206: модуль tg_cli/secrets_store.py
+(SERVICE='tg-harness'; KeyringStore — ленивый импорт keyring;
+MemoryStore — тестовый хук окружения TG_CLI_SECRETS_MEMORY,
+ставит run_all.py: регрессия герметична, настоящий keyring не
+трогается); Config: чтение секрета «plaintext (легаси) →
+keyring» (детерминированно для старых файлов/фикстур), сеттеры
+(set_token/set_user_api/set_user_phone/ensure_agent_auth/
+set_harness_api_key/set_websearch_api_key/set_secret) пишут
+только keyring и срезают plaintext из config.json;
+migrate_secrets — однократная идемпотентная миграция на старте
+демена (AgentDaemon.__init__) + команда `secrets migrate`;
+плейсхолдеры шаблона (<...>) не мигрируются. Ввод секретов —
+только скрытый prompt (login, user api [api_id], secrets set;
+телефон/api_id — видимый prompt, идентификаторы, не пароли);
+флаг --token и ctx.token_override удалены (argv виден всем
+процессам — Win32_Process CommandLine); installer: check_keyring
+— обязательная проверка до установки, uninstall — purge записей
+keyring сервиса (решение владельца); requirements.txt — keyring
+в обязательные. Тесты: tests/test_secrets_store.py (44 проверки).
+
+Точки решения владельца (ответ 2026-12-23):
+- скоуп полей: token, user_api_id, user_api_hash, user_phone,
+  agent_auth, harness api_key, websearch_api_key (phone и id —
+  добавлены по решению владельца);
+- имя сервиса keyring — 'tg-harness' (без хвоста от каталога
+  конфига);
+- ввод секретов — только скрытый prompt (getpass), не argv;
+- 2FA-пароль Telegram НЕ хранится нигде (ни в keyring, ни в
+  config.json): вводится getpass только на время входа;
+- purge записей keyring — при uninstall.
+
+Уточнение реализации (к сведению владельца): api_id и телефон —
+идентификаторы, вводятся видимым prompt'ом (не getpass — набор
+вслепую неудобон; утечка через командную строку закрыта);
+креды (token/api_hash/api_keys/agent_auth) — строго скрытый ввод.
 
 Примечание: уровень 1 нарушает принцип «только stdlib» — решение
 владельца 2026-12-23 приоритетнее принципа (прецедент: telethon —

@@ -1,7 +1,12 @@
-"""Конфигурация tg-cli: токен, чат по умолчанию, offset поллинга, знакомые чаты.
+"""Конфигурация tg-cli: чат по умолчанию, offset поллинга, знакомые чаты.
 
 Файл: ~/.tg_cli/config.json (путь можно переопределить --config).
-Приоритет токена: --token (CLI) > переменная окружения TELEGRAM_BOT_TOKEN > файл.
+Секреты (токен, api_id/api_hash/телефон, agent_auth, api_key
+харнеса, ключ websearch) хранятся только в keyring (п103 уровень 1,
+решение владельца 2026-12-23): чтение — «plaintext (легаси) →
+keyring», сеттеры и миграция пишут только keyring; config.json
+секретов не содержит. Приоритет токена: переменная окружения
+TELEGRAM_BOT_TOKEN > конфиг (легаси-текст → keyring).
 """
 
 import copy
@@ -12,6 +17,8 @@ import secrets
 from pathlib import Path
 
 from . import security
+from .secrets_store import (FIELD_NAMES, SECRET_FIELDS, SecretError,
+                            default_store)
 
 DEFAULT_PATH = Path.home() / '.tg_cli' / 'config.json'
 ENV_TOKEN = 'TELEGRAM_BOT_TOKEN'
@@ -411,9 +418,55 @@ def mask_secret_line(text):
     return text
 
 
+# ---- секреты: пути полей (п103 уровень 1) ----------------------------------
+# Реестр полей — в secrets_store (SECRET_FIELDS); здесь — доступ по
+# полям/путям к self.data и чтение «plaintext → keyring».
+
+
+def _field_path(name):
+    """Путь в config.json (tuple) для имени секретного поля;
+    неизвестное имя — None."""
+    for fname, path, _desc in SECRET_FIELDS:
+        if fname == name:
+            return tuple(path.split('.'))
+    return None
+
+
+def _get_path(data, path):
+    """Значение из вложенного dict по tuple-пути; нет/мусор — None."""
+    if path is None:
+        return None
+    node = data
+    for part in path:
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
+def _set_path(data, path, value):
+    """Записать значение в вложенный dict по tuple-пути (промежуточные
+    узлы создаются; мусор на пути — тихий пропуск, не падение)."""
+    if path is None or not isinstance(data, dict):
+        return
+    node = data
+    for part in path[:-1]:
+        nxt = node.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            node[part] = nxt
+        node = nxt
+    node[path[-1]] = value
+
+
 class Config:
-    def __init__(self, path=None):
+    def __init__(self, path=None, secrets=None):
         self.path = Path(path) if path else DEFAULT_PATH
+        # Хранилище секретов (п103 уровень 1, решение владельца
+        # 2026-12-23): keyring по умолчанию (MemoryStore — хук
+        # окружения TG_CLI_SECRETS_MEMORY); инъекция Config(secrets=…)
+        # — для юнит-тестов и демо
+        self._secrets = secrets if secrets is not None else default_store()
         self.data = {
             'token': None,          # токен бота
             'default_chat': None,   # chat_id по умолчанию
@@ -512,25 +565,128 @@ class Config:
         security.harden_file(self.path)
 
     # ---- токен --------------------------------------------------------------
+    # Секреты читаются «plaintext → keyring» (_secret_get): легаси-текст
+    # в config.json приоритетнее (детерминированное чтение для старых
+    # файлов и фикстур тестов); после миграции/сеттера plaintext пуст —
+    # значение живёт только в keyring.
     @property
     def token(self):
-        return os.environ.get(ENV_TOKEN) or self.data.get('token')
+        env = os.environ.get(ENV_TOKEN)
+        if env:
+            return env
+        return self._secret_get('token')
 
     @property
     def token_source(self):
         if os.environ.get(ENV_TOKEN):
             return f'env {ENV_TOKEN}'
-        if self.data.get('token'):
+        if self._secret_plain('token'):
             return 'config'
+        try:
+            if self._secrets.has('token') and self._secrets.get('token'):
+                return 'keyring'
+        except SecretError:
+            pass
         return None
 
     def set_token(self, token):
-        self.data['token'] = token
+        """Сохранить токен бота: только keyring (п103 уровень 1) —
+        plaintext в config.json не пишется (легаси-копия срезается)."""
+        self._secrets.set('token', token)
+        _set_path(self.data, ('token',), None)
         self.save()
 
     def clear_token(self):
-        self.data['token'] = None
+        """Удалить токен: из keyring (если есть) и из config.json.
+
+        SecretError (keyring недоступен) — наружу: удаление не
+        подтверждено, вызывающий сообщает с подсказкой."""
+        if self._secrets.has('token'):
+            self._secrets.delete('token')
+        _set_path(self.data, ('token',), None)
         self.save()
+
+    # ---- секреты: только keyring (п103 уровень 1) ----------------------------
+    def _secret_plain(self, name):
+        """Plaintext секрета из config.json по имени поля (легаси):
+        значение или None."""
+        v = _get_path(self.data, _field_path(name))
+        return str(v).strip() if v is not None and str(v).strip() else None
+
+    def _secret_get(self, name):
+        """Прочитать секрет: сначала plaintext config.json (легаси/
+        фикстуры — детерминированно, состояние keyring'а не важно),
+        затем keyring. None — не задан. Ошибка keyring'а чтение не
+        роняет (фолбэк на легаси-текст)."""
+        v = self._secret_plain(name)
+        if v:
+            return v
+        try:
+            if self._secrets.has(name):
+                v = self._secrets.get(name)
+                if v:
+                    return str(v).strip()
+        except SecretError:
+            pass
+        return None
+
+    def set_secret(self, name, value):
+        """Записать секрет по имени поля (команда secrets): только
+        keyring, plaintext в config.json срезается. SecretError —
+        keyring недоступен (вызывающий сообщает с подсказкой)."""
+        if name not in FIELD_NAMES:
+            raise ValueError(f'неизвестное поле секрета: {name}')
+        self._secrets.set(name, value)
+        _set_path(self.data, _field_path(name), None)
+        self.save()
+
+    def delete_secret(self, name):
+        """Удалить секрет (команда secrets): из keyring и plaintext."""
+        if name not in FIELD_NAMES:
+            raise ValueError(f'неизвестное поле секрета: {name}')
+        try:
+            if self._secrets.has(name):
+                self._secrets.delete(name)
+        except SecretError:
+            pass    # keyring недоступен — чистим plaintext
+        _set_path(self.data, _field_path(name), None)
+        self.save()
+
+    def secret_status(self, name):
+        """Статус поля секрета: 'config' (легаси-plaintext),
+        'placeholder' (плейсхолдер шаблона <...>), 'keyring',
+        None — не задан."""
+        v = _get_path(self.data, _field_path(name))
+        if v is not None and str(v).strip():
+            return 'placeholder' if is_placeholder(v) else 'config'
+        try:
+            if self._secrets.has(name) and self._secrets.get(name):
+                return 'keyring'
+        except SecretError:
+            pass
+        return None
+
+    def migrate_secrets(self):
+        """Перенести plaintext-секреты из config.json в keyring (п103
+        уровень 1, решение владельца 2026-12-23). Однократно и
+        идемпотентно: после миграции plaintext'ы пусты; плейсхолдеры
+        шаблона (<...>) не мигрируются.
+
+        Возвращает список имён перенесённых полей (для отчёта).
+        SecretError (keyring недоступен) — наружу: keyring обязательная
+        зависимость, без него секреты хранить нельзя."""
+        moved = []
+        for name, _path, _desc in SECRET_FIELDS:
+            path = _field_path(name)
+            v = _get_path(self.data, path)
+            if v is None or not str(v).strip() or is_placeholder(v):
+                continue
+            self._secrets.set(name, str(v).strip())
+            _set_path(self.data, path, None)
+            moved.append(name)
+        if moved:
+            self.save()
+        return moved
 
     # ---- бэкенд и user-режим -------------------------------------------------
     @property
@@ -543,23 +699,36 @@ class Config:
 
     @property
     def user_api_id(self):
-        return self.data.get('user_api_id')
+        v = self._secret_get('user_api_id')
+        if v is None:
+            return None
+        try:
+            return int(v)
+        except ValueError:
+            return v
 
     @property
     def user_api_hash(self):
-        return self.data.get('user_api_hash')
+        return self._secret_get('user_api_hash')
 
     def set_user_api(self, api_id, api_hash):
-        self.data['user_api_id'] = api_id
-        self.data['user_api_hash'] = api_hash
+        """Сохранить API-реквизиты user-режима: только keyring (п103
+        уровень 1 — phone/id по решению владельца тоже в keyring)."""
+        self._secrets.set('user_api_id', str(api_id))
+        self._secrets.set('user_api_hash', api_hash)
+        _set_path(self.data, ('user_api_id',), None)
+        _set_path(self.data, ('user_api_hash',), None)
         self.save()
 
     @property
     def user_phone(self):
-        return self.data.get('user_phone')
+        return self._secret_get('user_phone')
 
     def set_user_phone(self, phone):
-        self.data['user_phone'] = phone
+        """Сохранить телефон user-режима: только keyring (п103
+        уровень 1)."""
+        self._secrets.set('user_phone', phone)
+        _set_path(self.data, ('user_phone',), None)
         self.save()
 
     @property
@@ -679,20 +848,22 @@ class Config:
 
     @property
     def agent_auth(self):
-        """Auth-токен сокета агент-демона (строка; None — не задан)."""
-        v = self.data.get('agent_auth')
-        s = str(v).strip() if v else ''
-        return s or None
+        """Auth-токен сокета агент-демона (строка; None — не задан):
+        keyring (п103 уровень 1), легаси-plaintext."""
+        return self._secret_get('agent_auth')
 
     def ensure_agent_auth(self):
-        """Гарантировать auth-токен: нет — сгенерировать и сохранить в конфиг.
+        """Гарантировать auth-токен: нет — сгенерировать и сохранить
+        в keyring (п103 уровень 1; plaintext в config.json не
+        пишется).
 
         Вызывается на старте agent serve (родителем до spawn); клиенты
-        читают тот же токен из того же конфига — отдельной точки
+        читают тот же токен из того же хранилища — отдельной точки
         встречи не нужно (решение владельца, 2026-12-17).
         """
         if not self.agent_auth:
-            self.data['agent_auth'] = secrets.token_hex(16)
+            self._secrets.set('agent_auth', secrets.token_hex(16))
+            _set_path(self.data, ('agent_auth',), None)
             self.save()
         return self.agent_auth
 
@@ -738,9 +909,20 @@ class Config:
 
     @property
     def harness_api_key(self):
-        """Ключ endpoint (строка; None — не задан)."""
-        s = str(self.harness.get('api_key') or '').strip()
-        return s or None
+        """Ключ endpoint (строка; None — не задан): keyring (п103
+        уровень 1), легаси-plaintext."""
+        return self._secret_get('harness_api_key')
+
+    def set_harness_api_key(self, key):
+        """Сохранить API-ключ endpoint'а харнеса: только keyring
+        (п103 уровень 1)."""
+        self._secrets.set('harness_api_key', key)
+        sec = self.data.get('harness')
+        if not isinstance(sec, dict):
+            sec = {}
+            self.data['harness'] = sec
+        sec['api_key'] = None
+        self.save()
 
     @property
     def harness_model(self):
@@ -1020,9 +1202,19 @@ class Config:
 
     @property
     def harness_websearch_api_key(self):
-        """Ключ websearch (строка; None — keyless-режим)."""
-        s = str(self.harness.get('websearch_api_key') or '').strip()
-        return s or None
+        """Ключ websearch (строка; None — keyless-режим): keyring
+        (п103 уровень 1), легаси-plaintext."""
+        return self._secret_get('websearch_api_key')
+
+    def set_websearch_api_key(self, key):
+        """Сохранить ключ websearch: только keyring (п103 уровень 1)."""
+        self._secrets.set('websearch_api_key', key)
+        sec = self.data.get('harness')
+        if not isinstance(sec, dict):
+            sec = {}
+            self.data['harness'] = sec
+        sec['websearch_api_key'] = None
+        self.save()
 
     @property
     def harness_websearch_max_per_day(self):

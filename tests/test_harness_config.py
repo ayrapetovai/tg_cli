@@ -31,11 +31,16 @@
 """
 import json
 import logging
+import os
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+
+# Герметичность секретов (п103 уровень 1): MemoryStore вместо keyring
+# ОС — тесты не трогают настоящее хранилище (run_all.py ставит то же)
+os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
