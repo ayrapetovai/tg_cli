@@ -255,7 +255,7 @@ def make_cfg(name, top=None, harness_extra=None):
     """Конфиг в своём каталоге (chat_history.db рядом с ним)."""
     d = TMP / name
     d.mkdir(parents=True, exist_ok=True)
-    data = {'token': 'x', 'admins': [ADMIN_ID]}
+    data = {'token': 'x', 'admin_user_id': ADMIN_ID}
     data.update(top or {})
     harness = {'enabled': True, 'model': 'm', 'workdir': str(TMP)}
     harness.update(harness_extra or {})

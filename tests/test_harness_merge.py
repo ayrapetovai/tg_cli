@@ -109,7 +109,7 @@ def make_daemon(api, merge_window=None):
     # доставляет финал в e2e
     if merge_window is not None:
         harness['merge_window'] = merge_window
-    cfg_data = {'token': 'x', 'admins': [ADMIN_ID], 'harness': harness}
+    cfg_data = {'token': 'x', 'admin_user_id': ADMIN_ID, 'harness': harness}
     run_dir = TMP / f'run_{_cfg_n}'
     run_dir.mkdir(parents=True, exist_ok=True)
     p = run_dir / 'cfg.json'

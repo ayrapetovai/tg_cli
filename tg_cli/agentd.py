@@ -168,8 +168,8 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         self.api = getattr(ctx, 'bot_api', None) or ctx.api
         self.filt_allow = filt_allow
         self.mode = mode
-        self.admins = list(self.cfg.admins or [])
-        self.admins_set = set(self.admins)
+        # ID админа — одно значение (строка или None; п107)
+        self.admin_user_id = self.cfg.admin_user_id
         self.log = _get_log()
         # Offset апдейтов (п53 ч.2, решение владельца 2026-12-22):
         # персистится в файл рядом с конфигом (прецедент
@@ -512,14 +512,14 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                    'detached': detached(), 'port': self.cfg.agent_port}
         if self.filt_allow:
             receipt['allow'] = sorted(self.filt_allow)
-        if self.admins:
-            receipt['admins'] = self.admins
+        if self.admin_user_id:
+            receipt['admin_user_id'] = self.admin_user_id
         _agent_out(receipt)
         sys.stdout.flush()
         self.log.info('демон: старт pid=%s mode=%s allow=%s '
-                      'admins=%s порт=%s', os.getpid(), self.mode,
+                      'admin_user_id=%s порт=%s', os.getpid(), self.mode,
                       receipt.get('allow'),
-                      self.admins or None, self.cfg.agent_port)
+                      self.admin_user_id, self.cfg.agent_port)
         # Меню команд бота (решение владельца 2026-12-22: ручной
         # setcommands удалён — меню пушится автоматически на каждом
         # старте); в фоне — сеть не блокирует старт (прецедент
@@ -879,7 +879,8 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # список незнакомцев (запись ниже до админов не доходит)
             if self.filt_allow is not None:
                 if not ((aid_s is not None and aid_s in self.filt_allow)
-                        or (aid_s is not None and aid_s in self.admins_set)
+                        or (aid_s is not None
+                            and aid_s == self.admin_user_id)
                         or (aid_s is not None
                             and aid_s in self.stranger_ok)):
                     # Незнакомец: сообщение не записывается; автор один
@@ -898,7 +899,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # со счётчиком (spam_drops — видно в agent status). Админам
             # не применяется: сообщения владельца — не спам; незнакомцы
             # уже отфильтрованы выше и лимит не тратят.
-            if aid_s is not None and aid_s not in self.admins_set:
+            if aid_s is not None and aid_s != self.admin_user_id:
                 if not self._spam_ok(aid_s):
                     with self.lock:
                         n = self.spam_drops.get(aid_s, 0) + 1
@@ -938,7 +939,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # Администраторы: машинно-проверяемый маркер автора —
             # author_id приходит из Telegram (в тексте подделать нельзя);
             # LLM исполняет команды только по admin:true
-            d['admin'] = aid_s in self.admins_set
+            d['admin'] = aid_s is not None and aid_s == self.admin_user_id
             # Источник пересылки (запрос владельца 2026-12-22): Bot
             # API для user-пересылок чат/номер оригинала не отдаёт —
             # демон добирает их из user-сессии (MTProto видит полный
@@ -1271,11 +1272,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
     # ---- задачи на подтверждение (п95) ---------------------------------------
 
     def _confirm_chat(self):
-        """Чат подтверждения: личка первого админа (в личке chat_id
+        """Чат подтверждения: личка админа (в личке chat_id
         == id пользователя; решение владельца 2026-12-22: конфиг-ключа
-        нет — выводим по ID админа). None — админы не настроены
+        нет — выводим по ID админа). None — админ не настроен
         (фича невыполнима: подтверждение пропускается с warning)."""
-        return self.admins[0] if self.admins else None
+        return self.admin_user_id
 
     def _chat_label(self, chat):
         """Человекочитаемое имя чата для уведомления (п95, решение
@@ -1310,7 +1311,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         """Освобождение: целевой чат — личка админа (группы не
         освобождаются: ID групп отрицательные, с ID админа не
         совпадут)."""
-        return str(chat) in self.admins_set
+        return str(chat) == self.admin_user_id
 
     def _confirm_request(self, kind, chat, preview, section='Текст'):
         """Задача на подтверждение: уведомление в чат подтверждения
@@ -1750,10 +1751,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                           base_names)
         except Exception as e:
             self.log.warning('демон: меню бота не запушено: %s', e)
-        # Меню личного чата каждого админа: базовое + /status.
-        # Bot API ждёт chat_id Integer — admin-идентификаторы в конфиге
-        # строки; сбой конвертации/вызова — warning, цикл продолжается.
-        for aid in self.admins:
+        # Меню личного чата админа: базовое + /status.
+        # Bot API ждёт chat_id Integer — ID админа в конфиге строка;
+        # сбой конвертации/вызова — warning.
+        aid = self.admin_user_id
+        if aid:
             try:
                 self.api.set_my_commands(
                     [dict(c) for c in BOT_ADMIN_CHAT_COMMANDS],

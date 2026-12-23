@@ -45,7 +45,7 @@ PORT = _s.getsockname()[1]
 _s.close()
 
 cfg_path = TMP / 'config.json'
-cfg_path.write_text(json.dumps({'token': 'X', 'admins': ['42'],
+cfg_path.write_text(json.dumps({'token': 'X', 'admin_user_id': '42',
                                 'agent_port': PORT}), encoding='utf-8')
 config = Config(str(cfg_path))
 
@@ -298,7 +298,7 @@ r = call('poll')
 assert r['count'] == 2, r
 assert r['messages'][0]['text'] == 'привет'
 assert r['messages'][0]['admin'] is False
-assert r['messages'][1]['admin'] is True      # author 42 в admins
+assert r['messages'][1]['admin'] is True      # author 42 == admin_user_id
 print('2. poll OK: count=2, admin-маркеры верны')
 
 r = call('poll')
@@ -829,7 +829,7 @@ def _mk18(harness_obj):
     """Голый демон для секции 18: очередь + worker _harness_loop."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
     d.log = logging.getLogger('test18')
-    d.admins_set = {'42'}
+    d.admin_user_id = '42'
     d.stop_event = threading.Event()
     d._harness_q = queue18.Queue()
     d._harness_busy = False
@@ -1619,7 +1619,7 @@ def _mk26(harness_obj):
     синхронно из теста): как _mk18 + harness_steer в конфиге."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
     d.log = logging.getLogger('test26')
-    d.admins_set = {'42'}
+    d.admin_user_id = '42'
     d.stop_event = threading.Event()
     d._harness_q = queue18.Queue()
     d._harness_busy = False
@@ -2088,7 +2088,7 @@ import shutil as _sh30
 off30 = TMP / 'off30'
 off30.mkdir()
 p30 = off30 / 'config.json'
-p30.write_text(json.dumps({'token': 'X', 'admins': ['42'],
+p30.write_text(json.dumps({'token': 'X', 'admin_user_id': '42',
                            'agent_port': PORT}), encoding='utf-8')
 ctx30 = SimpleNamespace(config=Config(str(p30)), api=FakeApi())
 # а. нет файла — offset 0 (чистый старт)

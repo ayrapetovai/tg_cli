@@ -170,7 +170,7 @@ check('п92: usage_path None — persist no-op', h6.budget.spent('u9') == 9)
 # 6. Свойство Config: counter_update_interval
 def cfg_with(harness_section, name):
     p = TMP / f'{name}.json'
-    p.write_text(json.dumps({'token': 'x', 'admins': ['888'],
+    p.write_text(json.dumps({'token': 'x', 'admin_user_id': '888',
                              'harness': harness_section},
                             ensure_ascii=False), encoding='utf-8')
     return Config(p)
@@ -215,7 +215,7 @@ def make_daemon(name, harness_section=None, usage_data=None):
     section = {'enabled': True, 'api_key': 'k', 'model': 'm'}
     section.update(harness_section or {})
     p = d_dir / 'config.json'
-    p.write_text(json.dumps({'token': 'x', 'admins': ['888'],
+    p.write_text(json.dumps({'token': 'x', 'admin_user_id': '888',
                              'harness': section}, ensure_ascii=False),
                  encoding='utf-8')
     if usage_data is not None:

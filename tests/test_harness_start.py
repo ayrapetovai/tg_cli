@@ -152,7 +152,7 @@ except LLMError:
 
 # 7. Уровень демона: приветствие доезжает в чат (автор 888 — админ;
 # доставка текста — п85: обычный путь админ-хода)
-cfg_data = {'token': 'x', 'admins': ['888'],
+cfg_data = {'token': 'x', 'admin_user_id': '888',
             'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
 p = TMP / 'cfg.json'
 p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
@@ -198,7 +198,7 @@ check('демон: /start — история сессии не засорена'
 # демон создаёт его на старте; сбой создания старт не блокирует
 wd8 = TMP / 'workdir_missing' / 'deep'      # нет ни каталога, ни родителя
 check('тест: workdir до старта отсутствует', not wd8.exists())
-cfg8 = {'token': 'x', 'admins': ['888'],
+cfg8 = {'token': 'x', 'admin_user_id': '888',
         'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                     'workdir': str(wd8)}}
 p8 = TMP / 'cfg_wd.json'
@@ -212,7 +212,7 @@ check('демон: harness.workdir отсутствует — создан на 
 f8 = TMP / 'not_a_dir_8'
 f8.write_text('файл', encoding='utf-8')
 bad8 = f8 / 'sub'
-cfg8b = {'token': 'x', 'admins': ['888'],
+cfg8b = {'token': 'x', 'admin_user_id': '888',
          'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                      'workdir': str(bad8)}}
 p8b = TMP / 'cfg_wd_bad.json'

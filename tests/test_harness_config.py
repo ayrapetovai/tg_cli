@@ -97,7 +97,7 @@ check('нет файла: mcp по умолчанию', c.harness_mcp == {}
       and c.harness_mcp_call_timeout == 60)
 
 # 2. Конфиг есть, секции harness нет — дефолты, ошибок нет
-c = cfg_with({'token': 'x', 'admins': ['1']})
+c = cfg_with({'token': 'x', 'admin_user_id': '1'})
 check('нет секции: enabled=false', c.harness_enabled is False)
 check('нет секции: валидация молчит', harness_config_error(c.data.get('harness')) is None)
 check('нет секции: prompts по умолчанию',

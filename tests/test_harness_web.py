@@ -308,7 +308,7 @@ class FakeAPI:
 
 
 p10 = TMP / 'cfg_daemon.json'
-p10.write_text(json.dumps({'token': 'x', 'admins': [WEB_ADMIN],
+p10.write_text(json.dumps({'token': 'x', 'admin_user_id': WEB_ADMIN,
                            'harness': {'enabled': True, 'model': 'm',
                                        'workdir': str(TMP),
                                        'websearch_max_per_day': 2}}),

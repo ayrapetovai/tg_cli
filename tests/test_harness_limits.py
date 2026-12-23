@@ -156,7 +156,7 @@ check('ключ без author_id — chat_id', b.spent('55') == 7)
 #    НЕ админ: админы под потолок не подпадают, п. 5b). Доставка —
 #    п84 структурна: фейковая модель send не зовёт → страховка
 #    доставляет финал (user-ход и админский ход 888 — одинаково)
-cfg_data = {'token': 'x', 'admins': ['888'],
+cfg_data = {'token': 'x', 'admin_user_id': '888',
             'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                         'token_cap_per_day': 10}}
 p = TMP / 'cfg.json'
@@ -215,7 +215,7 @@ check('демон: админ сверх потолка — обычный от�
 # 9b. п84 регресс (п69-инцидент 2026-12-19, чат 716828753): user-роль
 # (автор 777) — тула send нет → страховка доставляет финал всегда
 # (ответ не теряется); квитанция потолка — системная, всегда
-cfg_data2 = {'token': 'x', 'admins': ['888'],
+cfg_data2 = {'token': 'x', 'admin_user_id': '888',
              'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                          'token_cap_per_day': 10}}
 p2 = TMP / 'cfg_user_insurance.json'

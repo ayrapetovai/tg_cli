@@ -59,7 +59,7 @@ CHAT = '100'   # в очереди демона chat_id — строка (cid_s)
 
 
 def make_daemon(harness_on=True):
-    cfg_data = {'token': 'x', 'admins': [ADMIN_ID]}
+    cfg_data = {'token': 'x', 'admin_user_id': ADMIN_ID}
     if harness_on:
         # merge_window 0: склейка п64 выключена — тесты проверяют
         # маршрутизацию и порядок по отдельным сообщениям (склейка —

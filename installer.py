@@ -32,7 +32,7 @@ install (решение владельца, п47 PROPOSALS.md):
      функционал по режиму (login — проверка токена getMe;
      user login — сессия аккаунта; bot+user — оба). После
      успешного user login — твой ID (из клиента сессии): вопрос,
-     внести ли его в конфиг админом (admins); «нет»/EOF —
+     внести ли его в конфиг админом (admin_user_id); «нет»/EOF —
      подсказка: где конфиг и как записать ID вручную.
   Демон НЕ запускается автоматически (решение владельца): заполнив
   плейсхолдеры в конфиге (<LLM API URL>, <имя модели>), запусти
@@ -407,7 +407,8 @@ def _offer_admin_id(cfg_path, ctx):
     """ID админа после успешного user login (решение владельца
     2026-12-23): ID берём из клиента сессии (ctx._api — его кладёт
     user login; второе подключение не нужно), потом спрашиваем,
-    внести ли его в конфиг админом (admins). «Да» — записываем;
+    внести ли его в конфиг админом (admin_user_id). «Да» — записываем,
+    если поле не задано (задан другой ID — пометка, без изменений);
     «нет»/EOF — подсказка: где конфиг и как записать ID вручную.
     Логин не удался — пометка (ID не получен)."""
     api = getattr(ctx, '_api', None)
@@ -424,7 +425,7 @@ def _offer_admin_id(cfg_path, ctx):
                 pass
     if not isinstance(me, dict) or not me.get('id'):
         print('  [note] user login не удался — ID админа не получен:'
-              ' добавь его вручную позже (admins в конфиге)')
+              ' добавь его вручную позже (admin_user_id в конфиге)')
         return
     uid = str(me['id'])
     who = me.get('first_name') or ''
@@ -434,10 +435,9 @@ def _offer_admin_id(cfg_path, ctx):
 
     def _manual_hint():
         print(f'    Подсказка: конфиг — {cfg_path};')
-        print('    открой его в редакторе, найди поле "admins" (список'
-              ' ID админов),')
-        print(f'    допиши свой ID строкой, например: "admins": ["{uid}"];'
-              ' сохрани и перезапусти')
+        print('    открой его в редакторе, найди поле "admin_user_id",')
+        print(f'    впиши свой ID строкой, например: "admin_user_id":'
+              f' "{uid}"; сохрани и перезапусти')
         print('    демона (agent stop → agent serve).')
 
     try:
@@ -455,14 +455,18 @@ def _offer_admin_id(cfg_path, ctx):
         _manual_hint()
         return
     cfg = Config(str(cfg_path))
-    admins = cfg.admins or []
-    if uid in admins:
-        print(f'    ID {uid} уже в admins — без изменений')
+    cur = cfg.admin_user_id
+    if cur == uid:
+        print(f'    ID {uid} уже в admin_user_id — без изменений')
         return
-    admins.append(uid)
-    cfg.data['admins'] = admins
+    if cur:
+        # п107: поле одно — чужое значение не трогаем (консервативно)
+        print(f'    admin_user_id уже задан ({cur}) — без изменений;'
+              f' поменяй вручную при необходимости ({cfg_path})')
+        return
+    cfg.data['admin_user_id'] = uid
     cfg.save()
-    print(f'    ID {uid} добавлен в admins ({cfg_path})')
+    print(f'    ID {uid} добавлен в admin_user_id ({cfg_path})')
 
 
 def check_repo(repo_dir):

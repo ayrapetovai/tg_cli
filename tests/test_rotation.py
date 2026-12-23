@@ -15,7 +15,7 @@ cfg = {
     'backend': 'bot',
     'agent_port': 50321,
     'agent_auth': 'rot-test-auth-token',
-    'admins': ['473734258'],
+    'admin_user_id': '473734258',
     'log_max_mb': 0.0001,   # maxBytes = 104 байта → ротация почти сразу
 }
 cfg_path.write_text(json.dumps(cfg), encoding='utf-8')

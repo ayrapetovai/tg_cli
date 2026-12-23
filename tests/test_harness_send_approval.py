@@ -127,7 +127,7 @@ class FakeAPI:
         return {'message_id': 503, 'date': 1}
 
 
-def make_daemon(confirm=True, timeout=30, admins=(ADMIN_ID,),
+def make_daemon(confirm=True, timeout=30, admin_user_id=ADMIN_ID,
                 fail_notify=False, chat_label=None):
     # каждый демон — свой подкаталог: schedule.json и chat_history.db
     # резолвятся от пути конфига (schedule-секции не должны видеть
@@ -136,7 +136,7 @@ def make_daemon(confirm=True, timeout=30, admins=(ADMIN_ID,),
     d = TMP / f'cfg{CFG_N[0]}'
     d.mkdir(parents=True, exist_ok=True)
     p = d / 'cfg.json'
-    data = {'token': 'x', 'admins': list(admins),
+    data = {'token': 'x', 'admin_user_id': admin_user_id,
             'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                         'merge_window': 0, 'confirm': confirm,
                         'confirm_timeout': timeout}}
@@ -326,10 +326,10 @@ except CommandError as e:
           'не удалось уведомить владельца' in str(e))
 check('сбой уведомления: задача не осталась', d._confirm is None)
 
-# 12. Админы не настроены — фича пропущена (отправка напрямую)
-d, api = make_daemon(admins=())
+# 12. Админ не настроен — фича пропущена (отправка напрямую)
+d, api = make_daemon(admin_user_id=None)
 r = d._harness_send({'chat': '123', 'text': 'hi'})
-check('без админов: подтверждение пропущено — отправка напрямую',
+check('без админа: подтверждение пропущено — отправка напрямую',
       any(c == '123' for c, _, _ in api.sent)
       and (r or {}).get('message_id') is not None)
 

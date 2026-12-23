@@ -16,7 +16,7 @@
   "agent_allow": null,
   "agent_port": 8765,
   "agent_interrupt_words": ["/stop"],
-  "admins": [],
+  "admin_user_id": null,
   "hack_ban_threshold": 3,
   "ban_log_messages": 10,
   "spam_max_per_min": 60,

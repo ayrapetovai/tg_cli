@@ -435,8 +435,9 @@ print('2g. п103 OK: первичная аутентификация — воп�
 
 # 2h. п103 (решение владельца 2026-12-23): ID админа после успешного
 #     user login — из клиента сессии (стаб ctx._api), вопрос [Y/n]:
-#     «да» — admins в конфиге; «нет»/EOF — подсказка (где конфиг и
-#     как записать ID вручную); логин не удался — пометка
+#     «да» — admin_user_id в конфиге (п107: если не задан); «нет»/EOF —
+#     подсказка (где конфиг и как записать ID вручную); логин не
+#     удался — пометка
 class _FakeApi:
     def __init__(self, me=None):
         self._me = me
@@ -484,7 +485,7 @@ def _run_admin_setup(inputs, gets, cfg_name, eof=False):
 orig_run_cli_2h = installer._run_cli_command
 installer._run_cli_command = _stub_run_cli_admin
 
-# Режим user, auth «y», вопрос админа Enter (да): ID в admins,
+# Режим user, auth «y», вопрос админа Enter (да): ID в admin_user_id,
 # клиент сессии закрыт
 del admin_calls[:], admin_apis[:]
 rc, out = _run_admin_setup(['2', '777', 'y', ''],
@@ -493,21 +494,21 @@ assert rc == 0, out
 assert admin_calls == [['user', 'login']], out
 assert admin_apis[-1].closed is True, 'клиент сессии не закрыт!'
 assert 'Твой ID: 473734258' in out, out
-assert 'добавлен в admins' in out, out
+assert 'добавлен в admin_user_id' in out, out
 saved = json.loads((TMP / 'cfg_admin_yes' / 'config.json')
                    .read_text(encoding='utf-8'))
-assert saved['admins'] == ['473734258'], saved
+assert saved['admin_user_id'] == '473734258', saved
 
-# «Нет» — подсказка: конфиг и как записать ID вручную; admins не тронут
+# «Нет» — подсказка: конфиг и как записать ID вручную; admin_user_id не тронут
 del admin_calls[:], admin_apis[:]
 rc, out = _run_admin_setup(['2', '777', 'y', 'n'],
                            ['tok-b', 'hash-b'], 'cfg_admin_no')
 assert rc == 0, out
-assert 'Подсказка: конфиг' in out and '"admins"' in out, out
+assert 'Подсказка: конфиг' in out and '"admin_user_id"' in out, out
 assert '473734258' in out and 'agent stop' in out, out
 saved = json.loads((TMP / 'cfg_admin_no' / 'config.json')
                    .read_text(encoding='utf-8'))
-assert not saved.get('admins'), saved
+assert not saved.get('admin_user_id'), saved
 
 # Логин не удался (ctx._api — None): пометка, вопроса о внесении нет
 installer._run_cli_command = lambda cfg_path, argv: _FakeCtx(None)
@@ -528,7 +529,7 @@ assert 'ID админа не получен' in out, out
 installer._run_cli_command = _stub_run_cli_admin
 
 # EOF на вопросе админа — подсказка (ID известен — записать вручную),
-# admins не тронут
+# admin_user_id не тронут
 del admin_calls[:], admin_apis[:]
 rc, out = _run_admin_setup(['2', '777', 'y'], ['tok-e', 'hash-e'],
                            'cfg_admin_eof', eof=True)
@@ -536,13 +537,13 @@ assert rc == 0, out
 assert 'ID в конфиг не внесён' in out and 'Подсказка: конфиг' in out, out
 saved = json.loads((TMP / 'cfg_admin_eof' / 'config.json')
                    .read_text(encoding='utf-8'))
-assert not saved.get('admins'), saved
+assert not saved.get('admin_user_id'), saved
 
-# Дописывание к существующим admins и дубликат — прямой вызов
+# Чужой ID уже задан — без изменений (консервативно, п107); прямой вызов
 d = TMP / 'cfg_admin_append'
 d.mkdir()
 p = d / 'config.json'
-p.write_text(json.dumps({'admins': ['111']}), encoding='utf-8')
+p.write_text(json.dumps({'admin_user_id': '111'}), encoding='utf-8')
 sys.stdin = _FakeStdin(True)
 builtins.input = _Scripted([''])
 try:
@@ -551,11 +552,13 @@ try:
 finally:
     builtins.input = _orig_input
     sys.stdin = _FakeStdin(False)
-assert 'добавлен в admins' in out, out
+assert 'уже задан (111)' in out and 'без изменений' in out, out
 saved = json.loads(p.read_text(encoding='utf-8'))
-assert saved['admins'] == ['111', '473734258'], saved
+assert saved['admin_user_id'] == '111', saved
 
-# Дубликат: ID уже в admins — без изменений, пометка
+# Дубликат: ID уже в admin_user_id — без изменений, пометка
+p.write_text(json.dumps({'admin_user_id': '473734258'}),
+             encoding='utf-8')
 builtins.input = _Scripted([''])
 try:
     rc, out = quiet(installer._offer_admin_id, p,
@@ -563,13 +566,13 @@ try:
 finally:
     builtins.input = _orig_input
     sys.stdin = _FakeStdin(False)
-assert 'уже в admins' in out, out
+assert 'уже в admin_user_id' in out, out
 saved = json.loads(p.read_text(encoding='utf-8'))
-assert saved['admins'] == ['111', '473734258'], saved
+assert saved['admin_user_id'] == '473734258', saved
 
 installer._run_cli_command = orig_run_cli_2h
 print('2h. п103 OK: ID админа — из сессии, вопрос [Y/n], запись в'
-      ' admins, подсказка при «нет»/EOF, пометка при сбое логина')
+      ' admin_user_id, подсказка при «нет»/EOF, пометка при сбое логина')
 
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'

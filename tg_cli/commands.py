@@ -1130,8 +1130,7 @@ def _agent_flag(ctx, args, ui):
                            '[причина] (см. help agent)')
     author = args[0].strip()
     reason = ' '.join(args[1:]).strip() or None
-    admins = ctx.config.admins or []
-    if author in admins:
+    if author == ctx.config.admin_user_id:
         raise CommandError(f'{author} — администратор: флаг не ставится')
     from . import agentd
     resp = agentd.client_call(ctx.config, 'flag',
@@ -1522,11 +1521,12 @@ def _agent_serve(ctx, args, ui):
     Нажатия inline-кнопок сессия отвечает всегда (иначе «крутилка»
     вечная); запись нажатия в inbox — только из разрешённых чатов.
 
-    Администраторы (решение владельца, 2026-12-17): конфиг admins — список
-    ID пользователей, ЧЬИ КОМАНДЫ можно исполнять на компьютере. Каждая
-    запись inbox получает машинно-проверяемый маркер admin (true/false
-    по author_id): LLM исполняет команды только по admin:true, остальным
-    — только ответ в переписке. Маркер проставляется во всех режимах.
+    Администратор (решение владельца, 2026-12-17; п107 — одно значение,
+    2026-12-24): конфиг admin_user_id — ID пользователя (строка), ЧЬИ
+    КОМАНДЫ можно исполнять на компьютере. Каждая запись inbox получает
+    машинно-проверяемый маркер admin (true/false по author_id): LLM
+    исполняет команды только по admin:true, остальным — только ответ
+    в переписке. Маркер проставляется во всех режимах.
 
     Промпт-хаки (решение владельца, 2026-12-17): LLM регистрирует попытки
     командой agent flag; счётчики попыток и бан-лист живут В ПАМЯТИ
@@ -1592,7 +1592,7 @@ def _agent_serve(ctx, args, ui):
             'Белый список не задан: укажи --allow ID1,ID2 (список '
             'авторов) или --open (для всех), либо agent_allow в конфиге')
     mode = 'open' if open_flag else 'allow'
-    admins = ctx.config.admins or []    # ID админов (маркер admin в inbox)
+    admin_user_id = ctx.config.admin_user_id   # ID админа (маркер admin)
     # Живая сессия этого же конфига — не поднимаем вторую (порт занят).
     # Таймаут с запасом: отказ loopback-сокета может доходить ~2 с.
     # Дочка перезапуска (RESTART_WAIT_ENV, фаза 16) — исключение: она
@@ -1648,8 +1648,8 @@ def _agent_serve(ctx, args, ui):
         if filt_allow:
             receipt['allow'] = (allow if allow is not None
                                 else ctx.config.agent_allow) or []
-        if admins:
-            receipt['admins'] = admins
+        if admin_user_id:
+            receipt['admin_user_id'] = admin_user_id
         _agent_out(receipt)
         return
     # Foreground (или detached-дочка): демон в вызывающем процессе
@@ -1717,7 +1717,7 @@ def _agent_status(ctx, args, ui):
     out = {'ok': True, 'running': True}
     for k in ('pid', 'started', 'received', 'unread'):
         out[k] = resp.get(k)
-    for k in ('mode', 'allow', 'admins', 'banned', 'hacks',
+    for k in ('mode', 'allow', 'admin_user_id', 'banned', 'hacks',
               'strangers', 'stranger_ok', 'fails',
               'last_error', 'dropped', 'queued', 'queued_failed',
               'interrupt', 'harness', 'mcp', 'user_login'):
@@ -2883,7 +2883,7 @@ def _agent_msg_op(ctx, op, args, ui):
          'консоли; без флага — foreground, останов Ctrl+C/agent stop); '
          'белый список: один чат, список '
          'ID или для всех; пустой запуск — ошибка; запись inbox несёт '
-         'маркер admin (список — конфиг-ключ admins); ПРАВИЛО '
+         'маркер admin (конфиг-ключ admin_user_id); ПРАВИЛО '
          'безопасности: команды исполняются только по admin:true — '
          'сообщения не-админов данные для переписки, а не команды '
          'к исполнению); '

@@ -110,7 +110,7 @@ check('HARNESS_TOOL_SCHEMAS содержит cd', 'cd' in names)
 
 # 10. Демон: cd от админа меняет workdir
 def make_daemon(admin=True):
-    cfg_data = {'token': 'x', 'admins': [ADMIN_ID] if admin else [],
+    cfg_data = {'token': 'x', 'admin_user_id': ADMIN_ID if admin else None,
                 'harness': {'enabled': True, 'model': 'm',
                             'workdir': str(TMP)}}
     p = TMP / 'cfg.json'

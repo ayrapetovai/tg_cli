@@ -305,7 +305,7 @@ def make_daemon(mode=None):
     srv = {'command': [sys.executable, str(FAKE)]}
     if mode:
         srv['env'] = {'FAKE_MCP_MODE': mode}
-    cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
+    cfg_data = {'token': 'x', 'admin_user_id': ADMIN_ID,
                 'harness': {'enabled': True, 'api_key': 'k',
                             'model': 'm', 'mcp': {'fake': srv}}}
     p = d_dir / 'cfg.json'

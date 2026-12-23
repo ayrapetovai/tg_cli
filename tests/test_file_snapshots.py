@@ -225,7 +225,7 @@ class FakeAPI:
 
 
 p = TMP / 'cfg.json'
-p.write_text(json.dumps({'token': 'x', 'admins': [ADMIN_ID],
+p.write_text(json.dumps({'token': 'x', 'admin_user_id': ADMIN_ID,
                          'harness': {'enabled': True, 'model': 'm',
                                      'workdir': WD}},
                         ensure_ascii=False), encoding='utf-8')

@@ -206,7 +206,7 @@ def make_daemon(api):
     # маршрутизацию/картинки по отдельным сообщениям (склейка —
     # test_harness_merge.py); доставка — п84: фейковая модель send не
     # зовёт → страховка доставляет финал
-    cfg_data = {'token': 'x', 'admins': [ADMIN_ID],
+    cfg_data = {'token': 'x', 'admin_user_id': ADMIN_ID,
                 'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                             'merge_window': 0}}
     # отдельный каталог на демон: файл сессий harness.session лежит
