@@ -35,9 +35,10 @@ install (решение владельца, п47 PROPOSALS.md):
      внести ли его в конфиг админом (admins); «нет»/EOF —
      подсказка: где конфиг и как записать ID вручную.
   Демон НЕ запускается автоматически (решение владельца): заполнив
-  плейсхолдеры в конфиге (<Telegram bot API KEY>, <LLM API URL>,
-  <LLM API KEY>, <имя модели>), запусти вручную —
-  python main.py agent serve --detach --allow ID.
+  плейсхолдеры в конфиге (<LLM API URL>, <имя модели>), запусти
+  вручную — python main.py agent serve --detach --allow ID.
+  Токен бота в конфиге не заполняется (п106): его вводят отдельным
+  шагом настройки/login (скрытый prompt → keyring).
 
 uninstall:
   1. проверка «демон жив» (client_call status): жив — ОТКАЗ в удалении

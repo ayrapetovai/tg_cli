@@ -529,10 +529,9 @@ class Config:
         security.harden_file(self.path)
 
     # ---- токен --------------------------------------------------------------
-    # Секреты читаются «plaintext → keyring» (_secret_get): легаси-текст
-    # в config.json приоритетнее (детерминированное чтение для старых
-    # файлов и фикстур тестов); после миграции/сеттера plaintext пуст —
-    # значение живёт только в keyring.
+    # Секреты читаются только из keyring (_secret_get, п106): в схеме
+    # конфига секретных полей нет, легаси-plaintext старых конфигов
+    # игнорируется — очистку делает скрипт migrate_secrets.py.
     @property
     def token(self):
         return self._secret_get('token')
