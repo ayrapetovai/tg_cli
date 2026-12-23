@@ -227,6 +227,10 @@ def _agent_msg(u, allow_out=False):
               or (str(sender['id']) if sender.get('id') is not None
                   else None))
     media = file_name = file_id = None
+    # Формат стикера (решение владельца 2026-12-23): статичный (.webp)
+    # — картинка для vision; анимированный (.tgs Lottie) и видео — не
+    # картинка. Флаги — в запись (_agent_image_info решает по ним)
+    sticker_anim = sticker_vid = False
     photo = m.get('photo')
     if isinstance(photo, list) and photo:
         media = 'photo'
@@ -240,6 +244,9 @@ def _agent_msg(u, allow_out=False):
                 media = key
                 file_id = v.get('file_id')
                 file_name = v.get('file_name')
+                if key == 'sticker':
+                    sticker_anim = bool(v.get('is_animated'))
+                    sticker_vid = bool(v.get('is_video'))
                 break
     # Служебные сообщения (закрепление, состав и т.п.) контента не
     # несут — в inbox не записываем: пустая запись была бы шумом
@@ -262,6 +269,12 @@ def _agent_msg(u, allow_out=False):
         'reply_to': rt.get('message_id'),
         'reply_text': _reply_fragment(rt),
     }
+    if media == 'sticker':
+        # Формат стикера для решения _agent_image_info (решение
+        # владельца 2026-12-23): статичный — картинка vision,
+        # анимированный/видео — нет
+        d['sticker_animated'] = sticker_anim
+        d['sticker_video'] = sticker_vid
     if m.get('ttl'):
         # Самоуничтожающийся таймер (user-режим, п73.2): метка
         # проходит в запись — chat_history её не персит (условия

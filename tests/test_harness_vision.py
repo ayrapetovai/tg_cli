@@ -12,7 +12,9 @@ fetch_message; дисковые download_file/download_message не вызыва
 — sentinel-проверка), data-URL строится с mime по расширению записи;
 потолок размера и сбой скачивания — честная пометка в тексте модели,
 а не молчание; картинка без текста — метка вложения; не-картинки
-(документ .txt, стикер) — как раньше (пропуск/без скачивания).
+(документ .txt, анимированный/видео стикер) — как раньше
+(пропуск/без скачивания); статичный стикер — картинка vision
+(решение владельца 2026-12-23).
 Юнит fetch_file: успех/HTTP-ошибка/сеть стабом urlopen (паттерн
 test_harness_web), демо-моки без сети и диска.
 
@@ -171,6 +173,20 @@ check('инфо: документ .txt — не картинка',
 check('инфо: video — не картинка',
       agentd._agent_image_info({'media': 'video',
                                 'file_name': 'clip.mp4'}) is None)
+check('инфо: стикер статичный — картинка .webp',
+      agentd._agent_image_info({'media': 'sticker',
+                                'sticker_animated': False,
+                                'sticker_video': False})
+      == ('sticker.webp', '.webp'))
+check('инфо: стикер без флагов — статичный (картинка)',
+      agentd._agent_image_info({'media': 'sticker'})
+      == ('sticker.webp', '.webp'))
+check('инфо: стикер анимированный — не картинка',
+      agentd._agent_image_info({'media': 'sticker',
+                                'sticker_animated': True}) is None)
+check('инфо: стикер видео — не картинка',
+      agentd._agent_image_info({'media': 'sticker',
+                                'sticker_video': True}) is None)
 
 # ---- уровень демона (маршрутизация) -----------------------------------------
 
@@ -255,8 +271,10 @@ def upd_photo(uid, text=None):
                                 'height': 600}]}, text)
 
 
-def upd_sticker(uid):
-    return upd(uid, {'sticker': {'file_id': 'st1', 'emoji': 'laugh'}})
+def upd_sticker(uid, animated=False, video=False):
+    return upd(uid, {'sticker': {'file_id': 'st1', 'emoji': 'laugh',
+                                 'is_animated': animated,
+                                 'is_video': video}})
 
 
 def start_worker(d):
@@ -346,21 +364,51 @@ check('сбой: оба ответа дошли (worker жив)', ok)
 check('сбой: пометка «не удалось скачать» в тексте модели',
       'не удалось скачать' in str(llm.calls[0]['messages'][1]['content']))
 
-# 11. Не-картинки: как раньше (скачивания нет; стикер без текста — пропуск)
+# 11. Документ не-картинка: как раньше (скачивания нет, текст обработан)
 api = FakeAPI()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('текст прочитал')])
 d.harness.client = llm
 start_worker(d)
-d._process_updates([upd_doc(6, 'notes.txt', 'прочитай'), upd_sticker(7)])
+d._process_updates([upd_doc(6, 'notes.txt', 'прочитай')])
 ok = wait_for(lambda: api.sent)
-time.sleep(0.3)
 check('не-картинки: скачиваний не было', api.fetches == [])
 check('не-картинки: текст обработан как раньше', ok
       and llm.calls[0]['messages'][1]['content'] == '[сообщение #6] '
                                                     'прочитай')
-check('не-картинки: стикер без текста — по-прежнему пропуск',
-      len(api.sent) == 1)
+
+# 11b. Статичный стикер без текста — картинка vision (решение
+# владельца 2026-12-23): скачивание по file_id, метка вложения,
+# data-URL image/webp
+api = FakeAPI()
+d = make_daemon(api)
+llm = FakeLLM([text_resp('стикер принят')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd_sticker(7)])
+ok = wait_for(lambda: api.sent)
+check('стикер: ответ дошёл (не пропуск)', ok)
+check('стикер: скачивание по file_id (бот)', api.fetches == ['st1'])
+c = llm.calls[0]['messages'][1]['content']
+check('стикер: метка вложения + картинка частями запроса',
+      isinstance(c, list) and c[0] == {'type': 'text',
+                                       'text': '[сообщение #7] '
+                                               '[приложено изображение: '
+                                               'sticker.webp]'}
+      and c[1]['image_url']['url'].startswith('data:image/webp;base64,'))
+
+# 11c. Анимированный стикер — не картинка (пропуск как раньше:
+# скачивания нет, LLM не дёргается)
+api = FakeAPI()
+d = make_daemon(api)
+llm = FakeLLM([text_resp('лишнее')])
+d.harness.client = llm
+start_worker(d)
+d._process_updates([upd_sticker(8, animated=True)])
+time.sleep(0.3)
+check('стикер аним: LLM не дёргался', llm.calls == [])
+check('стикер аним: скачиваний не было', api.fetches == [])
+check('стикер аним: ничего не отправлено', api.sent == [])
 
 # 12. User-режим (MTProto): fetch_message (чат, message_id), в память
 class FakeAPIUser(FakeAPI):

@@ -103,7 +103,10 @@ def upd(uid, author_id, text=None, chat_id=CHAT, name='Юзер'):
     if text is not None:
         m['text'] = text
     else:
-        m['sticker'] = {'file_id': 'st1', 'emoji': 'laugh'}
+        # Медиа без текста: видео — не картинка, пропускается (секция
+        # 8); стикер после решения владельца 2026-12-23 — картинка и
+        # в эту секцию не годится
+        m['video'] = {'file_id': 'v1', 'duration': 5}
     return {'update_id': uid, 'message': m}
 
 

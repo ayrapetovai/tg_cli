@@ -391,7 +391,9 @@ def _agent_image_info(d):
     """Картинка сообщения для vision (п58): (имя, расширение) либо
     None. media 'photo' — файл отдаёт Telegram (сжатый JPEG; имя
     условное, file_name у фото нет); документ — только с расширением
-    изображения из HARNESS_VISION_EXTS (прочие документы — не трогаем).
+    изображения из HARNESS_VISION_EXTS (прочие документы — не трогаем);
+    стикер — только статичный (.webp): анимированный (.tgs Lottie) и
+    видео — не картинка (решение владельца 2026-12-23).
     """
     media = d.get('media')
     if media == 'photo':
@@ -401,4 +403,10 @@ def _agent_image_info(d):
         ext = os.path.splitext(fn)[1].lower()
         if ext in HARNESS_VISION_EXTS:
             return fn, ext
+    if media == 'sticker':
+        # Статичный стикер (.webp) — картинка; анимированный (.tgs) и
+        # видео модели как изображение не отправим (флаги в записи —
+        # из _agent_msg)
+        if not d.get('sticker_animated') and not d.get('sticker_video'):
+            return 'sticker.webp', '.webp'
     return None
