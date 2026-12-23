@@ -20,7 +20,13 @@ install (решение владельца, п47 PROPOSALS.md):
      записи в keyring — установленного пакета мало, на машине может
      не работать служба хранилища ОС (Windows: Credential Manager;
      Linux: SecretService/KWallet; macOS: Keychain). Сбой — понятная
-     ошибка и пути исправления, установка отклоняется.
+     ошибка и пути исправления, установка отклоняется;
+  6. интерактивная настройка секретов (решение владельца
+     2026-12-23): при свежей установке из терминала — описание
+     хранения секретов, вопрос режима (bot/user/bot+user), пошаговый
+     ввод секретов в keyring (каждый шаг пропускается Enter); без
+     терминала или при существующем конфиге — пропуск (команды
+     login / user api / secrets set).
   Демон НЕ запускается автоматически (решение владельца): заполнив
   плейсхолдеры в конфиге (<Telegram bot API KEY>, <LLM API URL>,
   <LLM API KEY>, <имя модели>), запусти вручную —
@@ -216,6 +222,119 @@ def check_keyring_store():
     return True, 'работает (запись/чтение/удаление тестовой записи)'
 
 
+def _ask_mode():
+    """Режим использования (решение владельца 2026-12-23):
+    bot/user/bot+user; Enter — bot. Возвращает 'bot'|'user'|'both'."""
+    while True:
+        ans = input('  Режим? 1) bot  2) user  3) bot+user'
+                    ' (Enter — bot): ').strip().lower()
+        if ans in ('', '1', 'bot'):
+            return 'bot'
+        if ans in ('2', 'user'):
+            return 'user'
+        if ans in ('3', 'bot+user'):
+            return 'both'
+        print('    Введи 1, 2 или 3 (Enter — bot)')
+
+
+def _setup_bot_token(cfg):
+    """Шаг «токен бота»: скрытый ввод → keyring (set_token).
+    Enter — пропуск. Возвращает True, если сохранён."""
+    import getpass
+
+    from tg_cli.secrets_store import SecretError
+
+    val = getpass.getpass('  Токен бота (@BotFather, скрытый ввод)'
+                          ' (Enter — пропустить): ').strip()
+    if not val:
+        print('    пропущено: токен не задан — потом команда login')
+        return False
+    try:
+        cfg.set_token(val)
+    except SecretError as e:
+        print(f'    keyring: {e} — токен не сохранён')
+        return False
+    print('    Токен сохранён в keyring. Проверка: whoami (getMe)')
+    return True
+
+
+def _setup_user_api(cfg):
+    """Шаг «api_id/api_hash» (my.telegram.org) → keyring; каждый
+    пропускается. Телефон не спрашиваем (его спросит user login)."""
+    import getpass
+
+    from tg_cli.secrets_store import SecretError
+
+    api_id = input('  api_id (my.telegram.org → API development'
+                   ' tools; Enter — пропустить): ').strip()
+    while api_id and not api_id.isdigit():
+        api_id = input('  api_id должен быть целым числом — введи ещё'
+                       ' раз (Enter — пропустить): ').strip()
+    api_hash = getpass.getpass('  api_hash (скрытый ввод;'
+                               ' Enter — пропустить): ').strip()
+    if not api_id and not api_hash:
+        print('    пропущено: потом команда user api (телефон'
+              ' спросит user login)')
+        return
+    try:
+        if api_id and api_hash:
+            cfg.set_user_api(int(api_id), api_hash)
+        elif api_id:
+            cfg.set_secret('user_api_id', api_id)
+        else:
+            cfg.set_secret('user_api_hash', api_hash)
+    except SecretError as e:
+        print(f'    keyring: {e} — реквизиты не сохранены')
+        return
+    print('    Реквизиты сохранены в keyring. Телефон спросит'
+          ' user login')
+
+
+def secrets_setup(cfg):
+    """Интерактивная настройка секретов (решение владельца
+    2026-12-23): 1) описание хранения; 2) режим (bot/user/bot+user);
+    3) пошаговый ввод секретов → keyring. Каждый шаг пропускается
+    Enter; режим пишется в конфиг (backend, user_login_enabled)."""
+    print()
+    print('  == Настройка секретов (п103 уровень 1) ==')
+    print('  Как хранятся секреты:')
+    print('    - только в keyring ОС, сервис "tg-harness":')
+    print('      Windows — Credential Manager; macOS — Keychain;')
+    print('      Linux — SecretService/KWallet;')
+    print('    - config.json секретов не содержит (поля null);')
+    print('    - ввод скрытый (пароль не эхо); идентификаторы')
+    print('      (api_id, телефон) — видимый prompt;')
+    print('    - пароль Telegram (2FA) не хранится нигде;')
+    print('    - управление: login / user api / secrets list|set|delete.')
+
+    mode = _ask_mode()
+    if mode == 'bot':
+        note = ('bot — Bot API (демон и CLI под ботом;'
+                ' user-клиент демона выключен)')
+        cfg.set_backend('bot')
+        cfg.data['user_login_enabled'] = False
+    elif mode == 'user':
+        note = ('user — аккаунт (MTProto): CLI под аккаунтом;'
+                ' user-клиент демона включён')
+        cfg.set_backend('user')
+        cfg.data['user_login_enabled'] = True
+    else:
+        note = ('bot+user — dual: CLI под ботом;'
+                ' user-клиент демона включён')
+        cfg.set_backend('bot')
+        cfg.data['user_login_enabled'] = True
+    cfg.save()
+    print(f'  Режим: {note}')
+
+    if mode == 'user':
+        print('  Примечание: поллинг демона — Bot API, токен нужен'
+              ' (пропуск — без демона, CLI только под аккаунтом)')
+    _setup_bot_token(cfg)
+    if mode in ('user', 'both'):
+        _setup_user_api(cfg)
+    print()
+
+
 def check_repo(repo_dir):
     """Целостность репозитория: список отсутствующих элементов."""
     missing = []
@@ -286,6 +405,7 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
         print(f'  [FAIL] шаблон конфига: {e}')
         return 1
     cfg_path = config_dir / 'config.json'
+    fresh = False
     if cfg_path.exists():
         print(f'  [ok] конфиг уже есть: {cfg_path} — НЕ перезаписан')
     elif dry_run:
@@ -303,6 +423,7 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
             print(f'  [FAIL] не удалось создать конфиг: {e}')
             return 1
         print(f'  [ok] конфиг создан из шаблона: {cfg_path}')
+        fresh = True
     # Плейсхолдеры в конфиге (п72): что заполнить перед запуском —
     # проверяем и свеже скопированный, и уже существующий конфиг
     found = []
@@ -334,6 +455,30 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
                   '         уровень 1). Конфиг оставлен — после'
                   ' исправления keyring запусти install повторно.')
             return 1
+    # Интерактивная настройка секретов (решение владельца
+    # 2026-12-23): при свежей установке из терминала — описание
+    # хранения, режим (bot/user/bot+user), пошаговый ввод в keyring;
+    # без терминала или при существующем конфиге — пропуск
+    if dry_run:
+        print('  [dry-run] настройка секретов пропущена (без изменений)')
+    elif not fresh:
+        print('  [note] конфиг уже есть — секреты настроены; измени:'
+              ' login / user api / secrets set')
+    elif not sys.stdin.isatty():
+        print('  [note] нет терминала — настройка секретов пропущена:'
+              ' login / user api / secrets set')
+    else:
+        try:
+            secrets_setup(Config(str(cfg_path)))
+        except EOFError:
+            #stdin может «звонить» терминалом, но ввода не давать (пайп,
+            #служба, NUL) — пропускаем настройку без падения
+            print('  [note] ввод недоступен — настройка секретов '
+                  'пропущена: login / user api / secrets set')
+        except KeyboardInterrupt:
+            print()
+            print('  [note] настройка прервана — секреты потом: login /'
+                  ' user api / secrets set')
     print('  далее:')
     if found:
         print('    1. заполни плейсхолдеры в config.json: '

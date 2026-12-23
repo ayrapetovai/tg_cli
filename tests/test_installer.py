@@ -14,6 +14,7 @@ runtime-файлов (sidecar'ы SQLite, кэш MCP, models/), чистку __py
 """
 import builtins
 import contextlib
+import getpass as _getpass_mod
 import io
 import json
 import os
@@ -29,8 +30,21 @@ os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import installer
-from tg_cli import security
+from tg_cli import security, secrets_store
 from tg_cli.config import Config
+
+# Детерминизм: интерактивная настройка установщика (sys.stdin.isatty)
+# по умолчанию выключена — секция 2f включает её явно со скриптованным
+# вводом
+class _FakeStdin:
+    def __init__(self, tty=False):
+        self._tty = tty
+
+    def isatty(self):
+        return self._tty
+
+
+sys.stdin = _FakeStdin(False)
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_installer_test'
 if TMP.exists():
@@ -95,7 +109,8 @@ dry1 = TMP / 'cfg_dry'
 rc, out = quiet(installer.do_install, dry1, installer.REPO_DIR,
                 dry_run=True)
 assert (rc == 0 and not dry1.exists() and 'dry-run' in out
-        and 'проба keyring пропущена' in out), out
+        and 'проба keyring пропущена' in out
+        and 'настройка секретов пропущена' in out), out
 print('2. install OK: копирование шаблона, чужой конфиг не перезаписан,'
       ' dry-run чист')
 
@@ -203,6 +218,111 @@ elif sys.platform == 'darwin':
 else:
     assert 'SecretService' in hint, hint
 print('2e. п103 OK: подсказка исправления по ОС + диагностика')
+
+# 2f. п103 (решение владельца 2026-12-23): интерактивная настройка
+#     секретов при свежей установке — описание → режим (bot/user/
+#     bot+user) → пошаговый ввод в keyring (скриптованный ввод/
+#     getpass; хук MemoryStore; сброс кеша хранилища на прогон)
+_orig_input = builtins.input
+_orig_getpass = _getpass_mod.getpass
+
+
+class _Scripted:
+    """Скриптованный input/getpass: prompt печатается (как у настоящих),
+    ответ — из очереди, пусто — '' (пропуск)."""
+
+    def __init__(self, answers):
+        self._q = list(answers)
+
+    def __call__(self, prompt=''):
+        print(prompt, end='')
+        return self._q.pop(0) if self._q else ''
+
+
+def _run_setup(tty, inputs, gets, cfg_name):
+    secrets_store._store = None    # новый MemoryStore на прогон
+    sys.stdin = _FakeStdin(tty)
+    builtins.input = _Scripted(inputs)
+    _getpass_mod.getpass = _Scripted(gets)
+    try:
+        return quiet(installer.do_install, TMP / cfg_name,
+                     installer.REPO_DIR, dry_run=False)
+    finally:
+        builtins.input = _orig_input
+        _getpass_mod.getpass = _orig_getpass
+        sys.stdin = _FakeStdin(False)
+
+
+# Режим bot+user: полный ввод (токен, api_id, api_hash)
+rc, out = _run_setup(True, ['3', '12345'],
+                     ['token-123:abc', 'hash-32'], 'cfg_setup_both')
+assert rc == 0, out
+assert 'Как хранятся секреты' in out, out
+assert 'Режим?' in out, out
+assert 'Режим: bot+user' in out, out
+st = secrets_store.default_store()
+assert st.get('token') == 'token-123:abc', out
+assert st.get('user_api_id') == '12345', out
+assert st.get('user_api_hash') == 'hash-32', out
+saved = json.loads((TMP / 'cfg_setup_both' / 'config.json')
+                   .read_text(encoding='utf-8'))
+assert saved['backend'] == 'bot' and saved['user_login_enabled'] is True, saved
+assert saved['token'] is None and saved['user_api_hash'] is None, saved
+
+# Режим bot, всё пропущено (Enter): токен не задан, user-клиент выкл
+rc, out = _run_setup(True, ['1'], [''], 'cfg_setup_bot_skip')
+assert rc == 0, out
+assert 'пропущено: токен не задан' in out, out
+st2 = secrets_store.default_store()
+assert st2.get('token') is None, out
+saved = json.loads((TMP / 'cfg_setup_bot_skip' / 'config.json')
+                   .read_text(encoding='utf-8'))
+assert saved['backend'] == 'bot' and saved['user_login_enabled'] is False, saved
+
+# Режим user: примечание про поллинг; битый api_id — повторный вопрос;
+# только api_id (api_hash пропущен)
+rc, out = _run_setup(True, ['2', 'abc', '777'],
+                     ['tok-user', ''], 'cfg_setup_user')
+assert rc == 0, out
+assert 'поллинг демона — Bot API' in out, out
+assert 'должен быть целым числом' in out, out
+st3 = secrets_store.default_store()
+assert st3.get('user_api_id') == '777', out
+assert st3.get('user_api_hash') is None, out
+saved = json.loads((TMP / 'cfg_setup_user' / 'config.json')
+                   .read_text(encoding='utf-8'))
+assert saved['backend'] == 'user' and saved['user_login_enabled'] is True, saved
+
+# Без терминала — настройка пропущена (подсказка команд)
+rc, out = quiet(installer.do_install, TMP / 'cfg_setup_notty',
+                installer.REPO_DIR, dry_run=False)
+assert rc == 0 and 'настройка секретов пропущена' in out, out
+
+# stdin «звонит» терминалом, но input сразу EOF (пайп/служба/NUL):
+# настройка пропускается без падения, конфиг создан
+class _TTYNoInput:
+    def isatty(self):
+        return True
+
+
+def _eof_input(prompt=''):
+    raise EOFError
+
+
+sys.stdin = _TTYNoInput()
+builtins.input = _eof_input
+try:
+    rc, out = quiet(installer.do_install, TMP / 'cfg_setup_eof',
+                    installer.REPO_DIR, dry_run=False)
+finally:
+    sys.stdin = _FakeStdin(False)
+    builtins.input = _orig_input
+assert rc == 0, out
+assert 'настройка секретов пропущена' in out, out
+assert (TMP / 'cfg_setup_eof' / 'config.json').is_file()
+
+print('2f. п103 OK: интерактивная настройка — описание/режим/шаги,'
+      ' пропуски, без терминала — пропуск')
 
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'
