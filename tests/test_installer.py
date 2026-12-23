@@ -334,10 +334,17 @@ print('2f. п103 OK: интерактивная настройка — опис�
 auth_calls = []
 
 
+class _NoApiCtx:
+    """Контекст без подключённого клиента (user login не выполнялся
+    или не удался) — для стабов секции 2g."""
+
+    _api = None
+
+
 def _stub_run_cli(cfg_path, argv):
     auth_calls.append(list(argv))
     print(f'    [стаб] tg-cli {" ".join(argv)}')
-    return True
+    return _NoApiCtx()
 
 
 class _ScriptedEOF:
@@ -420,6 +427,144 @@ assert 'аутентификация пропущена' in out, out
 installer._run_cli_command = orig_run_cli
 print('2g. п103 OK: первичная аутентификация — вопрос [Y/n], вызов'
       ' существующего функционала по режиму, --no-auth/EOF — пропуск')
+
+# 2h. п103 (решение владельца 2026-12-23): ID админа после успешного
+#     user login — из клиента сессии (стаб ctx._api), вопрос [Y/n]:
+#     «да» — admins в конфиге; «нет»/EOF — подсказка (где конфиг и
+#     как записать ID вручную); логин не удался — пометка
+class _FakeApi:
+    def __init__(self, me=None):
+        self._me = me
+        self.closed = False
+
+    def get_me_quiet(self):
+        return self._me
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeCtx:
+    def __init__(self, api):
+        self._api = api
+
+
+ME_OK = {'id': 473734258, 'first_name': 'Тест', 'username': 'test'}
+admin_calls = []
+admin_apis = []
+
+
+def _stub_run_cli_admin(cfg_path, argv):
+    admin_calls.append(list(argv))
+    api = _FakeApi(dict(ME_OK))
+    admin_apis.append(api)
+    print(f'    [стаб] tg-cli {" ".join(argv)}')
+    return _FakeCtx(api)
+
+
+def _run_admin_setup(inputs, gets, cfg_name, eof=False):
+    secrets_store._store = None    # новый MemoryStore на прогон
+    sys.stdin = _FakeStdin(True)
+    builtins.input = _ScriptedEOF(inputs) if eof else _Scripted(inputs)
+    _getpass_mod.getpass = _Scripted(gets)
+    try:
+        return quiet(installer.do_install, TMP / cfg_name,
+                     installer.REPO_DIR, dry_run=False)
+    finally:
+        builtins.input = _orig_input
+        _getpass_mod.getpass = _orig_getpass
+        sys.stdin = _FakeStdin(False)
+
+
+orig_run_cli_2h = installer._run_cli_command
+installer._run_cli_command = _stub_run_cli_admin
+
+# Режим user, auth «y», вопрос админа Enter (да): ID в admins,
+# клиент сессии закрыт
+del admin_calls[:], admin_apis[:]
+rc, out = _run_admin_setup(['2', '777', 'y', ''],
+                           ['tok-a', 'hash-a'], 'cfg_admin_yes')
+assert rc == 0, out
+assert admin_calls == [['user', 'login']], out
+assert admin_apis[-1].closed is True, 'клиент сессии не закрыт!'
+assert 'Твой ID: 473734258' in out, out
+assert 'добавлен в admins' in out, out
+saved = json.loads((TMP / 'cfg_admin_yes' / 'config.json')
+                   .read_text(encoding='utf-8'))
+assert saved['admins'] == ['473734258'], saved
+
+# «Нет» — подсказка: конфиг и как записать ID вручную; admins не тронут
+del admin_calls[:], admin_apis[:]
+rc, out = _run_admin_setup(['2', '777', 'y', 'n'],
+                           ['tok-b', 'hash-b'], 'cfg_admin_no')
+assert rc == 0, out
+assert 'Подсказка: конфиг' in out and '"admins"' in out, out
+assert '473734258' in out and 'agent stop' in out, out
+saved = json.loads((TMP / 'cfg_admin_no' / 'config.json')
+                   .read_text(encoding='utf-8'))
+assert not saved.get('admins'), saved
+
+# Логин не удался (ctx._api — None): пометка, вопроса о внесении нет
+installer._run_cli_command = lambda cfg_path, argv: _FakeCtx(None)
+rc, out = _run_admin_setup(['2', '777', 'y'], ['tok-c', 'hash-c'],
+                           'cfg_admin_fail')
+assert rc == 0, out
+assert 'ID админа не получен' in out, out
+assert 'Внести в конфиг админом' not in out, out
+
+# В сессии нет ID (me без id) — та же пометка
+installer._run_cli_command = (
+    lambda cfg_path, argv: _FakeCtx(_FakeApi({'first_name': 'X'})))
+rc, out = _run_admin_setup(['2', '777', 'y'], ['tok-d', 'hash-d'],
+                           'cfg_admin_noid')
+assert rc == 0, out
+assert 'ID админа не получен' in out, out
+
+installer._run_cli_command = _stub_run_cli_admin
+
+# EOF на вопросе админа — подсказка (ID известен — записать вручную),
+# admins не тронут
+del admin_calls[:], admin_apis[:]
+rc, out = _run_admin_setup(['2', '777', 'y'], ['tok-e', 'hash-e'],
+                           'cfg_admin_eof', eof=True)
+assert rc == 0, out
+assert 'ID в конфиг не внесён' in out and 'Подсказка: конфиг' in out, out
+saved = json.loads((TMP / 'cfg_admin_eof' / 'config.json')
+                   .read_text(encoding='utf-8'))
+assert not saved.get('admins'), saved
+
+# Дописывание к существующим admins и дубликат — прямой вызов
+d = TMP / 'cfg_admin_append'
+d.mkdir()
+p = d / 'config.json'
+p.write_text(json.dumps({'admins': ['111']}), encoding='utf-8')
+sys.stdin = _FakeStdin(True)
+builtins.input = _Scripted([''])
+try:
+    rc, out = quiet(installer._offer_admin_id, p,
+                    _FakeCtx(_FakeApi(dict(ME_OK))))
+finally:
+    builtins.input = _orig_input
+    sys.stdin = _FakeStdin(False)
+assert 'добавлен в admins' in out, out
+saved = json.loads(p.read_text(encoding='utf-8'))
+assert saved['admins'] == ['111', '473734258'], saved
+
+# Дубликат: ID уже в admins — без изменений, пометка
+builtins.input = _Scripted([''])
+try:
+    rc, out = quiet(installer._offer_admin_id, p,
+                    _FakeCtx(_FakeApi(dict(ME_OK))))
+finally:
+    builtins.input = _orig_input
+    sys.stdin = _FakeStdin(False)
+assert 'уже в admins' in out, out
+saved = json.loads(p.read_text(encoding='utf-8'))
+assert saved['admins'] == ['111', '473734258'], saved
+
+installer._run_cli_command = orig_run_cli_2h
+print('2h. п103 OK: ID админа — из сессии, вопрос [Y/n], запись в'
+      ' admins, подсказка при «нет»/EOF, пометка при сбое логина')
 
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'

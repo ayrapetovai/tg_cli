@@ -30,7 +30,10 @@ install (решение владельца, п47 PROPOSALS.md):
      первичная аутентификация: вопрос [Y/n] (Enter — да; ключ
      --no-auth — вопрос не задаётся), «да» — существующий
      функционал по режиму (login — проверка токена getMe;
-     user login — сессия аккаунта; bot+user — оба).
+     user login — сессия аккаунта; bot+user — оба). После
+     успешного user login — твой ID (из клиента сессии): вопрос,
+     внести ли его в конфиг админом (admins); «нет»/EOF —
+     подсказка: где конфиг и как записать ID вручную.
   Демон НЕ запускается автоматически (решение владельца): заполнив
   плейсхолдеры в конфиге (<Telegram bot API KEY>, <LLM API URL>,
   <LLM API KEY>, <имя модели>), запусти вручную —
@@ -344,7 +347,10 @@ def _run_cli_command(cfg_path, argv):
     """Выполнить существующую CLI-команду in-process — тот же путь,
     что и запуск команды в терминале (cli.main): Config → Context →
     UI → execute. Ошибки команд обработает execute (CommandError/
-    TelegramError/KeyboardInterrupt — печать и продолжение)."""
+    TelegramError/KeyboardInterrupt — печать и продолжение).
+    Возвращает Context — вызывающему может понадобиться состояние
+    сессии (user login при успехе кладёт подключённый клиент в
+    ctx._api)."""
     from tg_cli.commands import Context, execute
     from tg_cli.ui import UI
 
@@ -354,7 +360,8 @@ def _run_cli_command(cfg_path, argv):
     ctx = Context(cfg)
     ctx.ui = ui
     print(f'  > tg-cli {" ".join(argv)}')
-    return execute(ctx, argv, ui)
+    execute(ctx, argv, ui)
+    return ctx
 
 
 def _offer_primary_auth(cfg_path, mode):
@@ -385,11 +392,75 @@ def _offer_primary_auth(cfg_path, mode):
             return
         print('    Введи y или n (Enter — да)')
     if mode == 'user':
-        _run_cli_command(cfg_path, ['user', 'login'])
+        ctx = _run_cli_command(cfg_path, ['user', 'login'])
+        _offer_admin_id(cfg_path, ctx)
         return
     _run_cli_command(cfg_path, ['login'])
     if mode == 'both':
-        _run_cli_command(cfg_path, ['user', 'login'])
+        ctx = _run_cli_command(cfg_path, ['user', 'login'])
+        _offer_admin_id(cfg_path, ctx)
+
+
+def _offer_admin_id(cfg_path, ctx):
+    """ID админа после успешного user login (решение владельца
+    2026-12-23): ID берём из клиента сессии (ctx._api — его кладёт
+    user login; второе подключение не нужно), потом спрашиваем,
+    внести ли его в конфиг админом (admins). «Да» — записываем;
+    «нет»/EOF — подсказка: где конфиг и как записать ID вручную.
+    Логин не удался — пометка (ID не получен)."""
+    api = getattr(ctx, '_api', None)
+    me = None
+    if api is not None and hasattr(api, 'get_me_quiet'):
+        try:
+            me = api.get_me_quiet()
+        except Exception:
+            me = None
+        finally:
+            try:
+                api.close()   # идемпотентно; сессия уже на диске
+            except Exception:
+                pass
+    if not isinstance(me, dict) or not me.get('id'):
+        print('  [note] user login не удался — ID админа не получен:'
+              ' добавь его вручную позже (admins в конфиге)')
+        return
+    uid = str(me['id'])
+    who = me.get('first_name') or ''
+    uname = me.get('username') or ''
+    tail = ' '.join(p for p in (who, f'(@{uname})' if uname else '') if p)
+    print(f'  Твой ID: {uid}' + (f' ({tail})' if tail else ''))
+
+    def _manual_hint():
+        print(f'    Подсказка: конфиг — {cfg_path};')
+        print('    открой его в редакторе, найди поле "admins" (список'
+              ' ID админов),')
+        print(f'    допиши свой ID строкой, например: "admins": ["{uid}"];'
+              ' сохрани и перезапусти')
+        print('    демона (agent stop → agent serve).')
+
+    try:
+        while True:
+            ans = input('  Внести в конфиг админом? [Y/n]: ').strip().lower()
+            if ans in ('', 'y', 'yes', 'д', 'да'):
+                break
+            if ans in ('n', 'no', 'н', 'нет'):
+                _manual_hint()
+                return
+            print('    Введи y или n (Enter — да)')
+    except (EOFError, KeyboardInterrupt):
+        print()
+        print('    ввод недоступен/прерван — ID в конфиг не внесён;')
+        _manual_hint()
+        return
+    cfg = Config(str(cfg_path))
+    admins = cfg.admins or []
+    if uid in admins:
+        print(f'    ID {uid} уже в admins — без изменений')
+        return
+    admins.append(uid)
+    cfg.data['admins'] = admins
+    cfg.save()
+    print(f'    ID {uid} добавлен в admins ({cfg_path})')
 
 
 def check_repo(repo_dir):
