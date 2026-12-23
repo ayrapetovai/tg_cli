@@ -239,23 +239,25 @@ class _Scripted:
         return self._q.pop(0) if self._q else ''
 
 
-def _run_setup(tty, inputs, gets, cfg_name):
+def _run_setup(tty, inputs, gets, cfg_name, no_auth=False):
     secrets_store._store = None    # новый MemoryStore на прогон
     sys.stdin = _FakeStdin(tty)
     builtins.input = _Scripted(inputs)
     _getpass_mod.getpass = _Scripted(gets)
     try:
         return quiet(installer.do_install, TMP / cfg_name,
-                     installer.REPO_DIR, dry_run=False)
+                     installer.REPO_DIR, dry_run=False, no_auth=no_auth)
     finally:
         builtins.input = _orig_input
         _getpass_mod.getpass = _orig_getpass
         sys.stdin = _FakeStdin(False)
 
 
-# Режим bot+user: полный ввод (токен, api_id, api_hash)
+# Режим bot+user: полный ввод (токен, api_id, api_hash);
+# аутентификация не трогает (no_auth — проверяется в секции 2g)
 rc, out = _run_setup(True, ['3', '12345'],
-                     ['token-123:abc', 'hash-32'], 'cfg_setup_both')
+                     ['token-123:abc', 'hash-32'], 'cfg_setup_both',
+                     no_auth=True)
 assert rc == 0, out
 assert 'Как хранятся секреты' in out, out
 assert 'Режим?' in out, out
@@ -270,7 +272,7 @@ assert saved['backend'] == 'bot' and saved['user_login_enabled'] is True, saved
 assert saved['token'] is None and saved['user_api_hash'] is None, saved
 
 # Режим bot, всё пропущено (Enter): токен не задан, user-клиент выкл
-rc, out = _run_setup(True, ['1'], [''], 'cfg_setup_bot_skip')
+rc, out = _run_setup(True, ['1'], [''], 'cfg_setup_bot_skip', no_auth=True)
 assert rc == 0, out
 assert 'пропущено: токен не задан' in out, out
 st2 = secrets_store.default_store()
@@ -282,7 +284,7 @@ assert saved['backend'] == 'bot' and saved['user_login_enabled'] is False, saved
 # Режим user: примечание про поллинг; битый api_id — повторный вопрос;
 # только api_id (api_hash пропущен)
 rc, out = _run_setup(True, ['2', 'abc', '777'],
-                     ['tok-user', ''], 'cfg_setup_user')
+                     ['tok-user', ''], 'cfg_setup_user', no_auth=True)
 assert rc == 0, out
 assert 'поллинг демона — Bot API' in out, out
 assert 'должен быть целым числом' in out, out
@@ -323,6 +325,101 @@ assert (TMP / 'cfg_setup_eof' / 'config.json').is_file()
 
 print('2f. п103 OK: интерактивная настройка — описание/режим/шаги,'
       ' пропуски, без терминала — пропуск')
+
+# 2g. п103 (решение владельца 2026-12-23): первичная аутентификация
+#     после ввода секретов — вопрос [Y/n] (Enter — да), «да» —
+#     существующий функционал по режиму (стаб: _run_cli_command);
+#     --no-auth — вопрос не задаётся; мусор — повторный вопрос;
+#     EOF на вопросе — аккуратный пропуск
+auth_calls = []
+
+
+def _stub_run_cli(cfg_path, argv):
+    auth_calls.append(list(argv))
+    print(f'    [стаб] tg-cli {" ".join(argv)}')
+    return True
+
+
+class _ScriptedEOF:
+    """Скриптованный input: из очереди; очередь пуста — EOFError
+    (ввод недоступен)."""
+
+    def __init__(self, answers):
+        self._q = list(answers)
+
+    def __call__(self, prompt=''):
+        print(prompt, end='')
+        if self._q:
+            return self._q.pop(0)
+        raise EOFError
+
+
+orig_run_cli = installer._run_cli_command
+installer._run_cli_command = _stub_run_cli
+
+
+def _run_auth_setup(inputs, gets, cfg_name, no_auth=False, eof=False):
+    secrets_store._store = None    # новый MemoryStore на прогон
+    sys.stdin = _FakeStdin(True)
+    builtins.input = _ScriptedEOF(inputs) if eof else _Scripted(inputs)
+    _getpass_mod.getpass = _Scripted(gets)
+    try:
+        return quiet(installer.do_install, TMP / cfg_name,
+                     installer.REPO_DIR, dry_run=False, no_auth=no_auth)
+    finally:
+        builtins.input = _orig_input
+        _getpass_mod.getpass = _orig_getpass
+        sys.stdin = _FakeStdin(False)
+
+
+# Режим bot, Enter (да): вызван login
+del auth_calls[:]
+rc, out = _run_auth_setup(['1', ''], ['tok-bot'], 'cfg_auth_bot')
+assert rc == 0, out
+assert auth_calls == [['login']], out
+assert 'Первичная аутентификация' in out and 'Провести' in out, out
+assert '[стаб] tg-cli login' in out, out
+
+# Режим user, «n»: ничего не вызвано, пометка пропуска
+del auth_calls[:]
+rc, out = _run_auth_setup(['2', '777', 'n'],
+                          ['tok-user', 'hash-user'], 'cfg_auth_skip')
+assert rc == 0, out
+assert auth_calls == [], out
+assert 'пропущено: потом login / user login' in out, out
+
+# Режим bot+user, «yes»: сначала login, потом user login
+del auth_calls[:]
+rc, out = _run_auth_setup(['3', '888', 'yes'],
+                          ['tok-both', 'hash-both'], 'cfg_auth_both')
+assert rc == 0, out
+assert auth_calls == [['login'], ['user', 'login']], out
+
+# Мусор на вопрос — повторный вопрос, затем «y»
+del auth_calls[:]
+rc, out = _run_auth_setup(['1', 'мб', 'y'], [''], 'cfg_auth_retry')
+assert rc == 0, out
+assert 'Введи y или n' in out, out
+assert auth_calls == [['login']], out
+
+# --no-auth: вопрос не задаётся, пометка пропуска
+del auth_calls[:]
+rc, out = _run_auth_setup(['1'], ['tok-noauth'], 'cfg_auth_no',
+                          no_auth=True)
+assert rc == 0, out
+assert auth_calls == [], out
+assert '--no-auth' in out and 'Первичная аутентификация' not in out, out
+
+# EOF на вопрос (ввод недоступен): аккуратный пропуск, rc=0
+del auth_calls[:]
+rc, out = _run_auth_setup(['1'], [''], 'cfg_auth_eof', eof=True)
+assert rc == 0, out
+assert auth_calls == [], out
+assert 'аутентификация пропущена' in out, out
+
+installer._run_cli_command = orig_run_cli
+print('2g. п103 OK: первичная аутентификация — вопрос [Y/n], вызов'
+      ' существующего функционала по режиму, --no-auth/EOF — пропуск')
 
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'

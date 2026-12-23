@@ -26,7 +26,11 @@ install (решение владельца, п47 PROPOSALS.md):
      хранения секретов, вопрос режима (bot/user/bot+user), пошаговый
      ввод секретов в keyring (каждый шаг пропускается Enter); без
      терминала или при существующем конфиге — пропуск (команды
-     login / user api / secrets set).
+     login / user api / secrets set). После ввода секретов —
+     первичная аутентификация: вопрос [Y/n] (Enter — да; ключ
+     --no-auth — вопрос не задаётся), «да» — существующий
+     функционал по режиму (login — проверка токена getMe;
+     user login — сессия аккаунта; bot+user — оба).
   Демон НЕ запускается автоматически (решение владельца): заполнив
   плейсхолдеры в конфиге (<Telegram bot API KEY>, <LLM API URL>,
   <LLM API KEY>, <имя модели>), запусти вручную —
@@ -333,6 +337,59 @@ def secrets_setup(cfg):
     if mode in ('user', 'both'):
         _setup_user_api(cfg)
     print()
+    return mode
+
+
+def _run_cli_command(cfg_path, argv):
+    """Выполнить существующую CLI-команду in-process — тот же путь,
+    что и запуск команды в терминале (cli.main): Config → Context →
+    UI → execute. Ошибки команд обработает execute (CommandError/
+    TelegramError/KeyboardInterrupt — печать и продолжение)."""
+    from tg_cli.commands import Context, execute
+    from tg_cli.ui import UI
+
+    cfg = Config(str(cfg_path))
+    ui = UI(force_color=False)
+    ui.msg_colors = bool(cfg.data.get('msg_colors', True))
+    ctx = Context(cfg)
+    ctx.ui = ui
+    print(f'  > tg-cli {" ".join(argv)}')
+    return execute(ctx, argv, ui)
+
+
+def _offer_primary_auth(cfg_path, mode):
+    """Первичная аутентификация после ввода секретов (решение
+    владельца 2026-12-23): вопрос [Y/n] (Enter — да). «Да» —
+    существующий функционал по режиму: login (проверка токена бота
+    через getMe; если токена нет — скрытый prompt), user login
+    (сессия аккаунта: телефон, код из Telegram, 2FA-пароль).
+    bot+user — оба. EOF/KeyboardInterrupt обрабатывает вызывающий."""
+    print()
+    print('  == Первичная аутентификация ==')
+    if mode == 'user':
+        what = ('user login — вход под аккаунтом (телефон, код из '
+                'Telegram, 2FA-пароль при необходимости)')
+    elif mode == 'both':
+        what = ('login — проверка токена бота (getMe); user login — '
+                'вход под аккаунтом (телефон, код, 2FA)')
+    else:
+        what = 'login — проверка токена бота (getMe)'
+    print(f'  Что будет: {what}')
+    while True:
+        ans = input('  Провести первичную аутентификацию? [Y/n]: ')
+        ans = ans.strip().lower()
+        if ans in ('', 'y', 'yes', 'д', 'да'):
+            break
+        if ans in ('n', 'no', 'н', 'нет'):
+            print('    пропущено: потом login / user login')
+            return
+        print('    Введи y или n (Enter — да)')
+    if mode == 'user':
+        _run_cli_command(cfg_path, ['user', 'login'])
+        return
+    _run_cli_command(cfg_path, ['login'])
+    if mode == 'both':
+        _run_cli_command(cfg_path, ['user', 'login'])
 
 
 def check_repo(repo_dir):
@@ -356,7 +413,7 @@ def load_template(repo_dir):
     return raw
 
 
-def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
+def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
     """Установка. Возвращает код возврата (0 — успех)."""
     print(f'Установщик tg-cli v{__version__}: install')
     ok, detail = check_python()
@@ -469,7 +526,7 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
               ' login / user api / secrets set')
     else:
         try:
-            secrets_setup(Config(str(cfg_path)))
+            mode = secrets_setup(Config(str(cfg_path)))
         except EOFError:
             #stdin может «звонить» терминалом, но ввода не давать (пайп,
             #служба, NUL) — пропускаем настройку без падения
@@ -479,6 +536,20 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
             print()
             print('  [note] настройка прервана — секреты потом: login /'
                   ' user api / secrets set')
+        else:
+            if no_auth:
+                print('  [note] --no-auth: первичная аутентификация '
+                      'пропущена (потом: login / user login)')
+            else:
+                try:
+                    _offer_primary_auth(cfg_path, mode)
+                except EOFError:
+                    print('  [note] ввод недоступен — аутентификация '
+                          'пропущена: login / user login')
+                except KeyboardInterrupt:
+                    print()
+                    print('  [note] аутентификация прервана: login / '
+                          'user login')
     print('  далее:')
     if found:
         print('    1. заполни плейсхолдеры в config.json: '
@@ -672,6 +743,9 @@ def main(argv=None):
                     help=f'каталог конфига (дефолт: {DEFAULT_CONFIG_DIR})')
     pi.add_argument('--dry-run', action='store_true',
                     help='только показать план, без изменений')
+    pi.add_argument('--no-auth', action='store_true',
+                    help='не спрашивать про первичную аутентификацию '
+                         'после ввода секретов (login / user login)')
     pu = sub.add_parser('uninstall',
                         help='удалить runtime-файлы и __pycache__')
     pu.add_argument('--config-dir', metavar='PATH', default=None,
@@ -686,7 +760,8 @@ def main(argv=None):
     ns = p.parse_args(argv)
     config_dir = Path(ns.config_dir) if ns.config_dir else DEFAULT_CONFIG_DIR
     if ns.cmd == 'install':
-        return do_install(config_dir, dry_run=ns.dry_run)
+        return do_install(config_dir, dry_run=ns.dry_run,
+                          no_auth=ns.no_auth)
     return do_uninstall(config_dir, repo_dir=Path(ns.repo_dir),
                         yes=ns.yes, dry_run=ns.dry_run)
 
