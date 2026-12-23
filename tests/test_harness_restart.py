@@ -21,7 +21,10 @@ SHELL_MAX_TIMEOUT), «демон выбирает больший таймаут�
 живом слушателе) и traceback сбоя запуска в client.log (тихая смерть
 detached-дочки); фича 2026-12-22 — отчёт о перезапуске в чат бота
 (флаг RESTART_REPORT_ENV = pid старого демона, _report_restart,
-проводка _agent_serve).
+проводка _agent_serve); п105 — handshake перед стопом старого
+демона (замена умерла — перезапуск отменяется, старый демон
+продолжает работу и уведомляет чат админа; жива — стоп после
+grace; стабы без poll() — стоп как раньше).
 
 Запуск: python test_harness_restart.py (cwd не важен).
 """
@@ -737,6 +740,174 @@ check('отчёт: _agent_serve передаёт флаг демону '
       '(restart_report_from)',
       FakeDaemonCls18.kw.get('restart_report_from') == '111')
 check('отчёт: флаг потреблён из environ', consumed18 is True)
+
+# 19. п105 (решение владельца 2026-12-24): handshake перед стопом
+#     старого демона — замена умерла: перезапуск отменяется, старый
+#     демон продолжает работу (уведомление в чат админа); жива —
+#     стоп как раньше (после grace); стабы без poll() — без проверок
+
+class _Proc19:
+    """Фейковая замена демона: poll() — скрипт кодов возврата
+    (None — жив; список исчерпан — жив)."""
+
+    def __init__(self, codes):
+        self._codes = list(codes)
+        self.pid = 4242
+
+    def poll(self):
+        return self._codes.pop(0) if self._codes else None
+
+
+class _AbortApi19:
+    def __init__(self, boom=False):
+        self.sent = []
+        self.boom = boom
+
+    def get_updates(self, **kw):
+        time.sleep(0.05)
+        return []
+
+    def send_message(self, chat, text, **kw):
+        if self.boom:
+            raise OSError('сеть отвалилась')
+        self.sent.append((chat, text))
+        return {'message_id': 1, 'text': text}
+
+    def send_chat_action(self, chat):
+        return True
+
+
+class _AbortCtx19:
+    def __init__(self, boom=False, config=None):
+        self.config = config if config is not None else cfg
+        self.api = _AbortApi19(boom=boom)
+        self.demo = False
+        self.backend = 'bot'
+        self.token_override = None
+
+
+# 19.1 Замена умерла во время дренажа — отмена: старый демон жив,
+#      флаг сброшен, уведомление в чат админа с кодом возврата
+d19 = agentd.AgentDaemon(_AbortCtx19(), None, 'allow')
+d19._drain_timeout = 0.3
+d19._restart_handshake_grace = 0.5
+d19._harness_busy = True            # дренаж держит
+d19._restarting = True
+d19._restart_proc = _Proc19([1])    # замена уже мертва
+t19 = threading.Thread(target=d19._restart_stop, daemon=True)
+t19.start()
+t19.join(timeout=5.0)
+check('п105: замена умерла — стоп не случился',
+      not d19.stop_event.is_set())
+check('п105: перезапуск отменён — флаг _restarting сброшен',
+      d19._restarting is False and d19._restart_proc is None)
+check('п105: уведомление в чат админа (код возврата)',
+      len(d19.ctx.api.sent) == 1
+      and d19.ctx.api.sent[0][0] == cfg.admins[0]
+      and 'Перезапуск не удался' in d19.ctx.api.sent[0][1]
+      and 'код возврата 1' in d19.ctx.api.sent[0][1])
+
+# 19.2 Замена жива (poll — None): после grace стоп как раньше
+d19b = agentd.AgentDaemon(_AbortCtx19(), None, 'allow')
+d19b._drain_timeout = 0.2
+d19b._restart_handshake_grace = 0.4
+d19b._restarting = True
+d19b._restart_proc = _Proc19([])
+t19b = threading.Thread(target=d19b._restart_stop, daemon=True)
+t19b.start()
+t19b.join(timeout=5.0)
+check('п105: замена жива — стоп после grace',
+      d19b.stop_event.is_set())
+check('п105: замена жива — уведомлений нет',
+      len(d19b.ctx.api.sent) == 0)
+
+# 19.3 Смерть внутри окна grace (жив, жив, умер) — отмена
+d19c = agentd.AgentDaemon(_AbortCtx19(), None, 'allow')
+d19c._drain_timeout = 0.1
+d19c._restart_handshake_grace = 1.5
+d19c._restarting = True
+d19c._restart_proc = _Proc19([None, None, 3])
+t19c = threading.Thread(target=d19c._restart_stop, daemon=True)
+t19c.start()
+t19c.join(timeout=5.0)
+check('п105: смерть в окне grace — отмена',
+      not d19c.stop_event.is_set() and d19c._restarting is False)
+check('п105: смерть в окне grace — уведомление (код 3)',
+      len(d19c.ctx.api.sent) == 1
+      and 'код возврата 3' in d19c.ctx.api.sent[0][1])
+
+# 19.4 Сбой отправки уведомления — демон не падает, warning в лог
+cap19 = []
+
+
+class _Capture19(logging.Handler):
+    def emit(self, record):
+        cap19.append(record)
+
+
+log19 = logging.getLogger('tg_cli')
+h19 = _Capture19()
+log19.addHandler(h19)
+d19d = agentd.AgentDaemon(_AbortCtx19(boom=True), None, 'allow')
+d19d._drain_timeout = 0.1
+d19d._restarting = True
+d19d._restart_proc = _Proc19([5])
+raised19 = False
+try:
+    d19d._restart_stop()      # прямой вызов: дренаж мгновенный
+except Exception:
+    raised19 = True
+finally:
+    log19.removeHandler(h19)
+check('п105: сбой отправки — демон не падает', raised19 is False)
+check('п105: сбой отправки — warning в лог',
+      any(r.levelno >= logging.WARNING
+          and 'перезапуск отменён' in r.getMessage()
+          for r in cap19))
+check('п105: сбой отправки — отмена держится',
+      not d19d.stop_event.is_set())
+
+# 19.5 Админы не настроены — _confirm_chat None: warning, без падения
+p19e = TMP / 'cfg19e.json'
+p19e.write_text(json.dumps({'token': 'X',
+                            'agent_port': free_port()}), encoding='utf-8')
+d19e = agentd.AgentDaemon(_AbortCtx19(config=Config(str(p19e))),
+                          None, 'allow')
+d19e._drain_timeout = 0.1
+d19e._restarting = True
+d19e._restart_proc = _Proc19([6])
+raised19e = False
+try:
+    d19e._restart_stop()
+except Exception:
+    raised19e = True
+check('п105: админы не настроены — без падения', raised19e is False)
+check('п105: админы не настроены — отмена держится, отправки нет',
+      not d19e.stop_event.is_set() and d19e._restarting is False
+      and len(d19e.ctx.api.sent) == 0)
+
+# 19.6 Стаб без poll() — проверок нет, стоп как раньше
+#      (стабы старых тестов: объекты только с pid)
+d19f = make_daemon()
+d19f._drain_timeout = 0.1
+d19f._restart_proc = type('P', (), {'pid': 1})()
+raised19f = False
+try:
+    d19f._restart_stop()
+except Exception:
+    raised19f = True
+check('п105: стаб без poll — без падения, стоп как раньше',
+      raised19f is False and d19f.stop_event.is_set())
+
+# 19.7 После отмены — повторный restart работает (флаг сброшен)
+d19._harness_busy = False
+agentd.spawn_detached = fake_spawn
+try:
+    r19 = d19.op_restart({})
+    check('п105: после отмены — повторный restart работает',
+          r19.get('restarting') is True)
+finally:
+    agentd.spawn_detached = real_spawn
 
 # Итог
 print()

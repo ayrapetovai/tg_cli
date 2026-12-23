@@ -67,8 +67,9 @@ from .agentd_util import (AGENT_BACKOFF_BASE, AGENT_BACKOFF_CAP,
                           HARNESS_TYPING_SAFETY_CAP,
                           HARNESS_VISION_MAX_BYTES, MEDIA_INDEX_CAP,
                           RAW_RING, RESTART_DRAIN_TIMEOUT,
-                          RESTART_PORT_MARGIN, RESTART_REPORT_ENV,
-                          RESTART_WAIT_ENV, SCHED_TASK_MARK,
+                          RESTART_HANDSHAKE_GRACE, RESTART_PORT_MARGIN,
+                          RESTART_REPORT_ENV, RESTART_WAIT_ENV,
+                          SCHED_TASK_MARK,
                           SCHED_TEXT_MARK, SENT_LOG_CAP, SENT_ORIGINS,
                           SENT_TEXT_CAP, USER_LOGIN_RETRY_SEC,
                           USER_UPDATES_DRAIN_SEC, _agent_image_info,
@@ -225,6 +226,13 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         self._restarting = False    # перезапуск запрошен (оп restart)
         self._restart_deadline = None  # момент форс-стопа дренажа (п46:
                                        # подсказка при повторном restart)
+        # Замена демона из spawn_detached (п105, решение владельца
+        # 2026-12-24): _restart_stop после дренажа проверяет её
+        # состояние (handshake) — умерла: перезапуск отменяется,
+        # старый демон продолжает работу. None — проверки нет
+        # (перезапуск не запрашивался; стабы тестов без poll())
+        self._restart_proc = None
+        self._restart_handshake_grace = RESTART_HANDSHAKE_GRACE
         # Pid старого демона для отчёта о перезапуске (фича 2026-12-22):
         # ставит дочка перезапуска (флаг RESTART_REPORT_ENV, _agent_serve);
         # None — отчёт не нужен (обычный старт)
@@ -1678,6 +1686,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 self._restarting = False
             raise CommandError(
                 f'не удалось запустить замену демона: {e}') from e
+        # п105: замена сохраняется для handshake перед стопом
+        # (_restart_stop): умерла — старый демон продолжает работу
+        self._restart_proc = proc
         self.log.info('демон: перезапуск запрошен pid=%s — замена pid=%s '
                       'ждёт порт; стоп после дренажа харнеса',
                       os.getpid(), proc.pid)
@@ -1797,4 +1808,57 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         else:
             self.log.warning('демон: перезапуск — харнес не опустел за '
                              '%g с — форс-стоп', self._drain_timeout)
+        # Handshake перед стопом (п105, решение владельца
+        # 2026-12-24): если замена уже умерла — перезапуск
+        # отменяется, старый демон продолжает работу (иначе
+        # система оставалась без демона: авто-перезапуск при
+        # падении удалён — решение владельца 2026-12-22). Окно
+        # grace: замена могла ещё стартовать (валидация/импорты)
+        # — смерть в окне есть вердикт; жива после grace — ждёт
+        # порт (без нас не продолжит), стоп как раньше. Стаб без
+        # poll() (старые тесты) — проверки нет. Остаточный риск:
+        # смерть замены в окне между проверкой и освобождением
+        # порта — приемлемо (задокументировано в п105).
+        proc = self._restart_proc
+        poll = getattr(proc, 'poll', None) if proc is not None else None
+        if callable(poll):
+            deadline = time.time() + self._restart_handshake_grace
+            while True:
+                rc = poll()
+                if rc is not None:
+                    with self.lock:
+                        self._restarting = False
+                        self._restart_deadline = None
+                        self._restart_proc = None
+                    self.log.warning(
+                        'демон: замена не поднялась (код возврата %s) — '
+                        'перезапуск отменён: старый демон продолжает '
+                        'работу', rc)
+                    self._notify_restart_aborted(rc)
+                    return
+                if time.time() >= deadline:
+                    break
+                time.sleep(0.2)
         self.stop_event.set()
+
+    def _notify_restart_aborted(self, rc):
+        """Уведомление об отмене перезапуска (п105): замена демона не
+        поднялась — старый демон продолжает работу. Канал —
+        _confirm_chat() (личка первого админа, тот же канал, что у
+        отчёта п96). Сбой отправки — warning в лог (демон от него не
+        падает: отмена уже свершилась)."""
+        chat = self._confirm_chat()
+        if chat is None:
+            self.log.warning('перезапуск отменён: админы не настроены — '
+                             'уведомление пропущено')
+            return
+        note = (f'⚠️ Перезапуск не удался: демон-замена не поднялся '
+                f'(код возврата {rc}) — старый демон '
+                f'(pid {os.getpid()}) продолжает работу; '
+                f'подробности — client.log')
+        try:
+            self.api.send_message(chat, note)
+            self.log.info('перезапуск отменён: уведомление отправлено '
+                          'в чат %s', chat)
+        except Exception as e:
+            self.log.warning('перезапуск отменён: сбой отправки: %s', e)
