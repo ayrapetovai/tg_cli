@@ -2484,8 +2484,8 @@ d32g._harness_turn('-100', {'message_id': 15, 'text': '/wipe',
                             'chat_type': 'group', 'author_id': '777',
                             'author': 'Саша', 'admin': False,
                             'chat': 'Группа'})
-assert (set(d32g.harness.sessions.chats()) == {'-100:42'},
-        d32g.harness.sessions.chats())
+assert set(d32g.harness.sessions.chats()) == {'-100:42'}, \
+    d32g.harness.sessions.chats()
 # ж. _harness_session (п101-фикс): ключ сессии хода — составной;
 #      cd/workdir группового хода пишут в сессию ХОДА, не в
 #      ghost-ключ чата; демон ставит ключ в ходе (после е — ход

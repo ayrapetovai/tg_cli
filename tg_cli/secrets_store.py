@@ -7,10 +7,11 @@ auth-токен сокета агент-демона, api_key endpoint'а хар
 websearch) хранятся ТОЛЬКО в keyring ОС — сервис 'tg-harness'
 (Windows: Credential Manager; Linux: SecretService/KWallet;
 macOS: Keychain). config.json секретов не содержит: легаси-текст
-переносится при старте демона (Config.migrate_secrets) или командой
-`secrets migrate`. Пароль Telegram (2FA) не хранится нигде
-(решение владельца): вводится скрытым prompt'ом только на время
-входа.
+переносится разовым скриптом migrate_secrets.py в корне репозитория
+(решение владельца 2026-12-23: миграция — админ-операция, демон на
+старте не мигрирует и config.json не пишет). Пароль Telegram (2FA)
+не хранится нигде (решение владельца): вводится скрытым prompt'ом
+только на время входа.
 
 MemoryStore — тестовый хук (окружение TG_CLI_SECRETS_MEMORY) и
 демо: словарь в памяти, на диск ничего не пишет. KeyringStore —

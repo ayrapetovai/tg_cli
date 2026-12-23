@@ -85,7 +85,6 @@ from .harness import (Harness, LLMClient, SessionStore, TokenBudget,
                       WebSearchBudget)
 from .logging_setup import get_logger as _get_log
 from .mcp import McpManager
-from .secrets_store import SecretError
 from .user_api import UserApi, UserApiError
 
 # Миксины (разгрузка 2026-12-22): методы AgentDaemon — в них
@@ -137,17 +136,12 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                  restart_report_from=None):
         self.ctx = ctx
         self.cfg = ctx.config
-        # п103 уровень 1 (решение владельца 2026-12-23): мигрировать
-        # plaintext-секреты из config.json в keyring — однократно и
-        # идемпотентно; keyring обязательная зависимость (без него
-        # старт отклоняется с подсказкой pip install keyring)
-        try:
-            moved = self.cfg.migrate_secrets()
-        except SecretError as e:
-            raise CommandError(str(e)) from None
-        if moved:
-            _get_log().info('демон: секреты мигрированы в keyring: %s',
-                            ', '.join(moved))
+        # Секреты демон только читает (п103 уровень 1): фолбэк
+        # «plaintext config.json → keyring» — в Config._secret_get;
+        # миграция plaintext — разовая админ-операция, скрипт
+        # migrate_secrets.py в корне репозитория (решение владельца
+        # 2026-12-23: на старте демон не мигрирует и config.json
+        # не пишет)
         # Плейсхолдер токена в конфиге — отказ старта с понятной
         # причиной (п72): иначе непонятный 401 от getMe на первом
         # опросе

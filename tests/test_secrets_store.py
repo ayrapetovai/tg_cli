@@ -6,10 +6,11 @@
 окружения TG_CLI_SECRETS_MEMORY → MemoryStore, кеш на процесс);
 Config — чтение секрета (plaintext-легаси приоритетнее keyring),
 сеттеры (только keyring, plaintext срезается из data и json),
-migrate_secrets (однократность, идемпотентность, плейсхолдеры
-пропускаются), secret_status, ensure_agent_auth, delete_secret,
-clear_token, set_user_api (int-преобразование api_id),
-KeyringStore без пакета keyring — понятный SecretError.
+secret_status, ensure_agent_auth, delete_secret, clear_token,
+set_user_api (int-преобразование api_id), KeyringStore без пакета
+keyring — понятный SecretError. Миграция plaintext из config.json —
+отдельный скрипт migrate_secrets.py (корень репозитория): проверки
+в tests/test_migrate_secrets.py.
 
 Запуск: python test_secrets_store.py (cwd не важен)."""
 import json
@@ -93,35 +94,15 @@ check('set_token: token_source — keyring', cfg.token_source == 'keyring')
 saved = json.loads(p.read_text(encoding='utf-8'))
 check('set_token: в json-файле токена нет', saved['token'] is None)
 
-# 5. migrate_secrets: plaintext → keyring, идемпотентно,
-#    плейсхолдеры пропускаются
+# 6. secret_status: keyring / placeholder / не задан
+#    (миграция plaintext — в tests/test_migrate_secrets.py)
 p2 = TMP / 'cfg2.json'
-p2.write_text(json.dumps({
-    'token': '<Telegram bot API KEY>',       # плейсхолдер — не мигрируем
-    'user_api_hash': 'a' * 32,
-    'harness': {'api_key': 'sk-123', 'model': 'm'},
-}), encoding='utf-8')
+p2.write_text(json.dumps({'token': '<Telegram bot API KEY>'}),
+              encoding='utf-8')
 store2 = secrets_store.MemoryStore()
 cfg2 = Config(str(p2), secrets=store2)
-moved = cfg2.migrate_secrets()
-check('migrate: перенесённые поля',
-      sorted(moved) == ['harness_api_key', 'user_api_hash'])
-check('migrate: плейсхолдер пропущен',
-      store2.get('token') is None and str(cfg2.data['token']).startswith('<'))
-check('migrate: hash в keyring', store2.get('user_api_hash') == 'a' * 32)
-check('migrate: plaintext срезан', cfg2.data['user_api_hash'] is None)
-check('migrate: вложенное поле (harness.api_key)',
-      store2.get('harness_api_key') == 'sk-123'
-      and cfg2.data['harness']['api_key'] is None)
-check('migrate: идемпотентно (второй прогон — нечего)',
-      cfg2.migrate_secrets() == [])
-saved2 = json.loads(p2.read_text(encoding='utf-8'))
-check('migrate: в json-файле секретов нет',
-      saved2['user_api_hash'] is None
-      and saved2['harness']['api_key'] is None)
-
-# 6. secret_status: keyring / placeholder / не задан
-check('status: keyring', cfg2.secret_status('user_api_hash') == 'keyring')
+store2.set('harness_api_key', 'sk-123')
+check('status: keyring', cfg2.secret_status('harness_api_key') == 'keyring')
 check('status: placeholder', cfg2.secret_status('token') == 'placeholder')
 check('status: не задан', cfg2.secret_status('websearch_api_key') is None)
 check('status: легаси-конфиг', cfg.secret_status('user_phone') == 'config')

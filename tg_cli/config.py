@@ -666,28 +666,6 @@ class Config:
             pass
         return None
 
-    def migrate_secrets(self):
-        """Перенести plaintext-секреты из config.json в keyring (п103
-        уровень 1, решение владельца 2026-12-23). Однократно и
-        идемпотентно: после миграции plaintext'ы пусты; плейсхолдеры
-        шаблона (<...>) не мигрируются.
-
-        Возвращает список имён перенесённых полей (для отчёта).
-        SecretError (keyring недоступен) — наружу: keyring обязательная
-        зависимость, без него секреты хранить нельзя."""
-        moved = []
-        for name, _path, _desc in SECRET_FIELDS:
-            path = _field_path(name)
-            v = _get_path(self.data, path)
-            if v is None or not str(v).strip() or is_placeholder(v):
-                continue
-            self._secrets.set(name, str(v).strip())
-            _set_path(self.data, path, None)
-            moved.append(name)
-        if moved:
-            self.save()
-        return moved
-
     # ---- бэкенд и user-режим -------------------------------------------------
     @property
     def backend(self):

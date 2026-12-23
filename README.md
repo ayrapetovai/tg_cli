@@ -385,7 +385,7 @@ Backend'ы автодополнения: readline (Unix) или pyreadline3 (Win
 |---|---|
 | `login` | сохранить токен и проверить его (getMe); токен — скрытый prompt (через командную строку запрещён); если токен уже есть — повторный вход по сохранённому |
 | `logout` | удалить токен (keyring и конфиг) |
-| `secrets list\|set\|delete\|migrate` | секреты (keyring, сервис `tg-harness`): что задано; записать (скрытый ввод); удалить; смигрировать легаси-plaintext из config.json |
+| `secrets list\|set\|delete` | секреты (keyring, сервис `tg-harness`): что задано; записать (скрытый ввод); удалить; перенос легаси-plaintext из config.json — скрипт `migrate_secrets.py` |
 | `user <подкоманда>` | user-режим (MTProto): `status`, `api [api_id]` (api_hash — скрытый prompt), `login` (телефон — prompt), `logout`, `on\|off`, `throttle [мин] [макс]` (анти-flood пауза) |
 | `status` | настройки сессии (токен маскируется, показан бэкенд) |
 | `setchat [chat_id]` | чат по умолчанию; без аргумента — показать текущий |
@@ -918,9 +918,10 @@ join-ятся пробелами): `send 123 привет как дела`.
 только в keyring (сервис `tg-harness`; п103 уровень 1) — `token`,
 `user_api_id`, `user_api_hash`, `user_phone`, `agent_auth`,
 `harness.api_key`, `harness.websearch_api_key`. Управление — команда
-`secrets` (list/set/delete/migrate); легаси-plaintext из старого
-config.json переносится в keyring при старте демона или
-`secrets migrate`.
+`secrets` (list/set/delete); легаси-plaintext из старого config.json
+переносится в keyring скриптом `python migrate_secrets.py` (разовая
+админ-операция; демон на старте не мигрирует — решение владельца
+2026-12-23).
 
 Лимиты историй (независимые друг от друга; значение ≤0 — лимит выключен):
 - `history_max_mb` / `history_max_messages` — память истории сессии REPL
@@ -1372,7 +1373,8 @@ icacls %USERPROFILE%\.tg_cli /inheritance:r
   п103 уровень 1, решение владельца 2026-12-23): токен бота,
   api_id/api_hash/телефон user-режима, auth-токен демона, ключи API
   (harness/websearch). `config.json` секретов не содержит (легаси-
-  plaintext мигрируется при старте демона или `secrets migrate`).
+  plaintext переносится скриптом `python migrate_secrets.py` —
+  разово, демон не мигрирует на старте).
   keyring — обязательная зависимость: `pip install keyring`.
 - Ввод секретов — только скрытым prompt'ом (`login`, `user api`,
   `secrets set`): через командную строку запрещён (argv виден всем

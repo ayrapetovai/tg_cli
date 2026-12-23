@@ -4201,8 +4201,11 @@ keyring» (детерминированно для старых файлов/ф�
 (set_token/set_user_api/set_user_phone/ensure_agent_auth/
 set_harness_api_key/set_websearch_api_key/set_secret) пишут
 только keyring и срезают plaintext из config.json;
-migrate_secrets — однократная идемпотентная миграция на старте
-демена (AgentDaemon.__init__) + команда `secrets migrate`;
+миграция — разовый скрипт `migrate_secrets.py` в корне
+репозитория (уточнение решения владельца 2026-12-23: миграция —
+админ-операция, не рантайм-логика: демон на старте не мигрирует
+и config.json не пишет, только читает секреты; команда
+`secrets migrate` удалена);
 плейсхолдеры шаблона (<...>) не мигрируются. Ввод секретов —
 только скрытый prompt (login, user api [api_id], secrets set;
 телефон/api_id — видимый prompt, идентификаторы, не пароли);
@@ -4214,7 +4217,8 @@ migrate_secrets — однократная идемпотентная мигра
 установка отклоняется (запрос владельца 2026-12-23); uninstall —
 purge записей keyring сервиса (решение владельца); requirements.txt
 — keyring в обязательные. Тесты: tests/test_secrets_store.py
-(44 проверки).
+(38 проверок) + tests/test_migrate_secrets.py (16 проверок
+скрипта миграции).
 
 Точки решения владельца (ответ 2026-12-23):
 - скоуп полей: token, user_api_id, user_api_hash, user_phone,
@@ -4225,7 +4229,10 @@ purge записей keyring сервиса (решение владельца);
 - ввод секретов — только скрытый prompt (getpass), не argv;
 - 2FA-пароль Telegram НЕ хранится нигде (ни в keyring, ни в
   config.json): вводится getpass только на время входа;
-- purge записей keyring — при uninstall.
+- purge записей keyring — при uninstall;
+- миграция plaintext — разовый скрипт migrate_secrets.py в корне
+  репозитория, не миграция на старте демона; команда `secrets
+  migrate` удалена (уточнение решения владельца 2026-12-23).
 
 Уточнение реализации (к сведению владельца): api_id и телефон —
 идентификаторы, вводятся видимым prompt'ом (не getpass — набор
