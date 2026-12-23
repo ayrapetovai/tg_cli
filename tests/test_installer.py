@@ -123,20 +123,59 @@ assert 'плейсхолдеры в конфиге' not in out, out
 print('2b. п72 OK: отчёт о плейсхолдерах (шаблон — все 4 поля;'
       ' заполненный конфиг — отчёта нет)')
 
-# 2c. п103 уровень 1: keyring — ОБЯЗАТЕЛЬНАЯ зависимость: установка
-#     без него отклоняется (проверка до создания конфига)
+# 2c. п103 уровень 1: keyring обязателен — при отсутствии установщик
+#     ставит зависимости сам (стабы: check_keyring/install_dependencies);
+#     сбой установки — отказ с ручной подсказкой
 orig_check_keyring = installer.check_keyring
-installer.check_keyring = lambda: (False, 'не установлен')
+orig_install_deps = installer.install_dependencies
+kr_calls = {'n': 0}
+
+
+def fake_check_keyring():
+    kr_calls['n'] += 1
+    # 1-й вызов — не установлен; после установки (n>=2) — установлен
+    return ((False, 'не установлен') if kr_calls['n'] == 1
+            else (True, 'установлен'))
+
+
+dep_calls = []
+
+
+def fake_install_ok():
+    dep_calls.append(1)
+    return True, 'установлены (стаб)'
+
+
+kr_dir = TMP / 'cfg_no_keyring'
+installer.check_keyring = fake_check_keyring
+installer.install_dependencies = fake_install_ok
 try:
-    kr_dir = TMP / 'cfg_no_keyring'
     rc, out = quiet(installer.do_install, kr_dir, installer.REPO_DIR,
                     dry_run=False)
-    assert rc == 1, out
-    assert 'keyring' in out and 'pip install keyring' in out, out
-    assert not kr_dir.exists(), 'каталог создан вопреки отказу!'
+    assert rc == 0, out
+    assert dep_calls, 'зависимости не ставились!'
+    assert 'ставлю обязательные зависимости' in out, out
+    assert kr_dir.is_dir(), 'конфиг должен быть создан после установки'
 finally:
     installer.check_keyring = orig_check_keyring
-print('2c. п103 OK: keyring обязателен — установка без него отклонена')
+    installer.install_dependencies = orig_install_deps
+print('2c. п103 OK: keyring отсутствует — установщик ставит сам')
+
+# 2c2. сбой установки зависимостей — отказ с ручной подсказкой
+kr_calls['n'] = 0
+installer.check_keyring = fake_check_keyring
+installer.install_dependencies = lambda: (False, 'нет сети')
+try:
+    kr_dir2 = TMP / 'cfg_no_keyring2'
+    rc, out = quiet(installer.do_install, kr_dir2, installer.REPO_DIR,
+                    dry_run=False)
+    assert rc == 1, out
+    assert 'нет сети' in out and 'pip install keyring' in out, out
+    assert not kr_dir2.exists(), 'каталог создан вопреки отказу!'
+finally:
+    installer.check_keyring = orig_check_keyring
+    installer.install_dependencies = orig_install_deps
+print('2c2. п103 OK: сбой установки зависимостей — установка отклонена')
 
 # 2d. п103 (запрос владельца 2026-12-23): функциональная проба
 #     хранилища после установки — сбой отклоняет установку с

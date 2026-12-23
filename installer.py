@@ -5,7 +5,10 @@
 install (решение владельца, п47 PROPOSALS.md):
   1. проверки: Python >= 3.9 (фатально), целостность репозитория
      (main.py, tg_cli/, шаблон), опциональные компоненты — справочно
-     (telethon, pyreadline3, PyAV, Piper, faster-whisper — не обязательны);
+     (telethon, pyreadline3, PyAV, Piper, faster-whisper — не
+     обязательны); keyring (обязательный, п103 уровень 1) — при
+     отсутствии установщик ставит зависимости сам (pip install -r
+     requirements.txt; решение владельца 2026-12-23);
   2. создание каталога конфига (~/.tg_cli или --config-dir) приватным
      (security.create_private_dir: POSIX 0700, Windows — icacls);
   3. копирование шаблона конфига (config.template.json — под контролем
@@ -47,6 +50,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -135,6 +139,28 @@ def check_keyring():
                  'уровень 1): pip install keyring')
 
 
+def install_dependencies():
+    """Автоустановка обязательных зависимостей: pip install -r
+    requirements.txt (единственный источник правды; сейчас — keyring).
+    Решение владельца 2026-12-23: установщик ставит зависимости сам —
+    сценарий обновления git pull → installer.py install →
+    migrate_secrets.py, без отдельного шага pip. Возвращает (ok,
+    описание)."""
+    req = REPO_DIR / 'requirements.txt'
+    cmd = [sys.executable, '-m', 'pip', 'install', '-r', str(req)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', timeout=600)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, f'pip не запускается: {e}'
+    if r.returncode != 0:
+        tail = [ln for ln in (r.stderr or r.stdout or '').splitlines()
+                if ln.strip()]
+        return False, (('pip: ' + tail[-1]) if tail
+                       else f'pip: код выхода {r.returncode}')
+    return True, 'установлены (pip install -r requirements.txt)'
+
+
 def _keyring_fix_hint(err):
     """Понятное описание сбоя хранилища секретов + пути исправления
     по ОС (после установки, п103 уровень 1; запрос владельца
@@ -219,13 +245,32 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False):
     if not ok:
         return 1
     ok, detail = check_keyring()
-    print(f'  [{"ok" if ok else "FAIL"}] keyring (хранилище секретов ОС): '
-          f'{detail}')
-    if not ok:
-        print('  [FAIL] установка отклонена: keyring — обязательная '
-              'зависимость (секреты хранятся только в keyring, п103 '
-              'уровень 1). Установка: pip install keyring')
-        return 1
+    if ok:
+        print(f'  [ok] keyring (хранилище секретов ОС): {detail}')
+    elif dry_run:
+        print('  [dry-run] keyring не установлен — реальная установка'
+              ' поставила бы зависимости (pip install -r '
+              'requirements.txt)')
+    else:
+        # Обязательная зависимость отсутствует — установщик ставит
+        # сам (решение владельца 2026-12-23: сценарий обновления без
+        # отдельного шага pip)
+        print('  [!!] keyring не установлен — ставлю обязательные'
+              ' зависимости: pip install -r requirements.txt')
+        dep_ok, dep_detail = install_dependencies()
+        if not dep_ok:
+            print(f'  [FAIL] зависимости не установлены: {dep_detail}')
+            print('  [FAIL] установка отклонена: keyring — обязательная'
+                  ' зависимость (п103 уровень 1). Вручную:'
+                  ' pip install keyring')
+            return 1
+        ok, detail = check_keyring()
+        if not ok:
+            print('  [FAIL] установка отклонена: keyring не обнаружен и'
+                  ' после установки зависимостей. Вручную:'
+                  ' pip install keyring')
+            return 1
+        print(f'  [ok] keyring (хранилище секретов ОС): {detail}')
     missing = check_repo(repo_dir)
     if missing:
         print(f'  [FAIL] репозиторий неполон: {", ".join(missing)}')
