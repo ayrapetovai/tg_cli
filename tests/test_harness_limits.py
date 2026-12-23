@@ -8,6 +8,8 @@
 в счётчик; история сессии при лимите не засоряется; на уровне демона —
 лимит доезжает ответом в чат, админ — обычный ответ. п71: потолок
 считается по нетто (total − кэш-чтения), кэш — отдельный счётчик.
+п55.2 (решение владельца 2026-12-23): расход упавшего хода
+(LLMError) засчитывается в потолок.
 
 Запуск: python test_harness_limits.py (cwd не важен).
 """
@@ -24,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
 from tg_cli.config import Config
-from tg_cli.harness import BUDGET_TEXT, Harness, TokenBudget
+from tg_cli.harness import BUDGET_TEXT, Harness, LLMError, TokenBudget
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_limits_unit'
 if TMP.exists():
@@ -268,6 +270,43 @@ b.add('k', 20, 15)
 day5.day = '2026-12-20'
 check('нетто: смена даты сбросила счётчик и кэш',
       b.spent('k') == 0 and b.cached_today() == 0)
+
+# 10d. п55.2 (решение владельца 2026-12-23): расход упавшего хода
+# (LLMError) засчитывается в потолок — токены успешных итераций
+# до сбоя не теряются из дневного счётчика (как у TurnInterrupted)
+class FailingLLM:
+    """Первый вызов — расход 15 с тул-вызовом, второй — сбой модели."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def complete(self, messages, tools=None):
+        self.calls += 1
+        if self.calls == 1:
+            return {'text': 'думаю',
+                    'tool_calls': [{'id': 'c1', 'name': 't',
+                                    'arguments': {}}],
+                    'usage': {'prompt_tokens': 10,
+                              'completion_tokens': 5,
+                              'total_tokens': 15,
+                              'cached_tokens': 0}}
+        raise LLMError('сбой модели (тест п55.2)')
+
+
+day6 = FakeDay()
+budget = TokenBudget(100, day_fn=day6)
+llm6 = FailingLLM()
+h6 = Harness(llm6, budget=budget)
+try:
+    h6.handle(80, 'упавший ход', author_id='fail1')
+    check('п55.2: LLMError проброшен наверх', False)
+except LLMError:
+    check('п55.2: LLMError проброшен наверх', True)
+check('п55.2: модель вызвана дважды (итерация + сбой)', llm6.calls == 2)
+check('п55.2: расход упавшего хода засчитан в потолок (15)',
+      budget.spent('fail1') == 15)
+check('п55.2: история хода откачена (учёт не мешает откату)',
+      len(h6.sessions.get(80).history) == 0)
 
 # Итог
 print()

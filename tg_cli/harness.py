@@ -2022,6 +2022,13 @@ class Harness:
                     self.maybe_compact(session, sys_text=sys_text,
                                        tools=tools, force=True,
                                        chat_key=skey)
+                # Расход до сбоя реальный — в потолок засчитываем
+                # (решение владельца 2026-12-23, п55.2: как у
+                # TurnInterrupted — токены успешных итераций
+                # упавшего хода не теряются из дневного счётчика)
+                if self.budget is not None:
+                    self.budget.add(bkey, usage['total_tokens'],
+                                    usage['cached_tokens'])
                 raise
             except TurnInterrupted as e:
                 # Жёсткое прерывание хода (п50: /stop админа): откат
