@@ -308,7 +308,8 @@ def secrets_setup(cfg):
     print('    - только в keyring ОС, сервис "tg-harness":')
     print('      Windows — Credential Manager; macOS — Keychain;')
     print('      Linux — SecretService/KWallet;')
-    print('    - config.json секретов не содержит (поля null);')
+    print('    - config.json секретов не содержит (полей в схеме нет,'
+          ' п106);')
     print('    - ввод скрытый (пароль не эхо); идентификаторы')
     print('      (api_id, телефон) — видимый prompt;')
     print('    - пароль Telegram (2FA) не хранится нигде;')

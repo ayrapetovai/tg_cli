@@ -27,6 +27,10 @@ from tg_cli import security
 from tg_cli import user_api
 from tg_cli.commands import Context
 from tg_cli.config import Config
+from tg_cli import secrets_store  # noqa: E402
+
+# Токен демона — только keyring (п106): инъекция в хранилище процесса
+secrets_store.default_store().set('token', 'x')
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_unit'
 if TMP.exists():

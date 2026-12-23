@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .api import MockApi, TelegramApi, TelegramError
-from .config import ENV_TOKEN, is_placeholder, mask_token
+from .config import is_placeholder, mask_token
 from .logging_setup import get_logger as _get_log
 from .secrets_store import SecretError
 from .ui import Colors
@@ -331,9 +331,10 @@ def cmd_login(ctx, args, ui):
             'запросят скрытым вводом')
     token = ctx.config.token
     if token and is_placeholder(token):
-        token = None    # плейсхолдер шаблона — не задан
+        token = None    # плейсхолдер в keyring — не задан (переводим
+                        # на скрытый ввод)
     if token:
-        # Повторный вход без ввода токена: он уже есть в env или хранилище
+        # Повторный вход без ввода токена: он уже есть в keyring
         who = ctx.api.get_me()  # бросит TelegramError при невалидном токене
         src = ctx.config.token_source
         ui.success(f'Уже залогинен: {who.get("first_name", "?")} '
@@ -342,9 +343,9 @@ def cmd_login(ctx, args, ui):
         return
     if not sys.stdin.isatty():
         raise CommandError(
-            f'Сохранённого токена нет и интерактивного ввода нет: задай '
-            f'переменную окружения {ENV_TOKEN} или запусти login в '
-            'терминале (токен введут скрытым prompt\'ом)')
+            'Сохранённого токена нет и интерактивного ввода нет: '
+            'запусти login в терминале (токен введут скрытым '
+            "prompt'ом)")
     token = getpass.getpass('Токен бота (@BotFather, скрытый ввод): ')
     token = token.strip() if token else ''
     if not token:
@@ -364,28 +365,24 @@ def cmd_login(ctx, args, ui):
                f'Бот: {who.get("first_name", "?")} (@{who.get("username", "?")})')
 
 
-@command('logout', 'logout', 'Удалить сохранённый токен (keyring и конфиг)')
+@command('logout', 'logout', 'Удалить сохранённый токен из keyring')
 def cmd_logout(ctx, args, ui):
-    src = ctx.config.token_source or ''
-    if not src or src.startswith('env'):
-        # переменная окружения — не «сохранённый» токен
+    if not ctx.config.token_source:
         ui.warn('Токен и так не задан')
-        return
-    if is_placeholder(ctx.config.token):
-        ui.warn('Токен в конфиге — плейсхолдер шаблона, не задан')
         return
     try:
         ctx.config.clear_token()
     except SecretError as e:
         raise CommandError(str(e)) from None
-    ui.success('Токен удалён (keyring и конфиг)')
+    ui.success('Токен удалён из keyring')
 
 
 @command('secrets', 'secrets list|set <поле>|delete <поле>',
          'Секреты (keyring, сервис tg-harness; п103 уровень 1): '
          'list — что задано; set <поле> — скрытый ввод значения; '
-         'delete <поле> — удалить. Перенос легаси-plaintext из '
-         'config.json — скрипт migrate_secrets.py в корне репозитория')
+         'delete <поле> — удалить. Очистку легаси-полей из '
+         'config.json делает скрипт migrate_secrets.py в корне '
+         'репозитория')
 def cmd_secrets(ctx, args, ui):
     import getpass
 
@@ -398,10 +395,7 @@ def cmd_secrets(ctx, args, ui):
         if len(args) > 1:
             raise CommandError('Использование: secrets list')
         ui.print('Секреты (keyring, сервис tg-harness):')
-        states = {'keyring': 'задан (keyring)',
-                  'config': 'задан (конфиг — легаси; migrate_secrets.py)',
-                  'placeholder': 'плейсхолдер (заполни: secrets set '
-                                 '/ login)'}
+        states = {'keyring': 'задан (keyring)'}
         for name, _path, desc in SECRET_FIELDS:
             st = ctx.config.secret_status(name)
             ui.print(f'  {name:<20} {states.get(st, "не задан"):<44}'

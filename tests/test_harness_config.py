@@ -5,14 +5,15 @@
   * нет файла конфига — дефолты, ошибок нет;
   * нет секции harness — дефолты, ошибок нет;
   * enabled=true без model — ошибка (демон отказывается стартовать);
-    api_key опционален (локальный endpoint может не требовать ключ);
+    ключ endpoint'а — в keyring (п106: в секции harness поля нет);
     корректная секция — ошибок нет;
   * битый файл и мусор в секции — load() терпит, дефолты;
   * частичная секция — пропущенные ключи берут дефолты через свойства;
   * числа: мусор/отрицательные — дефолт, token_cap_per_day=0 — выключен;
   * prompts: override, обрезка пробелов, пустая строка — None;
-  * п72: плейсхолдеры шаблона <...> — отказ старта (harness-поля при
-    enabled=true, токен — всегда); find_placeholders/token_*_error;
+  * п72 → п106: плейсхолдеры шаблона <...> — отказ старта (harness-
+    поля при enabled=true; токен не задан/плейсхолдер в keyring —
+    всегда); find_placeholders/token_error;
   * MCP (план поддержки, фаза 1): структура harness.mcp — отказ
     старта при мусоре (mcp/имя/command/env/cwd/disabled);
     disabled-сервер не проверяется; неизвестные ключи сервера —
@@ -44,10 +45,14 @@ os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tg_cli import agentd
+from tg_cli import agentd, secrets_store
 from tg_cli.commands import CommandError
 from tg_cli.config import (HARNESS_DEFAULTS, Config, find_placeholders,
-                           harness_config_error, token_placeholder_error)
+                           harness_config_error, token_error)
+
+# Токен демона — только keyring (п106): инъекция в хранилище
+# процесса (все Config файла видят его через default_store)
+secrets_store.default_store().set('token', 'x')
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_harness_unit'
 if TMP.exists():
@@ -98,30 +103,33 @@ check('нет секции: валидация молчит', harness_config_err
 check('нет секции: prompts по умолчанию',
       c.harness_prompts == {'admin': None, 'user': None})
 
-# 3. enabled=true: обязательна только model; api_key опционален
+# 3. enabled=true: обязательна только model (ключ endpoint'а —
+#    keyring, п106: в секции harness поля нет)
 c = cfg_with({'harness': {'enabled': True}})
 err = harness_config_error(c.data.get('harness'))
 check('enabled без модели: ошибка про model',
       err is not None and 'model' in err)
 c = cfg_with({'harness': {'enabled': True, 'api_key': 'sk-x'}})
 err = harness_config_error(c.data.get('harness'))
-check('enabled с ключом без модели: ошибка про model',
+check('легаси-ключ api_key в секции (п106): ошибка про model',
       err is not None and 'model' in err)
 c = cfg_with({'harness': {'enabled': True, 'model': 'm'}})
 check('enabled без ключа (локальный endpoint): ошибок нет',
       harness_config_error(c.data.get('harness')) is None)
 c = cfg_with({'harness': {'enabled': True, 'api_key': '  ', 'model': 'm'}})
-check('пробельный ключ — это просто нет ключа: ошибок нет',
+check('легаси-ключ с пробелами — неизвестный, ошибок нет',
       harness_config_error(c.data.get('harness')) is None)
 
-# 4. Корректная секция — ошибок нет, свойства читаются
-c = cfg_with({'harness': {'enabled': True, 'api_key': 'sk-x',
+# 4. Корректная секция — ошибок нет, свойства читаются (ключ — из
+#    keyring, п106)
+c = cfg_with({'harness': {'enabled': True,
                           'model': 'test-model',
                           'base_url': 'http://127.0.0.1:9/v1'}})
+secrets_store.default_store().set('harness_api_key', 'sk-x')
 check('корректная секция: валидация молчит',
       harness_config_error(c.data.get('harness')) is None)
 check('корректная секция: enabled=true', c.harness_enabled is True)
-check('корректная секция: ключ/модель/endpoint читаются',
+check('корректная секция: ключ (keyring)/модель/endpoint читаются',
       (c.harness_api_key, c.harness_model, c.harness_base_url)
       == ('sk-x', 'test-model', 'http://127.0.0.1:9/v1'))
 
@@ -204,33 +212,34 @@ check('плейсхолдер base_url: ошибка', err is not None
 c = cfg_with({'harness': {'enabled': True, 'model': 'm',
                           'api_key': '<LLM API KEY>'}})
 err = harness_config_error(c.data.get('harness'))
-check('плейсхолдер api_key: ошибка', err is not None
-      and 'api_key' in err and 'плейсхолдер' in err)
+check('легаси api_key-плейсхолдер в секции (п106): игнорируется',
+      err is None)
 c = cfg_with({'harness': {'enabled': False, 'model': '<имя модели>',
                           'base_url': '<LLM API URL>'}})
 check('enabled=false: плейсхолдеры игнорируются',
       harness_config_error(c.data.get('harness')) is None)
 
-# 4d. п72: find_placeholders и token_placeholder_error
+# 4d. п72 → п106: find_placeholders (секретные поля из схемы удалены)
+#     и token_error (токен — только keyring)
 c = cfg_with({'token': '<Telegram bot API KEY>',
               'harness': {'base_url': '<LLM API URL>',
                           'api_key': '<LLM API KEY>',
                           'model': '<имя модели>'}})
-check('find_placeholders: все 4 поля шаблона',
-      find_placeholders(c.data) == ['token', 'harness.base_url',
-                                    'harness.api_key', 'harness.model'])
+check('find_placeholders: base_url и model (п106: 2 поля)',
+      find_placeholders(c.data) == ['harness.base_url', 'harness.model'])
 c = cfg_with({'token': '123:abc', 'harness': {'model': 'm'}})
 check('find_placeholders: заполнено — пустой список',
       find_placeholders(c.data) == [])
 c = cfg_with({'token': 'sk-<x>', 'harness': {'model': 'a<b'}})
 check('find_placeholders: <...> внутри значения — не плейсхолдер',
       find_placeholders(c.data) == [])
-check('token_placeholder_error: плейсхолдер — ошибка',
-      token_placeholder_error('<Telegram bot API KEY>') is not None)
-check('token_placeholder_error: заполнен — None',
-      token_placeholder_error('123:abc') is None)
-check('token_placeholder_error: нет токена — None',
-      token_placeholder_error(None) is None)
+check('token_error: не задан — ошибка (п106)',
+      token_error(None) is not None
+      and 'не задан' in token_error(None))
+check('token_error: плейсхолдер (keyring) — ошибка',
+      token_error('<Telegram bot API KEY>') is not None)
+check('token_error: задан — None',
+      token_error('123:abc') is None)
 
 # 4e. MCP (план поддержки, фаза 1): структура harness.mcp — отказ
 #     старта при мусоре; disabled-сервер не проверяется; неизвестные
@@ -325,7 +334,7 @@ check('секция-мусор: валидация молчит', harness_config
 check('секция-мусор: числа по умолчанию', c.harness_max_iters == 25)
 
 # 8. Частичная секция — пропущенные ключи = дефолты через свойства
-c = cfg_with({'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+c = cfg_with({'harness': {'enabled': True, 'model': 'm',
                           'context_tokens_user': 5000}})
 check('частичная секция: заданное читается',
       c.harness_context_tokens_user == 5000)
@@ -355,7 +364,7 @@ check('prompts-мусор: оба None',
 # 11. Строковое enabled: 'true' — истина, 'off' — ложь
 c = cfg_with({'harness': {'enabled': 'true'}})
 check("enabled='true' — истина", c.harness_enabled is True)
-c = cfg_with({'harness': {'enabled': 'off', 'api_key': 'k', 'model': 'm'}})
+c = cfg_with({'harness': {'enabled': 'off', 'model': 'm'}})
 check("enabled='off' — ложь, валидация молчит",
       c.harness_enabled is False
       and harness_config_error(c.data.get('harness')) is None)
@@ -404,12 +413,15 @@ try:
 except CommandError as e:
     check('демон: enabled без модели — отказ старта', 'model' in str(e))
 
-bad2 = cfg_with({'token': 'x', 'harness': {'enabled': True, 'api_key': 'k'}})
+bad2 = cfg_with({'token': 'x',
+                 'harness': {'enabled': True, 'api_key': 'k'}})
 try:
     agentd.AgentDaemon(_Ctx(bad2), None, 'open')
-    check('демон: enabled без модели — отказ старта', False)
+    check('демон: enabled без модели (легаси api_key) — отказ старта',
+          False)
 except CommandError as e:
-    check('демон: enabled без модели — отказ старта', 'model' in str(e))
+    check('демон: enabled без модели (легаси api_key) — отказ старта',
+          'model' in str(e))
 
 no_key = cfg_with({'token': 'x',
                    'harness': {'enabled': True, 'model': 'm'}})
@@ -421,7 +433,7 @@ except Exception as e:
     print(f'       unexpected: {e!r}')
 
 ok_cfg = cfg_with({'token': 'x', 'harness': {'enabled': True,
-                                             'api_key': 'k', 'model': 'm'}})
+                                             'model': 'm'}})
 try:
     d = agentd.AgentDaemon(_Ctx(ok_cfg), None, 'open')
     check('демон: корректная секция — старт проходит', d.cfg.harness_enabled)
@@ -436,15 +448,38 @@ try:
 except Exception:
     check('демон: без секции harness — старт проходит (CLI-режим)', False)
 
-# 12b. п72: плейсхолдер токена — отказ старта с понятной причиной
-#      (иначе непонятный 401 от getMe на первом опросе)
-ph_tok = cfg_with({'token': '<Telegram bot API KEY>'})
+# 12b. п72 → п106: токен не задан / плейсхолдер в keyring — отказ
+#      старта с понятной причиной (иначе непонятный 401 от getMe на
+#      первом опросе); демо — офлайн-симуляция, токен не нужен
+store_tok = secrets_store.default_store()
+store_tok.delete('token')
 try:
-    agentd.AgentDaemon(_Ctx(ph_tok), None, 'open')
-    check('демон: плейсхолдер токена — отказ старта', False)
+    agentd.AgentDaemon(_Ctx(cfg_with({})), None, 'open')
+    check('демон: токен не задан — отказ старта', False)
 except CommandError as e:
-    check('демон: плейсхолдер токена — отказ старта',
+    check('демон: токен не задан — отказ старта', 'не задан' in str(e))
+store_tok.set('token', '<Telegram bot API KEY>')
+try:
+    agentd.AgentDaemon(_Ctx(cfg_with({})), None, 'open')
+    check('демон: плейсхолдер токена в keyring — отказ старта', False)
+except CommandError as e:
+    check('демон: плейсхолдер токена в keyring — отказ старта',
           'плейсхолдер' in str(e))
+
+
+class _DemoCtx(_Ctx):
+    demo = True
+
+
+store_tok.delete('token')
+try:
+    d_demo = agentd.AgentDaemon(_DemoCtx(cfg_with({})), None, 'open')
+    check('демон: без токена в демо-режиме — старт проходит',
+          d_demo.cfg.token is None)
+except Exception as e:
+    check('демон: без токена в демо-режиме — старт проходит', False)
+    print(f'       unexpected: {e!r}')
+store_tok.set('token', 'x')
 ph_h = cfg_with({'token': 'x',
                  'harness': {'enabled': True, 'model': '<имя модели>'}})
 try:

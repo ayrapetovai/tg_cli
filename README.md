@@ -72,11 +72,12 @@ Enter — да): «да» — существующий функционал по
 (`admins`); «нет» — подсказка: где конфиг и как записать ID
 вручную.
 Существующий конфиг **не перезаписывается**. Плейсхолдеры заполняются
-вручную: `<Telegram bot API KEY>` (токен), `<LLM API URL>`,
-`<LLM API KEY>`, `<имя модели>` (секция harness — при `enabled: true`).
-Незаполненные плейсхолдеры обнаруживаются автоматически: установщик
-репортит их после копирования конфига, демон отказывается стартовать
-(токен-плейсхолдер; harness-поля при `enabled: true`).
+вручную: `<LLM API URL>`, `<имя модели>` (секция harness — при
+`enabled: true`). Незаполненные плейсхолдеры обнаруживаются
+автоматически: установщик репортит их после копирования конфига,
+демон отказывается стартовать (harness-поля при `enabled: true`).
+Токен бота в конфиге не заполняется (п106): его вводят `login` или
+установка (скрытый prompt → keyring); демон без токена не стартует.
 Демон не запускается автоматически: `python main.py agent serve --detach
 --allow ID`.
 
@@ -120,8 +121,10 @@ runtime-файлы каталога конфига: `config.json*`, `client.log*
 показывает, под кем ты. Токен через командную строку ввести нельзя
 (виден всем процессам): `login` запрашивает его скрытым prompt'ом.
 
-Токен можно не хранить в keyring, а задать переменной окружения
-`TELEGRAM_BOT_TOKEN` (приоритет: env > keyring > конфиг-легаси).
+Токен живёт только в keyring (п106, решение владельца 2026-12-24):
+переменная окружения `TELEGRAM_BOT_TOKEN` больше не читается,
+plaintext-поля config.json игнорируются (очистка старого конфига —
+скрипт `migrate_secrets.py`).
 
 ## User-режим: вход под аккаунтом (MTProto)
 
@@ -400,8 +403,8 @@ Backend'ы автодополнения: readline (Unix) или pyreadline3 (Win
 | Команда | Описание |
 |---|---|
 | `login` | сохранить токен и проверить его (getMe); токен — скрытый prompt (через командную строку запрещён); если токен уже есть — повторный вход по сохранённому |
-| `logout` | удалить токен (keyring и конфиг) |
-| `secrets list\|set\|delete` | секреты (keyring, сервис `tg-harness`): что задано; записать (скрытый ввод); удалить; перенос легаси-plaintext из config.json — скрипт `migrate_secrets.py` |
+| `logout` | удалить токен из keyring |
+| `secrets list\|set\|delete` | секреты (keyring, сервис `tg-harness`): что задано; записать (скрытый ввод); удалить; очистку легаси-полей из config.json делает скрипт `migrate_secrets.py` |
 | `user <подкоманда>` | user-режим (MTProto): `status`, `api [api_id]` (api_hash — скрытый prompt), `login` (телефон — prompt), `logout`, `on\|off`, `throttle [мин] [макс]` (анти-flood пауза) |
 | `status` | настройки сессии (токен маскируется, показан бэкенд) |
 | `setchat [chat_id]` | чат по умолчанию; без аргумента — показать текущий |
@@ -784,8 +787,8 @@ python main.py agent status && python main.py agent stop
 вопрос о внесении ID админа в конфиг (`admins`).
 
 **2. Токен бота.** Команда `login` — токен введут скрытым prompt'ом и
-сохранят в keyring (или env `TELEGRAM_BOT_TOKEN`; приоритет: env >
-keyring > конфиг-легаси). Проверка — `python main.py whoami`:
+сохранят в keyring (единственное хранилище: env и config.json не
+читаются — п106). Проверка — `python main.py whoami`:
 `getMe` вернёт имя бота — токен живой.
 
 **3. Администраторы (рекомендуется).** `admins` — список ID пользователей,
@@ -883,15 +886,11 @@ join-ятся пробелами): `send 123 привет как дела`.
 
 ```json
 {
-  "token": null,
   "default_chat": null,
   "last_offset": 0,
   "chats": {"111111111": "Алиса", "-1001234567890": "Демо-группа"},
   "files": {},
   "backend": "bot",
-  "user_api_id": null,
-  "user_api_hash": null,
-  "user_phone": null,
   "user_throttle_min": 0,
   "user_throttle_max": 0,
   "msg_colors": true,
@@ -902,7 +901,6 @@ join-ятся пробелами): `send 123 привет как дела`.
   "inbox_max_messages": 10000,
   "agent_allow": null,
   "agent_port": 8765,
-  "agent_auth": null,
   "agent_interrupt_words": ["/stop"],
   "admins": null,
   "hack_ban_threshold": 3,
@@ -914,7 +912,6 @@ join-ятся пробелами): `send 123 привет как дела`.
   "harness": {
     "enabled": false,
     "base_url": "http://localhost/v1",
-    "api_key": null,
     "model": null,
     "context_tokens_user": 16000,
     "context_tokens_admin": 32000,
@@ -935,14 +932,16 @@ join-ятся пробелами): `send 123 привет как дела`.
 — `config.template.json` (его копирует установщик; набор полей
 автоматически сверяется с дефолтами кода в test_installer).
 
-Секретные поля в `config.json` всегда `null`: токены/ключи хранятся
-только в keyring (сервис `tg-harness`; п103 уровень 1) — `token`,
-`user_api_id`, `user_api_hash`, `user_phone`, `agent_auth`,
-`harness.api_key`, `harness.websearch_api_key`. Управление — команда
-`secrets` (list/set/delete); легаси-plaintext из старого config.json
-переносится в keyring скриптом `python migrate_secrets.py` (разовая
-админ-операция; демон на старте не мигрирует — решение владельца
-2026-12-23).
+Секретных полей в `config.json` **нет вовсе** (п106, решение
+владельца 2026-12-24): токены/ключи хранятся только в keyring
+(сервис `tg-harness`; п103 уровень 1) — токен бота, `user_api_id`,
+`user_api_hash`, `user_phone`, `agent_auth`, `harness.api_key`,
+`harness.websearch_api_key`. Управление — команда `secrets`
+(list/set/delete); легаси-поля старого config.json (null-заглушки или
+plaintext) игнорируются кодом, а их очистку (с переносом
+нетрывиальных значений в keyring) делает скрипт `python
+migrate_secrets.py` (разовая админ-операция; демон на старте не
+мигрирует — решение владельца 2026-12-23).
 
 Лимиты историй (независимые друг от друга; значение ≤0 — лимит выключен):
 - `history_max_mb` / `history_max_messages` — память истории сессии REPL
@@ -1396,11 +1395,12 @@ icacls %USERPROFILE%\.tg_cli /inheritance:r
 ### Хранение секретов
 
 - Секреты хранятся **только в keyring ОС** (сервис `tg-harness`;
-  п103 уровень 1, решение владельца 2026-12-23): токен бота,
-  api_id/api_hash/телефон user-режима, auth-токен демона, ключи API
-  (harness/websearch). `config.json` секретов не содержит (легаси-
-  plaintext переносится скриптом `python migrate_secrets.py` —
-  разово, демон не мигрирует на старте).
+  п103 уровень 1 + п106, решения владельца 2026-12-23/2026-12-24):
+  токен бота, api_id/api_hash/телефон user-режима, auth-токен
+  демона, ключи API (harness/websearch). В `config.json` секретных
+  полей нет вовсе (п106); легаси-поля старых конфигов игнорируются,
+  очистку с переносом значений в keyring делает скрипт
+  `python migrate_secrets.py` (разово; демон не мигрирует на старте).
   keyring — обязательная зависимость: `pip install keyring`.
 - Ввод секретов — только скрытым prompt'ом (`login`, `user api`,
   `secrets set`): через командную строку запрещён (argv виден всем

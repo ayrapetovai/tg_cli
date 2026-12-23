@@ -67,7 +67,8 @@ def dead_call(cfg, op, params=None, **kw):
     raise installer.agentd.SessionNotRunning('порт отказал')
 
 
-# 1. Шаблон: все поля конфига с дефолтами + плейсхолдеры
+# 1. Шаблон: все поля конфига с дефолтами + плейсхолдеры (секретных
+#    полей в схеме нет — п106)
 tpl_path = installer.REPO_DIR / installer.TEMPLATE_NAME
 assert tpl_path.is_file(), f'{tpl_path} — шаблона нет в репозитории'
 tpl = json.loads(tpl_path.read_text(encoding='utf-8'))
@@ -76,8 +77,13 @@ ref = Config(str(TMP / 'ref_нет_такого.json')).data  # дефолты �
 assert set(tpl) == set(ref), f'расхождение полей: {set(tpl) ^ set(ref)}'
 assert set(tpl['harness']) == set(ref['harness']), \
     f'расхождение harness: {set(tpl["harness"]) ^ set(ref["harness"])}'
-assert tpl['token'].startswith('<') and tpl['token'].endswith('>'), tpl['token']
-for key in ('base_url', 'api_key', 'model'):
+# п106: секретных полей в шаблоне нет (значения — только keyring)
+for field in ('token', 'user_api_id', 'user_api_hash', 'user_phone',
+              'agent_auth'):
+    assert field not in tpl, f'секретное поле в шаблоне: {field}'
+for field in ('api_key', 'websearch_api_key'):
+    assert field not in tpl['harness'], f'секретное поле: harness.{field}'
+for key in ('base_url', 'model'):
     v = tpl['harness'][key]
     assert isinstance(v, str) and v.startswith('<') and v.endswith('>'), v
 # дефолты кода сохранены (не плейсхолдеры)
@@ -85,8 +91,8 @@ assert tpl['agent_port'] == 8765
 assert tpl['log_max_mb'] == 5 and tpl['log_backups'] == 3
 assert tpl['harness']['enabled'] is False
 assert tpl['agent_interrupt_words'] == ['/stop']  # п88: дубль удалён
-print('1. шаблон OK: все поля конфига, плейсхолдеры (token, base_url,'
-      ' api_key, model), дефолты сохранены')
+print('1. шаблон OK: все поля конфига, плейсхолдеры (base_url, model),'
+      ' секретных полей нет (п106), дефолты сохранены')
 
 # 2. install: копирование шаблона, неповторная запись, dry-run
 cfg1 = TMP / 'cfg1'
@@ -114,28 +120,26 @@ assert (rc == 0 and not dry1.exists() and 'dry-run' in out
 print('2. install OK: копирование шаблона, чужой конфиг не перезаписан,'
       ' dry-run чист')
 
-# 2b. п72: отчёт о плейсхолдерах — свежая установка (все 4 поля
-#     шаблона) и заполненный конфиг (отчёта нет)
+# 2b. п72 → п106: отчёт о плейсхолдерах — свежая установка (2 поля
+#     шаблона: base_url, model) и заполненный конфиг (отчёта нет)
 ph_dir = TMP / 'cfg_ph'
 rc, out = quiet(installer.do_install, ph_dir, installer.REPO_DIR,
                 dry_run=False)
 assert rc == 0, out
 assert 'плейсхолдеры в конфиге' in out, out
-for field in ('token', 'harness.base_url', 'harness.api_key',
-              'harness.model'):
+for field in ('harness.base_url', 'harness.model'):
     assert field in out, out
 full_dir = TMP / 'cfg_full'
 full_dir.mkdir()
 (full_dir / 'config.json').write_text(json.dumps(
-    {'token': '123:abc', 'harness': {'enabled': True,
-                                     'base_url': 'http://x/v1',
-                                     'api_key': None, 'model': 'm'}},
+    {'harness': {'enabled': True, 'base_url': 'http://x/v1',
+                 'model': 'm'}},
     ensure_ascii=False), encoding='utf-8')
 rc, out = quiet(installer.do_install, full_dir, installer.REPO_DIR,
                 dry_run=False)
 assert rc == 0, out
 assert 'плейсхолдеры в конфиге' not in out, out
-print('2b. п72 OK: отчёт о плейсхолдерах (шаблон — все 4 поля;'
+print('2b. п72 OK: отчёт о плейсхолдерах (шаблон — base_url, model;'
       ' заполненный конфиг — отчёта нет)')
 
 # 2c. п103 уровень 1: keyring обязателен — при отсутствии установщик
@@ -269,7 +273,8 @@ assert st.get('user_api_hash') == 'hash-32', out
 saved = json.loads((TMP / 'cfg_setup_both' / 'config.json')
                    .read_text(encoding='utf-8'))
 assert saved['backend'] == 'bot' and saved['user_login_enabled'] is True, saved
-assert saved['token'] is None and saved['user_api_hash'] is None, saved
+# п106: секретных полей в конфиге нет вовсе (значения — keyring)
+assert 'token' not in saved and 'user_api_hash' not in saved, saved
 
 # Режим bot, всё пропущено (Enter): токен не задан, user-клиент выкл
 rc, out = _run_setup(True, ['1'], [''], 'cfg_setup_bot_skip', no_auth=True)

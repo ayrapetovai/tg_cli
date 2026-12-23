@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты скрипта миграции секретов migrate_secrets.py (корень
-репозитория; п103 уровень 1, решение владельца 2026-12-23: миграция —
-разовая админ-операция, демон на старте не мигрирует).
+"""Юнит-тесты скрипта очистки секретов migrate_secrets.py (корень
+репозитория; п106, решение владельца 2026-12-24: секреты только
+keyring — нетрывиальные значения переносятся в keyring, поля
+удаляются из config.json).
 
-Проверяет: перенос plaintext (верхний уровень + вложенные поля),
-плейсхолдеры пропускаются, идемпотентность, очистка config.json,
-отчёт и коды возврата main(), отсутствие конфига (явный путь — rc=1,
-дефолт — rc=0), пустой конфиг, keyring недоступен (SecretError —
-миграция не выполнена, конфиг не тронут).
+Проверяет: перенос нетрывиальных значений (верхний уровень +
+вложенные поля), удаление полей из файла (значения, null,
+плейсхолдеры), сохранение несекретных полей, идемпотентность,
+очистка без keyring (нечего переносить), отчёт и коды возврата
+main(), отсутствие конфига (явный путь — rc=1, дефолт — rc=0),
+битый конфиг, keyring недоступен при переносе (SecretError —
+очистка не выполнена, конфиг не тронут).
 
 Запуск: python test_migrate_secrets.py (cwd не важен)."""
 import contextlib
@@ -21,13 +24,11 @@ from pathlib import Path
 
 # Герметичность: тесты не трогают настоящий keyring ОС
 os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
-os.environ.pop('TELEGRAM_BOT_TOKEN', None)   # env-токен не мешает
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import migrate_secrets
 from tg_cli import secrets_store
-from tg_cli.config import Config
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_migrate_secrets'
 if TMP.exists():
@@ -57,49 +58,54 @@ def quiet_main(argv):
     return rc, buf.getvalue()
 
 
-# 1. Перенос: верхний уровень + вложенные поля; плейсхолдер
-#    пропускается; plaintext срезан; json чист
+# 1. Перенос + удаление: нетрывиальные значения — в keyring, поля
+#    удалены из файла; плейсхолдер и null — только удалены;
+#    несекретные поля сохранены
 p = TMP / 'cfg1.json'
 p.write_text(json.dumps({
     'token': '<Telegram bot API KEY>',        # плейсхолдер — не мигрируем
     'user_api_hash': 'a' * 32,
     'user_phone': '+79001112233',
+    'agent_auth': None,                       # null — только удаление
+    'default_chat': '42',                     # несекретное — сохраняется
     'harness': {'api_key': 'sk-123', 'model': 'm'},
 }), encoding='utf-8')
 store = secrets_store.MemoryStore()
-moved = migrate_secrets.migrate(p, store=store)
+moved, dropped = migrate_secrets.migrate(p, store=store)
 check('migrate: перенесённые поля',
       sorted(moved) == ['harness_api_key', 'user_api_hash', 'user_phone'])
 saved1 = json.loads(p.read_text(encoding='utf-8'))
-check('migrate: плейсхолдер пропущен',
-      store.get('token') is None
-      and str(saved1['token']).startswith('<'))
 check('migrate: hash в keyring', store.get('user_api_hash') == 'a' * 32)
 check('migrate: телефон в keyring', store.get('user_phone') == '+79001112233')
 check('migrate: вложенное поле (harness.api_key)',
       store.get('harness_api_key') == 'sk-123')
-cfg_reload = Config(str(p))
-check('migrate: plaintext срезан (data)',
-      cfg_reload.data['user_api_hash'] is None
-      and cfg_reload.data['harness']['api_key'] is None
-      and cfg_reload.data['harness']['model'] == 'm')
-check('migrate: в json-файле секретов нет',
-      saved1['user_api_hash'] is None
-      and saved1['user_phone'] is None
-      and saved1['harness']['api_key'] is None)
+check('migrate: плейсхолдер не мигрирован', store.get('token') is None)
+check('migrate: все секретные поля удалены из json',
+      'token' not in saved1 and 'user_api_hash' not in saved1
+      and 'user_phone' not in saved1 and 'agent_auth' not in saved1
+      and 'api_key' not in saved1['harness'])
+check('migrate: несекретные поля сохранены',
+      saved1.get('default_chat') == '42' and saved1['harness']['model'] == 'm')
+check('migrate: отчёт удалённых путей',
+      sorted(dropped) == ['agent_auth', 'harness.api_key', 'token',
+                          'user_api_hash', 'user_phone'])
 
-# 2. Идемпотентность: второй прогон — мигрировать нечего
-moved2 = migrate_secrets.migrate(p, store=store)
-check('migrate: идемпотентно (второй прогон — нечего)', moved2 == [])
+# 2. Идемпотентность: второй прогон — чистить нечего
+moved2, dropped2 = migrate_secrets.migrate(p, store=store)
+check('migrate: идемпотентно (второй прогон — нечего)',
+      moved2 == [] and dropped2 == [])
 
 # 3. main(): отчёт и код возврата
 p3 = TMP / 'cfg3.json'
-p3.write_text(json.dumps({'token': 't3'}), encoding='utf-8')
+p3.write_text(json.dumps({'token': 't3', 'admins': ['42']}),
+              encoding='utf-8')
 rc, out = quiet_main(['--config', str(p3)])
 check('main: rc=0 + отчёт о переносе',
       rc == 0 and 'В keyring перенесено: token' in out, out)
-check('main: отметка об очистке конфига',
-      'открытые тексты срезаны из config.json' in out, out)
+check('main: отчёт об удалении поля',
+      'Из config.json удалены поля: token' in out, out)
+saved3 = json.loads(p3.read_text(encoding='utf-8'))
+check('main: admins сохранены', saved3.get('admins') == ['42'])
 
 # 4. Отсутствие конфига: явный путь — rc=1, дефолт — rc=0
 rc, out = quiet_main(['--config', str(TMP / 'no_such.json')])
@@ -109,20 +115,45 @@ orig_default = migrate_secrets.DEFAULT_PATH
 migrate_secrets.DEFAULT_PATH = TMP / 'no_default.json'
 try:
     rc, out = quiet_main([])
-    check('main: дефолтный конфиг отсутствует — rc=0 (нечего мигрировать)',
-          rc == 0 and 'мигрировать нечего' in out, out)
+    check('main: дефолтный конфиг отсутствует — rc=0 (нечего чистить)',
+          rc == 0 and 'нечего' in out, out)
 finally:
     migrate_secrets.DEFAULT_PATH = orig_default
 
-# 5. Пустой конфиг — мигрировать нечего
+# 5. Пустой конфиг — чистить нечего; файл не перезаписан
 p5 = TMP / 'cfg5.json'
 p5.write_text('{}', encoding='utf-8')
 rc, out = quiet_main(['--config', str(p5)])
-check('main: пустой конфиг — мигрировать нечего',
-      rc == 0 and 'мигрировать нечего' in out, out)
+check('main: пустой конфиг — чистить нечего',
+      rc == 0 and 'чист' in out and 'секретных полей нет' in out, out)
 
-# 6. keyring недоступен: SecretError — миграция не выполнена,
-#    конфиг не тронут
+# 5b. Только null-поля: очистка без ключа keyring (переносить
+#     нечего — set не вызывается)
+p5b = TMP / 'cfg5b.json'
+p5b.write_text(json.dumps({'token': None, 'agent_auth': None}),
+               encoding='utf-8')
+
+
+class NoSetStore:
+    """Хранилище, падающее на set (при null-полях он не вызывается)."""
+
+    def set(self, name, value):
+        raise AssertionError('set не должен вызываться при null-полях')
+
+
+orig_ds5b = migrate_secrets.default_store
+migrate_secrets.default_store = lambda: NoSetStore()
+try:
+    rc, out = quiet_main(['--config', str(p5b)])
+finally:
+    migrate_secrets.default_store = orig_ds5b
+saved5b = json.loads(p5b.read_text(encoding='utf-8'))
+check('main: null-поля удалены без записи в keyring',
+      rc == 0 and 'token' not in saved5b and 'agent_auth' not in saved5b,
+      out)
+
+# 6. keyring недоступен при переносе: SecretError — очистка не
+#    выполнена, конфиг не тронут
 class BrokenStore:
     def set(self, name, value):
         raise secrets_store.SecretError(
@@ -144,9 +175,20 @@ try:
           rc == 1 and 'pip install keyring' in out, out)
 finally:
     migrate_secrets.default_store = orig_ds
-cfg6 = Config(str(p6))
-check('keyring сломан: конфиг не тронут (plaintext сохранён)',
-      cfg6.data['token'] == 't6')
+saved6 = json.loads(p6.read_text(encoding='utf-8'))
+check('keyring сломан: конфиг не тронут (значение сохранено)',
+      saved6.get('token') == 't6')
+
+# 7. Битый конфиг — rc=1 + понятная ошибка, без падения
+p7 = TMP / 'cfg7.json'
+p7.write_text('{не json', encoding='utf-8')
+rc, out = quiet_main(['--config', str(p7)])
+check('main: битый JSON — rc=1', rc == 1 and 'битый JSON' in out, out)
+p7b = TMP / 'cfg7b.json'
+p7b.write_text('[]', encoding='utf-8')
+rc, out = quiet_main(['--config', str(p7b)])
+check('main: конфиг — не dict — rc=1',
+      rc == 1 and 'не dict' in out, out)
 
 # Итог
 print()

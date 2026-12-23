@@ -20,6 +20,7 @@ handshake 3 с). Сети нет, живой ~/.tg_cli не трогаётся.
 """
 import json
 import logging
+import os
 import shutil
 import sys
 import tempfile
@@ -29,6 +30,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# Герметичность секретов (п103/п106): MemoryStore вместо keyring ОС
+# (run_all.py ставит то же значение); токен демона — инъекция в
+# хранилище процесса: plaintext в config.json больше не читается (п106)
+os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd
 from tg_cli import mcp as mcp_mod
@@ -36,6 +41,10 @@ from tg_cli.commands import CommandError
 from tg_cli.config import Config
 from tg_cli.logging_setup import get_logger
 from tg_cli.mcp import McpManager
+from tg_cli import secrets_store  # noqa: E402
+
+# Токен демона — только keyring (п106): инъекция в хранилище процесса
+secrets_store.default_store().set('token', 'x')
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_mcp_resilience'
 if TMP.exists():

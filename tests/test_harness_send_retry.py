@@ -23,10 +23,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import os
+# Герметичность секретов (п103/п106): MemoryStore вместо keyring ОС
+# (run_all.py ставит то же значение); токен демона — инъекция в
+# хранилище процесса: plaintext в config.json больше не читается (п106)
+os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd
 from tg_cli.api import TelegramError
 from tg_cli.config import Config
+from tg_cli import secrets_store  # noqa: E402
+
+# Токен демона — только keyring (п106): инъекция в хранилище процесса
+secrets_store.default_store().set('token', 'x')
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_send_retry'
 if TMP.exists():

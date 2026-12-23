@@ -18,11 +18,20 @@ from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import os
+# Герметичность секретов (п103/п106): MemoryStore вместо keyring ОС
+# (run_all.py ставит то же значение); токен демона — инъекция в
+# хранилище процесса: plaintext в config.json больше не читается (п106)
+os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd, harness_tools
 from tg_cli.commands import CommandError
 from tg_cli.config import Config
 from tg_cli.harness import WebSearchBudget
+from tg_cli import secrets_store  # noqa: E402
+
+# Токен демона — только keyring (п106): инъекция в хранилище процесса
+secrets_store.default_store().set('token', 'x')
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_web_test'
 if TMP.exists():
@@ -254,6 +263,7 @@ print('8. WebSearchBudget OK: потолок, учёт сверх потолка
       ' при смене даты, 0 — не ограничен')
 
 # 9. Свойства Config: дефолты, переопределения, мусор
+#    (ключ websearch — keyring, п106: в секции harness поля нет)
 p = TMP / 'cfg_web.json'
 p.write_text(json.dumps({}), encoding='utf-8')
 c = Config(str(p))
@@ -262,16 +272,19 @@ assert c.harness_websearch_api_key is None
 assert c.harness_websearch_max_per_day == 100
 assert c.harness_webfetch_max_chars == 20000
 p.write_text(json.dumps({'harness': {
-    'websearch_provider': ' Exa ', 'websearch_api_key': ' tvly-X ',
+    'websearch_provider': ' Exa ',
     'websearch_max_per_day': 5, 'webfetch_max_chars': 1000}}),
     encoding='utf-8')
 c = Config(str(p))
 assert c.harness_websearch_provider == 'exa', c.harness_websearch_provider
+secrets_store.default_store().set('websearch_api_key', ' tvly-X ')
+c = Config(str(p))
 assert c.harness_websearch_api_key == 'tvly-X'
 assert c.harness_websearch_max_per_day == 5
 assert c.harness_webfetch_max_chars == 1000
+secrets_store.default_store().delete('websearch_api_key')
 p.write_text(json.dumps({'harness': {
-    'websearch_provider': '', 'websearch_api_key': '  ',
+    'websearch_provider': '',
     'websearch_max_per_day': 'мусор', 'webfetch_max_chars': -5}}),
     encoding='utf-8')
 c = Config(str(p))
@@ -279,8 +292,8 @@ assert c.harness_websearch_provider == 'tavily'
 assert c.harness_websearch_api_key is None
 assert c.harness_websearch_max_per_day == 100
 assert c.harness_webfetch_max_chars == 20000
-print('9. Config OK: websearch/webfetch ключи — дефолты, '
-      'переопределения (strip/нижний регистр), мусор → дефолты')
+print('9. Config OK: websearch/webfetch — дефолты, переопределения '
+      '(ключ из keyring, strip/нижний регистр), мусор → дефолты')
 
 # 10. Демон: схемы, диспетчер _harness_tool, дневной потолок, аудит
 WEB_ADMIN = '777'

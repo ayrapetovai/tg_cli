@@ -81,7 +81,7 @@ from .agentd_tools import (HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS,
 from .api import TelegramError
 from .commands import (BOT_ADMIN_CHAT_COMMANDS, BOT_ADMIN_COMMANDS,
                        CommandError, _agent_out)
-from .config import harness_config_error, token_placeholder_error
+from .config import harness_config_error, token_error
 from .harness import (Harness, LLMClient, SessionStore, TokenBudget,
                       WebSearchBudget)
 from .logging_setup import get_logger as _get_log
@@ -137,19 +137,19 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                  restart_report_from=None):
         self.ctx = ctx
         self.cfg = ctx.config
-        # Секреты демон только читает (п103 уровень 1): фолбэк
-        # «plaintext config.json → keyring» — в Config._secret_get;
-        # миграция plaintext — разовая админ-операция, скрипт
-        # migrate_secrets.py в корне репозитория (решение владельца
-        # 2026-12-23: на старте демон не мигрирует и config.json
-        # не пишет)
-        # Плейсхолдер токена в конфиге — отказ старта с понятной
-        # причиной (п72): иначе непонятный 401 от getMe на первом
-        # опросе
-        t_err = token_placeholder_error(self.cfg.token)
-        if t_err:
-            _get_log().error('демон: %s', t_err)
-            raise CommandError(t_err)
+        # Секреты демон только читает (п103 уровень 1, п106): только
+        # keyring — Config._secret_get; очистку легаси-полей из
+        # config.json делает скрипт migrate_secrets.py в корне
+        # репозитория (решение владельца 2026-12-23: на старте демон
+        # не мигрирует и config.json не пишет)
+        # Токен не задан (keyring пуст) — отказ старта с понятной
+        # причиной (п72 → п106): иначе непонятный 401 от getMe на
+        # первом опросе. Демо — офлайн-симуляция, токен не нужен
+        if not getattr(self.ctx, 'demo', False):
+            t_err = token_error(self.cfg.token)
+            if t_err:
+                _get_log().error('демон: %s', t_err)
+                raise CommandError(t_err)
         # Валидация харнес-конфига (HARNESS.md «Конфиг»): enabled=true
         # без ключа/модели — отказ стартовать: ошибка сразу на старте,
         # а не на первом сообщении. Detached-дочка: причина уходит в

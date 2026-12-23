@@ -61,9 +61,10 @@ if TMP.exists():
 TMP.mkdir(parents=True)
 
 cfg_path = TMP / 'config.json'
-cfg_path.write_text(json.dumps({'token': 'X', 'admins': ['42']}),
-                    encoding='utf-8')
+cfg_path.write_text(json.dumps({'admins': ['42']}), encoding='utf-8')
 config = Config(str(cfg_path))
+# Токен — только keyring (п106): инъекция в хранилище процесса
+config.set_token('X')
 ctx = Context(config)
 ctx._api = object()   # демон в этих тестах не опрашивает Telegram
 
@@ -112,15 +113,20 @@ class FakeUserApi:
 
 def make_daemon(user_login=True, api_id='123', api_hash='hash'):
     config.data['user_login_enabled'] = user_login
-    config.data['user_api_id'] = api_id
-    config.data['user_api_hash'] = api_hash
+    # Реквизиты user-режима — только keyring (п103/п106)
+    if api_id is None:
+        config._secrets.delete('user_api_id')
+        config._secrets.delete('user_api_hash')
+    else:
+        config._secrets.set('user_api_id', api_id)
+        config._secrets.set('user_api_hash', api_hash)
     return agentd.AgentDaemon(ctx, None, 'open')
 
 
 # 1. Конфиг-гейт ----------------------------------------------------------------
 
 cfg2_path = TMP / 'cfg2.json'
-cfg2_path.write_text(json.dumps({'token': 'X'}), encoding='utf-8')
+cfg2_path.write_text(json.dumps({}), encoding='utf-8')
 cfg2 = Config(str(cfg2_path))
 check('конфиг: user_login_enabled по умолчанию False',
       cfg2.user_login_enabled is False)
@@ -508,7 +514,8 @@ try:
           isinstance(ctx._api, _FakeLoginApi))
     check('login: телефон сохранён (keyring, не config.json)',
           config.user_phone == '+79001234567'
-          and config.data.get('user_phone') is None)
+          and 'user_phone' not in json.loads(
+              cfg_path.read_text(encoding='utf-8')))
 
     # Демо-логин: backend не переключается
     ctx.demo = True

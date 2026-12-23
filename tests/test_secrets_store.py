@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты хранилища секретов (п103 уровень 1, решение владельца
-2026-12-23: секреты только через keyring, сервис tg-harness).
+"""Юнит-тесты хранилища секретов (п103 уровень 1 + п106, решения
+владельца 2026-12-23/2026-12-24: секреты только через keyring,
+сервис tg-harness; в схеме config.json секретных полей нет).
 
 Проверяет: MemoryStore (round-trip/purge); default_store (хук
 окружения TG_CLI_SECRETS_MEMORY → MemoryStore, кеш на процесс);
-Config — чтение секрета (plaintext-легаси приоритетнее keyring),
-сеттеры (только keyring, plaintext срезается из data и json),
+Config — чтение секрета только из keyring (plaintext-поля старых
+конфигов игнорируются, env-переменная токена не читается — п106),
+сеттеры (чистая запись в keyring, config.json не меняется),
 secret_status, ensure_agent_auth, delete_secret, clear_token,
 set_user_api (int-преобразование api_id), KeyringStore без пакета
-keyring — понятный SecretError. Миграция plaintext из config.json —
-отдельный скрипт migrate_secrets.py (корень репозитория): проверки
-в tests/test_migrate_secrets.py.
+keyring — понятный SecretError. Очистка легаси-полей из config.json —
+скрипт migrate_secrets.py (корень репозитория): проверки в
+tests/test_migrate_secrets.py.
 
 Запуск: python test_secrets_store.py (cwd не важен)."""
 import json
@@ -22,7 +24,6 @@ from pathlib import Path
 
 # Герметичность: тесты не трогают настоящий keyring ОС
 os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
-os.environ.pop('TELEGRAM_BOT_TOKEN', None)   # env-токен не мешает
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -72,30 +73,47 @@ try:
 finally:
     secrets_store._store = None
 
-# 3. Config: чтение секрета — plaintext-легаси приоритетнее keyring
+# 3. Config: чтение секрета — только keyring; plaintext-поля старых
+#    конфигов игнорируются (п106: полей в схеме нет)
 p = TMP / 'cfg1.json'
 p.write_text(json.dumps({'token': 'plain-token-1',
                          'user_phone': '+79001112233'}),
              encoding='utf-8')
 store = secrets_store.MemoryStore()
 cfg = Config(str(p), secrets=store)
-check('read: plaintext (легаси) приоритетнее', cfg.token == 'plain-token-1')
-check('read: token_source — config', cfg.token_source == 'config')
+check('read: plaintext игнорируется (п106)', cfg.token is None)
+check('read: user_phone plaintext игнорируется',
+      cfg.user_phone is None)
+check('read: секретных полей в схеме data нет',
+      'token' not in cfg.data and 'user_phone' not in cfg.data)
 store.set('token', 'keyring-token')
-check('read: plaintext приоритетнее keyring', cfg.token == 'plain-token-1')
-check('read: user_phone из plaintext', cfg.user_phone == '+79001112233')
+check('read: token из keyring', cfg.token == 'keyring-token')
+check('read: token_source — keyring', cfg.token_source == 'keyring')
+store.set('user_phone', '+79005554433')
+check('read: user_phone из keyring', cfg.user_phone == '+79005554433')
 
-# 4. set_token: только keyring + plaintext срезан (data и json)
+# 3b. env-переменная токена не читается (п106: удаление ENV_TOKEN)
+os.environ['TELEGRAM_BOT_TOKEN'] = 'env-token-1'
+try:
+    store_empty = secrets_store.MemoryStore()
+    cfg_env = Config(str(p), secrets=store_empty)
+    check('read: env-токен игнорируется (п106)', cfg_env.token is None)
+    check('read: env-токен — token_source None',
+          cfg_env.token_source is None)
+finally:
+    os.environ.pop('TELEGRAM_BOT_TOKEN', None)
+
+# 4. set_token: чистая запись в keyring; config.json не меняется
 cfg.set_token('new-token')
 check('set_token: значение в keyring', store.get('token') == 'new-token')
-check('set_token: plaintext срезан из data', cfg.data['token'] is None)
 check('set_token: чтение из keyring', cfg.token == 'new-token')
 check('set_token: token_source — keyring', cfg.token_source == 'keyring')
 saved = json.loads(p.read_text(encoding='utf-8'))
-check('set_token: в json-файле токена нет', saved['token'] is None)
+check('set_token: config.json не меняется (plaintext-поле легаси)',
+      saved.get('token') == 'plain-token-1')
 
-# 6. secret_status: keyring / placeholder / не задан
-#    (миграция plaintext — в tests/test_migrate_secrets.py)
+# 6. secret_status: keyring / не задан (п106: статусов config/
+#    placeholder больше нет)
 p2 = TMP / 'cfg2.json'
 p2.write_text(json.dumps({'token': '<Telegram bot API KEY>'}),
               encoding='utf-8')
@@ -103,9 +121,9 @@ store2 = secrets_store.MemoryStore()
 cfg2 = Config(str(p2), secrets=store2)
 store2.set('harness_api_key', 'sk-123')
 check('status: keyring', cfg2.secret_status('harness_api_key') == 'keyring')
-check('status: placeholder', cfg2.secret_status('token') == 'placeholder')
+check('status: плейсхолдер в конфиге — не задан (игнорируется)',
+      cfg2.secret_status('token') is None)
 check('status: не задан', cfg2.secret_status('websearch_api_key') is None)
-check('status: легаси-конфиг', cfg.secret_status('user_phone') == 'config')
 
 # 7. ensure_agent_auth: генерация в keyring, повтор — тот же токен
 store3 = secrets_store.MemoryStore()
@@ -115,7 +133,7 @@ cfg3 = Config(str(p3), secrets=store3)
 auth = cfg3.ensure_agent_auth()
 check('agent_auth: сгенерирован и в keyring',
       bool(auth) and store3.get('agent_auth') == auth)
-check('agent_auth: в json не пишется', cfg3.data['agent_auth'] is None)
+check('agent_auth: поля в схеме data нет', 'agent_auth' not in cfg3.data)
 check('agent_auth: повторный вызов — тот же', cfg3.ensure_agent_auth() == auth)
 
 # 8. delete_secret / clear_token
@@ -154,20 +172,18 @@ finally:
 p4 = TMP / 'cfg4.json'
 p4.write_text(json.dumps({'token': 'legacy-4'}), encoding='utf-8')
 cfg4 = Config(str(p4))
-check('Config default: хук окружения работает', cfg4.token == 'legacy-4')
+check('Config default: plaintext игнорируется (п106)', cfg4.token is None)
 cfg4.set_token('t4')
 check('Config default: set_token через default_store',
       secrets_store.default_store().get('token') == 't4')
+check('Config default: чтение — из keyring', cfg4.token == 't4')
 cfg4.set_user_api(12345, 'h' * 32)
 check('user_api_id: int из keyring', cfg4.user_api_id == 12345)
 check('user_api_hash: значение', cfg4.user_api_hash == 'h' * 32)
-check('user_api: plaintext срезан',
-      cfg4.data['user_api_id'] is None
-      and cfg4.data['user_api_hash'] is None)
+check('user_api: полей в схеме data нет',
+      'user_api_id' not in cfg4.data and 'user_api_hash' not in cfg4.data)
 cfg4.set_harness_api_key('hk')
 check('harness api_key: keyring', cfg4.harness_api_key == 'hk')
-check('harness api_key: plaintext срезан',
-      cfg4.data['harness']['api_key'] is None)
 cfg4.set_websearch_api_key('ws-key')
 check('websearch ключ: keyring', cfg4.harness_websearch_api_key == 'ws-key')
 try:

@@ -2,11 +2,12 @@
 
 Файл: ~/.tg_cli/config.json (путь можно переопределить --config).
 Секреты (токен, api_id/api_hash/телефон, agent_auth, api_key
-харнеса, ключ websearch) хранятся только в keyring (п103 уровень 1,
-решение владельца 2026-12-23): чтение — «plaintext (легаси) →
-keyring», сеттеры и миграция пишут только keyring; config.json
-секретов не содержит. Приоритет токена: переменная окружения
-TELEGRAM_BOT_TOKEN > конфиг (легаси-текст → keyring).
+харнеса, ключ websearch) хранятся ТОЛЬКО в keyring (п103 уровень 1 +
+п106, решение владельца 2026-12-24): в схеме config.json секретных
+полей нет, чтение — только keyring (сервис 'tg-harness'); легаси-
+поля старых конфигов игнорируются, очистка — скрипт migrate_secrets.py
+в корне репозитория. Env-переменная токена (TELEGRAM_BOT_TOKEN)
+удалена (п106): токен — только keyring.
 """
 
 import copy
@@ -17,11 +18,9 @@ import secrets
 from pathlib import Path
 
 from . import security
-from .secrets_store import (FIELD_NAMES, SECRET_FIELDS, SecretError,
-                            default_store)
+from .secrets_store import FIELD_NAMES, SecretError, default_store
 
 DEFAULT_PATH = Path.home() / '.tg_cli' / 'config.json'
-ENV_TOKEN = 'TELEGRAM_BOT_TOKEN'
 
 # Дефолты секции harness (HARNESS.md, «Конфиг»): ключи файла конфига
 # (секция harness) перекрывают дефолты; отсутствие секции (и файла) —
@@ -33,8 +32,6 @@ HARNESS_DEFAULTS = {
                                         # (дефолт локальный — аудит п73:
                                         # дефолт не должен уводить данные
                                         # чатов на внешний endpoint)
-    'api_key': None,              # ключ endpoint (опционален: локальный
-                                  # endpoint может не требовать ключ)
     'model': None,                # имя модели (обязательно при enabled)
     'context_tokens_user': 16000,  # окно контекста сессий обычных
                                    # пользователей (п98; оценка по
@@ -188,10 +185,7 @@ HARNESS_DEFAULTS = {
                                     # harness_tools._WEBSEARCH_PROVIDERS;
                                     # добавление провайдера — адаптер
                                     # + запись в реестр)
-    'websearch_api_key': None,       # ключ поиска (None — keyless-
-                                    # режим Tavily: бесплатно с
-                                    # рейт-лимитом; ключ — приоритет,
-                                    # более высокие лимиты)
+    # Ключ websearch — в keyring (п106): в секции harness поля нет
     'websearch_max_per_day': 100,    # дневной потолок поисков на
                                     # демон (защита от зациклившегося
                                     # tool-call; 0 — не ограничен;
@@ -220,13 +214,12 @@ def _harness_enabled(h):
 
 # Плейсхолдеры шаблона config.template.json (п72): значения в угловых
 # скобках <...> — заполнить ДО запуска. Проверяются только поля-
-# плейсхолдеры шаблона (token, harness.base_url, harness.api_key,
-# harness.model): легитимные значения могут содержать <...> внутри.
+# плейсхолдеры шаблона (harness.base_url, harness.model — п106:
+# секретные поля из схемы удалены): легитимные значения могут
+# содержать <...> внутри.
 PLACEHOLDER_RE = re.compile(r'^<[^<>]+>$')
 PLACEHOLDER_FIELDS = (
-    ('token',),
     ('harness', 'base_url'),
-    ('harness', 'api_key'),
     ('harness', 'model'),
 )
 
@@ -249,13 +242,17 @@ def find_placeholders(data):
     return out
 
 
-def token_placeholder_error(token):
-    """Токен — плейсхолдер шаблона: понятная причина отказа старта
-    (п72); иначе на первом же опросе — непонятный 401 от getMe."""
+def token_error(token):
+    """Токен не задан или плейсхолдер — понятная причина отказа старта
+    (п72 → п106); иначе на первом же опросе — непонятный 401 от getMe.
+    Токен живёт только в keyring (п106): плейсхолдер в keyring —
+    тоже причина отказа."""
+    if not token:
+        return ('токен бота не задан: выполни login или настройку '
+                'установщика (токен хранится в keyring ОС)')
     if is_placeholder(token):
-        return (f'токен бота — плейсхолдер шаблона ({token!r}): '
-                f'заполни конфиг (token) или переменную окружения '
-                f'{ENV_TOKEN}')
+        return (f'токен бота — плейсхолдер ({token!r}): выполни login '
+                '(токен хранится в keyring ОС)')
     return None
 
 
@@ -278,8 +275,8 @@ def harness_config_error(harness_section):
 
     Правила: при enabled=true обязательна model — без неё демон
     отказывается стартовать (ошибка сразу на старте, а не на первом
-    сообщении). api_key ОПЦИОНАЛЕН: локальный endpoint может не
-    требовать ключ (решение владельца, 2026-12-18). Отсутствие
+    сообщении). Ключ endpoint'а (api_key) — в keyring (п106): в
+    секции harness поля нет, опционален по замыслу. Отсутствие
     секции (не dict) — НЕ ошибка: действуют дефолты (enabled=false).
     Вызывается демоном на старте (AgentDaemon); CLI харнес-конфиг не
     валидирует — load() терпит отсутствующий и битый файл.
@@ -294,7 +291,7 @@ def harness_config_error(harness_section):
         return None
     # Плейсхолдеры шаблона в harness-полях — отказ старта (п72):
     # незаполненный <...> уронил бы вызов модели в рантайме
-    for key in ('base_url', 'api_key', 'model'):
+    for key in ('base_url', 'model'):
         v = harness_section.get(key)
         if is_placeholder(v):
             return (f'enabled=true, но harness.{key} — плейсхолдер '
@@ -418,45 +415,11 @@ def mask_secret_line(text):
     return text
 
 
-# ---- секреты: пути полей (п103 уровень 1) ----------------------------------
-# Реестр полей — в secrets_store (SECRET_FIELDS); здесь — доступ по
-# полям/путям к self.data и чтение «plaintext → keyring».
-
-
-def _field_path(name):
-    """Путь в config.json (tuple) для имени секретного поля;
-    неизвестное имя — None."""
-    for fname, path, _desc in SECRET_FIELDS:
-        if fname == name:
-            return tuple(path.split('.'))
-    return None
-
-
-def _get_path(data, path):
-    """Значение из вложенного dict по tuple-пути; нет/мусор — None."""
-    if path is None:
-        return None
-    node = data
-    for part in path:
-        if not isinstance(node, dict):
-            return None
-        node = node.get(part)
-    return node
-
-
-def _set_path(data, path, value):
-    """Записать значение в вложенный dict по tuple-пути (промежуточные
-    узлы создаются; мусор на пути — тихий пропуск, не падение)."""
-    if path is None or not isinstance(data, dict):
-        return
-    node = data
-    for part in path[:-1]:
-        nxt = node.get(part)
-        if not isinstance(nxt, dict):
-            nxt = {}
-            node[part] = nxt
-        node = nxt
-    node[path[-1]] = value
+# ---- секреты (п103 уровень 1, п106) ------------------------------------------
+# Реестр полей — в secrets_store (SECRET_FIELDS); доступ — только
+# keyring (Config._secret_get); plaintext в config.json не читается:
+# полей в схеме нет, легаси-значения игнорируются (очистка файла —
+# скрипт migrate_secrets.py).
 
 
 class Config:
@@ -467,16 +430,16 @@ class Config:
         # окружения TG_CLI_SECRETS_MEMORY); инъекция Config(secrets=…)
         # — для юнит-тестов и демо
         self._secrets = secrets if secrets is not None else default_store()
+        # Секретных полей в схеме нет (п106): токен, user_api_id,
+        # user_api_hash, user_phone, agent_auth, harness.api_key,
+        # harness.websearch_api_key — только keyring. Легаси-ключи
+        # старых конфигов load() игнорирует (фильтр по self.data).
         self.data = {
-            'token': None,          # токен бота
             'default_chat': None,   # chat_id по умолчанию
             'last_offset': 0,       # offset для getUpdates (watch)
             'chats': {},            # {chat_id: название} — знакомые чаты
             'files': {},            # {file_id: подсказка} — знакомые файлы
             'backend': 'bot',       # 'bot' | 'user' — активный бэкенд
-            'user_api_id': None,    # api_id приложения (my.telegram.org)
-            'user_api_hash': None,  # api_hash приложения
-            'user_phone': None,     # телефон для user-режима
             'user_throttle_min': 3,   # анти-flood: мин. пауза между отправками,
                                       # сек (дефолт 3–10: п73.1 аудит ToS —
                                       # отправка на машинной скорости главный
@@ -499,9 +462,9 @@ class Config:
                                        # открывают — 2026-12-19)
             'agent_port': 8765,        # порт сокета агент-демона
                                        # (TCP 127.0.0.1, loopback)
-            'agent_auth': None,        # auth-токен сокета агент-демона
-                                       # (генерится при первом запуске
-                                       # agent serve и сохраняется)
+                                       # auth-токен — в keyring (п106:
+                                       # генерится при первом запуске
+                                       # agent serve)
             'agent_interrupt_words': ['/stop'],  # п88 (владелец
                                 # 2026-12-21): русский дубль «/стоп»
                                 # удалён — одно имя команды
@@ -555,7 +518,8 @@ class Config:
             pass  # битый конфиг не должен ронять клиент
 
     def save(self):
-        # каталог конфига создаём сразу приватным; файл (токен!) — 0600
+        # Каталог конфига создаём сразу приватным; файл — 0600
+        # (секретов в файле нет — п106; защита от лишних читателей)
         security.create_private_dir(self.path.parent)
         tmp = self.path.with_name(self.path.name + '.tmp')
         with open(tmp, 'w', encoding='utf-8') as f:
@@ -571,17 +535,10 @@ class Config:
     # значение живёт только в keyring.
     @property
     def token(self):
-        env = os.environ.get(ENV_TOKEN)
-        if env:
-            return env
         return self._secret_get('token')
 
     @property
     def token_source(self):
-        if os.environ.get(ENV_TOKEN):
-            return f'env {ENV_TOKEN}'
-        if self._secret_plain('token'):
-            return 'config'
         try:
             if self._secrets.has('token') and self._secrets.get('token'):
                 return 'keyring'
@@ -590,37 +547,22 @@ class Config:
         return None
 
     def set_token(self, token):
-        """Сохранить токен бота: только keyring (п103 уровень 1) —
-        plaintext в config.json не пишется (легаси-копия срезается)."""
+        """Сохранить токен бота: только keyring (п103 уровень 1, п106 —
+        в config.json секретных полей нет)."""
         self._secrets.set('token', token)
-        _set_path(self.data, ('token',), None)
-        self.save()
 
     def clear_token(self):
-        """Удалить токен: из keyring (если есть) и из config.json.
+        """Удалить токен из keyring (если есть).
 
         SecretError (keyring недоступен) — наружу: удаление не
         подтверждено, вызывающий сообщает с подсказкой."""
         if self._secrets.has('token'):
             self._secrets.delete('token')
-        _set_path(self.data, ('token',), None)
-        self.save()
 
-    # ---- секреты: только keyring (п103 уровень 1) ----------------------------
-    def _secret_plain(self, name):
-        """Plaintext секрета из config.json по имени поля (легаси):
-        значение или None."""
-        v = _get_path(self.data, _field_path(name))
-        return str(v).strip() if v is not None and str(v).strip() else None
-
+    # ---- секреты: только keyring (п103 уровень 1, п106) ---------------------
     def _secret_get(self, name):
-        """Прочитать секрет: сначала plaintext config.json (легаси/
-        фикстуры — детерминированно, состояние keyring'а не важно),
-        затем keyring. None — не задан. Ошибка keyring'а чтение не
-        роняет (фолбэк на легаси-текст)."""
-        v = self._secret_plain(name)
-        if v:
-            return v
+        """Прочитать секрет из keyring. None — не задан. Ошибка
+        keyring'а чтение не роняет."""
         try:
             if self._secrets.has(name):
                 v = self._secrets.get(name)
@@ -632,33 +574,22 @@ class Config:
 
     def set_secret(self, name, value):
         """Записать секрет по имени поля (команда secrets): только
-        keyring, plaintext в config.json срезается. SecretError —
-        keyring недоступен (вызывающий сообщает с подсказкой)."""
+        keyring. SecretError — keyring недоступен (вызывающий
+        сообщает с подсказкой)."""
         if name not in FIELD_NAMES:
             raise ValueError(f'неизвестное поле секрета: {name}')
         self._secrets.set(name, value)
-        _set_path(self.data, _field_path(name), None)
-        self.save()
 
     def delete_secret(self, name):
-        """Удалить секрет (команда secrets): из keyring и plaintext."""
+        """Удалить секрет из keyring (команда secrets)."""
         if name not in FIELD_NAMES:
             raise ValueError(f'неизвестное поле секрета: {name}')
-        try:
-            if self._secrets.has(name):
-                self._secrets.delete(name)
-        except SecretError:
-            pass    # keyring недоступен — чистим plaintext
-        _set_path(self.data, _field_path(name), None)
-        self.save()
+        if self._secrets.has(name):
+            self._secrets.delete(name)
 
     def secret_status(self, name):
-        """Статус поля секрета: 'config' (легаси-plaintext),
-        'placeholder' (плейсхолдер шаблона <...>), 'keyring',
-        None — не задан."""
-        v = _get_path(self.data, _field_path(name))
-        if v is not None and str(v).strip():
-            return 'placeholder' if is_placeholder(v) else 'config'
+        """Статус поля секрета: 'keyring' — задан, None — не задан
+        (п106: plaintext в конфиге больше не читается)."""
         try:
             if self._secrets.has(name) and self._secrets.get(name):
                 return 'keyring'
@@ -691,12 +622,10 @@ class Config:
 
     def set_user_api(self, api_id, api_hash):
         """Сохранить API-реквизиты user-режима: только keyring (п103
-        уровень 1 — phone/id по решению владельца тоже в keyring)."""
+        уровень 1 — phone/id по решению владельца тоже в keyring;
+        п106 — в config.json полей нет)."""
         self._secrets.set('user_api_id', str(api_id))
         self._secrets.set('user_api_hash', api_hash)
-        _set_path(self.data, ('user_api_id',), None)
-        _set_path(self.data, ('user_api_hash',), None)
-        self.save()
 
     @property
     def user_phone(self):
@@ -704,10 +633,8 @@ class Config:
 
     def set_user_phone(self, phone):
         """Сохранить телефон user-режима: только keyring (п103
-        уровень 1)."""
+        уровень 1, п106)."""
         self._secrets.set('user_phone', phone)
-        _set_path(self.data, ('user_phone',), None)
-        self.save()
 
     @property
     def throttle(self):
@@ -827,13 +754,13 @@ class Config:
     @property
     def agent_auth(self):
         """Auth-токен сокета агент-демона (строка; None — не задан):
-        keyring (п103 уровень 1), легаси-plaintext."""
+        keyring (п103 уровень 1, п106 — в config.json поля нет)."""
         return self._secret_get('agent_auth')
 
     def ensure_agent_auth(self):
         """Гарантировать auth-токен: нет — сгенерировать и сохранить
-        в keyring (п103 уровень 1; plaintext в config.json не
-        пишется).
+        в keyring (п103 уровень 1, п106 — plaintext в config.json не
+        пишется, поля в схеме нет).
 
         Вызывается на старте agent serve (родителем до spawn); клиенты
         читают тот же токен из того же хранилища — отдельной точки
@@ -841,8 +768,6 @@ class Config:
         """
         if not self.agent_auth:
             self._secrets.set('agent_auth', secrets.token_hex(16))
-            _set_path(self.data, ('agent_auth',), None)
-            self.save()
         return self.agent_auth
 
     # ---- прерывание агент-сессии ---------------------------------------------
@@ -888,19 +813,13 @@ class Config:
     @property
     def harness_api_key(self):
         """Ключ endpoint (строка; None — не задан): keyring (п103
-        уровень 1), легаси-plaintext."""
+        уровень 1, п106 — в config.json поля нет)."""
         return self._secret_get('harness_api_key')
 
     def set_harness_api_key(self, key):
         """Сохранить API-ключ endpoint'а харнеса: только keyring
-        (п103 уровень 1)."""
+        (п103 уровень 1, п106)."""
         self._secrets.set('harness_api_key', key)
-        sec = self.data.get('harness')
-        if not isinstance(sec, dict):
-            sec = {}
-            self.data['harness'] = sec
-        sec['api_key'] = None
-        self.save()
 
     @property
     def harness_model(self):
@@ -1181,18 +1100,13 @@ class Config:
     @property
     def harness_websearch_api_key(self):
         """Ключ websearch (строка; None — keyless-режим): keyring
-        (п103 уровень 1), легаси-plaintext."""
+        (п103 уровень 1, п106 — в config.json поля нет)."""
         return self._secret_get('websearch_api_key')
 
     def set_websearch_api_key(self, key):
-        """Сохранить ключ websearch: только keyring (п103 уровень 1)."""
+        """Сохранить ключ websearch: только keyring (п103 уровень 1,
+        п106)."""
         self._secrets.set('websearch_api_key', key)
-        sec = self.data.get('harness')
-        if not isinstance(sec, dict):
-            sec = {}
-            self.data['harness'] = sec
-        sec['websearch_api_key'] = None
-        self.save()
 
     @property
     def harness_websearch_max_per_day(self):

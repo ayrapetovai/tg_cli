@@ -30,6 +30,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tg_cli import agentd
 from tg_cli.commands import CommandError
 from tg_cli.config import Config
+from tg_cli import secrets_store  # noqa: E402
+
+# Токен демона — только keyring (п106): инъекция в хранилище процесса
+secrets_store.default_store().set('token', 'x')
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_whitelist_unit'
 if TMP.exists():
