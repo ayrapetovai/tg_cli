@@ -1566,6 +1566,15 @@ def _est_msgs(msgs):
     return sum(_est_msg_tokens(m) for m in msgs)
 
 
+def _est_image_tokens(im):
+    """Грубая оценка картинки хода (п58/п62): data-URL base64 — длина
+    строки через TOKEN_CHAR_RATIO. Точного счётчика vision нет — оценка
+    достаточна для триггера компактификации (картинка повторяется в
+    каждом раунде запроса, но в историю не попадает — без учёта
+    триггер недосчитывал запрос ЦЕЛИКОМ)."""
+    return _est_tokens((im or {}).get('url'))
+
+
 # Уровни сжатия транскрипта для запроса суммаризации (opencode
 # TRANSCRIPT_LEVELS): целое → tool-выводы урезаны → tool-выводы
 # выброшены → только user-текст (урезан) → обмены пропущены. Клип —
@@ -2102,9 +2111,11 @@ class Harness:
                 # авто-триггер (opencode): перед каждой отправкой — бюджет
                 # запроса ЦЕЛИКОМ; дорос — компактификация до отправки
                 # (инцидент 2026-12-18: длинный ход переполнял окно
-                # посреди хода — проверка была только между ходами)
+                # посреди хода — проверка была только между ходами;
+                # картинки хода п58/п62 — в оценке запроса)
                 self.maybe_compact(session, sys_text=sys_text, tools=tools,
-                                   chat_key=chat_key)
+                                   chat_key=chat_key, images=images,
+                                   tool_imgs=tool_imgs)
                 msgs = _turn_msgs(session.history, sys_text, img_msg,
                                   images, tool_imgs)
                 try:
@@ -2118,7 +2129,8 @@ class Harness:
                     # был петлёй падений; ретрай разрывает её внутри хода.
                     self.maybe_compact(session, sys_text=sys_text,
                                        tools=tools, force=True,
-                                       chat_key=chat_key)
+                                       chat_key=chat_key, images=images,
+                                       tool_imgs=tool_imgs)
                     msgs = _turn_msgs(session.history, sys_text, img_msg,
                                       images, tool_imgs)
                     resp = self._complete_checked(msgs, tools, iterations)
@@ -2167,6 +2179,18 @@ class Harness:
                     session.history.append({'role': 'tool',
                                             'tool_call_id': call.get('id'),
                                             'content': content})
+                    # Проверка бюджета после КАЖДОГО tool-результата
+                    # (не только на границе итерации): N тулов за раунд
+                    # растят историю быстрее одного сообщения — длинный
+                    # раунд мог переполнить окно посреди группы
+                    # (инцидент 2026-12-18, тот же класс, что steer).
+                    # Компактификация историю подменит — следующий
+                    # вызов LLM соберётся из новой (_turn_msgs);
+                    # tool_imgs живут в цикле — картинки не теряются.
+                    self.maybe_compact(session, sys_text=sys_text,
+                                       tools=tools, chat_key=chat_key,
+                                       images=images,
+                                       tool_imgs=tool_imgs)
                 if iterations == wrap_at:
                     # доводка: остаток виден модели заранее (один раз)
                     wrap_note = WRAP_UP_NOTE.format(
@@ -2259,9 +2283,12 @@ class Harness:
         return (self._window(role) - _est_tokens(_summary_prompt(frame))
                 - _est_tokens(NUDGE) - 16)
 
-    def _est_request(self, sys_text, tools, history):
+    def _est_request(self, sys_text, tools, history, images=None,
+                     tool_imgs=None):
         """Оценка запроса ЦЕЛИКОМ: системный промпт + схемы инструментов +
-        история (полная сериализация сообщений, включая tool_calls).
+        история (полная сериализация сообщений, включая tool_calls) +
+        картинки хода (п58/п62: data-URL parts запроса — в историю не
+        попадают, но в каждом вызове модели присутствуют).
         Инцидент 2026-12-18: оценка считала только content истории —
         триггер срабатывал поздно даже по содержимому."""
         total = _est_tokens(sys_text)
@@ -2269,6 +2296,10 @@ class Harness:
             total += _est_tokens(json.dumps(tools, ensure_ascii=False))
         for m in history:
             total += _est_msg_tokens(m)
+        for im in (images or []):
+            total += _est_image_tokens(im)
+        for im in (tool_imgs or []):
+            total += _est_image_tokens(im)
         return total
 
     def context_usage(self, chat_id):
@@ -2301,7 +2332,7 @@ class Harness:
                 'pct': round(est * 100.0 / ceil, 1)}
 
     def maybe_compact(self, session, sys_text='', tools=None, force=False,
-                      chat_key=None):
+                      chat_key=None, images=None, tool_imgs=None):
         """Проверка бюджета контекста: оценка запроса целиком; достигнут
         потолок (окно минус буфер) — компактификация; при любом сбое —
         фолбэк-обрезка (сессия должна выжить). force — обязательная
@@ -2314,8 +2345,13 @@ class Harness:
         deliver), голая обрезка — последний резерв.
 
         chat_key (фаза 4) — ключ сессии для held-саммари: на потолке
-        оно подменяется без вызова модели (_bg_swap)."""
-        est = self._est_request(sys_text, tools, session.history)
+        оно подменяется без вызова модели (_bg_swap).
+
+        images/tool_imgs — картинки хода (п58/п62): в историю не
+        попадают, но присутствуют в каждом вызове модели — оценка
+        запроса ЦЕЛИКОМ их учитывает (иначе триггер недосчитывает)."""
+        est = self._est_request(sys_text, tools, session.history,
+                                images=images, tool_imgs=tool_imgs)
         if not force and est < self._ceiling(session.role):
             return False
         if self._bg_swap(session, chat_key):

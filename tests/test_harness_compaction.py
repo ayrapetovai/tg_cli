@@ -298,6 +298,50 @@ check('посреди хода: история — чекпоинт + ответ
       len(sess.history) == 2
       and sess.history[0]['content'].startswith(CHECKPOINT_MARK))
 
+# 10b. Проверка после КАЖДОГО tool-результата (не только на границе
+#      итерации): раунд из 3 тулов — потолок достижим ПОСРЕДИ раунда
+#      (после 2-го тула из 3). Окно 196: потолок 166; est после
+#      user=11, +asst=96, +tool1=136 (< 166), +tool2=176 (>= 166 —
+#      компактификация внутри раунда). Ход завершается ответом.
+llm = FakeLLM([tc_resp('c1'), tc_resp('c2'), tc_resp('c3'),
+               txt(GOOD), txt('готово')])
+h = Harness(llm, context_tokens_user=196, compact_keep=10, prompts=PROMPTS,
+            executor=lambda name, args: 'з' * 120, max_iters=15)
+# Раунд из трёх тулов — одним ответом модели
+llm.script = [{'text': None,
+               'tool_calls': [{'id': 'c1', 'name': 't', 'arguments': {}},
+                              {'id': 'c2', 'name': 't', 'arguments': {}},
+                              {'id': 'c3', 'name': 't', 'arguments': {}}],
+               'usage': {'prompt_tokens': 1, 'completion_tokens': 0,
+                         'total_tokens': 1}},
+              txt(GOOD), txt('готово')]
+r = h.handle(100, 'у' * 30)
+check('per-tool: ход завершён ответом', r['text'] == 'готово')
+cp_calls = [i for i, c in enumerate(llm.calls)
+            if str(c['messages'][0].get('content') or ''
+                   ).startswith(CHECKPOINT_MARK)]
+check('per-tool: компактификация случилась внутри хода', cp_calls)
+check('per-tool: чекпоинт появился ДО конца раунда из 3 тулов',
+      cp_calls and cp_calls[0] < 4)   # 4-й вызов — уже следующий раунд
+sess = h.sessions.get(100)
+check('per-tool: история — чекпоинт + ответ',
+      len(sess.history) == 2
+      and sess.history[0]['content'].startswith(CHECKPOINT_MARK))
+
+# 10c. Оценка запроса учитывает картинки хода (п58/п62): data-URL
+#      base64 — в историю не попадает, но в каждом вызове модели есть
+im = {'name': 'x.png', 'mime': 'image/png',
+      'url': 'data:image/png;base64,' + 'A' * 300}
+h = Harness(FakeLLM([txt('ок')]), context_tokens_user=100000, prompts=PROMPTS)
+base = h._est_request('S', None, [])
+with_img = h._est_request('S', None, [], images=[im])
+with_tool = h._est_request('S', None, [], tool_imgs=[im])
+check('оценка: картинка чата (п58) учитывается', with_img > base)
+check('оценка: картинка view_image (п62) учитывается', with_tool > base)
+check('оценка: картинки складываются',
+      h._est_request('S', None, [], images=[im, im],
+                     tool_imgs=[im]) > with_img)
+
 # 11. Переполнение: провайдер отказал «слишком длинно» — компактификация
 #     + ПОВТОР запроса один раз (opencode): ход завершается ответом
 llm = FakeLLM([LLMError('HTTP 400: prompt is too long for the model'),
