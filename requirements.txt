@@ -3,7 +3,10 @@
 # харнеса, ключ websearch; п103 уровень 1, решение владельца
 # 2026-12-23). Остальной код — стандартная библиотека Python.
 #
-#   pip install keyring
+# После git pull (переход с версии до 1.48.206) — ОБЯЗАТЕЛЬНО:
+#   pip install -r requirements.txt   # или просто: pip install keyring
+# без keyring демон старт отклонит (понятная ошибка).
+keyring
 #
 # Опционально:
 #   pip install pyreadline3   # история/стрелки в REPL на Windows без msvcrt-редактора
