@@ -1,0 +1,113 @@
+# -*- coding: utf-8 -*-
+"""Юнит-тесты маскировки секретов в логах/истории (п103 уровень 0,
+пункты в/г; решение владельца 2026-12-23) и списка защиты (пункт а).
+
+Проверяет: паттерны mask_secret_line (бот-токен, api_hash 32-hex,
+Bearer, key=value); _SecretMaskFilter в записях лога; schedule.json
+и models/ в sensitive_targets; маскировку истории REPL (загрузка/
+запись).
+
+Запуск: python test_secret_hygiene.py (cwd не важен)."""
+import logging
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tg_cli import logging_setup, repl, security
+from tg_cli.config import Config, mask_secret_line
+
+TMP = Path(tempfile.gettempdir()) / 'tgcli_secret_hygiene'
+if TMP.exists():
+    shutil.rmtree(TMP, ignore_errors=True)
+TMP.mkdir(parents=True)
+
+FAILED = []
+TOTAL = 0
+
+
+def check(name, cond):
+    global TOTAL
+    TOTAL += 1
+    tag = '[ok]  ' if cond else '[FAIL]'
+    print(f'{tag} {name}')
+    if not cond:
+        FAILED.append(name)
+
+
+BOT_TOKEN = '123456789:AAHdqTcvCH1vGWJxfSeP5OF8speDs5Hid'
+API_HASH = '0123456789abcdef0123456789abcdef'
+
+# 1. mask_secret_line: паттерны
+check('mask: бот-токен замаскирован',
+      BOT_TOKEN not in mask_secret_line(f'token {BOT_TOKEN} here'))
+check('mask: api_hash (32 hex) замаскирован',
+      API_HASH not in mask_secret_line(f'hash {API_HASH} tail'))
+check('mask: Bearer замаскирован',
+      'Bearer [masked]' == mask_secret_line('Bearer ' + API_HASH))
+check('mask: key=value — имя сохранено, значение замаскировано',
+      mask_secret_line('api_key=supersecret123') == 'api_key=[masked]')
+check('mask: вид token=<бот-токен>',
+      mask_secret_line('token=' + BOT_TOKEN) == 'token=[masked]')
+check('mask: обычный текст не тронут',
+      mask_secret_line('обычная команда whoami exit=0')
+      == 'обычная команда whoami exit=0')
+check('mask: не-строка возвращена как есть', mask_secret_line(42) == 42)
+check('mask: пустая строка возвращена как есть', mask_secret_line('') == '')
+
+# 2. _SecretMaskFilter: записи лога (msg и строковые аргументы)
+rec = logging.LogRecord('tg_cli', logging.INFO, __file__, 1,
+                        f'code: curl -H "Bearer {API_HASH}"', None, None)
+logging_setup._SecretMaskFilter().filter(rec)
+check('filter: msg — Bearer-токен замаскирован',
+      API_HASH not in rec.msg and 'Bearer [masked]' in rec.msg)
+rec_args = logging.LogRecord('tg_cli', logging.INFO, __file__, 1,
+                             'shell: %s', ('curl ' + BOT_TOKEN,), None)
+logging_setup._SecretMaskFilter().filter(rec_args)
+check('filter: строковый аргумент замаскирован',
+      BOT_TOKEN not in rec_args.args[0])
+rec_num = logging.LogRecord('tg_cli', logging.INFO, __file__, 1,
+                            'count %d', (5,), None)
+logging_setup._SecretMaskFilter().filter(rec_num)
+check('filter: не-строковые аргументы не тронуты', rec_num.args == (5,))
+
+# 3. sensitive_targets: schedule.json + models/ (пункт а)
+cfg_dir = TMP / 'cfg_a'
+cfg_dir.mkdir()
+(cfg_dir / 'config.json').write_text('{}', encoding='utf-8')
+(cfg_dir / 'schedule.json').write_text('[]', encoding='utf-8')
+(cfg_dir / 'models').mkdir()
+cfg = Config(str(cfg_dir / 'config.json'))
+targets = security.sensitive_targets(cfg)
+names = {Path(str(t)).name for t in targets}
+check('targets: schedule.json в списке', 'schedule.json' in names)
+check('targets: models в списке', 'models' in names)
+check('targets: config.json в списке', 'config.json' in names)
+
+# 4. REPL-история: маскировка (пункт г)
+hist_path = TMP / 'history.txt'
+secret_line = f'login {BOT_TOKEN}'
+plain_line = 'whoami'
+repl.HISTORY_PATH = hist_path
+repl._HISTORY.clear()
+repl._HISTORY.extend([secret_line, plain_line])
+repl._save_history_list()
+saved = hist_path.read_text(encoding='utf-8')
+check('history: секретная строка замаскирована при записи',
+      BOT_TOKEN not in saved and plain_line in saved)
+hist_path.write_text(f'{secret_line}\n{plain_line}\n', encoding='utf-8')
+repl._HISTORY.clear()
+repl._load_history_into_list()
+check('history: легаси-секрет замаскирован при загрузке',
+      BOT_TOKEN not in repl._HISTORY and plain_line in repl._HISTORY)
+
+# Итог
+print()
+if FAILED:
+    print(f'ПРОВАЛ: {len(FAILED)} из {TOTAL} проверок:')
+    for n in FAILED:
+        print(f'  - {n}')
+    sys.exit(1)
+print('ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

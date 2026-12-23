@@ -374,6 +374,43 @@ def mask_token(token):
     return token[:6] + '…' + token[-4:]
 
 
+# Маскировка секретов в логах/истории (п103 уровень 0, пункты в/г;
+# решение владельца 2026-12-23): токен-подобные подстроки в превью
+# команд/кода (client.log) и строках истории REPL не оставляют
+# секретов на диске. Паттерны: бот-токен (цифры:длинная строка),
+# api_hash (32 hex), Bearer, вид key=value.
+_SECRET_PATTERNS = (
+    re.compile(r'\b\d{8,10}:[A-Za-z0-9_-]{30,}'),        # бот-токен
+    re.compile(r'\b[0-9a-fA-F]{32}\b'),                  # api_hash
+    re.compile(r'\bBearer\s+[A-Za-z0-9._~+/=-]+', re.I),  # Bearer <token>
+    re.compile(r'\b(token|api_key|api_hash|auth|key|secret)'
+               r'\s*[:=]\s*[^\s,;]+', re.I),             # key=value
+)
+
+
+def _mask_secret_match(m):
+    s = m.group(0)
+    if s[:6].lower() == 'bearer':
+        return 'Bearer [masked]'
+    kv = re.match(r'([A-Za-z_]+)\s*[:=]', s)
+    if kv:
+        return kv.group(1) + '=[masked]'
+    return '[masked]'
+
+
+def mask_secret_line(text):
+    """Замаскировать секреты в строке (строка лога / истории REPL).
+
+    Нестрока и пустая строка — как есть. Маскировка необратима по
+    замыслу: лог — для наблюдаемости, а не для восстановления
+    значений (восстановление — из keyring, п103)."""
+    if not isinstance(text, str) or not text:
+        return text
+    for pat in _SECRET_PATTERNS:
+        text = pat.sub(_mask_secret_match, text)
+    return text
+
+
 class Config:
     def __init__(self, path=None):
         self.path = Path(path) if path else DEFAULT_PATH

@@ -3,8 +3,9 @@
 Чувствительное: каталог конфигурации (~/.tg_cli или путь из --config),
 сам config.json (токен бота, api_hash), history.txt, сессия user-режима
 (user.session* — ключи MTProto), файл сессий харнеса (harness.session*
-— история диалогов) и файл истории чата (chat_history* — аудит
-сообщений).
+— история диалогов), файл истории чата (chat_history* — аудит
+сообщений), schedule.json (задания планировщика) и models/ (голос/TTS)
+(п103 уровень 0, п. а; решение владельца 2026-12-23).
 
 POSIX (Linux/macOS):
     каталог должен быть 0700, файлы — 0600 (только владелец); проверяются
@@ -327,6 +328,13 @@ def sensitive_targets(config):
             targets.extend(sorted(base.glob('user.session*')))
             targets.extend(sorted(base.glob('harness.session*')))
             targets.extend(sorted(base.glob('chat_history*')))
+            # п103 уровень 0, п. а (решение владельца 2026-12-23):
+            # schedule.json (задания планировщика) и models/ (голос/TTS)
+            # — тоже чувствительные цели защиты
+            targets.extend(sorted(base.glob('schedule.json*')))
+            models_dir = base / 'models'
+            if models_dir.is_dir():
+                targets.append(models_dir)
             # Кастомный файл сессий (harness.session_path): glob по
             # имени файла накрывает и sidecar'ы SQLite (-wal/-shm/
             # -journal); дефолт в каталоге конфига уже покрыт

@@ -19,7 +19,7 @@ from . import __version__
 from .commands import (CHAT_ARG_CMDS, FILE_ARG_CMDS, complete_command_arg,
                        complete_command_prefix, execute, resolve_command,
                        tokenize)
-from .config import mask_token
+from .config import mask_secret_line, mask_token
 from .security import DEFAULT_HISTORY, create_private_dir, harden_file
 from .ui import Colors
 
@@ -35,11 +35,15 @@ _HISTORY = []  # для msvcrt-редактора (когда readline недо�
 
 
 # ---- история ------------------------------------------------------------------------
+# Секреты в историю не кладём (п103 уровень 0, п. г; решение
+# владельца 2026-12-23): строки маскируются при загрузке (старые
+# записи с токенами) и при записи; readline-история переприсваивается
+# в run_repl сразу после ввода строки.
 def _load_history_into_list():
     try:
         if HISTORY_PATH.exists():
             _HISTORY.extend(
-                ln.strip() for ln in
+                mask_secret_line(ln.strip()) for ln in
                 HISTORY_PATH.read_text(encoding='utf-8').splitlines()
                 if ln.strip())
     except OSError:
@@ -49,8 +53,9 @@ def _load_history_into_list():
 def _save_history_list():
     try:
         create_private_dir(HISTORY_PATH.parent)
-        HISTORY_PATH.write_text('\n'.join(_HISTORY[-500:]) + '\n',
-                                encoding='utf-8')
+        HISTORY_PATH.write_text(
+            '\n'.join(mask_secret_line(ln) for ln in _HISTORY[-500:])
+            + '\n', encoding='utf-8')
         harden_file(HISTORY_PATH)
     except OSError:
         pass
@@ -187,6 +192,18 @@ def run_repl(ctx, ui):
         except KeyboardInterrupt:
             ui.print('^C  (exit — выход)')
             continue
+        if readline is not None:
+            # Секретная строка — замаскировать в истории readline
+            # (п103 уровень 0, п. г): переприсвоение последней
+            # записи; нет API — best effort (строка останется)
+            masked = mask_secret_line(line)
+            if masked != line:
+                try:
+                    idx = readline.get_current_history_length() - 1
+                    if idx >= 0:
+                        readline.set_history_item(idx, masked)
+                except Exception:
+                    pass
         line = line.strip()
         if not line or line.startswith('#'):
             continue

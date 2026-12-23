@@ -16,9 +16,39 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import security
+from .config import mask_secret_line
 
 LOGGER_NAME = 'tg_cli'
 LOG_FILENAME = 'client.log'
+
+
+class _SecretMaskFilter(logging.Filter):
+    """Маскировка секретов в записях лога (п103 уровень 0, п. в;
+    решение владельца 2026-12-23).
+
+    Токен-подобные подстроки в сообщении и строковых аргументах
+    записи — замаскированы: превью команд/кода (shell/code), бан-
+    хвосты и URL не оставляют секретов в client.log. Ошибка
+    маскировки лог не роняет (best effort)."""
+
+    def filter(self, record):
+        try:
+            record.msg = mask_secret_line(record.msg)
+            args = record.args
+            if args:
+                if isinstance(args, tuple):
+                    record.args = tuple(
+                        mask_secret_line(a) if isinstance(a, str) else a
+                        for a in args)
+                elif isinstance(args, dict):
+                    record.args = {
+                        k: mask_secret_line(v) if isinstance(v, str) else v
+                        for k, v in args.items()}
+                elif isinstance(args, str):
+                    record.args = mask_secret_line(args)
+        except Exception:
+            pass
+        return True
 
 # Тихий фолбэк до setup_logging: без хендлера WARNING ушёл бы в stderr
 # через logging.lastResort — stdout/stderr машины не засоряем
@@ -38,6 +68,10 @@ def setup_logging(config):
             h.close()
         except Exception:
             pass
+    # Фильтр маскировки — без дублей при повторном setup (п103 п. в)
+    log.filters = [f for f in log.filters
+                   if not isinstance(f, _SecretMaskFilter)]
+    log.addFilter(_SecretMaskFilter())
     log.setLevel(logging.INFO)
     try:
         path = Path(config.path).parent / LOG_FILENAME
