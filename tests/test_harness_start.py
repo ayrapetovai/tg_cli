@@ -185,6 +185,39 @@ check('демон: /start — приветствие доставлено в ч�
 check('демон: /start — история сессии не засорена',
       d.harness.sessions.get('100').history == [])
 
+# 8. harness.workdir (баг-репорт владельца 2026-12-23): каталога нет —
+# демон создаёт его на старте; сбой создания старт не блокирует
+wd8 = TMP / 'workdir_missing' / 'deep'      # нет ни каталога, ни родителя
+check('тест: workdir до старта отсутствует', not wd8.exists())
+cfg8 = {'token': 'x', 'admins': ['888'],
+        'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+                    'workdir': str(wd8)}}
+p8 = TMP / 'cfg_wd.json'
+p8.write_text(json.dumps(cfg8, ensure_ascii=False), encoding='utf-8')
+d8 = agentd.AgentDaemon(SimpleNamespace(config=Config(p8), api=FakeAPI()),
+                        None, 'open')
+check('демон: harness.workdir отсутствует — создан на старте',
+      wd8.is_dir())
+
+# Сбой создания (родитель — файл): демон конструируется, старт не блокируется
+f8 = TMP / 'not_a_dir_8'
+f8.write_text('файл', encoding='utf-8')
+bad8 = f8 / 'sub'
+cfg8b = {'token': 'x', 'admins': ['888'],
+         'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
+                     'workdir': str(bad8)}}
+p8b = TMP / 'cfg_wd_bad.json'
+p8b.write_text(json.dumps(cfg8b, ensure_ascii=False), encoding='utf-8')
+try:
+    d8b = agentd.AgentDaemon(SimpleNamespace(config=Config(p8b),
+                                             api=FakeAPI()), None, 'open')
+    check('демон: harness.workdir не создан (родитель — файл) — '
+          'старт не блокируется', not bad8.exists() and d8b.harness
+          and d8b.harness.workdir == str(bad8))
+except Exception:
+    check('демон: harness.workdir не создан (родитель — файл) — '
+          'старт не блокируется', False)
+
 # Итог
 print()
 if FAILED:

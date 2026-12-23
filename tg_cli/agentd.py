@@ -372,6 +372,19 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # автора; None — ещё не получен (сбой — повтор на отправке)
         self._bot_me = None
         if self.cfg.harness_enabled:
+            # harness.workdir (баг-репорт владельца 2026-12-23): каталога
+            # нет — создаём (с родительскими); сбой создания (права,
+            # некорректный путь) старт НЕ блокирует — warning в журнал,
+            # демон запускается как обычно
+            _wd = self.cfg.harness_workdir
+            if not os.path.isdir(_wd):
+                try:
+                    Path(_wd).mkdir(parents=True, exist_ok=True)
+                    self.log.info('демон: harness workdir создан: %s', _wd)
+                except (OSError, ValueError) as e:
+                    self.log.warning('демон: harness workdir не создан'
+                                     ' (%s): %s — старт не блокируется',
+                                     _wd, e)
             # Файл сессий: harness.session_path из конфига или дефолт
             # рядом с конфигом (относительный путь разрешается от
             # каталога конфига — Config.harness_session_path)
