@@ -432,11 +432,32 @@ if IS_WIN:
             time.sleep(0.2)
         return not _pid_alive(pid)
 
+    def _read_pidfile(path, deadline=3.0):
+        """Pidfile после таймаута: дерево уже убито — состояние файла
+        финально, короткий опрос только на задержки ФС. None — spawner
+        был убит до записи (гонка под нагрузкой), pid неизвестен."""
+        end = time.time() + deadline
+        while True:
+            try:
+                text = path.read_text().strip()
+            except OSError:
+                text = ''
+            if text:
+                return text
+            if time.time() >= end:
+                return None
+            time.sleep(0.1)
+
     # a) родитель + потомок (дерево живо на момент убийства):
     #    taskkill /T /F убивает всё дерево — и родителя, и потомка.
     #    Таймаут 4 с: старт powershell.exe + python добавляет ~1 с
-    #    к прежнему 2 с (спавнер пишет pidfile сразу за стартом;
-    #    под параллельным прогоном запас есть)
+    #    к прежнему 2 с (спавнер пишет pidfile сразу за стартом).
+    #    Гонка под параллельной нагрузкой (инцидент 2026-12-25):
+    #    цепочка шелл→python стартует не мгновенно, и при тяжёлой
+    #    нагрузке таймаут может сработать РАНЬШЕ записи pidfile —
+    #    spawner убивается деревом до записи, и проверять убийство
+    #    нечем. До 3 попыток (pidfile не записался — повторяем);
+    #    после всех — честный FAIL с диагностикой, не тихий пропуск.
     spawner = TMP / 'spawner_parent.py'
     pidfile = TMP / 'spawner_pids.txt'
     spawner.write_text(
@@ -446,18 +467,26 @@ if IS_WIN:
         'with open(sys.argv[1], "w") as f:\n'
         '    f.write(f"{os.getpid()} {child.pid}")\n'
         'time.sleep(120)\n', encoding='utf-8')
-    try:
-        execute(SHELL_TOOL, {'command': f'python "{spawner}" "{pidfile}"',
-                             'timeout': 4}, WD)
-        check('shell: таймаут с потомком — ошибка', False)
-    except ToolError as e:
-        parent_pid, child_pid = pidfile.read_text().split()
-        check('shell: таймаут с потомком — ошибка',
-              'не завершилась' in str(e))
-        check('shell: таймаут — потомок убит (дерево)',
-              _wait_dead(int(child_pid)))
-        check('shell: таймаут — родитель убит',
-              _wait_dead(int(parent_pid)))
+    err = None
+    pids = None
+    for _ in range(3):
+        pidfile.unlink(missing_ok=True)   # старое между попытками не читать
+        err = None
+        try:
+            execute(SHELL_TOOL, {'command': f'python "{spawner}" "{pidfile}"',
+                                 'timeout': 4}, WD)
+        except ToolError as e:
+            err = e
+        pids = _read_pidfile(pidfile)
+        if err is not None and pids and len(pids.split()) == 2:
+            break
+    check('shell: таймаут с потомком — ошибка',
+          err is not None and 'не завершилась' in str(err))
+    parts = pids.split() if pids else []
+    check('shell: таймаут — потомок убит (дерево)',
+          len(parts) == 2 and _wait_dead(int(parts[1])))
+    check('shell: таймаут — родитель убит',
+          len(parts) == 2 and _wait_dead(int(parts[0])))
 
     # b) осиротевший держатель трубки: родитель вышел сразу, потомок
     #    держит stdout — старый subprocess.run висел здесь вечно.
@@ -481,11 +510,16 @@ if IS_WIN:
     except ToolError as e:
         check('shell: осиротевший держатель — ошибка, не зависание',
               'не завершилась' in str(e) and time.time() - t0 < 25)
-        # приберём за тестом осиротевший процесс (мог выжить)
-        orphan_pid = int(pidfile2.read_text())
-        if _pid_alive(orphan_pid):
-            subprocess.run(['taskkill', '/PID', str(orphan_pid), '/F'],
-                           capture_output=True, timeout=10)
+        # приберём за тестом осиротевший процесс (мог выжить). Та же
+        # гонка под нагрузкой: spawner мог быть убит ДО записи
+        # pidfile — уборка best-effort; незнакомый осиротевший
+        # потомок доживёт свои 300 с сам (воркер от него не зависит)
+        pids2 = _read_pidfile(pidfile2)
+        if pids2:
+            orphan_pid = int(pids2)
+            if _pid_alive(orphan_pid):
+                subprocess.run(['taskkill', '/PID', str(orphan_pid), '/F'],
+                               capture_output=True, timeout=10)
 
 # 12. Кодировки вывода (п44, фикс 2026-12-18): PS 5.1 в pipe пишет
 #     OEM — дляstdout принудительный UTF-8-префикс (_shell_spawn),
