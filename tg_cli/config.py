@@ -61,8 +61,9 @@ HARNESS_DEFAULTS = {
                                   # харнес всегда шлёт её; 0–2
                                   # (границы llama.cpp); решение
                                   # владельца 2026-12-19
-    'reasoning_effort': None,     # уровень усилия размышлений (п111):
-                                  # low/medium/high для провайдера;
+    'reasoning_effort': None,     # уровень усилия размышлений (п111;
+                                  # п112 — max/xhigh): low/medium/
+                                  # high/max/xhigh для провайдера;
                                   # None — не передавать; только ходы
                                   # админа (решение владельца
                                   # 2026-12-24)
@@ -275,13 +276,14 @@ def _harness_temperature_ok(v):
 
 
 def _harness_reasoning_effort(v):
-    """harness.reasoning_effort → нормализованное значение (п111):
-    None — не задано/мусор (провайдеру не передаём); иначе одно из
-    low/medium/high (строка, регистр и пробелы не важны)."""
+    """harness.reasoning_effort → нормализованное значение (п111;
+    п112 — max/xhigh): None — не задано/мусор (провайдеру не
+    передаём); иначе одно из low/medium/high/max/xhigh (строка,
+    регистр и пробелы не важны)."""
     if not isinstance(v, str):
         return None
     v = v.strip().lower()
-    return v if v in ('low', 'medium', 'high') else None
+    return v if v in ('low', 'medium', 'high', 'max', 'xhigh') else None
 
 
 def harness_config_error(harness_section):
@@ -323,13 +325,13 @@ def harness_config_error(harness_section):
             return (f'enabled=true, но harness.temperature — не число '
                     f'в диапазоне 0–2 ({t_val!r})')
 
-    # Уровень усилия размышлений (п111): если задан (не None) — одно
-    # из low/medium/high; мусор — отказ старта (иначе провайдер
-    # отверг бы вызов в рантайме)
+    # Уровень усилия размышлений (п111; п112 — max/xhigh): если задан
+    # (не None) — одно из low/medium/high/max/xhigh; мусор — отказ
+    # старта (иначе провайдер отверг бы вызов в рантайме)
     re_val = harness_section.get('reasoning_effort')
     if re_val is not None and _harness_reasoning_effort(re_val) is None:
         return (f'enabled=true, но harness.reasoning_effort — не '
-                f'low/medium/high ({re_val!r})')
+                f'low/medium/high/max/xhigh ({re_val!r})')
 
     # Неизвестные ключи — предупреждение в журнал, старт не блокируем
     # (старый context_tokens не обрабатывается: как любой неизвестный —
@@ -923,10 +925,10 @@ class Config:
     @property
     def harness_reasoning_effort(self):
         """Уровень усилия размышлений провайдеру (п111, владелец
-        2026-12-24): low/medium/high или None (не задано/мусор — не
-        передаём). Шлётся ТОЛЬКО ходами админа (параметр только для
-        админа — решение 2026-12-24); жёсткий отказ старта при
-        enabled — harness_config_error."""
+        2026-12-24; п112 — max/xhigh): low/medium/high/max/xhigh или
+        None (не задано/мусор — не передаём). Шлётся ТОЛЬКО ходами
+        админа (параметр только для админа — решение 2026-12-24);
+        жёсткий отказ старта при enabled — harness_config_error."""
         return _harness_reasoning_effort(
             self.harness.get('reasoning_effort'))
 

@@ -346,10 +346,10 @@ class LLMClient:
         Транзиентный сбой (п53 ч.1: 429/5xx/сеть/таймаут) — до
         RETRY_ATTEMPTS попыток с backoff; прочее — сразу в чат.
 
-        effort (п111) — уровень усилия размышлений вызова
-        (low/medium/high): поле payload только если передан. Роль
-        клиенту неизвестна — значение вычисляет харнес (handle:
-        effort лишь для ходов админа); служебные вызовы
+        effort (п111; п112 — max/xhigh) — уровень усилия размышлений
+        вызова (low/medium/high/max/xhigh): поле payload только если
+        передан. Роль клиенту неизвестна — значение вычисляет харнес
+        (handle: effort лишь для ходов админа); служебные вызовы
         (суммаризация) effort не несут.
         """
         payload = {'model': self.model, 'messages': messages}
@@ -1772,9 +1772,10 @@ class Harness:
         self.executor = executor      # fn(name, arguments) -> результат
         self.max_iters = max_iters    # максимум раундов вызовов инструментов
         self.prompts = prompts        # override системных промптов (конфиг)
-        # Уровень усилия размышлений (п111): low/medium/high или None
-        # (не передавать); шлётся ТОЛЬКО ходами админа (handle
-        # вычисляет effort по роли; решение владельца 2026-12-24)
+        # Уровень усилия размышлений (п111; п112 — max/xhigh):
+        # low/medium/high/max/xhigh или None (не передавать); шлётся
+        # ТОЛЬКО ходами админа (handle вычисляет effort по роли;
+        # решение владельца 2026-12-24)
         self.reasoning_effort = reasoning_effort
         # Инструкции AGENTS.md (2026-12-21, вариант А): agents_md — вкл/выкл;
         # agents_md_global — путь глобального файла (None — не используется);
