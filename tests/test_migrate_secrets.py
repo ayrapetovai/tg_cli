@@ -67,7 +67,7 @@ p.write_text(json.dumps({
     'user_api_hash': 'a' * 32,
     'user_phone': '+79001112233',
     'agent_auth': None,                       # null — только удаление
-    'default_chat': '42',                     # несекретное — сохраняется
+    'tts_voice': '42',                         # несекретное — сохраняется
     'harness': {'api_key': 'sk-123', 'model': 'm'},
 }), encoding='utf-8')
 store = secrets_store.MemoryStore()
@@ -85,7 +85,7 @@ check('migrate: все секретные поля удалены из json',
       and 'user_phone' not in saved1 and 'agent_auth' not in saved1
       and 'api_key' not in saved1['harness'])
 check('migrate: несекретные поля сохранены',
-      saved1.get('default_chat') == '42' and saved1['harness']['model'] == 'm')
+      saved1.get('tts_voice') == '42' and saved1['harness']['model'] == 'm')
 check('migrate: отчёт удалённых путей',
       sorted(dropped) == ['agent_auth', 'harness.api_key', 'token',
                           'user_api_hash', 'user_phone'])

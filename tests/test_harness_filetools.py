@@ -279,18 +279,18 @@ check('read: по умолчанию без усечения (0)',
       ('2: ' + 'x' * 5000) in r)
 # конфиг: дефолт 2000; 0 выключает; мусор — дефолт
 p_cfg = TMP / 'cfg_readlimit.json'
-p_cfg.write_text(json.dumps({'token': 'x', 'admin_user_id': ADMIN_ID,
+p_cfg.write_text(json.dumps({'token': 'x', 'owner_id': ADMIN_ID,
                              'harness': {'enabled': True, 'model': 'm'}}),
                  encoding='utf-8')
 check('конфиг: read_line_limit дефолт 2000',
       Config(p_cfg).harness_read_line_limit == 2000)
-p_cfg.write_text(json.dumps({'token': 'x', 'admin_user_id': ADMIN_ID,
+p_cfg.write_text(json.dumps({'token': 'x', 'owner_id': ADMIN_ID,
                              'harness': {'enabled': True, 'model': 'm',
                                          'read_line_limit': 0}}),
                  encoding='utf-8')
 check('конфиг: read_line_limit=0 — выключено',
       Config(p_cfg).harness_read_line_limit == 0)
-p_cfg.write_text(json.dumps({'token': 'x', 'admin_user_id': ADMIN_ID,
+p_cfg.write_text(json.dumps({'token': 'x', 'owner_id': ADMIN_ID,
                              'harness': {'enabled': True, 'model': 'm',
                                          'read_line_limit': 'мусор'}}),
                  encoding='utf-8')
@@ -344,7 +344,7 @@ def tool(name, arguments):
 
 
 def make_daemon():
-    cfg_data = {'token': 'x', 'admin_user_id': ADMIN_ID,
+    cfg_data = {'token': 'x', 'owner_id': ADMIN_ID,
                 'harness': {'enabled': True, 'model': 'm',
                             'workdir': WD}}
     p = TMP / 'cfg.json'

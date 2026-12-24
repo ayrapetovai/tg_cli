@@ -153,9 +153,9 @@ r = h4.handle(11, '/wipe')
 check('пользователь: стирание доступно', r['text'] == WIPE_TEXT_EMPTY)
 
 # 7. Уровень демона: квитанция доезжает в чат (автор 777 — НЕ админ:
-# admin_user_id='888'; доставка — п84: страховка доставляет user-финал
+# owner_id='888'; доставка — п84: страховка доставляет user-финал
 # всегда)
-cfg_data = {'token': 'x', 'admin_user_id': '888',
+cfg_data = {'token': 'x', 'owner_id': '888',
             'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
 p = TMP / 'cfg.json'
 p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
@@ -207,7 +207,7 @@ check('демон: сессия чата пуста после стирания'
 # модели (user-роль) доставляется страховкой — тула send нет, она
 # срабатывает всегда; квитанция /wipe — системная (модель не
 # вызывалась и не может отправить) — доставляется всегда
-cfg_data2 = {'token': 'x', 'admin_user_id': '888',
+cfg_data2 = {'token': 'x', 'owner_id': '888',
              'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
 p2 = TMP / 'cfg_user_insurance.json'
 p2.write_text(json.dumps(cfg_data2, ensure_ascii=False), encoding='utf-8')

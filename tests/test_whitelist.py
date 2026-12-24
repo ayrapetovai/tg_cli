@@ -58,7 +58,7 @@ ADMIN_ID = '777'
 
 def make_cfg(allow=None, **extra):
     p = TMP / f'cfg_{abs(hash(json.dumps(extra) + str(allow)))}.json'
-    data = {'token': 'x', 'admin_user_id': ADMIN_ID}
+    data = {'token': 'x', 'owner_id': ADMIN_ID}
     if allow is not None:
         data['agent_allow'] = allow
     data.update(extra)

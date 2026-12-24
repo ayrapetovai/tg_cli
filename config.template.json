@@ -1,5 +1,4 @@
 {
-  "default_chat": null,
   "last_offset": 0,
   "chats": {},
   "files": {},
@@ -16,7 +15,7 @@
   "agent_allow": null,
   "agent_port": 8765,
   "agent_interrupt_words": ["/stop"],
-  "admin_user_id": null,
+  "owner_id": null,
   "hack_ban_threshold": 3,
   "ban_log_messages": 10,
   "spam_max_per_min": 60,

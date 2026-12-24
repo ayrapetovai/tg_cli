@@ -256,7 +256,7 @@ class FakeAPI:
         return True
 
 
-cfg8 = make_cfg({'token': 'x', 'admin_user_id': '777',
+cfg8 = make_cfg({'token': 'x', 'owner_id': '777',
                  'harness': {'enabled': True, 'model': 'm',
                              'workdir': str(TMP)}})
 d9 = agentd.AgentDaemon(SimpleNamespace(config=cfg8, api=FakeAPI()),

@@ -87,7 +87,7 @@ def make(harness_on=True):
     # двух) — счётчики статуса зависели бы от планировщика потоков
     # (зелёный в одиночном прогоне, красный в пуле). Steering покрыт
     # секцией 25 test_agentd.py.
-    cfg_data = {'token': 'x', 'admin_user_id': '777',
+    cfg_data = {'token': 'x', 'owner_id': '777',
                 'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                             'merge_window': 0,
                             'steer': False,

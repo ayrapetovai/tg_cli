@@ -114,7 +114,7 @@ check('порт освобождён: True', agentd.wait_port_free(port, timeout
 # 3. Демон с фиктивным ctx (harness выключен)
 cfg_path = TMP / 'config.json'
 cfg_path.write_text(json.dumps(
-    {'token': 'X', 'admin_user_id': '42', 'agent_port': free_port()}),
+    {'token': 'X', 'owner_id': '42', 'agent_port': free_port()}),
     encoding='utf-8')
 cfg = Config(str(cfg_path))
 
@@ -383,13 +383,13 @@ check('п46: дефолт конфига == RESTART_DRAIN_TIMEOUT',
 check('п46: свойство без секции harness — дефолт',
       cfg.harness_restart_drain_timeout == agentd.RESTART_DRAIN_TIMEOUT)
 p16 = TMP / 'cfg16.json'
-p16.write_text(json.dumps({'token': 'x', 'admin_user_id': '777',
+p16.write_text(json.dumps({'token': 'x', 'owner_id': '777',
                            'harness': {'restart_drain_timeout': 42}}),
               encoding='utf-8')
 check('п46: значение из конфига',
       Config(str(p16)).harness_restart_drain_timeout == 42.0)
 p16b = TMP / 'cfg16b.json'
-p16b.write_text(json.dumps({'token': 'x', 'admin_user_id': '777',
+p16b.write_text(json.dumps({'token': 'x', 'owner_id': '777',
                             'harness': {'restart_drain_timeout': 'мусор'}}),
                encoding='utf-8')
 check('п46: мусор в конфиге — дефолт',
@@ -400,7 +400,7 @@ check('п46: мусор в конфиге — дефолт',
 # владельца 2026-12-22): эффективный потолок — max(конфиг,
 # SHELL_MAX_TIMEOUT): «при остановке демон выбирает больший таймаут»
 p16c = TMP / 'cfg16c.json'
-p16c.write_text(json.dumps({'token': 'X', 'admin_user_id': '42',
+p16c.write_text(json.dumps({'token': 'X', 'owner_id': '42',
                             'agent_port': free_port(),
                             'harness': {'enabled': False,
                                         'restart_drain_timeout': 42}}),
@@ -418,7 +418,7 @@ check('п50 ч.2: дефолтный конфиг — потолок = max(ко�
       d16d._drain_timeout == float(SHELL_MAX_TIMEOUT))
 # конфиг больше максимума shell — побеждает конфиг (max в обе стороны)
 p16e = TMP / 'cfg16e.json'
-p16e.write_text(json.dumps({'token': 'X', 'admin_user_id': '42',
+p16e.write_text(json.dumps({'token': 'X', 'owner_id': '42',
                             'agent_port': free_port(),
                             'harness': {'enabled': False,
                                         'restart_drain_timeout': 900}}),
@@ -682,7 +682,7 @@ d18 = agentd.AgentDaemon(_ReportCtx(), None, 'allow',
 d18._report_restart()
 check('отчёт: ушёл в чат админа',
       len(d18.ctx.api.sent) == 1
-      and d18.ctx.api.sent[0][0] == cfg.admin_user_id)
+      and d18.ctx.api.sent[0][0] == cfg.owner_id)
 note18 = d18.ctx.api.sent[0][1] if d18.ctx.api.sent else ''
 check('отчёт: формат — pid старого → pid новый + версия',
       f'Демон перезапущен: pid 111 → pid {os.getpid()}' in note18
@@ -811,7 +811,7 @@ check('п105: перезапуск отменён — флаг _restarting сб�
       d19._restarting is False and d19._restart_proc is None)
 check('п105: уведомление в чат админа (код возврата)',
       len(d19.ctx.api.sent) == 1
-      and d19.ctx.api.sent[0][0] == cfg.admin_user_id
+      and d19.ctx.api.sent[0][0] == cfg.owner_id
       and 'Перезапуск не удался' in d19.ctx.api.sent[0][1]
       and 'код возврата 1' in d19.ctx.api.sent[0][1])
 

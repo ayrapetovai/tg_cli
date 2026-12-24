@@ -61,7 +61,7 @@ if TMP.exists():
 TMP.mkdir(parents=True)
 
 cfg_path = TMP / 'config.json'
-cfg_path.write_text(json.dumps({'admin_user_id': '42'}), encoding='utf-8')
+cfg_path.write_text(json.dumps({'owner_id': '42'}), encoding='utf-8')
 config = Config(str(cfg_path))
 # Токен — только keyring (п106): инъекция в хранилище процесса
 config.set_token('X')

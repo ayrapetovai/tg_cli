@@ -58,7 +58,7 @@ def make_cfg(allow=None, **extra):
     global _n
     _n += 1
     p = TMP / f'cfg_{_n}.json'
-    data = {'token': 'x', 'admin_user_id': ADMIN_ID}
+    data = {'token': 'x', 'owner_id': ADMIN_ID}
     if allow is not None:
         data['agent_allow'] = allow
     data.update(extra)

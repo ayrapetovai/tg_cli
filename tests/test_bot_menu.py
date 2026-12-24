@@ -104,11 +104,11 @@ class FakeAPI3:
 
 
 # Голый демон (__new__ — паттерн test_agentd): нужны лишь api, log,
-# admin_user_id
+# owner_id
 d3 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
 d3.api = FakeAPI3()
 d3.log = agentd._get_log()
-d3.admin_user_id = '473734258'
+d3.owner_id = '473734258'
 # а. успех: базовое меню + меню чата каждого админа
 d3._push_bot_menu()
 check('демон-пуш: два вызова — базовое меню + чат админа',

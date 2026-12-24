@@ -130,7 +130,7 @@ N_CFG = [0]
 
 def make_daemon(base_url=BASE):
     N_CFG[0] += 1
-    cfg_data = {'token': 'x', 'admin_user_id': '888',
+    cfg_data = {'token': 'x', 'owner_id': '888',
                 'harness': {'enabled': True, 'api_key': 'k',
                             'model': 'm', 'base_url': base_url}}
     p = TMP / f'cfg{N_CFG[0]}.json'

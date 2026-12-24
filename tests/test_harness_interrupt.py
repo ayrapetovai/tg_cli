@@ -294,7 +294,7 @@ def _mk4():
     событие прерывания, ручка разрыва, флаг квитанции, cond."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
     d.log = logging.getLogger('test_int')
-    d.admin_user_id = '42'
+    d.owner_id = '42'
     d.stop_event = threading.Event()
     d.lock = threading.RLock()
     d.cond = threading.Condition(d.lock)
@@ -360,7 +360,7 @@ d.harness = Harness(FakeLLM([text_resp('ок')]))   # харнес включё�
 d._harness_turn_chat = '100'
 rec = {'text': '/stop', 'chat_id': '100', 'message_id': 3,
        'author_id': '777', 'chat_type': 'private'}
-rec['admin'] = rec['author_id'] == d.admin_user_id   # строка _process_updates
+rec['admin'] = rec['author_id'] == d.owner_id   # строка _process_updates
 _gate4c(d, rec)
 check('пользователь: личный чат — событие установлено',
       d._harness_stop.is_set())
@@ -372,7 +372,7 @@ d.harness = Harness(FakeLLM([text_resp('ок')]))
 d._harness_turn_chat = '100'
 rec = {'text': '/stop', 'chat_id': '100', 'message_id': 4,
        'author_id': '777', 'chat_type': 'group'}
-rec['admin'] = rec['author_id'] == d.admin_user_id
+rec['admin'] = rec['author_id'] == d.owner_id
 _gate4c(d, rec)
 check('пользователь: группа — событие не установлено',
       not d._harness_stop.is_set())

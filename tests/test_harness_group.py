@@ -66,7 +66,7 @@ GROUP = '-100'
 
 
 def make_daemon(address_only=True, mode='open'):
-    cfg_data = {'token': 'x', 'admin_user_id': ADMIN_ID}
+    cfg_data = {'token': 'x', 'owner_id': ADMIN_ID}
     # confirm: False — секция 6 проверяет маршрутизацию send (chat по
     # умолчанию/явный); механизм подтверждения (п95) —
     # test_harness_send_approval.py

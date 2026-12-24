@@ -127,7 +127,7 @@ def make_daemon():
     # confirm: False — секции проверяют маршрутизацию/доставку
     # (прежняя семантика send); механизм подтверждения (п95) —
     # test_harness_send_approval.py
-    cfg_data = {'token': 'x', 'admin_user_id': ADMIN_ID,
+    cfg_data = {'token': 'x', 'owner_id': ADMIN_ID,
                 'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
                             'confirm': False}}
     _n_dirs[0] += 1
@@ -243,7 +243,7 @@ except CommandError:
     check('session_history: без chat — ошибка', True)
 
 # 6. Харнес выключен — честная ошибка
-cfg_data = {'token': 'x', 'admin_user_id': ADMIN_ID}
+cfg_data = {'token': 'x', 'owner_id': ADMIN_ID}
 p = TMP / 'cfg_off.json'
 p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
 d_off = agentd.AgentDaemon(SimpleNamespace(config=Config(p), api=FakeAPI()),

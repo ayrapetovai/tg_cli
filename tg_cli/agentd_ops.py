@@ -59,8 +59,8 @@ class OpsMixin:
                     out['schedule'] = self.scheduler.status_summary()
                 except Exception:
                     pass
-            if self.admin_user_id:
-                out['admin_user_id'] = self.admin_user_id
+            if self.owner_id:
+                out['owner_id'] = self.owner_id
             if self.banned:
                 out['banned'] = sorted(self.banned)
             if self.hacks:
@@ -489,7 +489,7 @@ class OpsMixin:
             raise CommandError(f'таймаут должен быть от 0 до '
                                f'{ASK_TIMEOUT_MAX:g} секунд: {timeout}')
         slot = {'done': threading.Event(), 'result': None}
-        is_admin = str(chat_id) == self.admin_user_id
+        is_admin = str(chat_id) == self.owner_id
         self.log.info('harness: ask-запрос чат=%s длина=%s админ=%s',
                       chat_id, len(text), is_admin)
         self._harness_q.put((str(chat_id), {
@@ -1045,8 +1045,8 @@ class OpsMixin:
         author = str(req.get('author') or '').strip()
         if not author:
             raise CommandError('не указан автор')
-        if author == self.admin_user_id:
-            raise CommandError(f'{author} — администратор: флаг не ставится')
+        if author == self.owner_id:
+            raise CommandError(f'{author} — владелец: флаг не ставится')
         reason = req.get('reason')
         self.log.info('промпт-хак: флаг author=%s причина=%r', author, reason)
         thr = self.cfg.hack_ban_threshold

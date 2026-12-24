@@ -100,7 +100,7 @@ def wait_for(pred, timeout=5.0):
 def make_cfg():
     p = TMP / 'cfg.json'
     p.write_text(json.dumps(
-        {'token': 'x', 'admin_user_id': ADMIN_ID,
+        {'token': 'x', 'owner_id': ADMIN_ID,
          'harness': {'enabled': True, 'model': 'm', 'workdir': str(TMP)}},
         ensure_ascii=False), encoding='utf-8')
     return Config(p)
@@ -149,7 +149,7 @@ check('аудит: harness.session накрывается аудитом',
 p4 = TMP / 'cfg_custom.json'
 custom_sess = TMP / 'custom' / 'my_sessions.db'
 p4.write_text(json.dumps(
-    {'token': 'x', 'admin_user_id': ADMIN_ID,
+    {'token': 'x', 'owner_id': ADMIN_ID,
      'harness': {'enabled': True, 'model': 'm', 'workdir': str(TMP),
                  'session_path': str(custom_sess)}},
     ensure_ascii=False), encoding='utf-8')
@@ -161,7 +161,7 @@ check('демон: кастомный session_path — хранилище ука
 # Относительный путь — от каталога конфига
 p5 = TMP / 'cfg_rel.json'
 p5.write_text(json.dumps(
-    {'token': 'x', 'admin_user_id': ADMIN_ID,
+    {'token': 'x', 'owner_id': ADMIN_ID,
      'harness': {'enabled': True, 'model': 'm', 'workdir': str(TMP),
                  'session_path': 'rel_dir/sess.db'}},
     ensure_ascii=False), encoding='utf-8')

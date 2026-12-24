@@ -435,7 +435,6 @@ class Config:
         # harness.websearch_api_key — только keyring. Легаси-ключи
         # старых конфигов load() игнорирует (фильтр по self.data).
         self.data = {
-            'default_chat': None,   # chat_id по умолчанию
             'last_offset': 0,       # offset для getUpdates (watch)
             'chats': {},            # {chat_id: название} — знакомые чаты
             'files': {},            # {file_id: подсказка} — знакомые файлы
@@ -474,13 +473,15 @@ class Config:
                                        # из них (регистр не важен) — поднимает
                                        # флаг прерывания; пустой список —
                                        # выключено
-            'admin_user_id': None,     # администратор (п107: одно
-                                       # значение): ID пользователя
-                                       # (строка), ЧЬИ КОМАНДЫ можно
-                                       # исполнять на компьютере; None —
-                                       # не задан; остальным — только
-                                       # ответ в переписке. Легаси-список
-                                       # admins игнорируется
+            'owner_id': None,           # владелец (п107 — одно значение;
+                                        # п109 — имя owner_id): ID
+                                        # пользователя (строка), ЧЬИ
+                                        # КОМАНДЫ можно исполнять на
+                                        # компьютере; None — не задан;
+                                        # остальным — только ответ в
+                                        # переписке. Легаси-список admins
+                                        # и прежнее имя admin_user_id
+                                        # игнорируются
             'hack_ban_threshold': 3,   # попыток промпт-хака до бана:
                                        # бан при ПРЕВЫШЕНИИ порога
                                        # (count > порог); ≤0 — бан выключен
@@ -1137,13 +1138,14 @@ class Config:
         мусор/ниже 0 — дефолт."""
         return self._harness_num('mcp_call_timeout')
 
-    # ---- ID администратора (п107: одно значение) -----------------------------
+    # ---- ID владельца (п107: одно значение; п109: owner_id) -------------------
     @property
-    def admin_user_id(self):
-        """ID администратора (строка); None — не задан (ключа нет,
-        пустой или не строка). Обратной совместимости нет (п107):
-        легаси-список admins старых конфигов игнорируется."""
-        v = self.data.get('admin_user_id')
+    def owner_id(self):
+        """ID владельца (строка); None — не задан (ключа нет, пустой
+        или не строка). Обратной совместимости нет (п107/п109):
+        легаси-список admins и прежнее имя admin_user_id старых
+        конфигов игнорируются."""
+        v = self.data.get('owner_id')
         if not isinstance(v, str):
             return None
         return v.strip() or None
@@ -1209,14 +1211,6 @@ class Config:
         return bool(v)
 
     # ---- прочее ---------------------------------------------------------------
-    @property
-    def default_chat(self):
-        return self.data.get('default_chat')
-
-    def set_default_chat(self, chat_id):
-        self.data['default_chat'] = chat_id
-        self.save()
-
     @property
     def last_offset(self):
         try:

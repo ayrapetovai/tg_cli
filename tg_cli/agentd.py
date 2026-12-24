@@ -168,8 +168,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         self.api = getattr(ctx, 'bot_api', None) or ctx.api
         self.filt_allow = filt_allow
         self.mode = mode
-        # ID админа — одно значение (строка или None; п107)
-        self.admin_user_id = self.cfg.admin_user_id
+        # ID владельца (строка или None; п107 — одно значение,
+        # п109 — имя owner_id)
+        self.owner_id = self.cfg.owner_id
         self.log = _get_log()
         # Offset апдейтов (п53 ч.2, решение владельца 2026-12-22):
         # персистится в файл рядом с конфигом (прецедент
@@ -512,14 +513,14 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                    'detached': detached(), 'port': self.cfg.agent_port}
         if self.filt_allow:
             receipt['allow'] = sorted(self.filt_allow)
-        if self.admin_user_id:
-            receipt['admin_user_id'] = self.admin_user_id
+        if self.owner_id:
+            receipt['owner_id'] = self.owner_id
         _agent_out(receipt)
         sys.stdout.flush()
         self.log.info('демон: старт pid=%s mode=%s allow=%s '
-                      'admin_user_id=%s порт=%s', os.getpid(), self.mode,
+                      'owner_id=%s порт=%s', os.getpid(), self.mode,
                       receipt.get('allow'),
-                      self.admin_user_id, self.cfg.agent_port)
+                      self.owner_id, self.cfg.agent_port)
         # Меню команд бота (решение владельца 2026-12-22: ручной
         # setcommands удалён — меню пушится автоматически на каждом
         # старте); в фоне — сеть не блокирует старт (прецедент
@@ -880,7 +881,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             if self.filt_allow is not None:
                 if not ((aid_s is not None and aid_s in self.filt_allow)
                         or (aid_s is not None
-                            and aid_s == self.admin_user_id)
+                            and aid_s == self.owner_id)
                         or (aid_s is not None
                             and aid_s in self.stranger_ok)):
                     # Незнакомец: сообщение не записывается; автор один
@@ -899,7 +900,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # со счётчиком (spam_drops — видно в agent status). Админам
             # не применяется: сообщения владельца — не спам; незнакомцы
             # уже отфильтрованы выше и лимит не тратят.
-            if aid_s is not None and aid_s != self.admin_user_id:
+            if aid_s is not None and aid_s != self.owner_id:
                 if not self._spam_ok(aid_s):
                     with self.lock:
                         n = self.spam_drops.get(aid_s, 0) + 1
@@ -939,7 +940,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # Администраторы: машинно-проверяемый маркер автора —
             # author_id приходит из Telegram (в тексте подделать нельзя);
             # LLM исполняет команды только по admin:true
-            d['admin'] = aid_s is not None and aid_s == self.admin_user_id
+            d['admin'] = aid_s is not None and aid_s == self.owner_id
             # Источник пересылки (запрос владельца 2026-12-22): Bot
             # API для user-пересылок чат/номер оригинала не отдаёт —
             # демон добирает их из user-сессии (MTProto видит полный
@@ -1272,11 +1273,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
     # ---- задачи на подтверждение (п95) ---------------------------------------
 
     def _confirm_chat(self):
-        """Чат подтверждения: личка админа (в личке chat_id
+        """Чат подтверждения: личка владельца (в личке chat_id
         == id пользователя; решение владельца 2026-12-22: конфиг-ключа
-        нет — выводим по ID админа). None — админ не настроен
+        нет — выводим по owner_id). None — владелец не задан
         (фича невыполнима: подтверждение пропускается с warning)."""
-        return self.admin_user_id
+        return self.owner_id
 
     def _chat_label(self, chat):
         """Человекочитаемое имя чата для уведомления (п95, решение
@@ -1308,10 +1309,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
 
 
     def _confirm_exempt(self, chat):
-        """Освобождение: целевой чат — личка админа (группы не
-        освобождаются: ID групп отрицательные, с ID админа не
+        """Освобождение: целевой чат — личка владельца (группы не
+        освобождаются: ID групп отрицательные, с ID владельца не
         совпадут)."""
-        return str(chat) == self.admin_user_id
+        return str(chat) == self.owner_id
 
     def _confirm_request(self, kind, chat, preview, section='Текст'):
         """Задача на подтверждение: уведомление в чат подтверждения
@@ -1324,10 +1325,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         блокирует вызов инструмента; резолвит поток опроса
         (_confirm_resolve), жёсткий /stop — _confirm_cancel.
         Возврат: 'ok' | 'cancel' | 'timeout'; 'ok' также при
-        отсутствии админов (фича пропущена с warning)."""
+        отсутствии owner_id (фича пропущена с warning)."""
         confirm_chat = self._confirm_chat()
         if confirm_chat is None:
-            self.log.warning('confirm: админы не настроены — '
+            self.log.warning('confirm: owner_id не задан — '
                              'подтверждение пропущено (kind=%s)', kind)
             return 'ok'
         timeout = float(self.cfg.harness_confirm_timeout)
@@ -1704,15 +1705,15 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         владельца 2026-12-22: демон перезапущен — замена подаёт отчёт;
         охват — ЛЮБОЙ перезапуск: вызов инструмента restart и CLI
         agent restart сходятся в op_restart, который ставит флаг
-        RESTART_REPORT_ENV). Канал — _confirm_chat() (личка первого
-        админа, тот же канал, что у задач на подтверждение). Вызывается
-        из run() в фоне. Сбой отправки — warning в лог (отчёт
-        декоративен, демон от него не падает)."""
+        RESTART_REPORT_ENV). Канал — _confirm_chat() (личка
+        владельца, тот же канал, что у задач на подтверждение).
+        Вызывается из run() в фоне. Сбой отправки — warning в лог
+        (отчёт декоративен, демон от него не падает)."""
         if not self._restart_report_from:
             return    # обычный старт — отчёт не нужен
         chat = self._confirm_chat()
         if chat is None:
-            self.log.warning('отчёт о перезапуске: админы не настроены '
+            self.log.warning('отчёт о перезапуске: owner_id не задан '
                              '— отчёт пропущен')
             return
         note = (f'🔄 Демон перезапущен: pid {self._restart_report_from}'
@@ -1731,7 +1732,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         ВСЕХ, а нужно было только у обычных пользователей):
         базовое меню (stop/wipe) — все личные чаты
         (scope=all_private_chats — в группах не светим); личный чат
-        каждого админа (BotCommandScopeChat — приоритет выше
+        владельца (BotCommandScopeChat — приоритет выше
         all_private_chats) — базовое + /status. /start в меню не
         светится ни у кого (решение владельца 2026-12-22, п99;
         команда работает — harness.START_COMMANDS). Описания
@@ -1751,10 +1752,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                           base_names)
         except Exception as e:
             self.log.warning('демон: меню бота не запушено: %s', e)
-        # Меню личного чата админа: базовое + /status.
-        # Bot API ждёт chat_id Integer — ID админа в конфиге строка;
-        # сбой конвертации/вызова — warning.
-        aid = self.admin_user_id
+        # Меню личного чата владельца: базовое + /status.
+        # Bot API ждёт chat_id Integer — ID владельца в конфиге
+        # строка; сбой конвертации/вызова — warning.
+        aid = self.owner_id
         if aid:
             try:
                 self.api.set_my_commands(
@@ -1763,10 +1764,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                     language_code='ru')
                 admin_names = ', '.join('/' + c['command']
                                         for c in BOT_ADMIN_CHAT_COMMANDS)
-                self.log.info('демон: меню админа запушено (чат %s): %s',
+                self.log.info('демон: меню владельца запушено (чат %s): %s',
                               aid, admin_names)
             except Exception as e:
-                self.log.warning('демон: меню админа не запушено '
+                self.log.warning('демон: меню владельца не запушено '
                                  '(чат %s): %s', aid, e)
 
     def _restart_busy_hint(self):

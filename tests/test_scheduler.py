@@ -296,7 +296,7 @@ check('битый файл — пустое расписание', s_bad.list_jo
 
 # 11. make_scheduler из конфига
 p = TMP / 'cfg.json'
-p.write_text(json.dumps({'token': 'x', 'admin_user_id': '777',
+p.write_text(json.dumps({'token': 'x', 'owner_id': '777',
                          'harness': {'enabled': True, 'model': 'm',
                                      'schedule_max_jobs': 5}}),
              encoding='utf-8')
@@ -376,7 +376,7 @@ d2.fails = 0
 d2.last_error = None
 d2.dropped = 0
 d2.filt_allow = None
-d2.admin_user_id = None
+d2.owner_id = None
 d2.banned = set()
 d2.hacks = {}
 d2.spam_drops = {}
@@ -411,7 +411,7 @@ def run_cli(args, cfg_path):
 
 
 cfg_cli = TMP / 'cfg_cli.json'
-cfg_cli.write_text(json.dumps({'token': 'x', 'admin_user_id': '777',
+cfg_cli.write_text(json.dumps({'token': 'x', 'owner_id': '777',
                                'harness': {'enabled': True, 'model': 'm'}}),
                    encoding='utf-8')
 # флаговая пара — в конце хвоста; '--in' как слово внутри текста
@@ -821,7 +821,7 @@ check('schedule del по имени: список пуст',
 cfg17dir = TMP / 'p55_cli'
 cfg17dir.mkdir(exist_ok=True)
 cfg17 = cfg17dir / 'cfg.json'
-cfg17.write_text(json.dumps({'token': 'x', 'admin_user_id': '777',
+cfg17.write_text(json.dumps({'token': 'x', 'owner_id': '777',
                              'harness': {'enabled': True,
                                          'model': 'm'}}),
                  encoding='utf-8')
