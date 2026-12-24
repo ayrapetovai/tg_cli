@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты фазы 12 харнеса: шелл-тул платформы (п113).
+"""Юнит-тесты фазы 12 харнеса: шелл-тул платформы (п113, п114).
 
 С п113 (решение владельца 2026-12-24): имя тула = имя шелла
 платформы (Windows — powershell, macOS — zsh, Linux — bash);
@@ -7,18 +7,25 @@
 проходит промежуточный парсинг обёртки; старое имя 'shell' —
 совместимый алиас; оверрайд harness.shell убран.
 
+С п114 (решение владельца 2026-12-25): выбор Windows-шелла на
+старте демона ОДИН раз — pwsh (PowerShell 7+) при наличии, иначе
+powershell.exe 5.1; результат кешируется (новый pwsh — только
+после перезапуска демона).
+
 Проверяет: вывод и код возврата, объединение stderr, таймаут
 (остановка + честная ошибка), усечение большого вывода (весь в
 временный файл + превью), рабочий каталог (аргумент; доступ по всей
 системе — confinement снят 2026-12-18),
 окружение TGCLI_CHAT_ID и PYTHONIOENCODING=utf-8 у детей, маппинг
 имён платформ (win32/darwin/linux), argv-запуск и UTF-8-префикс
-PS (прецедент п44), удаление ключа конфига harness.shell, аудит
+PS (прецедент п44), п114-выбор (нет pwsh → powershell.exe; pwsh
+в PATH / в известном пути → pwsh; кеширование — один раз),
+удаление ключа конфига harness.shell, аудит
 в client.log (в т.ч. лог СТАРТА команды — фикс 2026-12-18), схемы
 доходят до модели (платформенное имя, без алиаса), диспетч демона
-(имя + алиас), убийство ДЕРЕВА процессов по таймауту (фикс
-инцидента 2026-12-18), посрочный декод вывода (п44:
-cp866/cp1251/utf-8/смешанный — читаемый).
+(имя + алиас), выбор шелла на старте демона (п114), убийство ДЕРЕВА
+процессов по таймауту (фикс инцидента 2026-12-18), посрочный декод
+вывода (п44: cp866/cp1251/utf-8/смешанный — читаемый).
 
 Запуск: python test_harness_shell.py (cwd не важен).
 """
@@ -199,12 +206,72 @@ finally:
     sys.platform = _orig_platform
 
 if IS_WIN:
+    # п114: ожидаемый exe — pwsh (PATH или известные пути), если есть,
+    # иначе powershell.exe 5.1; расчёт независимый от кода (сверка)
+    _exp_pwsh = shutil.which('pwsh')
+    if not _exp_pwsh:
+        _exp_pwsh = next((p for p in harness_tools._PS_KNOWN_PATHS
+                          if os.path.exists(p)), None)
+    _exp_exe = _exp_pwsh or 'powershell.exe'
     exe, flags, prefix = harness_tools._shell_spawn()
-    check('п113: windows spawn — powershell.exe, -NoProfile -Command',
-          exe == 'powershell.exe' and flags == ['-NoProfile', '-Command'])
+    check('п113/п114: windows spawn — выбранный шелл (pwsh/powershell.exe)'
+          ' + флаги PS',
+          exe == _exp_exe and flags == ['-NoProfile', '-Command'])
     check('п113: windows spawn — UTF-8-префикс (прецедент п44)',
           '[Console]::OutputEncoding=[Text.Encoding]::UTF8' in prefix
           and '$OutputEncoding=[Text.Encoding]::UTF8' in prefix)
+
+# 7b. п114: выбор PowerShell на старте демона — pwsh (7+), если есть,
+#     иначе powershell.exe 5.1; выбор ОДИН раз (кеш по платформе)
+if IS_WIN:
+    _orig_which = shutil.which
+    _orig_exists = os.path.exists
+    try:
+        # (а) pwsh нигде нет → powershell.exe 5.1
+        harness_tools._SHELL_SPAWN_CACHE.clear()
+        shutil.which = (lambda name: None if name == 'pwsh'
+                        else _orig_which(name))
+        os.path.exists = (lambda p: False if 'pwsh' in str(p)
+                          else _orig_exists(p))
+        exe_a, flags_a, _ = harness_tools._shell_spawn()
+        check('п114: нет pwsh ни в PATH, ни в известных путях →'
+              ' powershell.exe',
+              exe_a == 'powershell.exe'
+              and flags_a == ['-NoProfile', '-Command'])
+        # (б) кеширование: повторный выбор не делает (один раз)
+        _which_calls = []
+
+        def _which_count(name):
+            _which_calls.append(name)
+            return ('C:\\fake7\\pwsh.exe' if name == 'pwsh'
+                    else _orig_which(name))
+
+        shutil.which = _which_count
+        exe_b = harness_tools._shell_spawn()[0]
+        check('п114: выбор один раз — кеш (pwsh не переспрашивается)',
+              exe_b == exe_a and 'pwsh' not in _which_calls)
+        # (в) pwsh в PATH → pwsh, флаги и UTF-8-префикс PS
+        harness_tools._SHELL_SPAWN_CACHE.clear()
+        shutil.which = (lambda name: 'C:\\fake7\\pwsh.exe'
+                        if name == 'pwsh' else None)
+        exe_c, flags_c, prefix_c = harness_tools._shell_spawn()
+        check('п114: pwsh в PATH → pwsh + флаги и UTF-8-префикс PS',
+              exe_c == 'C:\\fake7\\pwsh.exe'
+              and flags_c == ['-NoProfile', '-Command']
+              and '[Console]::OutputEncoding' in prefix_c)
+        # (г) pwsh не в PATH, но есть в известных путях → известный путь
+        harness_tools._SHELL_SPAWN_CACHE.clear()
+        shutil.which = lambda name: None
+        _known = harness_tools._PS_KNOWN_PATHS[0]
+        os.path.exists = (lambda p: True if str(p) == _known
+                          else _orig_exists(p))
+        exe_d = harness_tools._shell_spawn()[0]
+        check('п114: pwsh нет в PATH, есть в Program Files → он',
+              exe_d == _known)
+    finally:
+        shutil.which = _orig_which
+        os.path.exists = _orig_exists
+        harness_tools._SHELL_SPAWN_CACHE.clear()
 
 # argv-запуск: рекордер Popen (захват args/kwargs) поверх реального
 # запуска безобидной команды
@@ -229,7 +296,7 @@ check('п113: запуск — Popen argv-списком, не строкой',
       isinstance(_cap.get('args'), list))
 check('п113: argv — exe первый элемент',
       len(_args) >= 3
-      and (IS_WIN and _args[0] == 'powershell.exe'
+      and (IS_WIN and _args[0] == _exp_exe
            or str(_args[0]).endswith(('zsh', 'bash'))))
 if IS_WIN:
     check('п113: argv — флаги -NoProfile -Command',
@@ -339,6 +406,11 @@ if IS_WIN:
     check('схема: описание — PowerShell и cmd /c',
           'PowerShell' in sch['function']['description']
           and 'cmd /c' in sch['function']['description'])
+    # п114: выбор шелла на старте демона — один раз (кеш),
+    # _prime_harness_shell возвращает exe выбранного шелла
+    _exp_prime = harness_tools.prime_shell()[0]
+    check('п114: демон — выбор шелла на старте возвращает exe',
+          d._prime_harness_shell() == _exp_prime)
 
 # 11. Убийство ДЕРЕВА процессов по таймауту (фикс инцидента
 #     2026-12-18: демон-внук, переживший убитый шелл, держал

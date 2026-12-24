@@ -483,6 +483,16 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 self.cfg.harness_websearch_max_per_day)
             self._harness_q = queue.Queue()
 
+    def _prime_harness_shell(self):
+        """Выбор шелла на старте демона (п114): один раз на процесс —
+        Windows: pwsh (PowerShell 7+), если найден; иначе powershell.exe
+        5.1 (результат кешируется в harness_tools; недавно установленный
+        pwsh подхватывается только после перезапуска демона — решение
+        владельца 2026-12-25)."""
+        exe = harness_tools.prime_shell()[0]
+        self.log.info('harness: шелл выбран: %s', exe)
+        return exe
+
     # ---- жизненный цикл ------------------------------------------------------
 
     def run(self):
@@ -505,6 +515,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             threading.Thread(target=self._harness_loop, daemon=True).start()
             self.log.info('harness: включён модель=%s лимит_итераций=%s',
                           self.cfg.harness_model, self.cfg.harness_max_iters)
+            self._prime_harness_shell()  # п114: выбор — на старте, один раз
         if self._user_state == 'connecting':
             # Dual-режим (USER_ASISTANCE.md §9): user-клиент в фоне —
             # сеть не блокирует запуск бота

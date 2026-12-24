@@ -102,17 +102,61 @@ def shell_tool_name():
 _PS_UTF8_PREFIX = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
                    "$OutputEncoding=[Text.Encoding]::UTF8; ")
 
+# Известные пути установки pwsh (п114): фолбэк, если PATH не находит —
+# установщик winget/Microsoft кладёт pwsh сюда и обновляет машинный
+# PATH, но окружение уже запущенного демона может его не содержать
+_PS_KNOWN_PATHS = (r'C:\Program Files\PowerShell\7\pwsh.exe',
+                   r'C:\Program Files (x86)\PowerShell\7\pwsh.exe')
+
+# Кеш выбора шелла (п114): выбор делается ОДИН раз на процесс (на
+# старте демона — prime_shell), результат кешируется по sys.platform.
+# Недавно установленный pwsh подхватывается только после перезапуска
+# демона (решение владельца 2026-12-25)
+_SHELL_SPAWN_CACHE = {}
+
+
+def _resolve_ps_spawn():
+    """(exe, флаги, префикс) для Windows (п114): PowerShell 7+ (pwsh),
+    если найден (PATH, затем известные пути), иначе powershell.exe 5.1.
+    Мотив: у PS 7.3+ есть $PSNativeCommandArgumentPassing — аргументы
+    нативным программам (python, git, ...) передаются с корректным
+    экранированием, класс «съеденных кавычек» в python -c "..."
+    (диагностика 2026-12-24/25) уходит; плюс &&/|| и быстрый старт.
+    PS 7.0–7.2 — legacy-передача аргументов (как у 5.1). Вызывается
+    только из _shell_spawn (результат кешируется там же)."""
+    pwsh = shutil.which('pwsh')
+    if not pwsh:
+        pwsh = next((p for p in _PS_KNOWN_PATHS if os.path.exists(p)),
+                    None)
+    if pwsh:
+        return (pwsh, ['-NoProfile', '-Command'], _PS_UTF8_PREFIX)
+    return ('powershell.exe', ['-NoProfile', '-Command'], _PS_UTF8_PREFIX)
+
 
 def _shell_spawn():
-    """(exe, флаги, префикс команды) — запуск шелла платформы (п113).
-    Windows: powershell.exe -NoProfile -Command + UTF-8-префикс;
+    """(exe, флаги, префикс команды) — запуск шелла платформы (п113,
+    п114). Windows: PowerShell — pwsh (7+), если есть, иначе
+    powershell.exe 5.1 (выбор один раз, кешируется — _resolve_ps_spawn);
     macOS: zsh -c; Linux: bash -c. exe — через PATH, фолбэк /bin/*."""
-    if sys.platform == 'win32':
-        return ('powershell.exe',
-                ['-NoProfile', '-Command'], _PS_UTF8_PREFIX)
-    if sys.platform == 'darwin':
-        return (shutil.which('zsh') or '/bin/zsh', ['-c'], '')
-    return (shutil.which('bash') or '/bin/bash', ['-c'], '')
+    plat = sys.platform
+    spawn = _SHELL_SPAWN_CACHE.get(plat)
+    if spawn is None:
+        if plat == 'win32':
+            spawn = _resolve_ps_spawn()
+        elif plat == 'darwin':
+            spawn = (shutil.which('zsh') or '/bin/zsh', ['-c'], '')
+        else:
+            spawn = (shutil.which('bash') or '/bin/bash', ['-c'], '')
+        _SHELL_SPAWN_CACHE[plat] = spawn
+    return spawn
+
+
+def prime_shell():
+    """Выбор шелла на старте демона (п114): один раз на процесс
+    разрешает шелл платформы (Windows — pwsh при наличии, иначе
+    powershell.exe 5.1; результат кешируется в _shell_spawn) и
+    возвращает (exe, флаги, префикс). Вызывает AgentDaemon.run."""
+    return _shell_spawn()
 
 
 # Таймаут сбора вывода после убийства дерева процессов (grace): если
