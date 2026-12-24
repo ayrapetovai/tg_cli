@@ -612,6 +612,40 @@ err = harness_config_error({'enabled': False, 'temperature': 'abc'})
 check('temperature: выключено — валидация молчит (дефолты в силе)',
       err is None)
 
+# 17. Уровень усилия размышлений (п111): дефолт None (не передавать);
+#     валидные слова low/medium/high (регистр/пробелы — нормализуются);
+#     мусор — None свойства; при enabled=true мусор — отказ старта
+c = cfg_with({'token': 'x'})
+check('reasoning_effort: дефолт None (не передавать)',
+      c.harness_reasoning_effort is None)
+c = cfg_with({'harness': {'reasoning_effort': None}})
+check('reasoning_effort: None — не передавать',
+      c.harness_reasoning_effort is None)
+c = cfg_with({'harness': {'reasoning_effort': 'high'}})
+check('reasoning_effort: валидное слово читается',
+      c.harness_reasoning_effort == 'high')
+c = cfg_with({'harness': {'reasoning_effort': ' MEDIUM '}})
+check('reasoning_effort: регистр/пробелы — нормализация',
+      c.harness_reasoning_effort == 'medium')
+c = cfg_with({'harness': {'reasoning_effort': 'ultra'}})
+check('reasoning_effort: неизвестное слово — None свойства',
+      c.harness_reasoning_effort is None)
+c = cfg_with({'harness': {'reasoning_effort': 2}})
+check('reasoning_effort: число — None свойства',
+      c.harness_reasoning_effort is None)
+err = harness_config_error({'enabled': True, 'model': 'm',
+                            'reasoning_effort': 'ultra'})
+check('reasoning_effort: мусор — отказ старта',
+      err is not None and 'reasoning_effort' in err)
+err = harness_config_error({'enabled': True, 'model': 'm',
+                            'reasoning_effort': 'low'})
+check('reasoning_effort: валидно — валидация молчит', err is None)
+err = harness_config_error({'enabled': True, 'model': 'm'})
+check('reasoning_effort: не задан — валидация молчит', err is None)
+err = harness_config_error({'enabled': False, 'reasoning_effort': 'ultra'})
+check('reasoning_effort: выключено — валидация молчит (дефолты в силе)',
+      err is None)
+
 # Итог
 print()
 if FAILED:

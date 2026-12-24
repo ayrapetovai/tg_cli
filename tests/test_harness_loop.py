@@ -47,15 +47,17 @@ def tool_resp(calls, usage=None):
 
 class FakeLLM:
     """Сценарные ответы: по одному на вызов; последний переиспользуется.
-    Элемент-исключение бросается при вызове."""
+    Элемент-исключение бросается при вызове. effort (п111) пишется в
+    вызов: production передаёт kw только когда задан — старые сценарии
+    его не видят."""
 
     def __init__(self, script):
         self.script = list(script)
         self.calls = []
 
-    def complete(self, messages, tools=None):
+    def complete(self, messages, tools=None, effort=None):
         self.calls.append({'messages': [dict(m) for m in messages],
-                           'tools': tools})
+                           'tools': tools, 'effort': effort})
         item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
         if isinstance(item, Exception):
             raise item
@@ -288,6 +290,23 @@ check('steering: LLMError — steer-сообщение возвращено (res
       restored10 == ['steer во время хода'])
 check('steering: LLMError — сессия откатана',
       h.sessions.get(78).history == [])
+
+# 11. Уровень усилия размышлений (п111): шлётся только ходам админа
+#     (параметр только для админа — решение владельца 2026-12-24);
+#     конфиг не задан — не шлётся никому
+llm = FakeLLM([text_resp('а'), text_resp('б')])
+h = Harness(llm, reasoning_effort='high')
+h.handle(91, 'вопрос админа', is_admin=True)
+h.handle(92, 'вопрос пользователя')
+check('п111: ход админа — effort дошёл до вызова',
+      llm.calls[0].get('effort') == 'high')
+check('п111: не-админ ход — effort не передан',
+      llm.calls[1].get('effort') is None)
+llm = FakeLLM([text_resp('а')])
+h = Harness(llm)
+h.handle(93, 'вопрос админа', is_admin=True)
+check('п111: конфиг не задан — effort не передан даже админу',
+      llm.calls[0].get('effort') is None)
 
 # Итог
 print()

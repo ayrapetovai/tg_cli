@@ -61,6 +61,11 @@ HARNESS_DEFAULTS = {
                                   # харнес всегда шлёт её; 0–2
                                   # (границы llama.cpp); решение
                                   # владельца 2026-12-19
+    'reasoning_effort': None,     # уровень усилия размышлений (п111):
+                                  # low/medium/high для провайдера;
+                                  # None — не передавать; только ходы
+                                  # админа (решение владельца
+                                  # 2026-12-24)
     'counter_update_interval': 30,  # интервал сохранения счётчиков
                                   # токенов (п92, владелец
                                   # 2026-12-22): минуты; 0 —
@@ -269,6 +274,16 @@ def _harness_temperature_ok(v):
     return 0.0 <= t <= 2.0
 
 
+def _harness_reasoning_effort(v):
+    """harness.reasoning_effort → нормализованное значение (п111):
+    None — не задано/мусор (провайдеру не передаём); иначе одно из
+    low/medium/high (строка, регистр и пробелы не важны)."""
+    if not isinstance(v, str):
+        return None
+    v = v.strip().lower()
+    return v if v in ('low', 'medium', 'high') else None
+
+
 def harness_config_error(harness_section):
     """Валидация секции harness (HARNESS.md «Конфиг»): None — ошибок нет;
     строка — причина отказа стартовать.
@@ -307,6 +322,14 @@ def harness_config_error(harness_section):
         if not _harness_temperature_ok(t_val):
             return (f'enabled=true, но harness.temperature — не число '
                     f'в диапазоне 0–2 ({t_val!r})')
+
+    # Уровень усилия размышлений (п111): если задан (не None) — одно
+    # из low/medium/high; мусор — отказ старта (иначе провайдер
+    # отверг бы вызов в рантайме)
+    re_val = harness_section.get('reasoning_effort')
+    if re_val is not None and _harness_reasoning_effort(re_val) is None:
+        return (f'enabled=true, но harness.reasoning_effort — не '
+                f'low/medium/high ({re_val!r})')
 
     # Неизвестные ключи — предупреждение в журнал, старт не блокируем
     # (старый context_tokens не обрабатывается: как любой неизвестный —
@@ -896,6 +919,16 @@ class Config:
         if not _harness_temperature_ok(v):
             return HARNESS_DEFAULTS['temperature']
         return float(v)
+
+    @property
+    def harness_reasoning_effort(self):
+        """Уровень усилия размышлений провайдеру (п111, владелец
+        2026-12-24): low/medium/high или None (не задано/мусор — не
+        передаём). Шлётся ТОЛЬКО ходами админа (параметр только для
+        админа — решение 2026-12-24); жёсткий отказ старта при
+        enabled — harness_config_error."""
+        return _harness_reasoning_effort(
+            self.harness.get('reasoning_effort'))
 
     @property
     def harness_counter_update_interval(self):

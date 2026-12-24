@@ -428,6 +428,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                     max_bytes=self.cfg.harness_session_max_mb * 1024 * 1024,
                     retention_days=self.cfg.harness_session_retention_days),
                 max_iters=self.cfg.harness_max_iters,
+                # Уровень усилия размышлений (п111): шлётся только
+                # ходами админа (решение владельца 2026-12-24)
+                reasoning_effort=self.cfg.harness_reasoning_effort,
                 prompts=self.cfg.harness_prompts,
                 # Инструкции AGENTS.md (2026-12-21, вариант А по образцу
                 # opencode): глобальный файл по умолчанию — AGENTS.md

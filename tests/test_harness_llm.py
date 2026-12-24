@@ -205,6 +205,16 @@ c.complete([{'role': 'user', 'content': 'hi'}])
 check('п57: температура не задана — поля в payload нет',
       'temperature' not in seen_payloads[-1])
 
+# 1j. Уровень усилия размышлений (п111): поле payload — только когда
+#     effort передан (значение вычисляет харнес: лишь ходы админа)
+c = LLMClient('http://x/v1', 'k', 'm', transport=capture_transport)
+c.complete([{'role': 'user', 'content': 'hi'}], effort='high')
+check('п111: effort передан — поле reasoning_effort в payload',
+      seen_payloads[-1].get('reasoning_effort') == 'high')
+c.complete([{'role': 'user', 'content': 'hi'}])
+check('п111: effort не передан — поля reasoning_effort в payload нет',
+      'reasoning_effort' not in seen_payloads[-1])
+
 # --- 2. Реальный путь urllib: локальный сервер-заглушка ----------------------
 
 STATE = {'mode': 'ok', 'seen': []}

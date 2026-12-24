@@ -332,7 +332,7 @@ class LLMClient:
                                                api_key=api_key,
                                                abort=self.abort)
 
-    def complete(self, messages, tools=None):
+    def complete(self, messages, tools=None, effort=None):
         """Один вызов модели. Нормализованный ответ:
 
         {'text': строка|None,
@@ -345,12 +345,22 @@ class LLMClient:
         Любая ошибка — LLMError (демон жив, цикл отвечает в чат).
         Транзиентный сбой (п53 ч.1: 429/5xx/сеть/таймаут) — до
         RETRY_ATTEMPTS попыток с backoff; прочее — сразу в чат.
+
+        effort (п111) — уровень усилия размышлений вызова
+        (low/medium/high): поле payload только если передан. Роль
+        клиенту неизвестна — значение вычисляет харнес (handle:
+        effort лишь для ходов админа); служебные вызовы
+        (суммаризация) effort не несут.
         """
         payload = {'model': self.model, 'messages': messages}
         if tools:
             payload['tools'] = tools
         if self.temperature is not None:
             payload['temperature'] = self.temperature
+        if effort is not None:
+            # Уровень усилия размышлений (п111): значение вычисляет
+            # handle (роль клиенту неизвестна — только ходы админа)
+            payload['reasoning_effort'] = effort
         attempts = max(1, RETRY_ATTEMPTS)
         resp = None
         for attempt in range(attempts):
@@ -1750,7 +1760,7 @@ class Harness:
                  background=True, compact_buffer=None, summary_client=None,
                  interrupt_check=None, agents_md=True,
                  agents_md_global=None, agents_md_extra=None, workdir=None,
-                 usage_path=None):
+                 usage_path=None, reasoning_effort=None):
         self.client = client          # LLMClient или FakeLLM (тесты)
         # Жёсткое прерывание хода (п50): колбэк демона — True, если
         # /stop админа прилетел из чата АКТИВНОГО хода (событие
@@ -1762,6 +1772,10 @@ class Harness:
         self.executor = executor      # fn(name, arguments) -> результат
         self.max_iters = max_iters    # максимум раундов вызовов инструментов
         self.prompts = prompts        # override системных промптов (конфиг)
+        # Уровень усилия размышлений (п111): low/medium/high или None
+        # (не передавать); шлётся ТОЛЬКО ходами админа (handle
+        # вычисляет effort по роли; решение владельца 2026-12-24)
+        self.reasoning_effort = reasoning_effort
         # Инструкции AGENTS.md (2026-12-21, вариант А): agents_md — вкл/выкл;
         # agents_md_global — путь глобального файла (None — не используется);
         # agents_md_extra — доп. источники (пути с ~ и glob-шаблоны);
@@ -1978,6 +1992,10 @@ class Harness:
         mark = len(history)
         role = 'admin' if is_admin else 'user'
         session.role = role      # роль хода — для context_usage (status)
+        # Уровень усилия размышлений (п111): только ходы админа
+        # (параметр только для админа — решение владельца
+        # 2026-12-24); None — провайдеру не передаём
+        effort = self.reasoning_effort if is_admin else None
         sys_text = system_prompt(role, self.prompts)
         if is_admin:
             # Инструкции AGENTS.md (2026-12-21): после системного промпта
@@ -2003,7 +2021,7 @@ class Harness:
                     session, sys_text, tools, usage,
                     img_msg=user_msg if images else None,
                     images=images, chat_key=skey,
-                    steer_drain=steer_drain)
+                    steer_drain=steer_drain, effort=effort)
             except LLMError as e:
                 # неотвеченное — откат (согласованность); если компактификация
                 # за ход подменила историю — mark устарел, чекпоинт не трогаем
@@ -2083,7 +2101,7 @@ class Harness:
             self.sessions.persist(skey, session)
 
     def _loop(self, session, sys_text, tools, usage, img_msg=None,
-              images=None, chat_key=None, steer_drain=None):
+              images=None, chat_key=None, steer_drain=None, effort=None):
         iterations = 0
         wrap_at = max(1, self.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
@@ -2119,7 +2137,8 @@ class Harness:
                 msgs = _turn_msgs(session.history, sys_text, img_msg,
                                   images, tool_imgs)
                 try:
-                    resp = self._complete_checked(msgs, tools, iterations)
+                    resp = self._complete_checked(msgs, tools, iterations,
+                                                  effort)
                 except LLMError as e:
                     if not _is_context_overflow(e):
                         raise
@@ -2133,7 +2152,8 @@ class Harness:
                                        tool_imgs=tool_imgs)
                     msgs = _turn_msgs(session.history, sys_text, img_msg,
                                       images, tool_imgs)
-                    resp = self._complete_checked(msgs, tools, iterations)
+                    resp = self._complete_checked(msgs, tools, iterations,
+                                                  effort)
                 _sum_usage(usage, resp.get('usage'))
                 calls = resp.get('tool_calls') or []
                 if not calls:
@@ -2209,11 +2229,17 @@ class Harness:
                         del session.history[i]
                         break
 
-    def _complete_checked(self, msgs, tools, iterations):
+    def _complete_checked(self, msgs, tools, iterations, effort=None):
         """Вызов модели со штампом итераций для TurnInterrupted (п50):
         транспорт (обрыв сокета при /stop) не знает прогресс цикла —
-        исключение получает число завершённых раундов инструментов."""
+        исключение получает число завершённых раундов инструментов.
+        effort (п111) передаётся клиенту только когда задан: вызовы
+        complete(messages, tools=None) без нового kw не ломаются
+        (FakeLLM тестов)."""
         try:
+            if effort is not None:
+                return self.client.complete(msgs, tools=tools,
+                                            effort=effort)
             return self.client.complete(msgs, tools=tools)
         except TurnInterrupted as e:
             if e.iterations is None:
