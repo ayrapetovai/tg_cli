@@ -119,7 +119,6 @@ class HarnessMixin:
             return harness_tools.execute(
                 op, arguments, self._harness_cwd(),
                 chat_id=getattr(self, '_harness_chat', None),
-                shell_exe=self.cfg.harness_shell,
                 read_line_limit=self.cfg.harness_read_line_limit,
                 store=self.snapshots,
                 diff_context=self.cfg.harness_edit_diff_context,

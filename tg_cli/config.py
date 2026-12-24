@@ -87,9 +87,6 @@ HARNESS_DEFAULTS = {
                                   # поиска файловых инструментов
                                   # (дефолт — cwd процесса демона);
                                   # доступ — по всей системе
-    'shell': None,                # исполняемый файл шелла для инструмента
-                                  # shell (дефолт — системный шелл Windows;
-                                  # например powershell/bash — override)
     'session_max_mb': 10,         # потолок размера файла сессий
                                   # harness.session (МБ; 0 — не ограничен)
     'session_retention_days': 30, # TTL сессий (дни; 0 — по возрасту
@@ -992,14 +989,6 @@ class Config:
         if not isinstance(v, list):
             return []
         return [str(x).strip() for x in v if str(x or '').strip()]
-
-    @property
-    def harness_shell(self):
-        """Исполняемый файл шелла для инструмента shell (строка; None —
-        системный шелл Windows). Override для нестандартных шеллов
-        (powershell, bash/git bash)."""
-        s = str(self.harness.get('shell') or '').strip()
-        return s or None
 
     def _harness_float(self, key, minimum=0):
         """Числовой ключ harness (float): мусор/ниже minimum — дефолт

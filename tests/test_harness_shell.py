@@ -1,18 +1,24 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты фазы 12 харнеса: инструмент shell.
+"""Юнит-тесты фазы 12 харнеса: шелл-тул платформы (п113).
+
+С п113 (решение владельца 2026-12-24): имя тула = имя шелла
+платформы (Windows — powershell, macOS — zsh, Linux — bash);
+запуск через argv ([шелл, флаги, команда]) — строка команды не
+проходит промежуточный парсинг обёртки; старое имя 'shell' —
+совместимый алиас; оверрайд harness.shell убран.
 
 Проверяет: вывод и код возврата, объединение stderr, таймаут
 (остановка + честная ошибка), усечение большого вывода (весь в
 временный файл + превью), рабочий каталог (аргумент; доступ по всей
 системе — confinement снят 2026-12-18),
-окружение TGCLI_CHAT_ID и PYTHONIOENCODING=utf-8 у детей, посрочный
-декод вывода (п44: cp866/cp1251/utf-8/смешанный — читаемый), пустая
-команда/битый таймаут, override
-шелла (harness.shell), аудит в client.log (в т.ч. лог СТАРТА команды
-— фикс 2026-12-18), схемы доходят до модели, диспетч демона,
-свойство конфига harness_shell, убийство ДЕРЕВА процессов по
-таймауту (фикс инцидента 2026-12-18: демон-внук держал
-stdout-трубку — воркер висел вечно).
+окружение TGCLI_CHAT_ID и PYTHONIOENCODING=utf-8 у детей, маппинг
+имён платформ (win32/darwin/linux), argv-запуск и UTF-8-префикс
+PS (прецедент п44), удаление ключа конфига harness.shell, аудит
+в client.log (в т.ч. лог СТАРТА команды — фикс 2026-12-18), схемы
+доходят до модели (платформенное имя, без алиаса), диспетч демона
+(имя + алиас), убийство ДЕРЕВА процессов по таймауту (фикс
+инцидента 2026-12-18), посрочный декод вывода (п44:
+cp866/cp1251/utf-8/смешанный — читаемый).
 
 Запуск: python test_harness_shell.py (cwd не важен).
 """
@@ -34,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd, harness_tools
-from tg_cli.config import Config
+from tg_cli.config import Config, HARNESS_DEFAULTS
 from tg_cli.harness_tools import ToolError, execute
 from tg_cli import secrets_store  # noqa: E402
 
@@ -55,6 +61,23 @@ FAILED = []
 TOTAL = 0
 WD = str(TMP)
 
+# п113: тул платформы + команды по платформе (PS-синтаксис vs POSIX)
+SHELL_TOOL = harness_tools.shell_tool_name()
+IS_WIN = sys.platform == 'win32'
+if IS_WIN:
+    slow_cmd = 'Start-Sleep -Seconds 30'
+    many_cmd = '1..3000 | ForEach-Object { "line $_" }'
+    dir_cmd = 'Get-Location'
+    env_cmd = 'echo $env:TGCLI_CHAT_ID'
+    err_cmd = "[Console]::Error.WriteLine('err')"
+else:
+    slow_cmd = 'sleep 30'
+    many_cmd = ('i=1; while [ $i -le 3000 ]; do echo "line $i"; '
+                'i=$((i + 1)); done')
+    dir_cmd = 'pwd'
+    env_cmd = 'echo $TGCLI_CHAT_ID'
+    err_cmd = 'echo err >&2'
+
 
 def check(name, cond):
     global TOTAL
@@ -66,35 +89,25 @@ def check(name, cond):
 
 
 # 1. Вывод и код возврата
-r = execute('shell', {'command': 'echo hello'}, WD)
+r = execute(SHELL_TOOL, {'command': 'echo hello'}, WD)
 check('shell: вывод и код возврата 0',
       r.startswith('exit code: 0') and 'hello' in r)
-r = execute('shell', {'command': 'exit 3'}, WD)
+r = execute(SHELL_TOOL, {'command': 'exit 3'}, WD)
 check('shell: ненулевой код возврата виден модели',
       r.startswith('exit code: 3'))
-r = execute('shell', {'command': 'echo err 1>&2'}, WD)
+r = execute(SHELL_TOOL, {'command': err_cmd}, WD)
 check('shell: stderr объединён с stdout', 'err' in r)
 
-# 2. Таймаут (п77: «медленная» команда по платформе — ping специфичен
-# для cmd)
-if sys.platform == 'win32':
-    slow_cmd = 'ping -n 5 127.0.0.1 >nul'
-else:
-    slow_cmd = 'sleep 30'
+# 2. Таймаут (п77: «медленная» команда по платформе; PS — Start-Sleep)
 try:
-    execute('shell', {'command': slow_cmd, 'timeout': 1}, WD)
+    execute(SHELL_TOOL, {'command': slow_cmd, 'timeout': 1}, WD)
     check('shell: таймаут — честная ошибка', False)
 except ToolError as e:
     check('shell: таймаут — честная ошибка', 'не завершилась' in str(e))
 
-# 3. Усечение большого вывода (п77: генератор строк по платформе —
-# for /l специфичен для cmd)
-if sys.platform == 'win32':
-    many_cmd = 'for /l %i in (1,1,3000) do @echo line %i'
-else:
-    many_cmd = ('i=1; while [ $i -le 3000 ]; do echo "line $i"; '
-                'i=$((i + 1)); done')
-r = execute('shell', {'command': many_cmd}, WD)
+# 3. Усечение большого вывода (п77: генератор строк по платформе;
+#    PS — 1..3000 | ForEach-Object)
+r = execute(SHELL_TOOL, {'command': many_cmd}, WD)
 lines = r.splitlines()
 check('shell: усечение — превью и пометка с путём файла',
       'truncated: showing 500 of 3000 lines' in r
@@ -108,35 +121,31 @@ check('shell: превью ограничено 500 строками', len(lines
 
 # 4. Рабочий каталог: любые пути по всей системе (confinement снят
 #    решением владельца 2026-12-18). п77: команда «показать текущий
-#    каталог» по платформе — cd в cmd печатает каталог, POSIX-sh молчит
-#    (печатает pwd)
-dir_cmd = 'cd' if sys.platform == 'win32' else 'pwd'
-r = execute('shell', {'command': dir_cmd, 'workdir': 'zzwork'}, WD)
+#    каталог» по платформе (PS — Get-Location, POSIX — pwd)
+r = execute(SHELL_TOOL, {'command': dir_cmd, 'workdir': 'zzwork'}, WD)
 check('shell: workdir — команда видит подкаталог', 'zzwork' in r)
-r = execute('shell', {'command': dir_cmd, 'workdir': '..'}, WD)
+r = execute(SHELL_TOOL, {'command': dir_cmd, 'workdir': '..'}, WD)
 check('shell: workdir «..» вне каталога — команда выполняется',
       'exit code: 0' in r)
 WIDE = TMP.parent / 'tgcli_shell_wide'
 WIDE.mkdir(parents=True, exist_ok=True)
-r = execute('shell', {'command': dir_cmd, 'workdir': str(WIDE)}, WD)
+r = execute(SHELL_TOOL, {'command': dir_cmd, 'workdir': str(WIDE)}, WD)
 check('shell: абсолютный workdir вне — разрешён',
       'tgcli_shell_wide' in r)
 
-# 5. Окружение TGCLI_CHAT_ID (п77: подстановка переменной по платформе —
-# %VAR% у cmd, $VAR у POSIX-sh)
-env_cmd = ('echo %TGCLI_CHAT_ID%' if sys.platform == 'win32'
-           else 'echo $TGCLI_CHAT_ID')
-r = execute('shell', {'command': env_cmd}, WD, chat_id='42')
+# 5. Окружение TGCLI_CHAT_ID (п77: подстановка переменной по платформе
+#    — PS $env:ИМЯ, POSIX $VAR)
+r = execute(SHELL_TOOL, {'command': env_cmd}, WD, chat_id='42')
 check('shell: TGCLI_CHAT_ID в окружении', '42' in r)
 
 # 6. Ошибочные аргументы
 try:
-    execute('shell', {'command': ''}, WD)
+    execute(SHELL_TOOL, {'command': ''}, WD)
     check('shell: пустая команда — ошибка', False)
 except ToolError:
     check('shell: пустая команда — ошибка', True)
 try:
-    execute('shell', {'command': 'echo ok', 'timeout': 'abc'}, WD)
+    execute(SHELL_TOOL, {'command': 'echo ok', 'timeout': 'abc'}, WD)
     check('shell: битый таймаут — ошибка', False)
 except ToolError:
     check('shell: битый таймаут — ошибка', True)
@@ -156,7 +165,7 @@ def _bomb_popen0(*args, **kwargs):
 
 subprocess.Popen = _bomb_popen0
 try:
-    execute('shell', {'command': 'echo ok', 'timeout': 0}, WD)
+    execute(SHELL_TOOL, {'command': 'echo ok', 'timeout': 0}, WD)
     check('shell: нулевой таймаут — ошибка', False)
 except ToolError as e:
     check('shell: нулевой таймаут — сообщение валидации',
@@ -165,19 +174,79 @@ finally:
     subprocess.Popen = _orig_popen0
 check('shell: нулевой таймаут — процесс не спавнился',
       not _bomb0['called'])
-r = execute('shell', {'command': 'echo ok', 'timeout': 999999}, WD)
+r = execute(SHELL_TOOL, {'command': 'echo ok', 'timeout': 999999}, WD)
 check('shell: таймаут сверх потолка — срезан, команда жива',
       'exit code: 0' in r)
 
-# 7. Override шелла (harness.shell)
-ps = shutil.which('powershell') or shutil.which('pwsh')
-if ps:
-    r = execute('shell', {'command': 'Write-Output ok-ps'}, WD,
-                shell_exe=ps)
-    check('shell: override шелла (powershell -c)', 'ok-ps' in r)
-else:
-    check('shell: override шелла (powershell недоступен — пропуск)',
-          True)
+# 7. п113: шелл-тул платформы — маппинг имён, argv-запуск, UTF-8
+#    префикс PS, алиас в TOOL_NAMES
+_orig_platform = sys.platform
+try:
+    sys.platform = 'win32'
+    check('п113: win32 → powershell',
+          harness_tools.shell_tool_name() == 'powershell')
+    sys.platform = 'darwin'
+    check('п113: darwin → zsh', harness_tools.shell_tool_name() == 'zsh')
+    exe_d, flags_d, prefix_d = harness_tools._shell_spawn()
+    check('п113: darwin spawn — zsh, флаги -c, без префикса',
+          exe_d.endswith('zsh') and flags_d == ['-c'] and prefix_d == '')
+    sys.platform = 'linux'
+    check('п113: linux → bash', harness_tools.shell_tool_name() == 'bash')
+    exe_l, flags_l, prefix_l = harness_tools._shell_spawn()
+    check('п113: linux spawn — bash, флаги -c, без префикса',
+          exe_l.endswith('bash') and flags_l == ['-c'] and prefix_l == '')
+finally:
+    sys.platform = _orig_platform
+
+if IS_WIN:
+    exe, flags, prefix = harness_tools._shell_spawn()
+    check('п113: windows spawn — powershell.exe, -NoProfile -Command',
+          exe == 'powershell.exe' and flags == ['-NoProfile', '-Command'])
+    check('п113: windows spawn — UTF-8-префикс (прецедент п44)',
+          '[Console]::OutputEncoding=[Text.Encoding]::UTF8' in prefix
+          and '$OutputEncoding=[Text.Encoding]::UTF8' in prefix)
+
+# argv-запуск: рекордер Popen (захват args/kwargs) поверх реального
+# запуска безобидной команды
+_cap = {}
+
+
+def _cap_popen(args, **kwargs):
+    _cap['args'] = args
+    _cap['kwargs'] = kwargs
+    return _orig_popen0(args, **kwargs)
+
+
+subprocess.Popen = _cap_popen
+try:
+    r = execute(SHELL_TOOL,
+                {'command': 'Write-Output cap-ok' if IS_WIN
+                 else 'echo cap-ok'}, WD)
+finally:
+    subprocess.Popen = _orig_popen0
+_args = _cap.get('args') or []
+check('п113: запуск — Popen argv-списком, не строкой',
+      isinstance(_cap.get('args'), list))
+check('п113: argv — exe первый элемент',
+      len(_args) >= 3
+      and (IS_WIN and _args[0] == 'powershell.exe'
+           or str(_args[0]).endswith(('zsh', 'bash'))))
+if IS_WIN:
+    check('п113: argv — флаги -NoProfile -Command',
+          _args[1:3] == ['-NoProfile', '-Command'])
+    check('п113: argv — команда с UTF-8-префиксом',
+          str(_args[-1]).startswith(
+              '[Console]::OutputEncoding=[Text.Encoding]::UTF8')
+          and str(_args[-1]).endswith('Write-Output cap-ok'))
+check('п113: argv — команда последний аргумент',
+      bool(_args) and 'cap-ok' in str(_args[-1]))
+check('п113: shell=True не используется',
+      not _cap.get('kwargs', {}).get('shell'))
+check('п113: результат argv-запуска обычный',
+      'exit code: 0' in r and 'cap-ok' in r)
+check('п113: TOOL_NAMES — платформенное имя + алиас shell',
+      SHELL_TOOL in harness_tools.TOOL_NAMES
+      and 'shell' in harness_tools.TOOL_NAMES)
 
 # 8. Аудит в журнал tg_cli
 records = []
@@ -193,7 +262,7 @@ log.setLevel(logging.INFO)   # в демоне уровень ставит setup
 h = Capture()
 log.addHandler(h)
 try:
-    execute('shell', {'command': 'echo audit-me'}, WD, chat_id='7')
+    execute(SHELL_TOOL, {'command': 'echo audit-me'}, WD, chat_id='7')
 finally:
     log.removeHandler(h)
 check('shell: аудит — запись в журнале (команда, код)',
@@ -215,18 +284,21 @@ check('shell: лог старта — чат/команда/таймаут',
       and 'чат=7' in records[start_idx]
       and 'таймаут=120s' in records[start_idx])
 
-# 9. Конфиг: harness_shell
+# 9. Конфиг: оверрайд harness.shell убран (п113)
+check('config: свойство harness_shell удалено',
+      not hasattr(Config, 'harness_shell'))
+check('config: HARNESS_DEFAULTS — ключ shell удалён',
+      'shell' not in HARNESS_DEFAULTS)
 p = TMP / 'cfg_shell.json'
 p.write_text(json.dumps({'token': 'x',
-                         'harness': {'shell': '  pwsh  '}},
+                         'harness': {'enabled': True, 'model': 'm'}},
                         ensure_ascii=False), encoding='utf-8')
 c = Config(p)
-check('config: harness_shell читается и тримится', c.harness_shell == 'pwsh')
-p.write_text(json.dumps({'token': 'x'}), encoding='utf-8')
-check('config: harness_shell по умолчанию None',
-      Config(p).harness_shell is None)
+check('config: harness-секция без shell — Config живой',
+      c.harness.get('enabled') is True)
 
-# 10. Демон: схема и диспетч
+# 10. Демон: схема и диспетч (платформенное имя; 'shell' — только
+#     алиас диспетча, в схемах его нет)
 ADMIN_ID = '777'
 
 
@@ -247,20 +319,34 @@ cfg = Config(p)
 d = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
                        {ADMIN_ID}, 'allow')
 names = {s['function']['name'] for s in agentd.HARNESS_TOOL_SCHEMAS}
-check('демон: схема shell в наборе', 'shell' in names)
+check('демон: схема — платформенное имя в наборе', SHELL_TOOL in names)
+check('демон: схема — алиаса shell нет', 'shell' not in names)
+check('демон: HARNESS_TOOL_NAMES — имя платформы + алиас shell',
+      SHELL_TOOL in agentd.HARNESS_TOOL_NAMES
+      and 'shell' in agentd.HARNESS_TOOL_NAMES)
 d._harness_chat = '99'
-r = d._harness_tool('shell', {'command': env_cmd})
-check('диспетч: shell через _harness_tool (chat из контекста)',
+r = d._harness_tool(SHELL_TOOL, {'command': env_cmd})
+check('диспетч: платформенный тул через _harness_tool (chat из контекста)',
       'exit code: 0' in r and '99' in r)
+r = d._harness_tool('shell',
+                    {'command': 'Write-Output alias-ok' if IS_WIN
+                     else 'echo alias-ok'})
+check('диспетч: алиас shell через _harness_tool',
+      'exit code: 0' in r and 'alias-ok' in r)
+if IS_WIN:
+    sch = next(s for s in agentd.HARNESS_TOOL_SCHEMAS
+               if s['function']['name'] == SHELL_TOOL)
+    check('схема: описание — PowerShell и cmd /c',
+          'PowerShell' in sch['function']['description']
+          and 'cmd /c' in sch['function']['description'])
 
 # 11. Убийство ДЕРЕВА процессов по таймауту (фикс инцидента
-#     2026-12-18: демон-внук, переживший убитый cmd.exe, держал
+#     2026-12-18: демон-внук, переживший убитый шелл, держал
 #     stdout-трубку — subprocess.run висел вечно, воркер харнеса
 #     вставал). Основной слой — taskkill /T /F (обходит связи
-#     родитель-потомок во время убийства; членство в job через
-#     cmd.exe не наследуется — эмпирика 2026-12-18); job-объект —
+#     родитель-потомок во время убийства); job-объект —
 #     дополнительный слой (прямые цепи).
-if sys.platform == 'win32':
+if IS_WIN:
     def _pid_alive(pid):
         r = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/NH'],
                            capture_output=True, text=True)
@@ -275,7 +361,10 @@ if sys.platform == 'win32':
         return not _pid_alive(pid)
 
     # a) родитель + потомок (дерево живо на момент убийства):
-    #    taskkill /T /F убивает всё дерево — и родителя, и потомка
+    #    taskkill /T /F убивает всё дерево — и родителя, и потомка.
+    #    Таймаут 4 с: старт powershell.exe + python добавляет ~1 с
+    #    к прежнему 2 с (спавнер пишет pidfile сразу за стартом;
+    #    под параллельным прогоном запас есть)
     spawner = TMP / 'spawner_parent.py'
     pidfile = TMP / 'spawner_pids.txt'
     spawner.write_text(
@@ -286,9 +375,8 @@ if sys.platform == 'win32':
         '    f.write(f"{os.getpid()} {child.pid}")\n'
         'time.sleep(120)\n', encoding='utf-8')
     try:
-        execute('shell', {'command': f'python "{spawner}" "{pidfile}"',
-                          'timeout': 2}, WD)   # п60: 3→2 с (спавнер
-        # пишет pidfile за ~0.5 с; под параллельным прогоном запас есть)
+        execute(SHELL_TOOL, {'command': f'python "{spawner}" "{pidfile}"',
+                             'timeout': 4}, WD)
         check('shell: таймаут с потомком — ошибка', False)
     except ToolError as e:
         parent_pid, child_pid = pidfile.read_text().split()
@@ -303,9 +391,8 @@ if sys.platform == 'win32':
     #    держит stdout — старый subprocess.run висел здесь вечно.
     #    Теперь воркер гарантированно возвращает управление в срок
     #    (таймаут + grace на сбор вывода); сам осиротевший процесс
-    #    может выжить (после смерти родителя дерево через cmd.exe не
-    #    догоняется — задокументированное ограничение; воркер от него
-    #    не зависит)
+    #    может выжить (после смерти родителя дерево не догоняется —
+    #    задокументированное ограничение; воркер от него не зависит)
     spawner2 = TMP / 'spawner_orphan.py'
     pidfile2 = TMP / 'spawner_orphan_pid.txt'
     spawner2.write_text(
@@ -316,8 +403,8 @@ if sys.platform == 'win32':
         '    f.write(str(child.pid))\n', encoding='utf-8')
     t0 = time.time()
     try:
-        execute('shell', {'command': f'python "{spawner2}" "{pidfile2}"',
-                          'timeout': 2}, WD)   # п60: 3→2 с (см. выше)
+        execute(SHELL_TOOL, {'command': f'python "{spawner2}" "{pidfile2}"',
+                             'timeout': 4}, WD)
         check('shell: осиротевший держатель — ошибка, не зависание', False)
     except ToolError as e:
         check('shell: осиротевший держатель — ошибка, не зависание',
@@ -328,19 +415,18 @@ if sys.platform == 'win32':
             subprocess.run(['taskkill', '/PID', str(orphan_pid), '/F'],
                            capture_output=True, timeout=10)
 
-# 12. Кодировки вывода (п44, фикс 2026-12-18): Windows-команды отдают
-#     вывод в OEM (cp866 — встроенные команды cmd, PowerShell) и ANSI
-#     (cp1251 — standalone-exe, Python-дети) — обе single-byte, декод
-#     «удачный», но кракозябры. Фикс: PYTHONIOENCODING=utf-8 в окружении
-#     детей + посрочный декод utf-8 strict → CP по правдоподобию.
-#     Юнит — на синтетических байтах; живые пробы — через execute.
+# 12. Кодировки вывода (п44, фикс 2026-12-18): PS 5.1 в pipe пишет
+#     OEM — дляstdout принудительный UTF-8-префикс (_shell_spawn),
+#     OEM-байты от детей (cmd /c, chcp) покрывает посрочный декод
+#     utf-8 strict → CP по правдоподобию. Юнит — на синтетических
+#     байтах; живые пробы — через execute.
 dec = harness_tools._decode_shell_output
 check('п44: utf-8 — без изменений',
       dec('Привет\nмир'.encode('utf-8')) == 'Привет\nмир')
 check('п44: ascii — без изменений',
       dec(b'exit code: 0\r\n') == 'exit code: 0\r\n')
 check('п44: пустой вывод — пустая строка', dec(b'') == '')
-if sys.platform == 'win32':
+if IS_WIN:
     check('п44: строка cp866 (cmd builtin/PS) — читаемая',
           dec('Привет мир'.encode('cp866')) == 'Привет мир')
     check('п44: строка cp1251 (exe) — читаемая',
@@ -366,32 +452,34 @@ if sys.platform == 'win32':
     check('п44: бинарный мусор — без краша',
           isinstance(dec(bytes(range(256))), str))
     # живые пробы (машина: русская Windows, cp866/cp1251)
-    r = execute('shell', {'command': 'echo Привет мир'}, WD)
-    check('п44: echo кириллица — читаемо (builtin, OEM CP)',
+    # (PS echo с двумя словами печатает две строки — берём одну
+    # строку в кавычках, смысл пробы: кириллица UTF-8-префикса
+    # читаема)
+    r = execute(SHELL_TOOL, {'command': "echo 'Привет мир'"}, WD)
+    check('п44: echo кириллица — читаемо (UTF-8-префикс PS)',
           'Привет мир' in r)
-    # п60: под параллельным прогоном консоль ребёнка иногда приходит
-    # с CP 65001 (гонка аллокации консолей под нагрузкой; замерено:
-    # соседние дети того же воркера видят 866), а chcp при CP 65001
-    # печатает по-английски ('Active code page') — проба краснела.
-    # Принудительно ставим OEM-страницу перед пробой: вывод
+    # OEM-байты: cmd-дети пишут в консоли свою CP — форсируем 866
+    # перед chcp (иначе под нагрузкой консоль ребёнка иногда
+    # приходит с CP 65001 и chcp печатает по-английски): вывод
     # детерминированно русский cp866 — смысл пробы (декод ANSI-CP
-    # читаем) сохранён и укреплён
-    r = execute('shell', {'command': 'chcp 866 >nul & chcp'}, WD)
-    check('п44: chcp — название страницы читаемо (exe, ANSI CP)',
+    # читаем) сохранён
+    r = execute(SHELL_TOOL,
+                {'command': 'cmd /c "chcp 866 >nul & chcp"'}, WD)
+    check('п44: chcp через cmd /c — название страницы читаемо (OEM)',
           'страница' in r)
-    r = execute('shell', {'command':
-                          'python -c "import sys; '
-                          'print(sys.stdout.encoding)"'}, WD)
+    r = execute(SHELL_TOOL,
+                {'command': 'python -c "import sys; '
+                            'print(sys.stdout.encoding)"'}, WD)
     check('п44: stdout python-ребёнка — utf-8 (PYTHONIOENCODING)',
           'utf-8' in r.lower())
-    r = execute('shell', {'command':
-                          'python -c "print(\'Привет\')"'}, WD)
+    r = execute(SHELL_TOOL,
+                {'command': 'python -c "print(\'Привет\')"'}, WD)
     check('п44: print кириллицы у python-ребёнка — читаемо',
           'Привет' in r)
-    r = execute('shell', {'command':
-                          'echo Привет & python -c "print(\'мир\')"'},
-              WD)
-    check('п44: смешанная команда — обе строки читаемы',
+    r = execute(SHELL_TOOL,
+                {'command': 'echo Привет; python -c "print(\'мир\')"'},
+                WD)
+    check('п44: смешанная команда (;) — обе строки читаемы',
           'Привет' in r and 'мир' in r)
 
 # Итог

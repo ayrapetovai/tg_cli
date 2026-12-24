@@ -10,8 +10,10 @@ glob / grep / shell; тул python — прямое исполнение Python-
 перезапись с авто-созданием родительских каталогов; edit: точное
 совпадение, уникальность без replaceAll, replaceAll — замена всех
 вхождений, учёт CRLF; glob/grep: поиск путей и содержимого (дефолт
-лимита 100, пометка усечения как у opencode); shell: команда в
-системном шелле с таймаутом (дефолт 120 с, потолок 600 с), по
+лимита 100, пометка усечения как у opencode); shell-тул по
+платформе (п113, решение владельца 2026-12-24: имя тула = имя
+шелла — Windows powershell / macOS zsh / Linux bash; запуск через
+argv); команда с таймаутом (дефолт 120 с, потолок 600 с), по
 таймауту — убийство всего дерева процессов (основной слой —
 taskkill /T /F / killpg группы; дополнительный — job-объект
 KILL_ON_JOB_CLOSE); вывод сверх
@@ -34,6 +36,7 @@ import json
 import os
 import re
 import signal
+import shutil
 import subprocess
 import ssl
 import sys
@@ -76,6 +79,42 @@ GREP_LINE_WIDTH = 300
 SHELL_DEFAULT_TIMEOUT = 120
 SHELL_MAX_TIMEOUT = 600
 
+# Шелл-тул по платформе (п113, решение владельца 2026-12-24): имя
+# тула = имя шелла платформы (Windows — powershell, macOS — zsh,
+# Linux — bash). Запуск через argv ([shell, флаги, команда]) — строка
+# команды не проходит промежуточный парсинг обёртки (класс бага с
+# экранированными кавычками — диагностика 2026-12-24). Оверрайд
+# harness.shell убран; старое имя 'shell' — совместимый алиас.
+def shell_tool_name():
+    """Имя шелл-тула текущей платформы (п113)."""
+    if sys.platform == 'win32':
+        return 'powershell'
+    if sys.platform == 'darwin':
+        return 'zsh'
+    return 'bash'
+
+
+# UTF-8-префикс для PowerShell (прецедент п44): PS 5.1 в pipe пишет
+# вывод в OEM-кодировке — принудительно UTF-8 (кириллица модели
+# читаема без скоринга CP). Ставится одной строкой перед командой
+# модели; stderr PS остаётся в OEM — его покрывает посрочный декод
+# _decode_shell_output (эмпирика 2026-12-24).
+_PS_UTF8_PREFIX = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                   "$OutputEncoding=[Text.Encoding]::UTF8; ")
+
+
+def _shell_spawn():
+    """(exe, флаги, префикс команды) — запуск шелла платформы (п113).
+    Windows: powershell.exe -NoProfile -Command + UTF-8-префикс;
+    macOS: zsh -c; Linux: bash -c. exe — через PATH, фолбэк /bin/*."""
+    if sys.platform == 'win32':
+        return ('powershell.exe',
+                ['-NoProfile', '-Command'], _PS_UTF8_PREFIX)
+    if sys.platform == 'darwin':
+        return (shutil.which('zsh') or '/bin/zsh', ['-c'], '')
+    return (shutil.which('bash') or '/bin/bash', ['-c'], '')
+
+
 # Таймаут сбора вывода после убийства дерева процессов (grace): если
 # все держатели трубки закрыты — communicate возвращается почти сразу;
 # это страховка от вечно живущего осиротевшего держателя
@@ -105,8 +144,8 @@ _NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 #     обходит связи родитель-потомок во время убийства, членство в
 #     job не нужно; (2) ДОПОЛНИТЕЛЬНЫЙ — Windows Job Object с флагом
 #     KILL_ON_JOB_CLOSE (ctypes из стандартной библиотеки): закрытие
-#     хендла убивает процессы job'а — покрывает прямые цепи (в т.ч.
-#     override шелла) и сирот после нормального завершения команды.
+#     хендла убивает процессы job'а — покрывает прямые цепи и сирот
+#     после нормального завершения команды.
 #     ВАЖНО (эмпирика 2026-12-18): через cmd.exe членство в job НЕ
 #     наследуется потомками (сам cmd в job есть — а порождённые им
 #     процессы после закрытия job живут) — поэтому для shell-дерева
@@ -169,10 +208,11 @@ EDIT_DIFF_CONTEXT = 3
 # Имена файловых инструментов (как у opencode) + снимки/откат (п35:
 # страховка write/edit для файлов вне git-репозитория) + cd (п56:
 # смена рабочей директории сессии) + python (п74: прямое исполнение
-# Python-кода без файла на диске; переименован из code, v1.48.162)
-TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep', 'shell',
-                        'python', 'snapshots', 'revert', 'cd',
-                        'view_image'})
+# Python-кода без файла на диске; переименован из code, v1.48.162) +
+# шелл-тул платформы и совместимый алиас 'shell' (п113)
+TOOL_NAMES = frozenset({'read', 'write', 'edit', 'glob', 'grep',
+                        shell_tool_name(), 'shell', 'python',
+                        'snapshots', 'revert', 'cd', 'view_image'})
 
 # Веб-инструменты (п48 PROPOSALS.md, по образцу opencode webfetch/
 # websearch): отдельные имена — не файловые (в TOOL_NAMES не входят);
@@ -962,9 +1002,11 @@ def kill_live_procs():
     return killed
 
 
-def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
-    """shell: выполнение команды в системном шелле (семантика opencode
-    shell, v1 без фона): команда, рабочий каталог (любые пути),
+def shell_run(arguments, workdir, chat_id=None):
+    """shell: выполнение команды в шелле платформы (п113: имя тула =
+    имя шелла — Windows powershell / macOS zsh / Linux bash; запуск
+    через argv; семантика opencode shell, v1 без фона): команда,
+    рабочий каталог (любые пути),
     таймаут в секундах (дефолт 120, потолок 600); stdout+stderr
     объединены; в окружение — TGCLI_CHAT_ID и PYTHONIOENCODING=utf-8;
     вывод декодируется посрочно: utf-8, иначе системная CP (п44);
@@ -1007,21 +1049,16 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
     job = _new_kill_job()
     proc = None
     try:
-        if shell_exe:
-            # Override шелла (harness.shell): POSIX-стиль «-c» — для
-            # bash/git bash; по умолчанию — системный шелл Windows
-            proc = subprocess.Popen([str(shell_exe), '-c', command],
-                                    cwd=cwd, env=env,
-                                    stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT,
-                                    start_new_session=True,
-                                    creationflags=_NO_WINDOW)
-        else:
-            proc = subprocess.Popen(command, shell=True, cwd=cwd, env=env,
-                                    stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT,
-                                    start_new_session=True,
-                                    creationflags=_NO_WINDOW)
+        # п113: argv-запуск шелла платформы — команда уходит шеллу
+        # одним аргументом, без промежуточного парсинга (класс бага с
+        # экранированными кавычками — диагностика 2026-12-24)
+        exe, flags, cmd_prefix = _shell_spawn()
+        proc = subprocess.Popen([exe, *flags, cmd_prefix + command],
+                                cwd=cwd, env=env,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                start_new_session=True,
+                                creationflags=_NO_WINDOW)
         if job is not None:
             _assign_to_job(job, proc.pid)
         # п50: процесс в реестре живых — /stop убивает дерево немедленно
@@ -1030,7 +1067,7 @@ def shell_run(arguments, workdir, chat_id=None, shell_exe=None):
             out = proc.communicate(timeout=timeout)[0]
         except subprocess.TimeoutExpired:
             # Сначала taskkill/killpg (основной слой), затем закрытие
-            # хендла job (дополнительный: прямые цепи, override шелла)
+            # хендла job (дополнительный: прямые цепи)
             _kill_tree(proc)
             if job is not None:
                 _close_job(job)
@@ -1552,26 +1589,27 @@ def cd_workdir(arguments, workdir, chat_id=None):
     return json.dumps({'ok': True, 'workdir': new_wd}, ensure_ascii=False)
 
 
-def execute(name, arguments, workdir, chat_id=None, shell_exe=None,
+def execute(name, arguments, workdir, chat_id=None,
             read_line_limit=0, store=None, diff_context=None,
             diff_enabled=True):
     """Диспетч файлового инструмента по имени; неизвестное имя —
-    ToolError. chat_id — shell и python; shell_exe — только для shell;
+    ToolError. chat_id — shell и python;
     read_line_limit — только для read (конфиг harness.read_line_limit);
     store — хранилище снимков (write/edit/snapshots/revert, п35);
     diff_context/diff_enabled — только для edit (п33, конфиг
     harness.edit_diff*)."""
     key = str(name or '')
+    if key == shell_tool_name() or key == 'shell':
+        # п113: шелл-тул платформы + совместимый алиас 'shell'
+        return shell_run(arguments, workdir, chat_id=chat_id)
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
           'glob': glob_files, 'grep': grep_files,
-          'shell': shell_run, 'python': python_run,
+          'python': python_run,
           'snapshots': snapshots_list,
           'revert': revert_file, 'cd': cd_workdir,
           'view_image': view_image_file}.get(key)
     if fn is None:
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
-    if key == 'shell':
-        return fn(arguments, workdir, chat_id=chat_id, shell_exe=shell_exe)
     if key == 'python':
         return fn(arguments, workdir, chat_id=chat_id)
     args = arguments if isinstance(arguments, dict) else {}

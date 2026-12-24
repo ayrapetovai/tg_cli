@@ -7,7 +7,8 @@ Win11: хост Windows Terminal, CASCADIA_HOSTING_WINDOW_CLASS; замер
 живом тесте при использовании тула python).
 
 Проверяет: константу _NO_WINDOW в модулях и что creationflags
-доходит до всех точек спавна: shell_run (обе ветки), python_run,
+доходит до всех точек спавна: shell_run (argv-запуск шелла
+платформы, п113), python_run,
 _kill_tree (taskkill), McpClient.start, security (whoami/icacls),
 voice/tts (pip install). Механика: подмена subprocess.Popen/run/
 check_output и os.killpg рекордерами (восстановление в finally).
@@ -79,16 +80,16 @@ def with_popen(fn):
         subprocess.Popen = orig
 
 
-# 2. shell_run: обе ветки (системный шелл и override)
+# 2. shell_run: argv-запуск шелла платформы (п113 — одна ветка)
 with_popen(lambda: harness_tools.shell_run({'command': 'echo ok'}, WD))
-check('shell_run: creationflags доходит (системный шелл)',
+check('shell_run: creationflags доходит (argv-запуск)',
       bool(FakeProc.instances)
       and FakeProc.instances[-1].kwargs.get('creationflags') == EXPECT)
-with_popen(lambda: harness_tools.shell_run(
-    {'command': 'echo ok'}, WD, shell_exe='cmd.exe'))
-check('shell_run: creationflags доходит (override шелла)',
+check('shell_run: argv-список (шелл, флаги, команда), без shell=True',
       bool(FakeProc.instances)
-      and FakeProc.instances[-1].kwargs.get('creationflags') == EXPECT)
+      and isinstance(FakeProc.instances[-1].args[0], list)
+      and len(FakeProc.instances[-1].args[0]) >= 3
+      and not FakeProc.instances[-1].kwargs.get('shell'))
 
 # 3. python_run
 with_popen(lambda: harness_tools.python_run({'code': 'print(1)'}, WD))

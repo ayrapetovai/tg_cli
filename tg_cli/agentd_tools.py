@@ -6,13 +6,18 @@ HARNESS_TOOL_OP_ALIAS) и HARNESS_TOOL_SCHEMAS в формате OpenAI
 function calling (_tool/_account_prop). Реэкспорт из agentd.py
 сохранён."""
 
+import sys
+
 from .agentd_util import SENT_ORIGINS
+from .harness_tools import shell_tool_name
 
 # Инструменты харнеса для модели (фазы 8, 10–12): subset ops демона для
 # админа + просмотр сессий («админу все сообщения и все истории») +
-# файловые инструменты read/write/edit/glob/grep и shell (такие же,
-# как в opencode; модуль harness_tools; пути — по всей системе,
-# относительные от harness.workdir). Тул code (п74, 2026-12-21) —
+# файловые инструменты read/write/edit/glob/grep и шелл-тул
+# (такие же, как в opencode; модуль harness_tools; пути — по всей
+# системе, относительные от harness.workdir; п113: имя тула = имя
+# шелла платформы — Windows powershell / macOS zsh / Linux bash,
+# алиас 'shell' сохранён). Тул code (п74, 2026-12-21) —
 # прямое исполнение Python-кода без файла на диске (не из opencode,
 # machinery — из shell). Ops сокет-протокола вне subset
 # (poll/wait/stop/skip/...) модели недоступны — белый список на
@@ -27,9 +32,11 @@ HARNESS_TOOL_NAMES = frozenset({
     'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
     'chat_history', 'chat_stats', 'schedule',
-    'read', 'write', 'edit', 'glob', 'grep', 'shell', 'python',
+    'read', 'write', 'edit', 'glob', 'grep', 'python',
     'view_image', 'snapshots', 'revert', 'cd', 'webfetch',
-    'websearch'})
+    'websearch',
+    # п113: шелл-тул платформы + совместимый алиас 'shell'
+    shell_tool_name(), 'shell'})
 
 # Имя инструмента → имя оп демона (edit_message — это оп edit)
 HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
@@ -56,6 +63,44 @@ def _account_prop(extra=''):
                             'бот (ошибка финальна, без фолбэка); user — '
                             'только аккаунт владельца. По умолчанию '
                             'auto' + extra)}
+
+
+def _shell_tool_schema():
+    """Схема шелл-тула платформы (п113, решение владельца
+    2026-12-24): имя = имя шелла (Windows powershell / macOS zsh /
+    Linux bash); описание — синтаксис шелла, параметры как у
+    прежнего shell."""
+    common = ('stdout и stderr объединены; код возврата '
+              'в первой строке. Таймаут по умолчанию 120 секунд, '
+              'потолок 600; по таймауту убивается всё дерево '
+              'процессов команды. '
+              'Большой вывод (свыше 2000 строк / '
+              '50 KB) целиком сохраняется в файл, возвращается '
+              'превью. В окружении доступен TGCLI_CHAT_ID.')
+    if sys.platform == 'win32':
+        desc = ('Выполнить команду в PowerShell (powershell.exe, запуск '
+                '-NoProfile -Command). Синтаксис — PowerShell, не cmd: '
+                'переменные окружения через $env:ИМЯ, последовательность '
+                'операторов через ;, вывод — UTF-8; команды cmd доступны '
+                'внутри через cmd /c "...". ' + common)
+    elif sys.platform == 'darwin':
+        desc = ('Выполнить команду в zsh (macOS, запуск zsh -c). '
+                + common)
+    else:
+        desc = ('Выполнить команду в bash (Linux, запуск bash -c). '
+                + common)
+    return _tool(shell_tool_name(), desc,
+                 {'command': {'type': 'string',
+                              'description': 'команда для выполнения'},
+                  'workdir': {'type': 'string',
+                              'description': 'рабочий каталог команды '
+                                             '(по умолчанию — рабочий '
+                                             'каталог харнеса)'},
+                  'timeout': {'type': 'number',
+                              'description': 'таймаут в секундах (по '
+                                             'умолчанию 120, максимум '
+                                             '600)'}},
+                 ('command',))
 
 
 HARNESS_TOOL_SCHEMAS = [
@@ -375,25 +420,10 @@ HARNESS_TOOL_SCHEMAS = [
                      'description': 'максимум строк результата '
                                     '(по умолчанию 100)'}},
           ('pattern',)),
-    # Оболочка (фаза 12): как в opencode (v1 без фона)
-    _tool('shell', 'Выполнить команду в системном шелле (Windows: '
-                   'cmd.exe). stdout и stderr объединены; код возврата '
-                   'в первой строке. Таймаут по умолчанию 120 секунд, '
-                   'потолок 600; по таймауту убивается всё дерево '
-                   'процессов команды. '
-                   'Большой вывод (свыше 2000 строк / '
-                   '50 KB) целиком сохраняется в файл, возвращается '
-                   'превью. В окружении доступен TGCLI_CHAT_ID.',
-          {'command': {'type': 'string',
-                       'description': 'команда для выполнения'},
-           'workdir': {'type': 'string',
-                       'description': 'рабочий каталог команды (по '
-                                      'умолчанию — рабочий каталог '
-                                      'харнеса)'},
-           'timeout': {'type': 'number',
-                       'description': 'таймаут в секундах (по '
-                                      'умолчанию 120, максимум 600)'}},
-          ('command',)),
+    # Оболочка (фаза 12; п113, решение владельца 2026-12-24: тул по
+    # платформе — имя = имя шелла: Windows powershell / macOS zsh /
+    # Linux bash; запуск через argv)
+    _shell_tool_schema(),
     # Тул python (п74, 2026-12-21, тикет из чата с ботом; переименован
     # из code, v1.48.162): прямое исполнение Python-кода без файла на
     # диске — код через stdin интерпретатору (python -X utf8 -B -):

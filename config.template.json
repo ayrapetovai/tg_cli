@@ -42,7 +42,6 @@
     "agents_md_global": null,
     "agents_md_extra": [],
     "workdir": null,
-    "shell": null,
     "session_max_mb": 10,
     "session_retention_days": 30,
     "session_path": null,
