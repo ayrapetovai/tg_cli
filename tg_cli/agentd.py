@@ -4,16 +4,18 @@
   * «agent serve --detach» поднимает detached-демон (чистый Python,
     кроссплатформенно: Windows — DETACHED_PROCESS + новая группа
     процесса, Unix — новая сессия);
-  * демон держит цикл опроса Telegram И ВСЁ состояние сессии в памяти:
-    inbox, cursor, метка ответа, очередь отложенной отправки,
-    hacks/баны, незнакомцы, разрешения;
+  * демон держит цикл опроса Telegram И состояние сессии в памяти:
+    inbox, cursor, метка ответа; баны/счётчики хак-попыток,
+    незнакомцы и очередь отложенной отправки переживают рестарт —
+    демон писатель реестра runtime.db (п108.2, решение владельца
+    2026-12-25); inbox/cursor — только память (аудит сообщений —
+    chat_history.db);
   * LLM-клиент (agent poll/wait/send/...) — тонкий сокет-клиент:
     TCP 127.0.0.1 (loopback), протокол — JSON-строки (запрос → ответ);
   * адрес и auth: agent_port — в конфиге, agent_auth — в keyring
     (п106); точки встречи (serve.json) нет вообще. Живость — по факту
     подключения: отказ = сессия не запущена, таймаут = демон не
-    отвечает. Данные сообщений через файлы не ходят; потеря состояния
-    при перезапуске приемлема.
+    отвечает. Данные сообщений через файлы не ходят.
 
 Потоки: главный (опрос Telegram + поддержание индикатора + очередь),
 accept (приём соединений) и на каждое соединение — обработчик-поток
@@ -127,12 +129,21 @@ def detached():
 # ---- демон --------------------------------------------------------------------
 
 class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
-    """Постоянная сессия: опрос Telegram + сокет-сервер + состояние в памяти.
+    """Постоянная сессия: опрос Telegram + сокет-сервер + состояние.
 
     Белый список, админы, промпт-хаки, незнакомцы — та же семантика,
-    что у файловой сессии (решения владельца, 2026-12-17), но состояние
-    живёт в памяти и сбрасывается при перезапуске демона.
+    что у файловой сессии (решения владельца, 2026-12-17). Баны/
+    счётчики хак-попыток, незнакомцы и очередь отложенной отправки
+    переживают рестарт — реестр runtime.db (п108.2, решение владельца
+    2026-12-25); inbox/cursor — только память (аудит — chat_history.db).
     """
+
+    # Реестр рантайм-данных (п108.2, решение владельца 2026-12-25):
+    # демон — писатель банов/счётчиков хак-попыток, незнакомцев и
+    # очереди отложенной отправки; состояние переживает рестарт.
+    # Атрибут класса: у тестовых стабов (AgentDaemon.__new__ без
+    # __init__) реестра нет — хелперы _rt_save_* — no-op.
+    _rt = None
 
     def __init__(self, ctx, filt_allow, mode, offset=None,
                  restart_report_from=None):
@@ -324,11 +335,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # chat_history, фаза 2). None — харнес выключен (гейт
         # harness_enabled: пишем только когда есть читатель)
         self._chathistory = None
-        # Планировщик заданий (п29 v1): персистентный schedule.json
-        # рядом с конфигом; _schedule_tick в главном цикле отправляет
-        # наступившие тексты в чат. Задания создаются CLI (agent
-        # schedule); действие «задача для харнеса» — v2 (план
-        # HARNESS.md).
+        # Планировщик заданий (п29 v1): персистентное хранилище —
+        # таблица schedule в реестре runtime.db (п108.2); _schedule_tick
+        # в главном цикле отправляет наступившие тексты в чат. Задания
+        # создаются CLI (agent schedule); действие «задача для харнеса»
+        # — v2 (план HARNESS.md).
         self.scheduler = None
         if self.cfg.harness_enabled:
             self.snapshots = file_snapshots.make_store(self.cfg)
@@ -482,6 +493,71 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             self._web_search_budget = WebSearchBudget(
                 self.cfg.harness_websearch_max_per_day)
             self._harness_q = queue.Queue()
+        # Реестр рантайм-данных (п108.2, решение владельца
+        # 2026-12-25): демон — писатель банов/счётчиков хак-попыток,
+        # незнакомцев и очереди отложенной отправки; состояние
+        # переживает рестарт. Нет cfg.runtime (тестовые стабы) —
+        # None: работа как раньше (только память). Ошибки — реестр
+        # предупреждает внутри, старт не блокируется.
+        try:
+            self._rt = getattr(self.cfg, 'runtime', None)
+        except Exception as e:
+            self.log.warning('демон: реестр недоступен: %s', e)
+            self._rt = None
+        self._rt_restore()
+
+    # ---- реестр рантайм-данных (п108.2) ------------------------------------
+
+    def _rt_save_hacks(self):
+        """Синхронизировать баны/счётчики хак-попыток в реестр
+        (демон — единственный писатель; нет реестра — no-op).
+        Вызов — под self.lock (полное состояние таблиц)."""
+        rt = getattr(self, '_rt', None)
+        if rt is not None:
+            rt.sync_hacks(self.hacks, self.banned)
+
+    def _rt_save_strangers(self):
+        """Синхронизировать незнакомцев/разрешения в реестр (нет
+        реестра — no-op). Вызов — под self.lock."""
+        rt = getattr(self, '_rt', None)
+        if rt is not None:
+            rt.sync_strangers(self.strangers, self.stranger_ok)
+
+    def _rt_save_queue(self):
+        """Синхронизировать очередь отложенной отправки в реестр
+        (нет реестра — no-op). Вызов — под self.lock."""
+        rt = getattr(self, '_rt', None)
+        if rt is not None:
+            rt.sync_queue(self.queue)
+
+    def _rt_restore(self):
+        """Восстановить состояние демона из реестра на старте
+        (п108.2): баны/счётчики хак-попыток, незнакомцы, очередь
+        отложенной отправки. Пусто — тихо; что-то восстановлено —
+        одна info-строка (наблюдаемость, прецедент: первая запись
+        offset). Ошибка реестра — warning, старт не блокируется."""
+        rt = getattr(self, '_rt', None)
+        if rt is None:
+            return
+        try:
+            hacks, banned = rt.load_hacks()
+            strangers, allowed = rt.load_strangers()
+            queued = rt.load_queue()
+        except Exception as e:
+            self.log.warning('демон: восстановление из реестра не '
+                             'удалось: %s', e)
+            return
+        with self.lock:
+            self.hacks.update(hacks)
+            self.banned.update(banned)
+            self.strangers.update(strangers)
+            self.stranger_ok.update(allowed)
+            self.queue.extend(queued)
+        if banned or hacks or strangers or queued:
+            self.log.info('демон: восстановлено из реестра: баны=%d '
+                          '(хаков=%d), незнакомцев=%d (разрешено=%d), '
+                          'очередь=%d', len(banned), len(hacks),
+                          len(strangers), len(allowed), len(queued))
 
     def _prime_harness_shell(self):
         """Выбор шелла на старте демона (п114): один раз на процесс —
@@ -908,6 +984,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                                     'first_seen': time.time()}
                                 self.log.info('незнакомец: author=%s имя=%r',
                                               aid_s, d.get('author'))
+                                # Реестр (п108.2): незнакомец
+                                # переживает рестарт
+                                self._rt_save_strangers()
                     continue   # нет в белом списке
             # Лимит спама (п20): не более spam_max_per_min сообщений от
             # одного автора в минуту (окно 60 с); сверх — отбрасываются

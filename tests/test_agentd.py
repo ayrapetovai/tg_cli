@@ -5,7 +5,8 @@
 wait (таймаут), flag/бан, admin-маркер, chats, export_records, status (pid),
 typing, skip, stop; SessionNotRunning после остановки; файлов сессии нет
 (в каталоге config.json; agentd.offset.json — п53 ч.2, персист offset
-демона).
+демона; runtime.db — п108.2, демон-писатель: баны/незнакомцы/очередь
+переживают рестарт).
 """
 import json
 import os
@@ -2585,11 +2586,102 @@ print('33. п110 OK: реакция — строка для модели (фор
       'номера, нет автора, снята); не идёт в steer; не сливается в '
       'п64 (первая/последующая); полноценный ход — модель видит')
 
+# 34. п108.2 (решение владельца 2026-12-25): демон — писатель
+# реестра runtime.db: баны/счётчики хак-попыток, незнакомцы
+# (+разрешения), очередь отложенной отправки переживают рестарт;
+# восстановление на старте — одна info-строка (прецедент: первая
+# запись offset, секция 30 і). Нет реестра — работает как раньше
+# (только память), чтение файла не создаёт.
+import shutil as _sh34
+from tg_cli.runtime_store import RuntimeErrorStore as _RT34
+
+rt34 = TMP / 'rt34'
+rt34.mkdir()
+p34 = rt34 / 'config.json'
+p34.write_text(json.dumps({'token': 'X', 'owner_id': '42',
+                           'agent_port': PORT}), encoding='utf-8')
+ctx34 = SimpleNamespace(config=Config(str(p34)), api=FakeApi())
+st34 = _RT34(rt34 / 'runtime.db')
+st34.sync_hacks({'777': 2}, {'777'})
+st34.sync_strangers(
+    {'555': {'name': 'Иван', 'first_seen': 1700000000.0}}, {'666'})
+st34.sync_queue([
+    {'send_at': 1700000000.0, 'chat': '111', 'text': 'отложенное',
+     'kwargs': {'reply_to': 5}, 'tries': 1},
+    {'send_at': 1700000060.0, 'chat': '222', 'text': 'упавшее',
+     'kwargs': {}, 'tries': 3, 'error': 'не отправлено за 3 попыток'}])
+# восстановление на старте: одна info-строка «восстановлено: ...»
+import logging as _log34
+recs34 = []
+
+
+class _Cap34(_log34.Handler):
+    def emit(self, record):
+        recs34.append(record.getMessage())
+
+
+_logg34 = agentd._get_log()
+_lvl34 = _logg34.level
+# В тест-процессе setup_logging не вызывался — уровень WARNING:
+# info отбрасывается до хендлеров; на время проверки поднимаем
+_logg34.setLevel(_log34.INFO)
+_cap34 = _Cap34()
+_logg34.addHandler(_cap34)
+try:
+    d34 = agentd.AgentDaemon(ctx34, None, 'open')
+finally:
+    _logg34.removeHandler(_cap34)
+    _logg34.setLevel(_lvl34)
+restored34 = [m for m in recs34 if 'восстановлено' in m]
+assert len(restored34) == 1, recs34
+# состояние демона восстановлено из реестра
+assert d34.hacks == {'777': 2} and d34.banned == {'777'}, \
+    (d34.hacks, d34.banned)
+assert d34.strangers == {'555': {'name': 'Иван',
+                                 'first_seen': 1700000000.0}}, \
+    d34.strangers
+assert d34.stranger_ok == {'666'}, d34.stranger_ok
+assert [q['text'] for q in d34.queue] == ['отложенное', 'упавшее'], \
+    d34.queue
+assert d34.queue[0]['kwargs'] == {'reply_to': 5}, d34.queue
+assert d34.queue[1].get('error'), d34.queue   # упавшие — тоже
+# писатель: изменение состояния демона → реестр (последняя запись
+# выигрывает полным состоянием)
+d34.hacks['888'] = 1
+d34.banned.add('888')
+d34._rt_save_hacks()
+h34, b34 = st34.load_hacks()
+assert h34 == {'777': 2, '888': 1} and b34 == {'777', '888'}, \
+    (h34, b34)
+# нет реестра (пустой каталог) — работает как раньше: состояние
+# пустое, старт тихий, чтение файла не создаёт
+rt34b = TMP / 'rt34b'
+rt34b.mkdir()
+p34b = rt34b / 'config.json'
+p34b.write_text(json.dumps({'token': 'X', 'owner_id': '42',
+                            'agent_port': PORT}), encoding='utf-8')
+ctx34b = SimpleNamespace(config=Config(str(p34b)), api=FakeApi())
+d34b = agentd.AgentDaemon(ctx34b, None, 'open')
+assert not d34b.hacks and not d34b.banned and not d34b.strangers \
+    and not d34b.stranger_ok and not d34b.queue
+assert not (rt34b / 'runtime.db').exists(), \
+    'чтение реестра не должно создавать файл'
+_sh34.rmtree(rt34)
+_sh34.rmtree(rt34b)
+print('34. п108.2 OK: демон — писатель реестра runtime.db: баны/'
+      'счётчики хак-попыток, незнакомцы (+разрешения), очередь '
+      'отложенной отправки переживают рестарт (упавшие — с error); '
+      'восстановление — одна info-строка; писатель — последняя '
+      'запись полным состоянием; без реестра — только память, '
+      'чтение файла не создаёт')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 # п53 ч.2: agentd.offset.json — легитимный runtime-файл демона
 # (персист offset; installer RUNTIME_FILE_GLOBS покрывает)
-assert files == ['agentd.offset.json', 'config.json'], \
+# п108.2: runtime.db — реестр рантайм-данных (демон — писатель;
+# installer RUNTIME_FILE_GLOBS покрывает: runtime.db*)
+assert files == ['agentd.offset.json', 'config.json', 'runtime.db'], \
     f'лишние файлы: {files}'
 assert not (TMP / 'agent').exists(), 'каталога agent быть не должно!'
 print('ВСЕ ЮНИТ-ТЕСТЫ ПРОШЛИ')

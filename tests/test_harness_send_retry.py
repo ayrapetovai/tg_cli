@@ -84,8 +84,14 @@ _cfg_n = [0]
 
 
 def make_daemon(api):
+    # каждый демон — свой подкаталог: runtime.db (очередь отложенной
+    # отправки, п108.2) резолвится от пути конфига — секции не должны
+    # видеть очереди/состояние других демонов (прецедент:
+    # test_harness_send_approval.py)
     _cfg_n[0] += 1
-    p = TMP / f'cfg{_cfg_n[0]}.json'
+    d = TMP / f'cfg{_cfg_n[0]}'
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / 'cfg.json'
     p.write_text(json.dumps(
         {'token': 'x',
          'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}},

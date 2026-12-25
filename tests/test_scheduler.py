@@ -17,7 +17,11 @@ when_str (человекочитаемая дата срабатывания в 
 якорный повтор daily/weekdays (--every «ключ ЧЧ:ММ», kind recurring).
 п79.3/п80: reschedule (смена kind — как при add; задания в окне
 доставки невидимы) и skip (сдвиг на один слот; once — пометка
-skipped и TTL-чистка) — планировщик и инструмент.
+skipped и TTL-чистка) — планировщик и инструмент. п108.2 (решение
+владельца 2026-12-25): хранилище — таблица schedule в реестре
+runtime.db (per-job upsert: CLI и демон — писатели одной таблицы);
+миграция легаси schedule.json (идемпотентная, файл удаляется после
+успешного переноса; битый JSON — файл не трогаем).
 
 Запуск: python test_scheduler.py (cwd не важен).
 """
@@ -233,7 +237,7 @@ j = s_dog.add('100', 'периодика', 'text', interval_sec=60)
 # «простоял» час: when давно прошёл
 s_dog._load()
 s_dog._jobs[j['id']]['when'] = time.time() - 3600
-s_dog._save()
+s_dog._store_put(s_dog._jobs[j['id']])
 fired = s_dog.tick()
 check('догон: интервал — одно срабатывание',
       len([f for f in fired if f['id'] == j['id']]) == 1)
@@ -277,7 +281,7 @@ s_ttl.confirm_delivered(j['id'], True)
 # подделываем last_fired старше TTL
 s_ttl._load()
 s_ttl._jobs[j['id']]['last_fired'] = time.time() - 86400 * 2
-s_ttl._save()
+s_ttl._store_put(s_ttl._jobs[j['id']])
 s_ttl2 = Scheduler(TMP / 'sched_ttl.json', retention_days=1)
 s_ttl2._load()
 s_ttl2.tick(now=time.time())   # purge при тике
@@ -305,8 +309,11 @@ p.write_text(json.dumps({'token': 'x', 'owner_id': '777',
              encoding='utf-8')
 cfg = Config(p)
 s_cfg = sch_mod.make_scheduler(cfg)
-check('make_scheduler: путь schedule.json рядом с конфигом',
-      str(s_cfg.path).endswith('schedule.json'))
+check('make_scheduler: хранилище — runtime.db рядом с конфигом (п108.2)',
+      s_cfg.store is not None
+      and str(s_cfg.store._path).endswith('runtime.db'))
+check('make_scheduler: легаси-путь schedule.json рядом с конфигом',
+      str(s_cfg.legacy_path).endswith('schedule.json'))
 check('make_scheduler: конфиг schedule_max_jobs',
       s_cfg.max_jobs == 5)
 check('make_scheduler: дефолты min_interval/retention',
@@ -1025,6 +1032,7 @@ j18 = d18.scheduler.add('100', 'якорная задача', 'task',
                         recur={'hour': 9, 'minute': 0, 'days': None},
                         now=time.time())
 d18.scheduler._jobs[j18['id']]['when'] = time.time() - 10800  # 3 ч назад
+d18.scheduler._store_put(d18.scheduler._jobs[j18['id']])
 d18._schedule_tick()
 cid18, drec18 = d18._harness_q.get_nowait()
 check('демон recurring task: событие в очереди харнеса',
@@ -1120,6 +1128,7 @@ check('reschedule recurring→once: when задан, recur стёрт',
       and r19c['when'] == t19 + 600)
 # 19d. last_fired сохраняется, status — active
 s19._jobs[j19['id']]['last_fired'] = t19 - 100
+s19._store_put(s19._jobs[j19['id']])
 r19d = s19.reschedule(j19['id'], when=t19 + 900, now=t19)
 check('reschedule: last_fired сохранён, status active',
       r19d.get('last_fired') == t19 - 100
@@ -1176,6 +1185,7 @@ fired_i = s19i.tick(now=time.time() + 7200)
 check('skip once: тик не срабатывает',
       not any(f['id'] == ji['id'] for f in fired_i))
 s19i._jobs[ji['id']]['last_fired'] = time.time() - 2 * 86400
+s19i._store_put(s19i._jobs[ji['id']])
 s19i.tick(now=time.time())
 check('skip once: TTL-чистка как у fired',
       ji['id'] not in s19i._jobs)
@@ -1255,6 +1265,57 @@ try:
 except CommandError as e:
     check('инструмент skip: неведомый id — «не найдено»',
           'не найдено' in str(e))
+
+# 20. п108.2: легаси schedule.json → реестр runtime.db (решение
+# владельца 2026-12-25): идемпотентная миграция (upsert по job_id —
+# параллельный старт CLI и демона безопасен), файл удаляется после
+# успешного переноса; битый JSON — пустое расписание, файл не
+# удаляем (данные не трогаем); CLI и демон — писатели одной
+# таблицы (per-job upsert, взаимной перезаписи нет)
+leg20 = TMP / 'sched_leg20.json'
+leg20.write_text(json.dumps({'jobs': [
+    {'id': 'old1', 'chat': '123', 'text': 'легаси', 'type': 'text',
+     'kind': 'once', 'when': 1700000000.0, 'status': 'active',
+     'created': 1699999000.0},
+    {'id': 'bad20', 'text': 'без типа'},   # пропуск: нет type
+]}), encoding='utf-8')
+db20 = TMP / 'sched_rt20.db'
+s20 = Scheduler(db20, legacy_path=leg20)
+jobs20 = s20.list_jobs()
+check('миграция: легаси-задание перенесено (без type — пропуск)',
+      len(jobs20) == 1 and jobs20[0]['id'] == 'old1'
+      and jobs20[0]['text'] == 'легаси')
+check('миграция: файл удалён после успешного переноса',
+      not leg20.exists())
+# идемпотентность: повторный легаси-файл — upsert по id, без дублей
+leg20.write_text(json.dumps({'jobs': [
+    {'id': 'old1', 'chat': '123', 'text': 'легаси', 'type': 'text',
+     'kind': 'once', 'when': 1700000000.0, 'status': 'active',
+     'created': 1699999000.0}]}), encoding='utf-8')
+s20b = Scheduler(db20, legacy_path=leg20)
+check('миграция: идемпотентна (upsert по job_id — без дублей)',
+      len(s20b.list_jobs()) == 1)
+# битый JSON — пустое расписание, файл не удаляем
+bad20 = TMP / 'sched_bad20.json'
+bad20.write_text('мусор', encoding='utf-8')
+s20c = Scheduler(TMP / 'sched_rt20c.db', legacy_path=bad20)
+check('миграция: битый JSON — пустое расписание',
+      s20c.list_jobs() == [])
+check('миграция: битый JSON — файл не удалён', bad20.exists())
+# два писателя одной таблицы: CLI и демон видят задания друг друга
+s_cli20 = Scheduler(db20)
+s_dmn20 = Scheduler(db20)
+jc20 = s_cli20.add('123', 'из CLI', 'text',
+                   when=time.time() + 3600, name='cli20')
+s_dmn20.add('456', 'из демона', 'text',
+            when=time.time() + 7200, name='dmn20')
+names20 = {j.get('name') for j in s_dmn20.list_jobs()}
+check('два писателя: CLI и демон видят задания друг друга',
+      {'cli20', 'dmn20'} <= names20)
+s_cli20.delete(jc20['id'])
+names20 = {j.get('name') for j in s_dmn20.list_jobs()}
+check('два писателя: удаление через CLI видит демон',
+      'cli20' not in names20 and 'dmn20' in names20)
 
 # Итог
 print()

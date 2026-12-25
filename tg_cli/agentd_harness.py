@@ -925,6 +925,8 @@ class HarnessMixin:
                 'chat': cid, 'text': text, 'kwargs': dict(kwargs),
                 'tries': 2
             })
+            # Реестр (п108.2): страховка переживает рестарт
+            self._rt_save_queue()
         self.log.warning('harness: ответ чат=%s не доставлен, передан в '
                          'очередь отложенной отправки', cid)
         return False

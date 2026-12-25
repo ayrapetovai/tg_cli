@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Реестр рантайм-данных клиента (п108, решение владельца
-2026-12-24/25): SQLite runtime.db рядом с конфигом (прецедент:
-chat_history.db).
+"""Реестр рантайм-данных (п108, решение владельца 2026-12-24/25;
+п108.2 — демон-писатель, решение владельца 2026-12-25): SQLite
+runtime.db рядом с конфигом (прецедент: chat_history.db).
 
 Принцип владельца (2026-12-24): конфиг — только статические настройки;
 рантайм-данные живут здесь:
@@ -13,14 +13,25 @@ chat_history.db).
     «по времени, как у Telegram»; ≤0 — без чистки);
   * chats — знакомые чаты ({chat_id: название}, updates/watch/
     chatting); без TTL (реестр ограничен числом чатов);
-  * meta — last_offset (offset поллинга getUpdates в watch).
+  * meta — last_offset (offset поллинга getUpdates в watch);
+  * bans — баны и счётчики хак-попыток демона (п108.2): забаненный
+    автор переживает рестарт;
+  * strangers — незнакомцы и временные разрешения демона (п108.2):
+    автор, имя, first_seen, флаг «разрешён писать»;
+  * send_queue — очередь отложенной отправки send_later демона
+    (п108.2): обещанная отправка переживает рестарт;
+  * schedule — задания планировщика (п108.2): перенос с schedule.json.
 
-Реестр пишет только клиент (REPL/CLI-команды) — демон его не трогает,
-гонок между процессами нет. Чистка: при создании (force) и в процессе
-не чаще раза в 24 часа (прецедент: chat_history); после удалений —
+Писатели (п108.2): клиент (REPL/CLI-команды) — files/chats/meta;
+демон — bans/strangers/send_queue (единственный писатель, полная
+синхронизация таблицы), CLI И демон — schedule (per-job upsert —
+взаимной перезаписи нет). Гонки между процессами переваривает SQLite
+(локи + busy_timeout). Чистка: при создании (force) и в процессе не
+чаще раза в 24 часа (прецедент: chat_history); после удалений —
 VACUUM (SQLite не сжимает файл после DELETE). Ошибки — warning:
-клиент не умирает ради реестра.
+клиент и демон не умирают ради реестра.
 """
+import json
 import logging
 import os
 import sqlite3
@@ -198,6 +209,257 @@ class RuntimeErrorStore:
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: last_offset не сохранён: %s', e)
 
+    # ---- баны/счётчики хак-попыток (писатель — демон, п108.2) -----------------
+
+    def sync_hacks(self, hacks, banned):
+        """Полная синхронизация таблицы bans (демон — единственный
+        писатель: последняя запись выигрывает полным состоянием,
+        таблица мала — полная запись дешёва). hacks — {author: число
+        попыток}, banned — множество забаненных авторов. Ошибка —
+        warning."""
+        if not self._path:
+            return
+        hacks = hacks or {}
+        banned = banned or ()
+        try:
+            conn = self._connect()
+            try:
+                conn.execute('DELETE FROM bans')
+                for author in set(hacks) | set(banned):
+                    conn.execute(
+                        'INSERT INTO bans (author_id, attempts, banned) '
+                        'VALUES (?, ?, ?)',
+                        (str(author), int(hacks.get(author, 0)),
+                         1 if author in banned else 0))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+            _log.warning('runtime: баны не сохранены: %s', e)
+
+    def load_hacks(self):
+        """({author: число попыток}, множество забаненных); ошибка —
+        ({}, set()). Файла нет — пусто (чтение не создаёт файл,
+        прецедент: last_offset)."""
+        hacks, banned = {}, set()
+        if not self._path or not os.path.exists(self._path):
+            return hacks, banned
+        try:
+            conn = self._connect()
+            try:
+                for author, attempts, is_banned in conn.execute(
+                        'SELECT author_id, attempts, banned FROM bans'):
+                    try:
+                        hacks[str(author)] = int(attempts)
+                    except (TypeError, ValueError):
+                        hacks[str(author)] = 0
+                    if is_banned:
+                        banned.add(str(author))
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: баны не прочитаны: %s', e)
+            return {}, set()
+        return hacks, banned
+
+    # ---- незнакомцы (писатель — демон, п108.2) ---------------------------------
+
+    def sync_strangers(self, strangers, allowed):
+        """Полная синхронизация таблицы strangers (демон —
+        единственный писатель): strangers — {author: {'name',
+        'first_seen'}}, allowed — множество временно разрешённых
+        авторов. Авторы только с разрешением пишутся синтетической
+        записью (имя пусто, first_seen 0) — при загрузке возвращаются
+        только в множестве разрешённых. Ошибка — warning."""
+        if not self._path:
+            return
+        strangers = strangers or {}
+        allowed = allowed or ()
+        try:
+            conn = self._connect()
+            try:
+                conn.execute('DELETE FROM strangers')
+                for author in set(strangers) | set(allowed):
+                    entry = strangers.get(author) or {}
+                    conn.execute(
+                        'INSERT INTO strangers '
+                        '(author_id, name, first_seen, allowed) '
+                        'VALUES (?, ?, ?, ?)',
+                        (str(author), str(entry.get('name') or ''),
+                         float(entry.get('first_seen') or 0),
+                         1 if author in allowed else 0))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+            _log.warning('runtime: незнакомцы не сохранены: %s', e)
+
+    def load_strangers(self):
+        """({author: {'name', 'first_seen'}}, множество разрешённых);
+        ошибка — ({}, set()). Файла нет — пусто (чтение не создаёт
+        файл, прецедент: last_offset). Синтетические записи «только
+        разрешение» (автор не в strangers, но разрешён: имя пусто и
+        first_seen 0) возвращаются только в множестве разрешённых —
+        состояние демона восстанавливается точно."""
+        strangers, allowed = {}, set()
+        if not self._path or not os.path.exists(self._path):
+            return strangers, allowed
+        try:
+            conn = self._connect()
+            try:
+                for author, name, first_seen, is_allowed in conn.execute(
+                        'SELECT author_id, name, first_seen, allowed '
+                        'FROM strangers'):
+                    try:
+                        fs = float(first_seen)
+                    except (TypeError, ValueError):
+                        fs = 0.0
+                    name = name or ''
+                    if is_allowed and not name and not fs:
+                        allowed.add(str(author))
+                        continue
+                    strangers[str(author)] = {'name': name,
+                                              'first_seen': fs}
+                    if is_allowed:
+                        allowed.add(str(author))
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: незнакомцы не прочитаны: %s', e)
+            return {}, set()
+        return strangers, allowed
+
+    # ---- очередь отложенной отправки (писатель — демон, п108.2) ----------------
+
+    def sync_queue(self, records):
+        """Полная синхронизация таблицы send_queue (демон —
+        единственный писатель): records — список записей очереди
+        (send_at/chat/text/kwargs/tries/error); отправленные просто
+        не входят. Ошибка — warning."""
+        if not self._path:
+            return
+        try:
+            conn = self._connect()
+            try:
+                conn.execute('DELETE FROM send_queue')
+                for rec in records or ():
+                    conn.execute(
+                        'INSERT INTO send_queue '
+                        '(send_at, chat, text, kwargs, tries, error) '
+                        'VALUES (?, ?, ?, ?, ?, ?)',
+                        (float(rec.get('send_at') or 0),
+                         str(rec.get('chat') or ''),
+                         str(rec.get('text') or ''),
+                         json.dumps(rec.get('kwargs') or {},
+                                    ensure_ascii=False),
+                         int(rec.get('tries') or 0),
+                         rec.get('error') or None))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+            _log.warning('runtime: очередь отложенной отправки не '
+                         'сохранена: %s', e)
+
+    def load_queue(self):
+        """Список записей очереди send_later (включая упавшие — поле
+        error: статус покажет полную картину, демон их не повторяет);
+        ошибка — []. Файла нет — пусто (чтение не создаёт файл,
+        прецедент: last_offset)."""
+        if not self._path or not os.path.exists(self._path):
+            return []
+        try:
+            conn = self._connect()
+            try:
+                out = []
+                for send_at, chat, text, kw, tries, error in conn.execute(
+                        'SELECT send_at, chat, text, kwargs, tries, '
+                        'error FROM send_queue ORDER BY seq'):
+                    rec = {'send_at': send_at, 'chat': chat,
+                           'text': text, 'tries': tries}
+                    try:
+                        kwargs = json.loads(kw) if kw else {}
+                    except ValueError:
+                        kwargs = {}
+                    rec['kwargs'] = (kwargs if isinstance(kwargs, dict)
+                                     else {})
+                    if error:
+                        rec['error'] = error
+                    out.append(rec)
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: очередь отложенной отправки не '
+                         'прочитана: %s', e)
+            return []
+        return out
+
+    # ---- расписание заданий (писатели — CLI и демон, п108.2) -------------------
+
+    def job_put(self, job_id, job):
+        """Upsert задания расписания (JSON). True — сохранено. Ошибка
+        — warning, False."""
+        if not self._path or not job_id:
+            return False
+        try:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    'INSERT OR REPLACE INTO schedule (job_id, job) '
+                    'VALUES (?, ?)',
+                    (str(job_id), json.dumps(job, ensure_ascii=False)))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+            _log.warning('runtime: задание расписания не сохранено '
+                         '(%s): %s', job_id, e)
+            return False
+        return True
+
+    def job_del(self, job_id):
+        """Удалить задание расписания. True — удалено (или не было)."""
+        if not self._path or not job_id:
+            return False
+        try:
+            conn = self._connect()
+            try:
+                conn.execute('DELETE FROM schedule WHERE job_id = ?',
+                             (str(job_id),))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: задание расписания не удалено '
+                         '(%s): %s', job_id, e)
+            return False
+        return True
+
+    def jobs_all(self):
+        """{job_id: задание} — все задания расписания. Ошибка — {}.
+        Файла нет — пусто (чтение не создаёт файл, прецедент:
+        last_offset)."""
+        out = {}
+        if not self._path or not os.path.exists(self._path):
+            return out
+        try:
+            conn = self._connect()
+            try:
+                for jid, raw in conn.execute(
+                        'SELECT job_id, job FROM schedule ORDER BY rowid'):
+                    try:
+                        job = json.loads(raw)
+                    except ValueError:
+                        continue    # битая запись — пропускаем
+                    if isinstance(job, dict):
+                        out[str(jid)] = job
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: расписание не прочитано: %s', e)
+            return {}
+        return out
+
     # ---- миграция легаси-ключей конфига ----------------------------------------
 
     def migrate(self, legacy):
@@ -224,9 +486,12 @@ class RuntimeErrorStore:
 
     def _connect(self):
         """Соединение + схема + индексы; свежий файл — сразу с
-        приватными правами (как конфиг: best effort)."""
+        приватными правами (как конфиг: best effort). busy_timeout —
+        пишут два процесса (клиент + демон, п108.2): ждём освобождения
+        блокировки вместо мгновенного «database is locked»."""
         fresh = not os.path.exists(self._path)
         conn = sqlite3.connect(self._path)
+        conn.execute('PRAGMA busy_timeout = 5000')
         conn.execute(
             'CREATE TABLE IF NOT EXISTS files ('
             'file_id TEXT PRIMARY KEY, '
@@ -244,6 +509,32 @@ class RuntimeErrorStore:
             'CREATE TABLE IF NOT EXISTS meta ('
             'key TEXT PRIMARY KEY, '
             'value TEXT NOT NULL DEFAULT \'\')')
+        # Демон-писатель (п108.2): баны/хак-счётчики, незнакомцы,
+        # очередь отложенной отправки, задания планировщика
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS bans ('
+            'author_id TEXT PRIMARY KEY, '
+            'attempts INTEGER NOT NULL DEFAULT 0, '
+            'banned INTEGER NOT NULL DEFAULT 0)')
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS strangers ('
+            'author_id TEXT PRIMARY KEY, '
+            'name TEXT NOT NULL DEFAULT \'\', '
+            'first_seen REAL NOT NULL DEFAULT 0, '
+            'allowed INTEGER NOT NULL DEFAULT 0)')
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS send_queue ('
+            'seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+            'send_at REAL NOT NULL DEFAULT 0, '
+            'chat TEXT NOT NULL DEFAULT \'\', '
+            'text TEXT NOT NULL DEFAULT \'\', '
+            'kwargs TEXT NOT NULL DEFAULT \'{}\', '
+            'tries INTEGER NOT NULL DEFAULT 0, '
+            'error TEXT)')
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS schedule ('
+            'job_id TEXT PRIMARY KEY, '
+            'job TEXT NOT NULL)')
         if fresh:
             try:
                 security.create_private_dir(os.path.dirname(self._path))

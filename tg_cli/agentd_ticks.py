@@ -82,12 +82,14 @@ class TicksMixin:
         Ошибка отправки — tries+=1 и повтор через минуту; после трёх
         попыток запись получает поле error и больше не пробуется (видно
         в agent status). Отправленные записи уходят из очереди.
-        """
+        Состояние очереди переживает рестарт — реестр runtime.db
+        (п108.2): синхронизация после тика с изменениями."""
         now = time.time()
         with self.lock:
             todo = [r for r in self.queue
                     if not r.get('error') and r.get('send_at', 0) <= now]
         done = set()
+        changed = False
         for rec in todo:
             if 'chat' not in rec or 'text' not in rec:
                 rec['error'] = 'запись очереди повреждена'
@@ -101,13 +103,17 @@ class TicksMixin:
                                (rec.get('kwargs') or {}).get('reply_to'))
             except TelegramError:
                 rec['tries'] = rec.get('tries', 0) + 1
+                changed = True
                 if rec['tries'] >= 3:
                     rec['error'] = f'не отправлено за {rec["tries"]} попыток'
                 else:
                     rec['send_at'] = now + 60
-        if done:
+        if done or changed:
             with self.lock:
-                self.queue = [r for r in self.queue if id(r) not in done]
+                if done:
+                    self.queue = [r for r in self.queue
+                                  if id(r) not in done]
+                self._rt_save_queue()
 
     def _schedule_tick(self):
         """Планировщик заданий (п29 v1 + п54 v2): наступившие →

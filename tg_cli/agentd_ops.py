@@ -795,6 +795,8 @@ class OpsMixin:
                'tries': 0}
         with self.lock:
             self.queue.append(rec)
+            # Реестр (п108.2): обещанная отправка переживает рестарт
+            self._rt_save_queue()
         return {'chat_id': rec['chat'], 'send_at': rec['send_at']}
 
     def _schedule_parse(self, req):
@@ -1109,6 +1111,8 @@ class OpsMixin:
                         self.log.warning('бан хвост: author=%s mid=%s '
                                          'текст=%r',
                                          author, m.get('message_id'), text)
+            # Реестр (п108.2): счётчик и бан переживают рестарт
+            self._rt_save_hacks()
         return {'flagged': author, 'reason': reason}
 
     def op_allow_stranger(self, req):
@@ -1118,6 +1122,8 @@ class OpsMixin:
         with self.lock:
             if author not in self.stranger_ok:
                 self.stranger_ok.add(author)
+                # Реестр (п108.2): разрешение переживает рестарт
+                self._rt_save_strangers()
         self.log.info('незнакомец разрешён: author=%s', author)
         return {'allowed': author}
 

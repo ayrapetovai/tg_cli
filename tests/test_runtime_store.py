@@ -22,6 +22,11 @@ Config.remember_chat/last_offset/set_last_offset; путь runtime.db —
 от каталога конфига. Командный уровень: _remember_files
 (file_unique_id+подсказки), _remember_chats, _remember_chat_photo
 (ChatPhoto без uid). Шаблон config.template.json — без легаси-ключей.
+п108.2 (решение владельца 2026-12-25, демон — писатель): баны/
+счётчики хак-попыток, незнакомцы (+разрешения), очередь отложенной
+отправки и расписание заданий — round-trip, полная замена состояния
+при повторной синхронизации, битые записи пропускаются, чтение без
+файла — пусто (файл не создаётся).
 
 Запуск: python test_runtime_store.py (cwd не важен).
 """
@@ -280,6 +285,95 @@ tpl = json.loads(tpl_path.read_text(encoding='utf-8'))
 check('шаблон: files_retention_days есть, легаси-ключей нет',
       tpl.get('files_retention_days') == 30
       and not any(k in tpl for k in ('files', 'chats', 'last_offset')))
+
+# 13. п108.2: баны/счётчики хак-попыток — демон-писатель
+p13 = TMP / 'rt13.db'
+st13 = RuntimeErrorStore(p13)
+st13.sync_hacks({'777': 2, '888': 1}, {'777'})
+h13, b13 = st13.load_hacks()
+check('bans: round-trip (попытки + бан)',
+      h13 == {'777': 2, '888': 1} and b13 == {'777'})
+st13.sync_hacks({'777': 3}, {'999'})
+h13, b13 = st13.load_hacks()
+check('bans: повторная синхронизация — полная замена состояния '
+      '(888 стёрт, забаненный без попыток — 0)',
+      h13 == {'777': 3, '999': 0} and b13 == {'999'})
+st13.sync_hacks({}, set())
+check('bans: пустая синхронизация — таблица очищена',
+      st13.load_hacks() == ({}, set()))
+st13x = RuntimeErrorStore(TMP / 'rt13_nofile.db')
+check('bans: чтение без файла — пусто (файл не создаётся)',
+      st13x.load_hacks() == ({}, set())
+      and not (TMP / 'rt13_nofile.db').exists())
+
+# 14. п108.2: незнакомцы (+разрешения) — демон-писатель
+p14 = TMP / 'rt14.db'
+st14 = RuntimeErrorStore(p14)
+st14.sync_strangers(
+    {'555': {'name': 'Иван', 'first_seen': 1700000000.0}}, {'666'})
+s14, a14 = st14.load_strangers()
+check('strangers: round-trip (имя/first_seen + разрешения)',
+      s14 == {'555': {'name': 'Иван', 'first_seen': 1700000000.0}}
+      and a14 == {'666'})
+st14.sync_strangers({'555': {'name': '', 'first_seen': 0}}, set())
+s14, a14 = st14.load_strangers()
+check('strangers: повторная синхронизация — замена, разрешения стёрты',
+      s14 == {'555': {'name': '', 'first_seen': 0.0}} and a14 == set())
+st14x = RuntimeErrorStore(TMP / 'rt14_nofile.db')
+check('strangers: чтение без файла — пусто (файл не создаётся)',
+      st14x.load_strangers() == ({}, set())
+      and not (TMP / 'rt14_nofile.db').exists())
+
+# 15. п108.2: очередь отложенной отправки — демон-писатель
+p15 = TMP / 'rt15.db'
+st15 = RuntimeErrorStore(p15)
+st15.sync_queue([
+    {'send_at': 100.0, 'chat': '111', 'text': 'первая',
+     'kwargs': {'a': 1}, 'tries': 0},
+    {'send_at': 200.0, 'chat': '222', 'text': 'упавшая',
+     'kwargs': {}, 'tries': 3, 'error': 'не отправлено'}])
+q15 = st15.load_queue()
+check('queue: round-trip + порядок записи (seq)',
+      [r['text'] for r in q15] == ['первая', 'упавшая'])
+check('queue: kwargs/tries/error сохранены',
+      q15[0]['kwargs'] == {'a': 1} and q15[0]['tries'] == 0
+      and q15[0].get('error') is None
+      and q15[1]['tries'] == 3 and q15[1].get('error') == 'не отправлено')
+st15.sync_queue([])
+check('queue: пустая синхронизация — таблица очищена',
+      st15.load_queue() == [])
+st15x = RuntimeErrorStore(TMP / 'rt15_nofile.db')
+check('queue: чтение без файла — [] (файл не создаётся)',
+      st15x.load_queue() == [] and not (TMP / 'rt15_nofile.db').exists())
+
+# 16. п108.2: расписание заданий — писатели CLI и демон
+p16 = TMP / 'rt16.db'
+st16 = RuntimeErrorStore(p16)
+j16 = {'id': 'abc', 'chat': '123', 'text': 'задача', 'type': 'task',
+       'when': 1.0}
+check('schedule: job_put True', st16.job_put('abc', j16))
+check('schedule: jobs_all round-trip', st16.jobs_all() == {'abc': j16})
+j16b = dict(j16, text='правка')
+st16.job_put('abc', j16b)
+check('schedule: upsert того же id — замена (второй писатель не '
+      'перезаписывает чужие задания)', st16.jobs_all() == {'abc': j16b})
+st16.job_put('def', {'id': 'def'})
+st16.job_del('abc')
+check('schedule: job_del — удалено только указанное',
+      st16.jobs_all() == {'def': {'id': 'def'}})
+check('schedule: job_del неведомого id — True (идемпотентно)',
+      st16.job_del('nope'))
+conn = sqlite3.connect(str(p16))
+try:
+    conn.execute(
+        "INSERT INTO schedule (job_id, job) VALUES ('broken', 'мусор')")
+    conn.commit()
+finally:
+    conn.close()
+check('schedule: битая запись — пропущена', list(st16.jobs_all()) == ['def'])
+st16x = RuntimeErrorStore(TMP / 'rt16_nofile.db')
+check('schedule: чтение без файла — {} (файл не создаётся)',
+      st16x.jobs_all() == {} and not (TMP / 'rt16_nofile.db').exists())
 
 # Итог
 print()

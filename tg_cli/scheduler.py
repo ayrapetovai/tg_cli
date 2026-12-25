@@ -2,10 +2,15 @@
 """Планировщик заданий (PROPOSALS.md п29, версия 1): персистентные
 напоминания и периодические проверки.
 
-Задания переживают рестарт демона (файл schedule.json рядом с
-конфигом — как harness.session / file_snapshots); в отличие от
-эфемерной очереди send-later (п10 — быстрая разовая задержка, не
-трогается).
+Задания переживают рестарт демона: хранилище — таблица schedule в
+реестре runtime.db рядом с конфигом (п108.2, решение владельца
+2026-12-25; прецедент harness.session / file_snapshots). Легаси-файл
+schedule.json мигрирует при первом обращении (идемпотентно, файл
+удаляется после успешной миграции — маркер миграции; прецедент:
+легаси-ключи конфига, п106/п108). Записи — per-job upsert: CLI и
+демон пишут в одну таблицу без взаимной перезаписи. В отличие от
+очереди send-later (п10 — быстрая разовая задержка; с п108.2 она
+тоже персистентна — очередь демона в реестре).
 
 Тип задания (type, п54 v2 — решение владельца 2026-12-21):
     'text' — напоминание: текст уходит в чат при срабатывании (v1);
@@ -63,11 +68,12 @@ send-later); интервальные — пропускаем (иначе по�
 """
 import datetime
 import json
-import os
 import re
 import time
 import uuid
 from pathlib import Path
+
+from . import runtime_store
 
 # Дефолты лимитов (конфиг harness.schedule_* перекрывает)
 DEFAULT_MAX_JOBS = 20
@@ -410,73 +416,98 @@ def _not_found_msg(job_id, name):
 
 
 class Scheduler:
-    """Хранилище расписаний: файл рядом с конфигом, переживает
-    рестарт. Операции: add / list / del / reschedule / skip / tick.
-    Все изменения — атомарная запись (tmp + replace, как Config.save)."""
+    """Хранилище расписаний: таблица schedule в реестре runtime.db
+    рядом с конфигом (п108.2), переживает рестарт. Операции:
+    add / list / del / reschedule / skip / tick. Записи — per-job
+    upsert: CLI и демон — писатели одной таблицы, взаимной
+    перезаписи нет. Аргумент store — RuntimeErrorStore ИЛИ путь к
+    файлу БД (своё хранилище; прямое конструирование/тесты)."""
 
-    def __init__(self, path, max_jobs=DEFAULT_MAX_JOBS,
+    def __init__(self, store, max_jobs=DEFAULT_MAX_JOBS,
                  min_interval=DEFAULT_MIN_INTERVAL,
-                 retention_days=DEFAULT_RETENTION_DAYS):
-        self.path = Path(path)
+                 retention_days=DEFAULT_RETENTION_DAYS,
+                 legacy_path=None):
+        if isinstance(store, runtime_store.RuntimeErrorStore):
+            self.store = store
+        else:
+            # путь (str/Path) — своё хранилище в этом файле; None —
+            # только память (страховка: расписание не критично)
+            self.store = (runtime_store.RuntimeErrorStore(store)
+                          if store is not None else None)
+        self.legacy_path = (Path(legacy_path) if legacy_path
+                            else None)
         self.max_jobs = int(max_jobs)
         self.min_interval = int(min_interval)
         self.retention_days = retention_days
-        self._jobs = {}       # id → задание
-        self._loaded = False
-        self._raw = None      # содержимое файла при последней
-                              # чтении/записи (детекция изменений, п78)
+        self._jobs = {}       # id → задание (кеш на время операции)
+        self._migration_tried = False   # легаси-миграция — раз на
+                                        # экземпляр (битый файл не
+                                        # спамил бы предупреждением)
 
     # ---- загрузка/сохранение ---------------------------------------------
 
     def _load(self):
-        """Загрузить расписание. Повторно — только если файл изменился
-        на диске; детекция — по СОДЕРЖИМОМУ, не по mtime (п78,
-        2026-12-21: у таймстампа файла конечная гранулярность — две
-        записи в один такт часов дают идентичный st_mtime, и изменение
-        CLI-процесса пропускалось бы; файл мал, чтение дёшево).
-        Задания создаёт и удаляет CLI (отдельный процесс), а демон
-        держит своё состояние. Перечитывание — ЗАМЕНА состояния,
-        а не слияние: иначе задание, удалённое через CLI, осталось бы
-        в памяти демона и воскресало при следующем сохранении (баг
-        полных тестов п29, 2026-12-18)."""
-        try:
-            raw = self.path.read_text(encoding='utf-8')
-        except OSError:
-            raw = None
-        if raw is not None and self._loaded and raw == self._raw:
-            return    # содержимое не менялось — память актуальна
-        self._loaded = True
-        self._raw = raw
-        jobs = {}
-        if raw is not None:
-            try:
-                data = json.loads(raw)
-                if isinstance(data, dict) and isinstance(data.get('jobs'),
-                                                         list):
-                    for j in data['jobs']:
-                        if isinstance(j, dict) and j.get('id'):
-                            # записи без корректного type пропускаются:
-                            # обратная совместимость не нужна (решение
-                            # владельца 2026-12-21) — файлы старого
-                            # формата не мигрируются
-                            if j.get('type') not in ('text', 'task'):
-                                continue
-                            jobs[str(j['id'])] = j
-            except ValueError:
-                pass       # битый файл — пустое расписание
-        self._jobs = jobs
+        """Загрузить расписание из реестра. Таблица мала — чтение
+        каждый раз (источник истины — таблица; память — кеш на время
+        операции). Задания создаёт и удаляет CLI (отдельный процесс),
+        а демон держит своё состояние: перечитывание — ЗАМЕНА
+        состояния, а не слияние: иначе задание, удалённое через CLI,
+        осталось бы в памяти демона и воскресало при следующем
+        сохранении (баг полных тестов п29, 2026-12-18)."""
+        self._maybe_migrate()
+        self._jobs = (self.store.jobs_all()
+                      if self.store is not None else {})
 
-    def _save(self):
+    def _maybe_migrate(self):
+        """Легаси schedule.json → реестр (п108.2): один раз на
+        экземпляр. Файл — маркер миграции: после успешного переноса
+        удаляется (прецедент: легаси-ключи конфига, п106/п108).
+        Идемпотентно: upsert по job_id — параллельный старт CLI и
+        демона безопасен. Сбой записи — файл остаётся (повтор при
+        следующем обращении); битый JSON — пустое расписание (старая
+        семантика п29), файл не удаляем (данные не трогаем)."""
+        if (self._migration_tried or self.store is None
+                or self.legacy_path is None
+                or not self.legacy_path.exists()):
+            return
+        self._migration_tried = True
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            data = {'jobs': list(self._jobs.values())}
-            tmp = self.path.with_suffix('.tmp')
-            text = json.dumps(data, ensure_ascii=False, indent=1)
-            tmp.write_text(text, encoding='utf-8')
-            os.replace(tmp, self.path)
-            self._raw = text    # своя запись — содержимое известно
+            raw = self.legacy_path.read_text(encoding='utf-8')
         except OSError:
-            pass    # расписание — не критично ронять демон записью
+            return
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return       # битый файл — пустое расписание
+        jobs = []
+        if isinstance(data, dict) and isinstance(data.get('jobs'), list):
+            for j in data['jobs']:
+                if (isinstance(j, dict) and j.get('id')
+                        # записи без корректного type пропускаются:
+                        # обратная совместимость не нужна (решение
+                        # владельца 2026-12-21)
+                        and j.get('type') in ('text', 'task')):
+                    jobs.append(j)
+        ok = True
+        for j in jobs:
+            if not self.store.job_put(str(j['id']), j):
+                ok = False
+        if ok:
+            try:
+                self.legacy_path.unlink()
+            except OSError:
+                pass
+
+    def _store_put(self, job):
+        """Записать одно задание в реестр (per-job upsert — CLI и
+        демон не перезаписывают друг друга)."""
+        if self.store is not None and job is not None:
+            self.store.job_put(str(job.get('id')), job)
+
+    def _store_del(self, job_id):
+        """Удалить одно задание из реестра."""
+        if self.store is not None:
+            self.store.job_del(str(job_id))
 
     # ---- операции ----------------------------------------------------------
 
@@ -539,7 +570,7 @@ class Scheduler:
             job['recur'] = recur
             job['when'] = next_recur_time(recur, now)
         self._jobs[job['id']] = job
-        self._save()
+        self._store_put(job)
         return dict(job)
 
     def list_jobs(self):
@@ -555,7 +586,7 @@ class Scheduler:
         self._load()
         job = self._jobs.pop(str(job_id), None)
         if job is not None:
-            self._save()
+            self._store_del(job['id'])
         return dict(job) if job else None
 
     def delete_by_name(self, name):
@@ -570,7 +601,7 @@ class Scheduler:
             if (job.get('status') == 'active'
                     and str(job.get('name') or '') == name):
                 job = self._jobs.pop(jid)
-                self._save()
+                self._store_del(jid)
                 return dict(job)
         return None
 
@@ -631,7 +662,7 @@ class Scheduler:
             job['kind'] = 'recurring'
             job['recur'] = recur
             job['when'] = next_recur_time(recur, now)
-        self._save()
+        self._store_put(job)
         return dict(job)
 
     def skip(self, job_id=None, name=None, now=None):
@@ -671,7 +702,7 @@ class Scheduler:
                     'задание повреждено: нет recur') from None
         else:
             raise ScheduleError(f'неизвестный вид задания: {kind!r}')
-        self._save()
+        self._store_put(job)
         return dict(job)
 
     def tick(self, now=None):
@@ -695,7 +726,6 @@ class Scheduler:
         self._load()
         now = now or time.time()
         fired = []
-        changed = False
         for job in list(self._jobs.values()):
             if job.get('status') != 'active':
                 continue
@@ -720,9 +750,9 @@ class Scheduler:
                 # шквал — одно срабатывание и прыжок вперёд)
                 job['when'] = next_recur_time(job['recur'], now)
             job['pending_delivered'] = False   # ждём confirm от демона
-            changed = True
-        if changed:
-            self._save()
+            # статусное изменение — в реестр сразу (per-job upsert:
+            # при сбое отправки интервал не зациклится)
+            self._store_put(job)
         # TTL fired — независимо от того, были ли сработки этим тиком
         # (иначе старый fired копился бы до следующей сработки)
         self._purge_fired(now)
@@ -750,7 +780,7 @@ class Scheduler:
         else:
             if job.get('kind') == 'once':
                 job['status'] = 'active'
-        self._save()
+        self._store_put(job)
 
     def _purge_fired(self, now):
         """TTL сработавших и пропущенных разовых: старше
@@ -764,6 +794,7 @@ class Scheduler:
             if (j.get('status') in ('fired', 'skipped')
                     and j.get('last_fired', 0) < cutoff):
                 self._jobs.pop(jid, None)
+                self._store_del(jid)
 
     def status_summary(self):
         """Кратко для agent status: активные + ближайшее срабатывание."""
@@ -781,7 +812,9 @@ class Scheduler:
 
 def make_scheduler(cfg):
     """Scheduler из конфига (harness.schedule_*; отсутствие/мусор —
-    дефолты модуля). Путь: schedule.json рядом с конфигом."""
+    дефолты модуля). Хранилище — реестр runtime.db рядом с конфигом
+    (п108.2); легаси schedule.json мигрирует при первом обращении
+    (Scheduler._maybe_migrate)."""
     h = cfg.harness if hasattr(cfg, 'harness') else {}
 
     def _i(key, default):
@@ -792,8 +825,9 @@ def make_scheduler(cfg):
             return default
 
     return Scheduler(
-        Path(str(cfg.path)).parent / 'schedule.json',
+        getattr(cfg, 'runtime', None),
         max_jobs=_i('schedule_max_jobs', DEFAULT_MAX_JOBS),
         min_interval=_i('schedule_min_interval', DEFAULT_MIN_INTERVAL),
         retention_days=_i('schedule_retention_days',
-                          DEFAULT_RETENTION_DAYS))
+                          DEFAULT_RETENTION_DAYS),
+        legacy_path=Path(str(cfg.path)).parent / 'schedule.json')

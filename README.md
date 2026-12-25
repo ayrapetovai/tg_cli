@@ -91,8 +91,8 @@ Enter — да): «да» — существующий функционал по
 **отказывает** (сначала останови: `python main.py agent stop`). Удаляет
 runtime-файлы каталога конфига: `config.json*`, `client.log*`,
 `harness.session*` (включая sidecar'ы SQLite), `user.session*`,
-`history.txt`, `schedule.json`, `file_snapshots/`, `models/` (голосовые
-и TTS-модели) и `__pycache__` в репозитории. Каталог репозитория сам
+`history.txt`, `schedule.json`, `runtime.db*`, `file_snapshots/`,
+`models/` (голосовые и TTS-модели) и `__pycache__` в репозитории. Каталог репозитория сам
 не затрагивается. Подтверждение — запрос `[y/N]` (`--yes` — без запроса).
 
 Общие флаги: `--config-dir PATH` — каталог конфига вместо `~/.tg_cli`;

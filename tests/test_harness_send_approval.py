@@ -130,9 +130,9 @@ class FakeAPI:
 
 def make_daemon(confirm=True, timeout=30, owner_id=ADMIN_ID,
                 fail_notify=False, chat_label=None):
-    # каждый демон — свой подкаталог: schedule.json и chat_history.db
-    # резолвятся от пути конфига (schedule-секции не должны видеть
-    # задания/историю других демонов)
+    # каждый демон — свой подкаталог: runtime.db (таблица schedule)
+    # и chat_history.db резолвятся от пути конфига (schedule-секции
+    # не должны видеть задания/историю других демонов)
     CFG_N[0] += 1
     d = TMP / f'cfg{CFG_N[0]}'
     d.mkdir(parents=True, exist_ok=True)
