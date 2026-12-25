@@ -2511,6 +2511,80 @@ print('32. п101 OK: автор в маркере группы; steer-гейт �
       'правило авторитета в промпте; op_sessions разбирает '
       'составной ключ; _harness_session — сессия хода (фикс)')
 
+# 33. п110 (решение владельца 2026-12-25): реакции доходят до LLM —
+#      запись type=reaction даёт модели строку (кто на какое сообщение
+#      какую реакцию поставил); реакция всегда отдельный ход: не
+#      сливается в п64, не идёт в steer; системный промпт не меняется
+#      (модель сама решает — ответить на реакцию или промолчать).
+#      Фильтры приёма и admin-маркер не тронуты (секция 13b)
+# a. _harness_input_text: реакция — строка для модели
+assert d17._harness_input_text(
+    {'type': 'reaction', 'message_id': 42, 'author': 'Алиса',
+     'author_id': '111', 'reaction': '👍', 'text': ''}) == \
+    '[сообщение #42: реакция от «Алиса» (111) — 👍]'
+# без message_id — без номера
+assert d17._harness_input_text(
+    {'type': 'reaction', 'message_id': None, 'author': 'Алиса',
+     'author_id': '111', 'reaction': '👍', 'text': ''}) == \
+    '[реакция от «Алиса» (111) — 👍]'
+# без автора — по id
+assert d17._harness_input_text(
+    {'type': 'reaction', 'message_id': 7, 'author': None,
+     'author_id': '222', 'reaction': '🔥', 'text': ''}) == \
+    '[сообщение #7: реакция от 222 — 🔥]'
+# ни автора, ни id
+assert d17._harness_input_text(
+    {'type': 'reaction', 'message_id': 8, 'author': None,
+     'author_id': None, 'reaction': '👍', 'text': ''}) == \
+    '[сообщение #8: реакция от ? — 👍]'
+# реакция снята (пустый эмодзи)
+assert d17._harness_input_text(
+    {'type': 'reaction', 'message_id': 9, 'author': 'Алиса',
+     'author_id': '111', 'reaction': '', 'text': ''}) == \
+    '[сообщение #9: «Алиса» (111) убрал реакцию]'
+# b. реакция не идёт в steer (_steerable видит сырое поле text, не
+#    отрендеренную строку п110): пустой текст → False
+_rec33 = {'type': 'reaction', 'message_id': 42, 'author': 'Артем',
+          'author_id': '42', 'reaction': '👍', 'text': ''}
+assert agentd.AgentDaemon._steerable(_rec33) is False
+assert agentd.AgentDaemon._steerable({'text': 'привет'}) is True
+# c. реакция не сливается в окне объединения (п64) — всегда отдельный
+#    ход (решение владельца 2026-12-25)
+d33m = _mk26(H26(_Client26([{'text': 'ок', 'tool_calls': [],
+                             'usage': {}}]), max_iters=5))
+d33m._merge_window = 0.2
+_msg33 = {'type': 'message', 'message_id': 43, 'text': 'привет',
+          'author_id': '42', 'admin': True}
+# c1. реакция — первая запись: возвращена как есть; subsequent
+#     сообщение того же автора не поглощено (остаётся в очереди)
+d33m._harness_q = queue18.Queue()
+d33m._harness_q.put(('100', _msg33))
+_out33a = d33m._merge_burst('100', _rec33)
+assert _out33a is _rec33 and 'sources' not in _out33a, _out33a
+assert d33m._harness_q.qsize() == 1, d33m._harness_q.qsize()
+# c2. сообщение первое + реакция (тот же автор) в окне: сообщение
+#    -alone, реакция отложена (возвращена в очередь — отдельный ход)
+d33m._harness_q = queue18.Queue()
+d33m._harness_q.put(('100', _rec33))
+_out33b = d33m._merge_burst('100', _msg33)
+assert _out33b is _msg33 and 'sources' not in _out33b, _out33b
+assert d33m._harness_q.qsize() == 1, d33m._harness_q.qsize()
+_cid33, _nd33 = d33m._harness_q.get()
+assert _nd33 is _rec33, _nd33
+# d. реакция — полноценный ход: модель видит строку (ветка пустого
+#    текста в _harness_answer её больше не съедает)
+llm33 = _Client26([{'text': 'принял', 'tool_calls': [], 'usage': {}}])
+d33 = _mk26(H26(llm33, max_iters=5))
+d33._harness_turn('100', {'type': 'reaction', 'message_id': 42,
+                          'author': 'Артем', 'author_id': '42',
+                          'reaction': '🫡', 'text': '', 'admin': True})
+assert len(llm33.calls26) == 1, llm33.calls26
+assert '[сообщение #42: реакция от «Артем» (42) — 🫡]' in \
+    str(llm33.calls26[0]), llm33.calls26
+print('33. п110 OK: реакция — строка для модели (формат/краи: нет '
+      'номера, нет автора, снята); не идёт в steer; не сливается в '
+      'п64 (первая/последующая); полноценный ход — модель видит')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 # п53 ч.2: agentd.offset.json — легитимный runtime-файл демона

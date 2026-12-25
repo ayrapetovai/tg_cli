@@ -833,6 +833,10 @@ class HarnessMixin:
         возвращаются в очередь (порядок внутри чата сохранён — он
         важен; перекрёстный порядок чатов не важен: сессии
         независимы)."""
+        # п110 (решение владельца 2026-12-25): реакция — всегда
+        # отдельный ход, не сливается ни с сообщениями, ни наоборот
+        if d.get('type') == 'reaction':
+            return d
         win = self._merge_window
         if win <= 0:
             return d
@@ -853,7 +857,8 @@ class HarnessMixin:
                 break
             ncid, nd = nxt
             if (ncid == cid
-                    and nd.get('author_id') == d.get('author_id')):
+                    and nd.get('author_id') == d.get('author_id')
+                    and nd.get('type') != 'reaction'):   # п110
                 sources.append(nd)
             else:
                 held.append(nxt)
@@ -1085,7 +1090,10 @@ class HarnessMixin:
         agent ask — ссылки вперёд/назад дублировали бы порядок
         прихода и засоряли строки; заголовок даёт факт пачки +
         установку «одно непрерывное сообщение» для ссылок вида
-        «это/то сообщение»)."""
+        «это/то сообщение»). п110 (решение владельца 2026-12-25):
+        реакция (type=reaction) — строка «кто на какое сообщение
+        чем отреагировал»; реакции всегда отдельный ход (не сливаются
+        в п64, не идут в steer); системный промпт не меняется."""
         srcs = d.get('sources')
         if srcs:
             lines = [p for p in (self._harness_input_text(s)
@@ -1104,6 +1112,26 @@ class HarnessMixin:
                         'непрерывное сообщение]')
                 return '\n'.join([head] + lines)
             return '\n'.join(lines)
+        # п110 (решение владельца 2026-12-25): реакция — строка для
+        # модели (кто на какое сообщение какую реакцию поставил);
+        # _harness_answer больше не съедает её пустым текстом
+        if d.get('type') == 'reaction':
+            mid = d.get('message_id')
+            who = d.get('author')
+            aid = d.get('author_id')
+            if who and aid:
+                who_s = f'«{who}» ({aid})'
+            elif who:
+                who_s = f'«{who}»'
+            elif aid:
+                who_s = str(aid)
+            else:
+                who_s = '?'
+            head = f'[сообщение #{mid}: ' if mid is not None else '['
+            emo = (d.get('reaction') or '').strip()
+            if emo:
+                return f'{head}реакция от {who_s} — {emo}]'
+            return f'{head}{who_s} убрал реакцию]'
         text = (d.get('transcript') or d.get('text') or '').strip()
         fwd = self._forward_marker(d)
         if not text:
