@@ -6,10 +6,11 @@
     рендер «Instructions from: <путь>\\n<контент>»; отсутствующий файл —
     молча пусто (норма); пустой файл — блок с пустым контентом (как у
     opencode);
-  * обход вверх: от workdir до корня диска, ближайший файл первым; файлы
-   родительских директорий temp-дерева учитываются (проба окружения);
-  * дедупликация: глобальный файл внутри зоны обхода — один раз (позиция
-    глобального — первая);
+  * граница workdir (вариант A п81, 2026-12-25): AGENTS.md самой рабочей
+    директории; предки не читаются (обход вверх не идёт); отсутствие —
+    INFO-лог с объяснением границы;
+  * порядок и дедупликация: глобальный файл первым; глобальный == файл
+    workdir — один раз;
   * потолок размера: файл больше max_bytes пропускается, ровно max_bytes —
     входит (граница); дефолт — 512 КБ (opencode SessionInstructions.MAX_BYTES);
   * доп. источники: явный путь, glob-шаблон (сортировка), отсутствующий
@@ -24,6 +25,7 @@
 Запуск: python test_agents_md.py (cwd не важен).
 """
 import json
+import logging
 import os
 import shutil
 import sys
@@ -32,6 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from tg_cli import harness as harness_mod
 from tg_cli.config import HARNESS_DEFAULTS, Config
 from tg_cli.harness import (AGENTS_MD_MAX_BYTES, AGENTS_MD_NAME, Harness,
                             SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER,
@@ -55,27 +58,6 @@ def write_file(path, content):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding='utf-8')
     return str(p)
-
-
-def read_file(path):
-    return Path(path).read_text(encoding='utf-8')
-
-
-def ancestor_agents_md(start):
-    """Проба окружения: AGENTS.md в предках директории start (ближайший
-    первым). В temp-дереве могут лежать файлы владельца — они законно
-    попадают в контекст; ожидаемые значения теста их учитывают."""
-    out = []
-    cur = os.path.dirname(os.path.abspath(start))
-    while True:
-        p = os.path.join(cur, AGENTS_MD_NAME)
-        if os.path.isfile(p):
-            out.append(p)
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
-    return out
 
 
 def render(files):
@@ -105,32 +87,68 @@ check('пустой файл: блок с пустым контентом (ка�
       collect_instructions(global_path=e)
       == 'Instructions from: %s\n' % e)
 
-# 2. Обход вверх: ближайший первым, предки temp-дерева учитываются
+# 2. Граница workdir (вариант A п81): читается только сама директория,
+#    предки — нет; отсутствие — INFO-лог с объяснением, почему обход
+#    не пошёл выше
+class _LogCap(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
 root = str(TMP / 'walk')
 f_root = write_file(os.path.join(root, AGENTS_MD_NAME), 'корень дерева')
 f_sub = write_file(os.path.join(root, 'sub', AGENTS_MD_NAME), 'поддерево')
 deep = os.path.join(root, 'sub', 'deep')
 os.makedirs(deep, exist_ok=True)
-out = collect_instructions(workdir=deep)
-expected = [(f_sub, 'поддерево'), (f_root, 'корень дерева')]
-for p in ancestor_agents_md(root):
-    expected.append((p, read_file(p)))
-check('обход вверх: ближайший файл первым, дальше — выше',
-      out == render(expected))
-check('обход вверх: workdir=None — только глобальный/доп.',
+missing = str(TMP / 'нетТакой')
+cap = _LogCap()
+# юнит-тест: setup_logging не вызывался — уровень логгера NOTSET (эффект
+# WARNING), INFO отсёкся бы до хендлера; живой демон получает INFO в setup
+_old_level = harness_mod._log.level
+harness_mod._log.setLevel(logging.INFO)
+harness_mod._log.addHandler(cap)
+try:
+    out_found = collect_instructions(workdir=os.path.join(root, 'sub'))
+    n_found = len(cap.records)
+    out_deep = collect_instructions(workdir=deep)
+    out_missing = collect_instructions(workdir=missing)
+finally:
+    harness_mod._log.removeHandler(cap)
+    harness_mod._log.setLevel(_old_level)
+check('граница: AGENTS.md самой workdir — инжектится',
+      out_found == render([(f_sub, 'поддерево')]))
+check('граница: файл родительской директории — не читается (обход не вверх)',
+      'корень дерева' not in out_found)
+check('лог: файл найден — записей нет', n_found == 0)
+check('граница: директория без файла (deep, несуществующая) — пусто, не падает',
+      out_deep == '' and out_missing == '')
+msgs = [r.getMessage() for r in cap.records[n_found:]]
+check('лог: отсутствие — по одной INFO-записи на вызов с объяснением границы',
+      len(msgs) == 2
+      and all('AGENTS.md не найден в пределах рабочей директории' in m
+              for m in msgs))
+check('лог: запись отсутствия содержит путь workdir',
+      any(os.path.abspath(deep) in m for m in msgs)
+      and any(missing in m for m in msgs))
+check('граница: workdir=None — только глобальный/доп.',
       collect_instructions(workdir=None, global_path=g)
       == render([(g, 'глобальные правила')]))
-check('обход вверх: несуществующая директория — не падает',
-      collect_instructions(workdir=str(TMP / 'нетТакой')) == '')
 
-# 3. Дедупликация: глобальный внутри зоны обхода — один раз
+# 3. Порядок и дедупликация: глобальный первым; глобальный == файл workdir —
+#    один раз
 out = collect_instructions(workdir=os.path.join(root, 'sub'),
                            global_path=f_root)
-check('дедупликация: глобальный файл в зоне обхода — один раз',
-      out.count('Instructions from: %s' % f_root) == 1)
-check('дедупликация: позиция глобального — первая (порядок opencode)',
+check('порядок: глобальный файл первым, workdir вторым',
       out.index('Instructions from: %s' % f_root)
       < out.index('Instructions from: %s' % f_sub))
+out = collect_instructions(workdir=os.path.join(root, 'sub'),
+                           global_path=f_sub)
+check('дедупликация: глобальный совпадает с файлом workdir — один раз',
+      out.count('Instructions from: %s' % f_sub) == 1)
 
 # 4. Потолок размера: граница включительно
 big = write_file(TMP / 'big' / AGENTS_MD_NAME, 'x' * 11)

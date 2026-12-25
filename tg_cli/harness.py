@@ -713,8 +713,9 @@ def _chat_context(sys_text, chat_id, chat_title=None):
 #   не нужны;
 # - инжект только в админ-сессии: user-роль — без инструментов и рабочей
 #   директории, инструкции владельца ей не относятся.
-# Порядок источников как у opencode: сначала глобальный файл, затем обход от
-# рабочей директории вверх (ближайшие к дальним), затем доп. источники конфига.
+# Порядок источников как у opencode: сначала глобальный файл, затем
+# AGENTS.md рабочей директории (обход вверх ограничен workdir — вариант A
+# п81, решение владельца 2026-12-25), затем доп. источники конфига.
 
 AGENTS_MD_NAME = 'AGENTS.md'
 
@@ -746,26 +747,29 @@ def _agents_md_key(path):
     return os.path.normcase(os.path.abspath(path))
 
 
-def _agents_md_walk(workdir, max_bytes, seen):
-    """Обход вверх от workdir до корня диска: AGENTS.md каждой директории
-    (один файл на директорию; дубликаты по seen пропускаются)."""
+def _agents_md_workdir(workdir, max_bytes, seen):
+    """AGENTS.md рабочей директории (вариант A п81, решение владельца
+    2026-12-25): обход вверх ограничен workdir — предки до корня диска
+    не читаются (любой файл предка стал бы источником инструкций уровня
+    админа). Отсутствие файла логируется INFO с объяснением, почему
+    обход не пошёл выше."""
     out = []
     try:
         current = os.path.abspath(str(workdir))
     except (TypeError, ValueError):
         return out
-    while True:
-        candidate = os.path.join(current, AGENTS_MD_NAME)
-        key = _agents_md_key(candidate)
-        if key not in seen:
-            seen.add(key)
-            content = _agents_md_read(candidate, max_bytes)
-            if content is not None:
-                out.append((candidate, content))
-        parent = os.path.dirname(current)
-        if parent == current:      # корень диска (или UNC-шара) — стоп
-            break
-        current = parent
+    candidate = os.path.join(current, AGENTS_MD_NAME)
+    key = _agents_md_key(candidate)
+    if key in seen:
+        return out
+    seen.add(key)
+    if not os.path.isfile(candidate):
+        _log.info('AGENTS.md не найден в пределах рабочей директории '
+                  '(%s): обход вверх ограничен workdir', current)
+        return out
+    content = _agents_md_read(candidate, max_bytes)
+    if content is not None:
+        out.append((candidate, content))
     return out
 
 
@@ -803,13 +807,15 @@ def collect_instructions(workdir=None, global_path=None, extra=None,
     Источники (порядок как у opencode):
     1. global_path — глобальный файл (дефолт демона: AGENTS.md рядом с
        конфигом);
-    2. обход вверх от workdir (рабочая директория сессии или harness.workdir)
-       до корня диска — AGENTS.md каждой директории;
+    2. workdir (рабочая директория сессии или harness.workdir) — AGENTS.md
+       самой директории; обход вверх ограничен workdir (вариант A п81,
+       решение владельца 2026-12-25): предки до корня диска не читаются;
     3. extra — доп. источники конфига (пути с ~ и glob-шаблоны).
 
     Рендер дословно как у opencode: «Instructions from: <путь>\\n<контент>»,
     блоки через пустую строку. Слишком большие файлы (>max_bytes) пропускаются
-    с предупреждением; отсутствующие — молча (норма)."""
+    с предупреждением; отсутствие AGENTS.md в workdir — INFO-лог (граница
+    обхода), отсутствие глобального/доп. источников — молча (норма)."""
     seen = set()
     files = []
     if global_path:
@@ -819,7 +825,7 @@ def collect_instructions(workdir=None, global_path=None, extra=None,
         if content is not None:
             files.append((global_path, content))
     if workdir:
-        files.extend(_agents_md_walk(workdir, max_bytes, seen))
+        files.extend(_agents_md_workdir(workdir, max_bytes, seen))
     files.extend(_agents_md_sources(extra, max_bytes, seen))
     if not files:
         return ''
