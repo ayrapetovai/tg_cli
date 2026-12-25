@@ -7,8 +7,10 @@
 дописываются правкой того же сообщения; «дописываем в предыдущее
 сообщение, если оно есть»). Строки — текст-наррация модели рядом с
 вызовами либо фразы категорий тулзов; рендер — markdown-политика
-ответа. Гейты: harness.verbosity (dialog/verbose/verbatim; дефолт
-dialog); только ходы админа (user-роли всегда dialog); тулзов не
+ответа. п118.1-уточнение 2026-12-25: каждая строка сводки начинается
+со стрелки «→ » — маркер границ (наррации многострочные, без маркера
+границы не читаются). Гейты: harness.verbosity (dialog/verbose/verbatim;
+дефолт dialog); только ходы админа (user-роли всегда dialog); тулзов не
 было — сводки нет; системные ответы не сводятся. п118.1 — живой
 вывод на границах итераций (callback on_activity харнеса), а не
 дописывание в конец ответа (как было в п118 v1).
@@ -29,7 +31,8 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd
 from tg_cli import secrets_store
-from tg_cli.agentd_harness import (_TURN_SUMMARY_LINE_CAP,
+from tg_cli.agentd_harness import (_TURN_SUMMARY_ARROW,
+                                   _TURN_SUMMARY_LINE_CAP,
                                    _TURN_SUMMARY_TOTAL_CAP,
                                    _turn_summary_line)
 from tg_cli.api import TelegramError
@@ -220,18 +223,29 @@ api = SumAPI()
 d = make_daemon(api, _SEC)
 hook = d._live_summary_hook('100')
 hook({'text': 'изучаю файлы', 'tools': ['read']})
-check('живая: первая строка — сообщение создано (send), чат верен',
+check('живая: первая строка — сообщение создано (send), чат верен, '
+      'стрелка в начале',
       len(api.sent) == 1 and api.sent[0][0] == '100'
-      and api.sent[0][1] == 'изучаю файлы' and not api.edited)
+      and api.sent[0][1] == _TURN_SUMMARY_ARROW + 'изучаю файлы'
+      and not api.edited)
 hook({'text': None, 'tools': ['write']})
-check('живая: вторая строка — выросла правкой (полный блок)',
+check('живая: вторая строка — выросла правкой (полный блок, стрелка '
+      'в каждой строке)',
       len(api.edited) == 1 and api.edited[0][1] == 101
-      and 'изучаю файлы' in api.edited[0][2]
-      and 'правлю файлы' in api.edited[0][2])
+      and api.edited[0][2] == (_TURN_SUMMARY_ARROW + 'изучаю файлы\n'
+                               + _TURN_SUMMARY_ARROW + 'правлю файлы'))
 check('живая: рендер как у ответа (parse_mode=HTML)',
       api.edited[0][3].get('parse_mode') == 'HTML')
 hook({'text': None, 'tools': ['write']})
 check('живая: соседний дубль — без новой правки', len(api.edited) == 1)
+
+api_ar = SumAPI()
+d_ar = make_daemon(api_ar, _SEC)
+hook_ar = d_ar._live_summary_hook('100')
+hook_ar({'text': 'строка\nвнутри', 'tools': ['read']})
+check('живая: стрелка только в начало строки-отчёта (внутренний '
+      'перенос наррации — без маркера)',
+      api_ar.sent[0][1] == _TURN_SUMMARY_ARROW + 'строка\nвнутри')
 
 api_d = SumAPI()
 d_d = make_daemon(api_d, _SEC)
@@ -317,7 +331,8 @@ d.harness = fh
 d._harness_answer('100', dict(MSG))
 check('e2e verbose: callback передан харнесу', callable(fh.got))
 check('e2e verbose: живая сводка создана + ответ доставлен отдельно',
-      len(api.sent) == 2 and api.sent[0][1] == 'работаю'
+      len(api.sent) == 2
+      and api.sent[0][1] == _TURN_SUMMARY_ARROW + 'работаю'
       and api.sent[1][1] == 'готово' and not api.edited)
 
 api = SumAPI()
@@ -347,7 +362,9 @@ fh = FakeHarness(r=_result(sent=True),
 d.harness = fh
 d._harness_answer('100', dict(MSG))
 check('e2e итог через тул: ответ не пересылают, живая сводка на месте',
-      len(api.sent) == 1 and api.sent[0][1] == 'работаю' and not api.edited)
+      len(api.sent) == 1
+      and api.sent[0][1] == _TURN_SUMMARY_ARROW + 'работаю'
+      and not api.edited)
 
 api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
