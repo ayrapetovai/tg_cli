@@ -21,10 +21,13 @@ runtime.db рядом с конфигом (прецедент: chat_history.db).
   * send_queue — очередь отложенной отправки send_later демона
     (п108.2): обещанная отправка переживает рестарт;
   * schedule — задания планировщика (п108.2; легаси schedule.json
-    перенесён — код миграции удалён).
+    перенесён — код миграции удалён);
+  * repl_history — история команд REPL (решение владельца
+    2026-12-25): history.txt упразднён, история живёт в реестре.
 
-Писатели (п108.2): клиент (REPL/CLI-команды) — files/chats/meta;
-демон — bans/strangers/send_queue (единственный писатель, полная
+Писатели (п108.2): клиент (REPL/CLI-команды) — files/chats/meta и
+repl_history (полная синхронизация при выходе REPL); демон —
+bans/strangers/send_queue (единственный писатель, полная
 синхронизация таблицы), CLI И демон — schedule (per-job upsert —
 взаимной перезаписи нет). Гонки между процессами переваривает SQLite
 (локи + busy_timeout). Чистка: при создании (force) и в процессе не
@@ -461,6 +464,45 @@ class RuntimeErrorStore:
             return {}
         return out
 
+    # ---- история команд REPL (писатель — клиент, п108.2/решение
+    # владельца 2026-12-25: history.txt упразднён) -------------------------------
+
+    def history_all(self):
+        """Список команд истории REPL (старые первыми, seq). Ошибка —
+        []. Файла нет — пусто (чтение не создаёт файл, прецедент:
+        last_offset)."""
+        if not self._path or not os.path.exists(self._path):
+            return []
+        try:
+            conn = self._connect()
+            try:
+                return [cmd for (cmd,) in conn.execute(
+                    'SELECT cmd FROM repl_history ORDER BY seq')]
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: история REPL не прочитана: %s', e)
+            return []
+
+    def history_sync(self, commands):
+        """Полная синхронизация таблицы repl_history (REPL — писатель:
+        при выходе пишет весь список; строки маскируются на стороне
+        вызывающего — п103 уровень 0, п. г). Ошибка — warning."""
+        if not self._path:
+            return
+        try:
+            conn = self._connect()
+            try:
+                conn.execute('DELETE FROM repl_history')
+                for cmd in commands or ():
+                    conn.execute('INSERT INTO repl_history (cmd) '
+                                 'VALUES (?)', (str(cmd),))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+            _log.warning('runtime: история REPL не сохранена: %s', e)
+
     # ---- схема ------------------------------------------------------------------
 
     def _connect(self):
@@ -514,6 +556,12 @@ class RuntimeErrorStore:
             'CREATE TABLE IF NOT EXISTS schedule ('
             'job_id TEXT PRIMARY KEY, '
             'job TEXT NOT NULL)')
+        # История команд REPL (решение владельца 2026-12-25:
+        # history.txt упразднён)
+        conn.execute(
+            'CREATE TABLE IF NOT EXISTS repl_history ('
+            'seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+            "cmd TEXT NOT NULL DEFAULT '')")
         if fresh:
             try:
                 security.create_private_dir(os.path.dirname(self._path))

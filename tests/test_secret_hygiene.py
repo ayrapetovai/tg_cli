@@ -5,7 +5,8 @@
 Проверяет: паттерны mask_secret_line (бот-токен, api_hash 32-hex,
 Bearer, key=value); _SecretMaskFilter в записях лога; schedule.json
 и models/ в sensitive_targets; маскировку истории REPL (загрузка/
-запись).
+запись; история — в реестре runtime.db, таблица repl_history,
+решение владельца 2026-12-25: history.txt упразднён).
 
 Запуск: python test_secret_hygiene.py (cwd не важен)."""
 import logging
@@ -18,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import logging_setup, repl, security
 from tg_cli.config import Config, mask_secret_line
+from tg_cli.runtime_store import RuntimeErrorStore
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_secret_hygiene'
 if TMP.exists():
@@ -86,20 +88,22 @@ check('targets: schedule.json в списке', 'schedule.json' in names)
 check('targets: models в списке', 'models' in names)
 check('targets: config.json в списке', 'config.json' in names)
 
-# 4. REPL-история: маскировка (пункт г)
-hist_path = TMP / 'history.txt'
+# 4. REPL-история: маскировка (пункт г) — история в реестре
+# runtime.db (таблица repl_history; решение владельца 2026-12-25:
+# history.txt упразднён)
+hst = RuntimeErrorStore(TMP / 'hyg_rt.db')
 secret_line = f'login {BOT_TOKEN}'
 plain_line = 'whoami'
-repl.HISTORY_PATH = hist_path
 repl._HISTORY.clear()
 repl._HISTORY.extend([secret_line, plain_line])
-repl._save_history_list()
-saved = hist_path.read_text(encoding='utf-8')
+repl._save_history_list(hst)
+saved = hst.history_all()
 check('history: секретная строка замаскирована при записи',
-      BOT_TOKEN not in saved and plain_line in saved)
-hist_path.write_text(f'{secret_line}\n{plain_line}\n', encoding='utf-8')
+      not any(BOT_TOKEN in s for s in saved) and plain_line in saved)
+# легаси-запись с токеном в реестре — маскируется при загрузке
+hst.history_sync([secret_line, plain_line])
 repl._HISTORY.clear()
-repl._load_history_into_list()
+repl._load_history_into_list(hst)
 check('history: легаси-секрет замаскирован при загрузке',
       BOT_TOKEN not in repl._HISTORY and plain_line in repl._HISTORY)
 

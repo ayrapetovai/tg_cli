@@ -388,7 +388,8 @@ user-клиентом (Telethon/MTProto) **и** бот продолжает ра
   `wh` = `whoami`, `unp` = `unpin`, `st` = `status`. Работает и в CLI:
   `python main.py sen 123 "привет"`. При неоднозначности диспетчер
   покажет кандидатов: `s` → `login, send, status`.
-- **История и стрелки** — Up/Down листают историю (`~/.tg_cli/history.txt`).
+- **История и стрелки** — Up/Down листают историю (реестр `runtime.db`,
+  таблица repl_history; история команд не хранится в отдельном файле).
 
 Backend'ы автодополнения: readline (Unix) или pyreadline3 (Windows,
 опционально); на Windows без них работает встроенный мини-редактор на
@@ -1284,7 +1285,8 @@ argv (PowerShell: `-NoProfile -Command` + UTF-8-префикс вывода;
 переживает). Подробности механизма и план — HARNESS.md в репозитории.
 
 Сессия user-режима: `~/.tg_cli/user.session` (SQLite, Telethon).
-История REPL (при наличии readline): `~/.tg_cli/history.txt`.
+История REPL: реестр `runtime.db` (таблица repl_history — решение
+владельца 2026-12-25; history.txt упразднён).
 Offset апдейтов демона (п53 ч.2): `~/.tg_cli/agentd.offset.json` —
 записывается на границе батча и при выключении, восстанавливается
 на старте (битый/отсутствующий файл — чистый старт с 0); первая

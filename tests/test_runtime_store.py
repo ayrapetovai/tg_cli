@@ -25,7 +25,9 @@ Config.remember_chat/last_offset/set_last_offset; путь runtime.db —
 счётчики хак-попыток, незнакомцы (+разрешения), очередь отложенной
 отправки и расписание заданий — round-trip, полная замена состояния
 при повторной синхронизации, битые записи пропускаются, чтение без
-файла — пусто (файл не создаётся).
+файла — пусто (файл не создаётся). История REPL (repl_history —
+писатель клиент; решение владельца 2026-12-25: history.txt
+упразднён) — round-trip, полная замена.
 
 Запуск: python test_runtime_store.py (cwd не важен).
 """
@@ -366,6 +368,24 @@ check('schedule: битая запись — пропущена', list(st16.jobs
 st16x = RuntimeErrorStore(TMP / 'rt16_nofile.db')
 check('schedule: чтение без файла — {} (файл не создаётся)',
       st16x.jobs_all() == {} and not (TMP / 'rt16_nofile.db').exists())
+
+# 17. REPL-история (решение владельца 2026-12-25: history.txt
+# упразднён): таблица repl_history — round-trip, полная замена,
+# порядок (seq), чтение без файла
+p17 = TMP / 'rt17.db'
+st17 = RuntimeErrorStore(p17)
+st17.history_sync(['whoami', 'send 123 "привет"', 'exit'])
+check('repl_history: round-trip + порядок (seq)',
+      st17.history_all() == ['whoami', 'send 123 "привет"', 'exit'])
+st17.history_sync(['status'])
+check('repl_history: полная замена (старая история стёрта)',
+      st17.history_all() == ['status'])
+st17.history_sync([])
+check('repl_history: пустая синхронизация — таблица очищена',
+      st17.history_all() == [])
+st17x = RuntimeErrorStore(TMP / 'rt17_nofile.db')
+check('repl_history: чтение без файла — [] (файл не создаётся)',
+      st17x.history_all() == [] and not (TMP / 'rt17_nofile.db').exists())
 
 # Итог
 print()

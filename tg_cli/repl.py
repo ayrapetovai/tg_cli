@@ -20,7 +20,6 @@ from .commands import (CHAT_ARG_CMDS, FILE_ARG_CMDS, complete_command_arg,
                        complete_command_prefix, execute, resolve_command,
                        tokenize)
 from .config import mask_secret_line, mask_token
-from .security import DEFAULT_HISTORY, create_private_dir, harden_file
 from .ui import Colors
 
 BANNER = (
@@ -30,34 +29,34 @@ BANNER = (
     'префиксы работают (wh = whoami).'
 )
 
-HISTORY_PATH = DEFAULT_HISTORY
 _HISTORY = []  # для msvcrt-редактора (когда readline недоступен)
+_HISTORY_MAX = 500   # потолок msvcrt-бэкенда (readline — полный)
 
 
 # ---- история ------------------------------------------------------------------------
-# Секреты в историю не кладём (п103 уровень 0, п. г; решение
-# владельца 2026-12-23): строки маскируются при загрузке (старые
-# записи с токенами) и при записи; readline-история переприсваивается
-# в run_repl сразу после ввода строки.
-def _load_history_into_list():
+# История живёт в реестре runtime.db (таблица repl_history — решение
+# владельца 2026-12-25; history.txt упразднён). Секреты в историю не
+# кладём (п103 уровень 0, п. г; решение владельца 2026-12-23): строки
+# маскируются при загрузке (старые записи с токенами) и при записи;
+# readline-история переприсваивается в run_repl сразу после ввода строки.
+def _load_history_into_list(store):
+    """Загрузить историю из реестра в список _HISTORY (msvcrt-бэкенд)."""
     try:
-        if HISTORY_PATH.exists():
-            _HISTORY.extend(
-                mask_secret_line(ln.strip()) for ln in
-                HISTORY_PATH.read_text(encoding='utf-8').splitlines()
-                if ln.strip())
-    except OSError:
+        _HISTORY.extend(
+            mask_secret_line(ln.strip())
+            for ln in store.history_all() if ln.strip())
+    except Exception:
         pass
 
 
-def _save_history_list():
+def _save_history_list(store):
+    """Записать список _HISTORY в реестр (полная замена — история
+    мала; потолок _HISTORY_MAX, маскировка при записи)."""
     try:
-        create_private_dir(HISTORY_PATH.parent)
-        HISTORY_PATH.write_text(
-            '\n'.join(mask_secret_line(ln) for ln in _HISTORY[-500:])
-            + '\n', encoding='utf-8')
-        harden_file(HISTORY_PATH)
-    except OSError:
+        store.history_sync(
+            [mask_secret_line(ln.strip())
+             for ln in _HISTORY[-_HISTORY_MAX:] if ln.strip()])
+    except Exception:
         pass
 
 
@@ -69,7 +68,8 @@ def _command_matches(text):
 
 # ---- backend 1: readline --------------------------------------------------------------
 def _setup_readline(config):
-    """Подключить readline/pyreadline3: история + Tab-автодополнение."""
+    """Подключить readline/pyreadline3: история (реестр runtime.db,
+    таблица repl_history) + Tab-автодополнение."""
     readline = None
     try:
         import readline  # Unix
@@ -103,16 +103,31 @@ def _setup_readline(config):
     except Exception:
         pass
 
+    # История — из реестра (таблица repl_history): загрузка на старте
+    # (add_history — best effort: нет API — история просто не
+    # загружается), полная запись на выходе (маскировка при записи)
+    store = None
     try:
-        create_private_dir(HISTORY_PATH.parent)
-        readline.read_history_file(str(HISTORY_PATH))
+        store = config.runtime
     except Exception:
         pass
+    if store is not None:
+        try:
+            if hasattr(readline, 'add_history'):
+                for cmd in store.history_all():
+                    readline.add_history(cmd)
+        except Exception:
+            pass
 
     def _save():
         try:
-            readline.write_history_file(str(HISTORY_PATH))
-            harden_file(HISTORY_PATH)
+            if store is None:
+                return
+            lines = [readline.get_history_item(i)
+                     for i in range(
+                         1, readline.get_current_history_length() + 1)]
+            store.history_sync([mask_secret_line(ln)
+                                for ln in lines if ln and ln.strip()])
         except Exception:
             pass
     atexit.register(_save)
@@ -178,8 +193,13 @@ def run_repl(ctx, ui):
     use_msvcrt = (readline is None and os.name == 'nt'
                   and sys.stdin.isatty() and sys.stdout.isatty())
     if use_msvcrt:
-        _load_history_into_list()
-        atexit.register(_save_history_list)
+        try:
+            store = ctx.config.runtime
+        except Exception:
+            store = None
+        if store is not None:
+            _load_history_into_list(store)
+            atexit.register(_save_history_list, store)
 
     while True:
         prompt = 'tg(demo)> ' if ctx.demo else 'tg> '
