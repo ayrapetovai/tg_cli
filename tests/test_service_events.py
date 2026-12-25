@@ -210,6 +210,7 @@ def _bare(cap_log):
     d.cursor = 0
     d.cond = threading.Condition(d.lock)   # cond делит лок демона
     d._chathistory = None
+    d._poll_kb = {}          # п119: реестр опросных клавиатур
     d.harness = None
     d.cfg = SimpleNamespace(spam_max_per_min=None,
                             inbox_max_messages=0, inbox_max_mb=0,

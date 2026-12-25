@@ -1105,16 +1105,18 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # п119: опрос отвечен — гасим клавиатуру (best-effort,
             # до записи в inbox: ответ дальше обрабатывается как
             # обычно — отдельным ходом). Триггеры: нажатие кнопки
-            # (callback) и обычный текст-ответ на опрос (фикс
-            # владельца 2026-12-25: при текстовом ответе кнопки
-            # оставались — опрос считается отвеченным любым ответом)
+            # (callback) и ЛЮБОЕ сообщение в чате с открытым
+            # опросом (кроме слэш-команд; решение владельца
+            # 2026-12-25, вариант 1: любое сообщение — либо ответ
+            # на опрос, либо запрос о завершении — кнопки в любом
+            # случае не нужны; опрос — короткая сессия
+            # «вопрос→ответ», голые ответы без цитаты — норма)
             if not consumed:
                 if d.get('type') == 'callback':
                     self._drop_poll_kbd(d.get('chat_id'),
                                         d.get('message_id'))
-                elif d.get('reply_to') is not None:
-                    self._drop_poll_kbd(d.get('chat_id'),
-                                        d.get('reply_to'))
+                elif not str(d.get('text') or '').startswith('/'):
+                    self._drop_poll_chat_kbd(d.get('chat_id'))
             if d.get('media') == 'voice':
                 res = _agent_voice_transcript(self.ctx, d)
                 if res:
@@ -1627,6 +1629,30 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         except TelegramError as e:
             self.log.info('опрос: кнопки не погашены чат=%s msg=%s: %s',
                           chat_id, mid, e)
+
+    def _drop_poll_chat_kbd(self, chat_id):
+        """Вариант 1 (решение владельца 2026-12-25): гасим
+        клавиатуры ВСЕХ открытых опросов чата — любое сообщение в
+        чате (кроме слэш-команд) означает, что ход пошёл дальше:
+        опрос отвечен или завершён, кнопки больше не нужны (опрос —
+        короткая сессия «вопрос→ответ»; ответ может быть голым
+        текстом без цитаты — реестр reply_to не смотрит).
+        Best-effort: сбой — отметка в лог, сообщение обрабатывается
+        как обычно."""
+        if chat_id is None:
+            return
+        prefix = str(chat_id)
+        with self.lock:
+            keys = [k for k in self._poll_kb if k[0] == prefix]
+            mids = [k[1] for k in keys]
+            for k in keys:
+                self._poll_kb.pop(k, None)
+        for mid in mids:
+            try:
+                self.api.edit_message_reply_markup(chat_id, mid)
+            except TelegramError as e:
+                self.log.info('опрос: кнопки не погашены чат=%s msg=%s: %s',
+                              chat_id, mid, e)
 
     def _confirm_cancel(self, word):
         """Снять задачу на подтверждение (жёсткий /stop, п95):
