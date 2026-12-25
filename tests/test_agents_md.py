@@ -8,7 +8,8 @@
     opencode);
   * граница workdir (вариант A п81, 2026-12-25): AGENTS.md самой рабочей
     директории; предки не читаются (обход вверх не идёт); отсутствие —
-    INFO-лог с объяснением границы;
+    INFO-лог с объяснением границы (log_missing=False — без лога: путь
+    оценки контекста, решение владельца 2026-12-25);
   * порядок и дедупликация: глобальный файл первым; глобальный == файл
     workdir — один раз;
   * потолок размера: файл больше max_bytes пропускается, ровно max_bytes —
@@ -134,6 +135,19 @@ check('лог: отсутствие — по одной INFO-записи на �
 check('лог: запись отсутствия содержит путь workdir',
       any(os.path.abspath(deep) in m for m in msgs)
       and any(missing in m for m in msgs))
+# log_missing=False (решение владельца 2026-12-25, вариант б): путь
+# оценки контекста (agent status) границу не логирует — сбор тот же
+cap_q = _LogCap()
+harness_mod._log.setLevel(logging.INFO)
+harness_mod._log.addHandler(cap_q)
+try:
+    out_q = collect_instructions(workdir=missing, log_missing=False)
+    out_q2 = collect_instructions(workdir=deep, log_missing=False)
+finally:
+    harness_mod._log.removeHandler(cap_q)
+    harness_mod._log.setLevel(_old_level)
+check('лог: log_missing=False — записей нет, сбор не меняется',
+      out_q == '' and out_q2 == '' and not cap_q.records)
 check('граница: workdir=None — только глобальный/доп.',
       collect_instructions(workdir=None, global_path=g)
       == render([(g, 'глобальные правила')]))

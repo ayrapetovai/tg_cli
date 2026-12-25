@@ -346,12 +346,13 @@ def _agents_md_key(path):
     return os.path.normcase(os.path.abspath(path))
 
 
-def _agents_md_workdir(workdir, max_bytes, seen):
+def _agents_md_workdir(workdir, max_bytes, seen, log_missing=True):
     """AGENTS.md рабочей директории (вариант A п81, решение владельца
     2026-12-25): обход вверх ограничен workdir — предки до корня диска
     не читаются (любой файл предка стал бы источником инструкций уровня
     админа). Отсутствие файла логируется INFO с объяснением, почему
-    обход не пошёл выше."""
+    обход не пошёл выше (log_missing=False — без лога: путь оценки
+    контекста agent status, решение владельца 2026-12-25)."""
     out = []
     try:
         current = os.path.abspath(str(workdir))
@@ -363,8 +364,10 @@ def _agents_md_workdir(workdir, max_bytes, seen):
         return out
     seen.add(key)
     if not os.path.isfile(candidate):
-        _log.info('AGENTS.md не найден в пределах рабочей директории '
-                  '(%s): обход вверх ограничен workdir', current)
+        if log_missing:
+            _log.info('AGENTS.md не найден в пределах рабочей '
+                      'директории (%s): обход вверх ограничен workdir',
+                      current)
         return out
     content = _agents_md_read(candidate, max_bytes)
     if content is not None:
@@ -399,7 +402,8 @@ def _agents_md_sources(extra, max_bytes, seen):
 
 
 def collect_instructions(workdir=None, global_path=None, extra=None,
-                         max_bytes=AGENTS_MD_MAX_BYTES):
+                         max_bytes=AGENTS_MD_MAX_BYTES,
+                         log_missing=True):
     """Собрать инструкции AGENTS.md для промпта хода (строка; '' — нечего
     инжектировать).
 
@@ -414,7 +418,9 @@ def collect_instructions(workdir=None, global_path=None, extra=None,
     Рендер дословно как у opencode: «Instructions from: <путь>\\n<контент>»,
     блоки через пустую строку. Слишком большие файлы (>max_bytes) пропускаются
     с предупреждением; отсутствие AGENTS.md в workdir — INFO-лог (граница
-    обхода), отсутствие глобального/доп. источников — молча (норма)."""
+    обхода), отсутствие глобального/доп. источников — молча (норма);
+    log_missing=False — отсутствие в workdir без лога (путь оценки
+    контекста, решение владельца 2026-12-25)."""
     seen = set()
     files = []
     if global_path:
@@ -424,7 +430,8 @@ def collect_instructions(workdir=None, global_path=None, extra=None,
         if content is not None:
             files.append((global_path, content))
     if workdir:
-        files.extend(_agents_md_workdir(workdir, max_bytes, seen))
+        files.extend(_agents_md_workdir(workdir, max_bytes, seen,
+                                        log_missing=log_missing))
     files.extend(_agents_md_sources(extra, max_bytes, seen))
     if not files:
         return ''
@@ -1170,17 +1177,20 @@ class Harness:
             service = dict(self.service_usage)
         self.usage_store.set_usage({'users': users, 'service': service})
 
-    def _agents_md_text(self, session):
+    def _agents_md_text(self, session, log_missing=True):
         """Блок инструкций AGENTS.md для хода сессии ('' — выключено или
         файлов нет). Выключено/пусто — системный промпт не меняется.
         Обход вверх по директориям — от рабочей директории сессии
-        (Session.workdir — cd) или дефолта harness.workdir."""
+        (Session.workdir — cd) или дефолта harness.workdir.
+        log_missing=False — отсутствие файла в workdir без INFO-лога
+        (путь оценки контекста, решение владельца 2026-12-25)."""
         if not self.agents_md:
             return ''
         workdir = (getattr(session, 'workdir', None) or self.workdir)
         return collect_instructions(workdir=workdir,
                                     global_path=self.agents_md_global,
-                                    extra=self.agents_md_extra)
+                                    extra=self.agents_md_extra,
+                                    log_missing=log_missing)
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
                images=None, chat_title=None, session_key=None,
@@ -1652,8 +1662,11 @@ class Harness:
                                  self.prompts)
         if is_admin:
             # Те же источники, что и в ходе (handle): оценка запроса не
-            # должна расходиться с реальным промптом (инструкции AGENTS.md)
-            instr = self._agents_md_text(s)
+            # должна расходиться с реальным промптом (инструкции AGENTS.md);
+            # log_missing=False — оценка не засоряет журнал границами
+            # обхода (решение владельца 2026-12-25: в ходе — логируем,
+            # в оценке — молча)
+            instr = self._agents_md_text(s, log_missing=False)
             if instr:
                 sys_text += '\n\n' + instr
             sys_text = _chat_context(sys_text, chat_id)
