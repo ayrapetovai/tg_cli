@@ -461,28 +461,6 @@ class RuntimeErrorStore:
             return {}
         return out
 
-    # ---- миграция легаси-ключей конфига ----------------------------------------
-
-    def migrate(self, legacy):
-        """Ленивая одноразовая миграция легаси-ключей конфига (п108,
-        прецедент п106): files/chats/last_offset из старого config.json
-        в реестр. Мусор — пропускается (клиент не умирает)."""
-        if not self._path or not isinstance(legacy, dict):
-            return
-        files = legacy.get('files')
-        if isinstance(files, dict):
-            for fid, hint in files.items():
-                self.remember_file(fid, None, str(hint or ''))
-        chats = legacy.get('chats')
-        if isinstance(chats, dict):
-            for cid, title in chats.items():
-                self.remember_chat(cid, title)
-        if legacy.get('last_offset') is not None:
-            try:
-                self.set_last_offset(int(legacy['last_offset']))
-            except (TypeError, ValueError):
-                pass
-
     # ---- схема ------------------------------------------------------------------
 
     def _connect(self):

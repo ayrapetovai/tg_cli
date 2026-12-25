@@ -15,9 +15,8 @@ TTL files_retention_days — протухшие записи удаляются 
 no-op.
 
 Конфиг: дефолт files_retention_days=30, легаси-ключей в схеме нет;
-ленивая миграция легаси files/chats/last_offset (одноразовая,
-прецедент п106) — значения в реестре, config.json переписан без
-легаси-ключей; мусор в легаси — пропускается; делегаты
+легаси files/chats/last_offset игнорируются (код миграции удалён
+решением владельца 2026-12-25); делегаты
 Config.remember_chat/last_offset/set_last_offset; путь runtime.db —
 от каталога конфига. Командный уровень: _remember_files
 (file_unique_id+подсказки), _remember_chats, _remember_chat_photo
@@ -186,7 +185,9 @@ check('config: files_retention_days=30 в схеме',
 check('config: легаси-ключей в схеме нет',
       not any(k in cfg7.data for k in ('files', 'chats', 'last_offset')))
 
-# 8. Ленивая миграция легаси-ключей (одноразовая, прецедент п106)
+# 8. Легаси-ключи рантайм-данных (files/chats/last_offset) —
+# игнорируются: код миграции удалён решением владельца 2026-12-25
+# (перенос на живой машине завершён в п108)
 cfg8_path = TMP / 'cfg8' / 'config.json'
 cfg8_path.parent.mkdir(parents=True, exist_ok=True)
 cfg8_path.write_text(json.dumps({
@@ -196,27 +197,19 @@ cfg8_path.write_text(json.dumps({
     'backend': 'bot',
 }), encoding='utf-8')
 cfg8 = Config(path=cfg8_path)
-check('миграция: load() перехватил легаси, в схеме ключей нет',
-      cfg8._legacy_runtime is not None
-      and not any(k in cfg8.data for k in ('files', 'chats', 'last_offset')))
+check('легаси: ключей в схеме нет, клиент жив',
+      not any(k in cfg8.data for k in ('files', 'chats', 'last_offset')))
 rt8 = cfg8.runtime
-check('миграция: файлы в реестре',
-      rt8.get_files() == {'fidA': 'отчёт.pdf', 'fidB': 'фото'})
-check('миграция: чаты в реестре', rt8.get_chats() == {'100': 'Алиса'})
-check('миграция: last_offset в реестре', cfg8.last_offset == 31337)
-check('миграция: config.json переписан без легаси-ключей',
-      cfg8._legacy_runtime is None
-      and not any(k in json.loads(
-          cfg8_path.read_text(encoding='utf-8'))
-          for k in ('files', 'chats', 'last_offset')))
-check('миграция: путь runtime.db — от каталога конфига',
+check('легаси: реестр пуст (миграции нет)',
+      rt8.get_files() == {} and rt8.get_chats() == {}
+      and cfg8.last_offset == 0)
+check('легаси: путь runtime.db — от каталога конфига',
       (cfg8_path.parent / 'runtime.db').exists())
-# повторное обращение — без повторной миграции/записи
+# повторное обращение — тот же стор
 rt8b = cfg8.runtime
-check('миграция: повторный доступ — тот же стор, данные целы',
-      rt8b is rt8 and rt8b.get_files()['fidA'] == 'отчёт.pdf')
+check('легаси: повторный доступ — тот же стор', rt8b is rt8)
 
-# 9. Мусор в легаси — пропускается, клиент жив
+# 9. Мусор в легаси-ключах — тоже игнорируется (фильтр схемы), клиент жив
 cfg9_path = TMP / 'cfg9' / 'config.json'
 cfg9_path.parent.mkdir(parents=True, exist_ok=True)
 cfg9_path.write_text(json.dumps({
@@ -225,10 +218,9 @@ cfg9_path.write_text(json.dumps({
     'files': 42,
 }), encoding='utf-8')
 cfg9 = Config(path=cfg9_path)
-rt9 = cfg9.runtime
-check('миграция мусора: пусто, без падения',
-      rt9.get_files() == {} and rt9.get_chats() == {}
-      and cfg9.last_offset == 0)
+check('легаси-мусор: игнорируется, без падения',
+      not any(k in cfg9.data for k in ('files', 'chats', 'last_offset'))
+      and cfg9.runtime.get_files() == {})
 
 # 10. Делегаты Config: remember_chat / set_last_offset
 (TMP / 'cfg10').mkdir(parents=True, exist_ok=True)

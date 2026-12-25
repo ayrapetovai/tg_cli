@@ -532,10 +532,10 @@ class Config:
             # валидирует (валидация — на старте демона)
             'harness': copy.deepcopy(HARNESS_DEFAULTS),
         }
-        # п108: легаси-ключи рантайм-данных (files/chats/last_offset) —
-        # в схему не входят; load() перехватывает их для ленивой
-        # миграции в реестр при первом обращении (Config.runtime)
-        self._legacy_runtime = None
+        # п108: рантайм-данные — в реестре (runtime.db), не в конфиге;
+        # легаси-ключи (files/chats/last_offset) в схеме нет —
+        # игнорируются (код миграции удалён по решению владельца
+        # 2026-12-25: перенос на живой машине завершён)
         self._runtime = None
         self.load()
 
@@ -546,14 +546,8 @@ class Config:
             with open(self.path, encoding='utf-8-sig') as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
-                # п108: легаси-ключи рантайм-данных в схеме нет —
-                # перехватываем их до фильтра для ленивой миграции в
-                # реестр (Config.runtime; одноразово, прецедент п106)
-                legacy = {k: loaded.pop(k)
-                          for k in ('files', 'chats', 'last_offset')
-                          if k in loaded}
-                if legacy:
-                    self._legacy_runtime = legacy
+                # фильтр схемы: неизвестные ключи (в т.ч. легаси
+                # рантайм-данных files/chats/last_offset) — игнорируются
                 self.data.update(
                     {k: v for k, v in loaded.items() if k in self.data})
         except FileNotFoundError:
@@ -1258,16 +1252,11 @@ class Config:
         """Реестр рантайм-данных (п108, решение владельца 2026-12-24):
         SQLite runtime.db рядом с конфигом — знакомые файлы/чаты и
         offset поллинга (конфиг — только статические настройки).
-        Ленивое создание; легаси-ключи старого конфига мигрируют в
-        реестр при первом обращении (одноразово, прецедент п106)."""
+        Ленивое создание."""
         if self._runtime is None:
             self._runtime = runtime_store.RuntimeErrorStore(
                 self.path.parent / 'runtime.db',
                 retention_days=self.data.get('files_retention_days'))
-            if self._legacy_runtime:
-                self._runtime.migrate(self._legacy_runtime)
-                self._legacy_runtime = None
-                self.save()   # переписываем конфиг без легаси-ключей
         return self._runtime
 
     @property
