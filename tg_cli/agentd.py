@@ -368,8 +368,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # переживает рестарт (фазы 14–15, дополнение 4 HARNESS.md).
         self.harness = None
         self._harness_q = None
-        # Счётчики токенов (п92): момент последнего периодического
-        # сохранения harness.usage.json (первый тик — через интервал)
+        # Счётчики токенов (п92 → реестр: meta harness_usage в
+        # runtime.db): момент последнего периодического сохранения
+        # (первый тик — через интервал)
         self._last_counter_save = time.time()
         # MCP (HARNESS.md «MCP: план поддержки», фаза 3): менеджер
         # настроенных stdio-серверов; None — харнес выключен или
@@ -461,12 +462,12 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 summary_client=_summary_client,
                 executor=self._harness_tool,
                 tool_schemas=self._tool_schemas,
-                # Счётчики токенов выживают рестарт (п92): файл
-                # harness.usage.json рядом с конфигом (прецедент
-                # harness.session); запись — периодически
-                # (_counter_tick) + при выключении демона (shutdown)
-                usage_path=(str(Path(self.cfg.path).parent
-                                / 'harness.usage.json')),
+                # Счётчики токенов выживают рестарт (п92 → реестр:
+                # решение владельца 2026-12-25, файл harness.usage.json
+                # упразднён): meta harness_usage в runtime.db рядом с
+                # конфигом; запись — периодически (_counter_tick) +
+                # при выключении демона (shutdown)
+                usage_store=self.cfg.runtime,
                 # п50: чекпоинт жёсткого прерывания — событие
                 # chat-scoped (_check_interrupt ставит только при
                 # совпадении чата хода)

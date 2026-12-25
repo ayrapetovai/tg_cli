@@ -13,7 +13,10 @@ runtime.db рядом с конфигом (прецедент: chat_history.db).
     «по времени, как у Telegram»; ≤0 — без чистки);
   * chats — знакомые чаты ({chat_id: название}, updates/watch/
     chatting); без TTL (реестр ограничен числом чатов);
-  * meta — last_offset (offset поллинга getUpdates в watch);
+  * meta — last_offset (offset поллинга getUpdates в watch) и
+    счётчики токенов Harness (ключ harness_usage — п92 → реестр,
+    решение владельца 2026-12-25: файл harness.usage.json
+    упразднён);
   * bans — баны и счётчики хак-попыток демона (п108.2): забаненный
     автор переживает рестарт;
   * strangers — незнакомцы и временные разрешения демона (п108.2):
@@ -25,11 +28,12 @@ runtime.db рядом с конфигом (прецедент: chat_history.db).
   * repl_history — история команд REPL (решение владельца
     2026-12-25): history.txt упразднён, история живёт в реестре.
 
-Писатели (п108.2): клиент (REPL/CLI-команды) — files/chats/meta и
+Писатели (п108.2): клиент (REPL/CLI-команды) — files/chats и
 repl_history (полная синхронизация при выходе REPL); демон —
 bans/strangers/send_queue (единственный писатель, полная
-синхронизация таблицы), CLI И демон — schedule (per-job upsert —
-взаимной перезаписи нет). Гонки между процессами переваривает SQLite
+синхронизация таблицы) и счётчики токенов Harness (meta
+harness_usage — периодически + при выключении); CLI И демон —
+schedule (per-job upsert — взаимной перезаписи нет). Гонки между процессами переваривает SQLite
 (локи + busy_timeout). Чистка: при создании (force) и в процессе не
 чаще раза в 24 часа (прецедент: chat_history); после удалений —
 VACUUM (SQLite не сжимает файл после DELETE). Ошибки — warning:
@@ -212,6 +216,53 @@ class RuntimeErrorStore:
                 conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: last_offset не сохранён: %s', e)
+
+    # ---- счётчики токенов Harness (п92 → реестр; решение владельца
+    # 2026-12-25: файл harness.usage.json упразднён) -------------------------------
+
+    def get_usage(self):
+        """{users, service} — снимок счётчиков токенов Harness;
+        отсутствует/битый — {} (чтение не создаёт файл, прецедент:
+        last_offset)."""
+        if not self._path or not os.path.exists(self._path):
+            return {}
+        try:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'harness_usage'"
+                ).fetchone()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: счётчики не прочитаны: %s', e)
+            return {}
+        if not row:
+            return {}
+        try:
+            data = json.loads(row[0])
+        except (TypeError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def set_usage(self, snapshot):
+        """Полная запись снимка счётчиков токенов (писатель — Harness
+        демона: периодически + при выключении; дата не хранится —
+        счётчики текущего дня, п92). Ошибка — warning."""
+        if not self._path:
+            return
+        try:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    'INSERT OR REPLACE INTO meta (key, value) '
+                    "VALUES ('harness_usage', ?)",
+                    (json.dumps(snapshot or {}, ensure_ascii=False),))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+            _log.warning('runtime: счётчики не сохранены: %s', e)
 
     # ---- баны/счётчики хак-попыток (писатель — демон, п108.2) -----------------
 

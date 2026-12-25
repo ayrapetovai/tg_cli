@@ -2,19 +2,21 @@
 """Юнит-тесты персистентности счётчиков токенов (п92: счётчики
 выживают рестарт демона).
 
-Решение владельца 2026-12-22: дата в файле не хранится, история не
-ведётся; запись — при выключении демона + каждые
+Решение владельца 2026-12-22: дата не хранится, история не ведётся;
+запись — при выключении демона + каждые
 harness.counter_update_interval минут (дефолт 30; 0 — выключено).
-Файл harness.usage.json рядом с конфигом (прецедент harness.session).
+Решение владельца 2026-12-25: счётчики живут в реестре runtime.db
+(meta harness_usage; файл harness.usage.json упразднён).
 Проверяет: TokenBudget snapshot/restore (round-trip, мусор, зажим
-кэша); запись/чтение файла Harness (+ .tmp-остатки, битый/отсутствующий
-файл, usage_path None); свойство Config; уровень демона (восстановление
+кэша); Harness запись/чтение реестра (битый/отсутствующий снимок,
+usage_store None); свойство Config; уровень демона (восстановление
 на старте, запись при shutdown, тик интервала).
 
 Запуск: python test_usage_persist.py (cwd не важен).
 """
 import json
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -32,6 +34,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 from tg_cli import agentd
 from tg_cli.config import Config
 from tg_cli.harness import Harness, TokenBudget
+from tg_cli.runtime_store import RuntimeErrorStore
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -104,22 +107,20 @@ check('п92: restore — мусор пропущен, отрицательные
       and b3.snapshot() == {'z': {'used': 10, 'cached': 3},
                             'w': {'used': 0, 'cached': 0}})
 
-# 2. Harness: запись и чтение файла
+# 2. Harness: запись и чтение реестра (meta harness_usage)
 dir1 = TMP / 'h1'
 dir1.mkdir()
-usage = dir1 / 'harness.usage.json'
+st1 = RuntimeErrorStore(dir1 / 'runtime.db')
 h = Harness(FakeLLM(resp_text('ок', 15)),
-            budget=TokenBudget(100, day_fn=day), usage_path=str(usage))
+            budget=TokenBudget(100, day_fn=day), usage_store=st1)
 h.handle(1, 'первое', author_id='u1')
-check('п92: до сохранения — файла нет', not usage.exists())
+check('п92: до сохранения — реестр пуст', st1.get_usage() == {})
 h.persist_usage()
-data = json.loads(usage.read_text(encoding='utf-8'))
+data = st1.get_usage()
 check('п92: сохранение — пользователь записан',
       data['users']['u1'] == {'used': 15, 'cached': 0})
-check('п92: сохранение — .tmp-остатков нет',
-      sorted(p.name for p in dir1.iterdir()) == ['harness.usage.json'])
 h2 = Harness(FakeLLM(resp_text('ок', 15)),
-             budget=TokenBudget(100, day_fn=day), usage_path=str(usage))
+             budget=TokenBudget(100, day_fn=day), usage_store=st1)
 check('п92: рестарт — расход восстановлен', h2.budget.spent('u1') == 15)
 h2.handle(1, 'второе', author_id='u1')
 check('п92: рестарт — новый расход прибавлен к восстановленному',
@@ -130,42 +131,52 @@ for k, v in (('prompt_tokens', 100), ('completion_tokens', 23),
              ('total_tokens', 123), ('cached_tokens', 50)):
     h2.service_usage[k] = v
 h2.persist_usage()
-data = json.loads(usage.read_text(encoding='utf-8'))
-check('п92: служебные — записаны в файл',
+data = st1.get_usage()
+check('п92: служебные — записаны в реестр',
       data['service'] == {'prompt_tokens': 100, 'completion_tokens': 23,
                           'total_tokens': 123, 'cached_tokens': 50})
 h3 = Harness(FakeLLM(resp_text('ок', 0)),
-             budget=TokenBudget(100, day_fn=day), usage_path=str(usage))
+             budget=TokenBudget(100, day_fn=day), usage_store=st1)
 check('п92: рестарт — служебный расход восстановлен',
       h3.service_usage['total_tokens'] == 123
       and h3.service_usage['cached_tokens'] == 50)
 
-# 4. Битый/отсутствующий файл — чистый старт
+# 4. Битый/отсутствующий снимок — чистый старт
 dir2 = TMP / 'h2'
 dir2.mkdir()
-usage2 = dir2 / 'harness.usage.json'
-usage2.write_text('{битый', encoding='utf-8')
+st2 = RuntimeErrorStore(dir2 / 'runtime.db')
+conn = sqlite3.connect(str(dir2 / 'runtime.db'))
+try:
+    conn.execute(
+        'CREATE TABLE IF NOT EXISTS meta ('
+        "key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('harness_usage', '{битый')")
+    conn.commit()
+finally:
+    conn.close()
 h4 = Harness(FakeLLM(resp_text('ок', 0)),
-             budget=TokenBudget(100, day_fn=day), usage_path=str(usage2))
-check('п92: битый файл — чистый старт без падения',
+             budget=TokenBudget(100, day_fn=day), usage_store=st2)
+check('п92: битый снимок — чистый старт без падения',
       h4.budget.spent('u1') == 0 and h4.service_usage['total_tokens'] == 0)
 h4.persist_usage()
-check('п92: битый файл — перезаписан валидным снимком',
-      json.loads(usage2.read_text(encoding='utf-8')) == {
+check('п92: битый снимок — перезаписан валидным',
+      st2.get_usage() == {
           'users': {},
           'service': {'prompt_tokens': 0, 'completion_tokens': 0,
                       'total_tokens': 0, 'cached_tokens': 0}})
-usage3 = dir2 / 'absent.json'
+st3 = RuntimeErrorStore(dir2 / 'absent.db')
 h5 = Harness(FakeLLM(resp_text('ок', 0)),
-             budget=TokenBudget(100, day_fn=day), usage_path=str(usage3))
-check('п92: отсутствующий файл — чистый старт',
-      h5.budget.spent('u1') == 0)
+             budget=TokenBudget(100, day_fn=day), usage_store=st3)
+check('п92: отсутствующий снимок — чистый старт',
+      h5.budget.spent('u1') == 0
+      and not (dir2 / 'absent.db').exists())
 
-# 5. usage_path None — чистая память (прежние тесты не задеты)
+# 5. usage_store None — чистая память (прежние тесты не задеты)
 h6 = Harness(FakeLLM(resp_text('ок', 9)), budget=TokenBudget(100, day_fn=day))
-h6.handle(9, 'без пути', author_id='u9')
+h6.handle(9, 'без хранилища', author_id='u9')
 h6.persist_usage()
-check('п92: usage_path None — persist no-op', h6.budget.spent('u9') == 9)
+check('п92: usage_store None — persist no-op', h6.budget.spent('u9') == 9)
 
 # 6. Свойство Config: counter_update_interval
 def cfg_with(harness_section, name):
@@ -208,8 +219,8 @@ def upd(uid, text, author='777'):
 
 
 def make_daemon(name, harness_section=None, usage_data=None):
-    """Демон в своём каталоге: usage-файл — рядом с конфигом
-    (демон строит путь cfg.path.parent / harness.usage.json)."""
+    """Демон в своём каталоге: реестр runtime.db — рядом с конфигом
+    (демон передаёт Harness cfg.runtime)."""
     d_dir = TMP / name
     d_dir.mkdir()
     section = {'enabled': True, 'api_key': 'k', 'model': 'm'}
@@ -219,8 +230,7 @@ def make_daemon(name, harness_section=None, usage_data=None):
                              'harness': section}, ensure_ascii=False),
                  encoding='utf-8')
     if usage_data is not None:
-        (d_dir / 'harness.usage.json').write_text(
-            json.dumps(usage_data, ensure_ascii=False), encoding='utf-8')
+        RuntimeErrorStore(d_dir / 'runtime.db').set_usage(usage_data)
     api = FakeAPI()
     d = agentd.AgentDaemon(SimpleNamespace(config=Config(p), api=api),
                            None, 'open')
@@ -228,7 +238,7 @@ def make_daemon(name, harness_section=None, usage_data=None):
     return d, api
 
 
-# 7a. Старт — счётчики восстановлены из файла
+# 7a. Старт — счётчики восстановлены из реестра
 usage_pre = {'users': {'777': {'used': 42, 'cached': 7}},
              'service': {'prompt_tokens': 10, 'completion_tokens': 5,
                          'total_tokens': 15, 'cached_tokens': 0}}
@@ -245,8 +255,7 @@ t0 = time.time()
 while time.time() - t0 < 5 and not api.sent:
     time.sleep(0.05)
 d.shutdown()
-data = json.loads((TMP / 'd_restore' / 'harness.usage.json').read_text(
-    encoding='utf-8'))
+data = RuntimeErrorStore(TMP / 'd_restore' / 'runtime.db').get_usage()
 check('п92: демон — shutdown записал счётчики',
       data['users']['777']['used'] == 57)   # 42 восстановленных + 15
 
@@ -256,13 +265,12 @@ d2, _ = make_daemon('d_tick0',
 d2._last_counter_save = time.time() - 10000
 d2._counter_tick()
 check('п92: тик — интервал 0: записи нет',
-      not (TMP / 'd_tick0' / 'harness.usage.json').exists())
+      RuntimeErrorStore(TMP / 'd_tick0' / 'runtime.db').get_usage() == {})
 
 d3, _ = make_daemon('d_tick30')
 d3._last_counter_save = time.time() - 10000
 d3._counter_tick()
-data = json.loads((TMP / 'd_tick30' / 'harness.usage.json').read_text(
-    encoding='utf-8'))
+data = RuntimeErrorStore(TMP / 'd_tick30' / 'runtime.db').get_usage()
 check('п92: тик — интервал прошёл: счётчики записаны, момент обновлён',
       'users' in data and 'service' in data
       and d3._last_counter_save > time.time() - 60)
@@ -270,7 +278,7 @@ check('п92: тик — интервал прошёл: счётчики запи
 d4, _ = make_daemon('d_tick_fresh')
 d4._counter_tick()   # момент инициализации — интервал не прошёл
 check('п92: тик — интервал не прошёл: записи нет',
-      not (TMP / 'd_tick_fresh' / 'harness.usage.json').exists())
+      RuntimeErrorStore(TMP / 'd_tick_fresh' / 'runtime.db').get_usage() == {})
 
 d5 = agentd.AgentDaemon(
     SimpleNamespace(config=cfg_with({'enabled': False}, 'cfg_noh'),

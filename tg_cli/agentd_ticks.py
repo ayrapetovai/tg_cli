@@ -169,7 +169,7 @@ class TicksMixin:
         убийство демона теряет расход с последнего сохранения —
         решение владельца принято осознанно."""
         h = getattr(self, 'harness', None)
-        if h is None or not h.usage_path:
+        if h is None or h.usage_store is None:
             return
         interval = self.cfg.harness_counter_update_interval * 60
         if interval <= 0:

@@ -559,10 +559,11 @@ def _today():
 
 class TokenBudget:
     """Дневной токен-счётчик на пользователя. Персистентность (п92,
-    владелец 2026-12-22): класс остаётся чистой памятью — файл
-    harness.usage.json пишет Harness (периодически + при выключении
-    демона); при старте счётчики восстанавливаются (дата в файле не
-    хранится — решение владельца: счётчики считаются текущим днём).
+    владелец 2026-12-22 → реестр: решение владельца 2026-12-25, файл
+    harness.usage.json упразднён): класс остаётся чистой памятью —
+    снимок пишет Harness в runtime.db (периодически + при выключении
+    демона); при старте счётчики восстанавливаются (дата не хранится —
+    решение владельца: счётчики считаются текущим днём).
 
     Потолок на человека в день (0 — не ограничен). Счётчик
     сбрасывается при смене даты (day_fn — текущая дата; в тестах
@@ -1076,7 +1077,7 @@ class Harness:
                  background=True, compact_buffer=None, summary_client=None,
                  interrupt_check=None, agents_md=True,
                  agents_md_global=None, agents_md_extra=None, workdir=None,
-                 usage_path=None, reasoning_effort=None):
+                 usage_store=None, reasoning_effort=None):
         self.client = client          # LLMClient или FakeLLM (тесты)
         # Жёсткое прерывание хода (п50): колбэк демона — True, если
         # /stop админа прилетел из чата АКТИВНОГО хода (событие
@@ -1127,24 +1128,22 @@ class Harness:
         self.background = bool(background)
         self._bg = {}
         self._usage_lock = threading.Lock()
-        # Персистентность счётчиков (п92, владелец 2026-12-22): файл
-        # harness.usage.json рядом с конфигом; None — чистая память
-        # (тесты). Запись — периодически (agentd, интервал
+        # Персистентность счётчиков (п92, владелец 2026-12-22 →
+        # реестр: решение владельца 2026-12-25, файл harness.usage.json
+        # упразднён): meta harness_usage в runtime.db; None — чистая
+        # память (тесты). Запись — периодически (agentd, интервал
         # harness.counter_update_interval) + при выключении демона;
-        # дата в файле не хранится — счётчики считаются текущим днём.
-        self.usage_path = usage_path
-        self._usage_io_lock = threading.Lock()
-        if usage_path:
+        # дата не хранится — счётчики считаются текущим днём.
+        self.usage_store = usage_store
+        if usage_store:
             self._load_usage()
 
     def _load_usage(self):
-        """Восстановить счётчики из файла (п92): файл отсутствует/битый —
-        чистый старт без падения. Потрачки — в TokenBudget (restore),
+        """Восстановить счётчики из реестра (п92; runtime.db —
+        решение владельца 2026-12-25): отсутствует/битый — чистый
+        старт без падения. Потрачки — в TokenBudget (restore),
         служебные — в service_usage."""
-        try:
-            data = json.loads(Path(self.usage_path).read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return
+        data = self.usage_store.get_usage()
         if not isinstance(data, dict):
             return
         if self.budget is not None:
@@ -1159,25 +1158,17 @@ class Harness:
                         pass
 
     def persist_usage(self):
-        """Записать снимок счётчиков в файл (п92): пользователя (нетто +
-        кэш) и служебные (суммаризация). Атомарно: tmp + replace.
-        usage_path None — no-op (чистая память). Сбой записи — не
-        фатален: счётчики доживут до следующего сохранения."""
-        if not self.usage_path:
+        """Записать снимок счётчиков в реестр (п92; runtime.db —
+        решение владельца 2026-12-25): пользователя (нетто + кэш) и
+        служебные (суммаризация). usage_store None — no-op (чистая
+        память). Сбой записи — не фатален: счётчики доживут до
+        следующего сохранения (реестр предупреждает внутри)."""
+        if self.usage_store is None:
             return
         users = self.budget.snapshot() if self.budget is not None else {}
         with self._usage_lock:
             service = dict(self.service_usage)
-        with self._usage_io_lock:
-            try:
-                p = Path(self.usage_path)
-                tmp = p.with_name(p.name + '.tmp')
-                tmp.write_text(json.dumps({'users': users, 'service': service},
-                                          ensure_ascii=False),
-                               encoding='utf-8')
-                tmp.replace(p)
-            except OSError:
-                pass
+        self.usage_store.set_usage({'users': users, 'service': service})
 
     def _agents_md_text(self, session):
         """Блок инструкций AGENTS.md для хода сессии ('' — выключено или
