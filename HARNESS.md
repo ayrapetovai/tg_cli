@@ -2675,3 +2675,34 @@ test_harness_llm переведены на harness_llm (код читает св
 harness_session — security + logging_setup; harness.py импортирует
 оба и реэкспортирует. Бюджеты (TokenBudget/WebSearchBudget) и
 промпты/AGENTS.md остались в harness.py (опциональная часть п82.2).
+
+## Разделение harness_tools.py: процессная механика, веб и ядро (п82.4; 2026-12-25, v1.48.227)
+
+Дословный перенос (прецеденты п82.1/82.2/82.5 — agentd_*.py,
+harness_llm/harness_session): harness_tools.py 1669 → 699 строк.
+Четыре модуля:
+
+- harness_kernel.py (46 строк): общий минимум — ToolError, _pos_int,
+  _resolve и общие потолки вывода MAX_READ_LINES/MAX_READ_BYTES (read
+  и шелл-превью — «те же потолки, что у read»); ядро однонаправленно
+  снимает цикл harness_tools ↔ переносимые блоки (proc/web зависят
+  от него);
+- harness_proc.py (668 строк): спавн шелла платформы (п113/п114:
+  shell_tool_name, prime_shell, кеш спавна), превью вывода и кодовые
+  страницы, убийство дерева процессов (taskkill/killpg + job objects),
+  реестр живых, shell_run/python_run + процессные константы;
+- harness_web.py (329 строк): webfetch/websearch (п48) — HTML→текст,
+  Tavily, SSL-цепочка через system_chain (п48.1) + WEB_* константы;
+- harness_tools.py: файловые тулзы (read/write/edit/glob/grep/
+  view_image), snapshots/revert, cd, диспетчер execute + TOOL_NAMES
+  и константы read/edit (MAX_LINE_LENGTH, EDIT_DIFF_CONTEXT —
+  остались: тема read/edit).
+
+Реэкспорт из harness_tools сохранён (53 имени): harness_tools.X
+работает как прежде — импорты agentd/agentd_harness/agentd_tools/mcp
+и тестов не тронуты. Мишени monkeypatch у переноса не нашлось: все 6
+атрибутивных патчей тестов — FILE-темы и остались на месте.
+Внутренние имена proc не реэкспортированы: win32-условные _JOB_* и
+кеш _WIN_CPS/_CP_OK_HIGH (внешних потребителей нет; _WIN_CPS
+переприсваивается через global). Импорт system_chain сохранён в
+harness_tools для совместимости namespace (тесты патчат через него).
