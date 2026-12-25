@@ -45,8 +45,9 @@ class Session:
     def __init__(self):
         self.history = []   # [{'role', 'content'}, ...]
         # Роль последнего хода ('admin'/'user'): context_usage для agent
-        # status собирает промпт/тулзы как ход этой роли. Не персистится:
-        # после рестарта демона сессия — 'user' до первого хода.
+        # status собирает промпт/тулзы как ход этой роли. Персистится
+        # (SQLite, колонка role, фикс 2026-12-25): переживает рестарт
+        # демона; записи до миграции — 'user' до первого хода.
         self.role = 'user'
         # Рабочая директория (п56.2): меняется инструментом cd в
         # пределах сессии (сессии изолированы); None — дефолт из
@@ -102,7 +103,18 @@ class SessionStore:
             'CREATE TABLE IF NOT EXISTS sessions ('
             'chat_id TEXT PRIMARY KEY, '
             'history TEXT NOT NULL, '
-            'updated_at REAL NOT NULL)')
+            'updated_at REAL NOT NULL, '
+            "role TEXT NOT NULL DEFAULT 'user')")
+        # Миграция роли (фикс 2026-12-25): в старых файлах колонки
+        # нет — ALTER TABLE ADD COLUMN (SQLite: мгновенно, без
+        # перестроения таблицы); строки до миграции получают DEFAULT
+        # 'user' (как и раньше — роль не персистилась), с первого
+        # хода роль сохраняется
+        cols = {r[1] for r in conn.execute('PRAGMA table_info(sessions)')}
+        if 'role' not in cols:
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL "
+                "DEFAULT 'user'")
         if fresh:
             try:
                 security.create_private_dir(os.path.dirname(self._path))
@@ -120,7 +132,8 @@ class SessionStore:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    'SELECT chat_id, history FROM sessions').fetchall()
+                    'SELECT chat_id, history, role FROM sessions'
+                ).fetchall()
             finally:
                 conn.close()
         except (sqlite3.Error, OSError) as e:
@@ -128,7 +141,7 @@ class SessionStore:
                          self._path, e)
             return
         loaded = 0
-        for chat_id, raw in rows:
+        for chat_id, raw, role in rows:
             try:
                 data = json.loads(raw)
                 if not isinstance(data, list):
@@ -143,6 +156,10 @@ class SessionStore:
                 continue
             s = Session()
             s.history = data
+            # Роль последнего хода (фикс 2026-12-25): переживает
+            # рестарт; битое/прежнее значение — дефолт 'user'
+            if role in ('admin', 'user'):
+                s.role = role
             self._sessions[chat_id] = s
             loaded += 1
         if loaded:
@@ -159,12 +176,16 @@ class SessionStore:
             conn = self._connect()
             try:
                 conn.execute(
-                    'INSERT INTO sessions (chat_id, history, updated_at) '
-                    'VALUES (?, ?, ?) '
+                    'INSERT INTO sessions '
+                    '(chat_id, history, updated_at, role) '
+                    'VALUES (?, ?, ?, ?) '
                     'ON CONFLICT(chat_id) DO UPDATE SET '
                     'history = excluded.history, '
-                    'updated_at = excluded.updated_at',
-                    (str(chat_id), raw, time.time()))
+                    'updated_at = excluded.updated_at, '
+                    'role = excluded.role',
+                    (str(chat_id), raw, time.time(),
+                     session.role if session.role in ('admin', 'user')
+                     else 'user'))
                 conn.commit()
             finally:
                 conn.close()

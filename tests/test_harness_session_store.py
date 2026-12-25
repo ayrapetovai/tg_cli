@@ -237,6 +237,21 @@ st_mem.persist('-5:1', s_mem2)
 check('delete_chat: ОЗУ-режим — без файла', st_mem.delete_chat('-5') == 2
       and st_mem.chats() == {})
 
+# 12. Роль round-trip (фикс 2026-12-25): роль последнего хода переживает
+# «рестарт» — иначе после рестарта context_usage считал бы админ-чат по
+# user-окну (потолок/промпт не совпадали с реальным ходом)
+p = TMP / 'role.session'
+st = SessionStore(p)
+s_adm = st.get('adm')
+s_adm.history = [{'role': 'user', 'content': 'привет'}]
+s_adm.role = 'admin'
+st.persist('adm', s_adm)
+st.persist('usr', hist_session({'role': 'user', 'content': 'хай'}))
+st2 = SessionStore(p)
+check('роль: admin переживает рестарт', st2.get('adm').role == 'admin')
+check('роль: user переживает рестарт', st2.get('usr').role == 'user')
+check('роль: дефолт новой сессии — user', Session().role == 'user')
+
 # Итог
 print()
 if FAILED:
