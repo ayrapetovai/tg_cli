@@ -323,11 +323,32 @@ AGENTS_MD_NAME = 'AGENTS.md'
 # с предупреждением.
 AGENTS_MD_MAX_BYTES = 512 * 1024
 
+# Кэш чтения инструкций (решение владельца 2026-12-25): ключ —
+# нормализованный путь, значение — (штамп (mtime, size), контент).
+# Перечитывание только при изменении файла; решение «слишком большой
+# — пропущен» тоже кэшируется (warning не дублируется на каждый ход).
+# Поиск кандидатов (stat/glob) при этом остался на каждый вызов —
+# он ловит создание/удаление файла и новые glob-совпадения. Ограничение:
+# разрешение временных меток ФС (одинаковые mtime+size — кэш-хит).
+_AGENTS_CACHE = {}
+_AGENTS_CACHE_LOCK = threading.Lock()
+
 
 def _agents_md_read(path, max_bytes):
     """Один файл инструкций: текст или None (нет/не читается/слишком большой).
     Отсутствие файла — НОРМАЛЬНЫЙ случай (молча); проблемы чтения и
-    превышение размера — warning в лог (демон живёт дальше)."""
+    превышение размера — warning в лог (демон живёт дальше). Кэш по
+    (mtime, size): перечитывание только при изменении файла."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    stamp = (st.st_mtime, st.st_size)
+    key = _agents_md_key(path)
+    with _AGENTS_CACHE_LOCK:
+        hit = _AGENTS_CACHE.get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
     try:
         with open(path, 'rb') as f:
             data = f.read(max_bytes + 1)
@@ -336,8 +357,12 @@ def _agents_md_read(path, max_bytes):
     if len(data) > max_bytes:
         _log.warning('AGENTS.md пропущен (слишком большой, >%d байт): %s',
                      max_bytes, path)
-        return None
-    return data.decode('utf-8', 'replace')
+        content = None
+    else:
+        content = data.decode('utf-8', 'replace')
+    with _AGENTS_CACHE_LOCK:
+        _AGENTS_CACHE[key] = (stamp, content)
+    return content
 
 
 def _agents_md_key(path):
@@ -420,7 +445,9 @@ def collect_instructions(workdir=None, global_path=None, extra=None,
     с предупреждением; отсутствие AGENTS.md в workdir — INFO-лог (граница
     обхода), отсутствие глобального/доп. источников — молча (норма);
     log_missing=False — отсутствие в workdir без лога (путь оценки
-    контекста, решение владельца 2026-12-25)."""
+    контекста, решение владельца 2026-12-25). Чтение контента — кэш по
+    (mtime, size): перечитывание только при изменении файла (решение
+    владельца 2026-12-25); поиск кандидатов (stat/glob) — на каждый вызов."""
     seen = set()
     files = []
     if global_path:

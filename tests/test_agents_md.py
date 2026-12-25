@@ -148,6 +148,29 @@ finally:
     harness_mod._log.setLevel(_old_level)
 check('лог: log_missing=False — записей нет, сбор не меняется',
       out_q == '' and out_q2 == '' and not cap_q.records)
+
+# 2b. Кэш чтения (решение владельца 2026-12-25): перечитывание файла
+#     только при изменении (штамп (mtime, size)); одинаковые mtime+size
+#     — кэш-хит (ограничение: разрешение временных меток ФС)
+c_dir = str(TMP / 'cache')
+c_path = write_file(TMP / 'cache' / AGENTS_MD_NAME, 'версия А')
+out_a = collect_instructions(workdir=c_dir)
+check('кэш: первое чтение — контент на месте', 'версия А' in out_a)
+write_file(TMP / 'cache' / AGENTS_MD_NAME, 'версия БББББ')   # размер иной
+out_b = collect_instructions(workdir=c_dir)
+check('кэш: изменение файла (размер) — перечитан',
+      'версия БББББ' in out_b and 'версия А' not in out_b)
+# Детерминизм: фиксируем штамп кэша и пишем файл ТОГО ЖЕ размера
+# (mtime-тик ФС может не успеть измениться — но мы ставим его явно)
+_st = os.stat(c_path)
+write_file(TMP / 'cache' / AGENTS_MD_NAME, 'версия ЖЖЖЖЖ')   # размер тот же
+os.utime(c_path, (_st.st_mtime, _st.st_mtime))               # mtime кэша
+out_c = collect_instructions(workdir=c_dir)
+check('кэш: тот же mtime+размер — кэш-хит (контент не перечитан)',
+      'версия БББББ' in out_c and 'версия ЖЖЖЖЖ' not in out_c)
+os.utime(c_path, (_st.st_mtime + 5, _st.st_mtime + 5))
+out_d = collect_instructions(workdir=c_dir)
+check('кэш: изменение mtime — перечитан', 'версия ЖЖЖЖЖ' in out_d)
 check('граница: workdir=None — только глобальный/доп.',
       collect_instructions(workdir=None, global_path=g)
       == render([(g, 'глобальные правила')]))
