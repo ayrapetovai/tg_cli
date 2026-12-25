@@ -97,8 +97,9 @@ OPTIONAL_COMPONENTS = (
 # (фикс 2026-12-21: не покрывалась — кэш оставался на диске);
 # runtime.db* — реестр рантайм-данных (п108 клиент; п108.2 —
 # демон-писатель: баны/незнакомцы/очередь/расписание); schedule.json —
-# легаси-хранилище планировщика (мигрирует в runtime.db при первом
-# обращении демона/CLI)
+# легаси-хранилище планировщика (перенесено в runtime.db; код
+# миграции удалён — файл остаётся только на старых установках,
+# чистится при uninstall)
 RUNTIME_FILE_GLOBS = ('config.json*', 'client.log*', 'harness.session*',
                       'chat_history.db*', 'harness.mcp.json*',
                       'user.session*', 'history.txt', 'schedule.json',

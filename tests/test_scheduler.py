@@ -20,8 +20,8 @@ when_str (человекочитаемая дата срабатывания в 
 skipped и TTL-чистка) — планировщик и инструмент. п108.2 (решение
 владельца 2026-12-25): хранилище — таблица schedule в реестре
 runtime.db (per-job upsert: CLI и демон — писатели одной таблицы);
-миграция легаси schedule.json (идемпотентная, файл удаляется после
-успешного переноса; битый JSON — файл не трогаем).
+легаси schedule.json перенесён в реестр на живой машине — код
+миграции удалён.
 
 Запуск: python test_scheduler.py (cwd не важен).
 """
@@ -297,8 +297,8 @@ check('персистентность: новый store видит задани�
       any(j['id'] == jx['id'] for j in s_b.list_jobs()))
 
 # 10. Битый файл — пустое расписание, без падения
-(TMP / 'sched_bad.json').write_text('{битый', encoding='utf-8')
-s_bad = Scheduler(TMP / 'sched_bad.json')
+(TMP / 'sched_bad.db').write_text('{битый', encoding='utf-8')
+s_bad = Scheduler(TMP / 'sched_bad.db')
 check('битый файл — пустое расписание', s_bad.list_jobs() == [])
 
 # 11. make_scheduler из конфига
@@ -312,8 +312,6 @@ s_cfg = sch_mod.make_scheduler(cfg)
 check('make_scheduler: хранилище — runtime.db рядом с конфигом (п108.2)',
       s_cfg.store is not None
       and str(s_cfg.store._path).endswith('runtime.db'))
-check('make_scheduler: легаси-путь schedule.json рядом с конфигом',
-      str(s_cfg.legacy_path).endswith('schedule.json'))
 check('make_scheduler: конфиг schedule_max_jobs',
       s_cfg.max_jobs == 5)
 check('make_scheduler: дефолты min_interval/retention',
@@ -827,7 +825,7 @@ check('schedule del по имени: список пуст',
       d17s.op_schedule({'action': 'list'}).get('count') == 0)
 
 # 17h. CLI: --name в add, del --name, in_str/name в list (изолированный
-# cfg — свой подкаталог, свой schedule.json)
+# cfg — свой подкаталог, свой runtime.db)
 cfg17dir = TMP / 'p55_cli'
 cfg17dir.mkdir(exist_ok=True)
 cfg17 = cfg17dir / 'cfg.json'
@@ -1266,43 +1264,11 @@ except CommandError as e:
     check('инструмент skip: неведомый id — «не найдено»',
           'не найдено' in str(e))
 
-# 20. п108.2: легаси schedule.json → реестр runtime.db (решение
-# владельца 2026-12-25): идемпотентная миграция (upsert по job_id —
-# параллельный старт CLI и демона безопасен), файл удаляется после
-# успешного переноса; битый JSON — пустое расписание, файл не
-# удаляем (данные не трогаем); CLI и демон — писатели одной
-# таблицы (per-job upsert, взаимной перезаписи нет)
-leg20 = TMP / 'sched_leg20.json'
-leg20.write_text(json.dumps({'jobs': [
-    {'id': 'old1', 'chat': '123', 'text': 'легаси', 'type': 'text',
-     'kind': 'once', 'when': 1700000000.0, 'status': 'active',
-     'created': 1699999000.0},
-    {'id': 'bad20', 'text': 'без типа'},   # пропуск: нет type
-]}), encoding='utf-8')
+# 20. п108.2: два писателя одной таблицы (per-job upsert: CLI и
+# демон не перезаписывают друг друга). Легаси schedule.json уже
+# перенесено в реестр на живой машине — код миграции удалён
+# (решение владельца 2026-12-25)
 db20 = TMP / 'sched_rt20.db'
-s20 = Scheduler(db20, legacy_path=leg20)
-jobs20 = s20.list_jobs()
-check('миграция: легаси-задание перенесено (без type — пропуск)',
-      len(jobs20) == 1 and jobs20[0]['id'] == 'old1'
-      and jobs20[0]['text'] == 'легаси')
-check('миграция: файл удалён после успешного переноса',
-      not leg20.exists())
-# идемпотентность: повторный легаси-файл — upsert по id, без дублей
-leg20.write_text(json.dumps({'jobs': [
-    {'id': 'old1', 'chat': '123', 'text': 'легаси', 'type': 'text',
-     'kind': 'once', 'when': 1700000000.0, 'status': 'active',
-     'created': 1699999000.0}]}), encoding='utf-8')
-s20b = Scheduler(db20, legacy_path=leg20)
-check('миграция: идемпотентна (upsert по job_id — без дублей)',
-      len(s20b.list_jobs()) == 1)
-# битый JSON — пустое расписание, файл не удаляем
-bad20 = TMP / 'sched_bad20.json'
-bad20.write_text('мусор', encoding='utf-8')
-s20c = Scheduler(TMP / 'sched_rt20c.db', legacy_path=bad20)
-check('миграция: битый JSON — пустое расписание',
-      s20c.list_jobs() == [])
-check('миграция: битый JSON — файл не удалён', bad20.exists())
-# два писателя одной таблицы: CLI и демон видят задания друг друга
 s_cli20 = Scheduler(db20)
 s_dmn20 = Scheduler(db20)
 jc20 = s_cli20.add('123', 'из CLI', 'text',

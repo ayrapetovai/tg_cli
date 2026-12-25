@@ -4,13 +4,10 @@
 
 Задания переживают рестарт демона: хранилище — таблица schedule в
 реестре runtime.db рядом с конфигом (п108.2, решение владельца
-2026-12-25; прецедент harness.session / file_snapshots). Легаси-файл
-schedule.json мигрирует при первом обращении (идемпотентно, файл
-удаляется после успешной миграции — маркер миграции; прецедент:
-легаси-ключи конфига, п106/п108). Записи — per-job upsert: CLI и
-демон пишут в одну таблицу без взаимной перезаписи. В отличие от
-очереди send-later (п10 — быстрая разовая задержка; с п108.2 она
-тоже персистентна — очередь демона в реестре).
+2026-12-25; прецедент harness.session / file_snapshots). Записи —
+per-job upsert: CLI и демон пишут в одну таблицу без взаимной
+перезаписи. В отличие от очереди send-later (п10 — быстрая разовая
+задержка; с п108.2 она тоже персистентна — очередь демона в реестре).
 
 Тип задания (type, п54 v2 — решение владельца 2026-12-21):
     'text' — напоминание: текст уходит в чат при срабатывании (v1);
@@ -67,11 +64,9 @@ send-later); интервальные — пропускаем (иначе по�
     pending_delivered) и неактивные — «не найдено».
 """
 import datetime
-import json
 import re
 import time
 import uuid
-from pathlib import Path
 
 from . import runtime_store
 
@@ -425,8 +420,7 @@ class Scheduler:
 
     def __init__(self, store, max_jobs=DEFAULT_MAX_JOBS,
                  min_interval=DEFAULT_MIN_INTERVAL,
-                 retention_days=DEFAULT_RETENTION_DAYS,
-                 legacy_path=None):
+                 retention_days=DEFAULT_RETENTION_DAYS):
         if isinstance(store, runtime_store.RuntimeErrorStore):
             self.store = store
         else:
@@ -434,15 +428,10 @@ class Scheduler:
             # только память (страховка: расписание не критично)
             self.store = (runtime_store.RuntimeErrorStore(store)
                           if store is not None else None)
-        self.legacy_path = (Path(legacy_path) if legacy_path
-                            else None)
         self.max_jobs = int(max_jobs)
         self.min_interval = int(min_interval)
         self.retention_days = retention_days
         self._jobs = {}       # id → задание (кеш на время операции)
-        self._migration_tried = False   # легаси-миграция — раз на
-                                        # экземпляр (битый файл не
-                                        # спамил бы предупреждением)
 
     # ---- загрузка/сохранение ---------------------------------------------
 
@@ -454,49 +443,8 @@ class Scheduler:
         состояния, а не слияние: иначе задание, удалённое через CLI,
         осталось бы в памяти демона и воскресало при следующем
         сохранении (баг полных тестов п29, 2026-12-18)."""
-        self._maybe_migrate()
         self._jobs = (self.store.jobs_all()
                       if self.store is not None else {})
-
-    def _maybe_migrate(self):
-        """Легаси schedule.json → реестр (п108.2): один раз на
-        экземпляр. Файл — маркер миграции: после успешного переноса
-        удаляется (прецедент: легаси-ключи конфига, п106/п108).
-        Идемпотентно: upsert по job_id — параллельный старт CLI и
-        демона безопасен. Сбой записи — файл остаётся (повтор при
-        следующем обращении); битый JSON — пустое расписание (старая
-        семантика п29), файл не удаляем (данные не трогаем)."""
-        if (self._migration_tried or self.store is None
-                or self.legacy_path is None
-                or not self.legacy_path.exists()):
-            return
-        self._migration_tried = True
-        try:
-            raw = self.legacy_path.read_text(encoding='utf-8')
-        except OSError:
-            return
-        try:
-            data = json.loads(raw)
-        except ValueError:
-            return       # битый файл — пустое расписание
-        jobs = []
-        if isinstance(data, dict) and isinstance(data.get('jobs'), list):
-            for j in data['jobs']:
-                if (isinstance(j, dict) and j.get('id')
-                        # записи без корректного type пропускаются:
-                        # обратная совместимость не нужна (решение
-                        # владельца 2026-12-21)
-                        and j.get('type') in ('text', 'task')):
-                    jobs.append(j)
-        ok = True
-        for j in jobs:
-            if not self.store.job_put(str(j['id']), j):
-                ok = False
-        if ok:
-            try:
-                self.legacy_path.unlink()
-            except OSError:
-                pass
 
     def _store_put(self, job):
         """Записать одно задание в реестр (per-job upsert — CLI и
@@ -813,8 +761,7 @@ class Scheduler:
 def make_scheduler(cfg):
     """Scheduler из конфига (harness.schedule_*; отсутствие/мусор —
     дефолты модуля). Хранилище — реестр runtime.db рядом с конфигом
-    (п108.2); легаси schedule.json мигрирует при первом обращении
-    (Scheduler._maybe_migrate)."""
+    (п108.2)."""
     h = cfg.harness if hasattr(cfg, 'harness') else {}
 
     def _i(key, default):
@@ -829,5 +776,4 @@ def make_scheduler(cfg):
         max_jobs=_i('schedule_max_jobs', DEFAULT_MAX_JOBS),
         min_interval=_i('schedule_min_interval', DEFAULT_MIN_INTERVAL),
         retention_days=_i('schedule_retention_days',
-                          DEFAULT_RETENTION_DAYS),
-        legacy_path=Path(str(cfg.path)).parent / 'schedule.json')
+                          DEFAULT_RETENTION_DAYS))

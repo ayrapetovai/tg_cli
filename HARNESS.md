@@ -297,8 +297,7 @@ enabled=true — отказ старта) — в README и PROPOSALS.md.
 1. **Модуль `scheduler.py`** — хранилище расписаний:
    - хранилище заданий — таблица `schedule` в реестре `runtime.db`
      рядом с конфигом (п108.2, решение владельца 2026-12-25; легаси
-     `schedule.json` мигрирует при первом обращении, файл удаляется
-     после успешного переноса);
+     `schedule.json` перенесён — код миграции удалён);
    - запись задания: {id, kind: 'once'|'interval', chat, text,
      when/interval_sec, created, last_fired, status};
    - операции: add / list / del / tick (сработка наступивших);
