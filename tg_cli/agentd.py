@@ -235,6 +235,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         self.lock = threading.RLock()
         self.cond = threading.Condition(self.lock)
         self.stop_event = threading.Event()
+        # Причина остановки для журнала (решение владельца
+        # 2026-12-25): ставит триггер (команда stop / дренаж
+        # перезапуска / Ctrl+C / конец демо); строка «стоп» в
+        # журнале — с причиной
+        self._stop_reason = ''
         self._restarting = False    # перезапуск запрошен (оп restart)
         self._restart_deadline = None  # момент форс-стопа дренажа (п46:
                                        # подсказка при повторном restart)
@@ -607,9 +612,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             receipt['owner_id'] = self.owner_id
         _agent_out(receipt)
         sys.stdout.flush()
-        self.log.info('демон: старт pid=%s mode=%s allow=%s '
-                      'owner_id=%s порт=%s', os.getpid(), self.mode,
-                      receipt.get('allow'),
+        self.log.info('демон: старт pid=%s v%s тип=%s mode=%s allow=%s '
+                      'owner_id=%s порт=%s', os.getpid(), __version__,
+                      'перезапуск (замена)' if self._restart_report_from
+                      else 'запуск',
+                      self.mode, receipt.get('allow'),
                       self.owner_id, self.cfg.agent_port)
         # Меню команд бота (решение владельца 2026-12-22: ручной
         # setcommands удалён — меню пушится автоматически на каждом
@@ -651,6 +658,8 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                         else:
                             self.empty += 1
                             if self.ctx.demo and self.empty >= 2:
+                                self._stop_reason = \
+                                    'демо: апдейты закончились'
                                 break  # демо: апдейты закончились
                         continue
                     except Exception as e:   # сбой обработки — тоже переживаем
@@ -659,15 +668,20 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 # backoff и повтор; состояние отказа видно в agent status
                 self._fail(err)
         except KeyboardInterrupt:
-            pass
+            self._stop_reason = 'Ctrl+C'
         finally:
             self.shutdown()
         _agent_out({'ok': True, 'stopped': True, 'received': self.received,
                     'dropped': self.dropped,
                     'strangers': len(self.strangers)})
 
-    def shutdown(self):
-        """Закрыть сокет демона (файлов сессии больше нет)."""
+    def shutdown(self, reason=None):
+        """Закрыть сокет демона (файлов сессии больше нет).
+        reason — причина для журнала (по умолчанию — поставленная
+        триггером: команда stop / дренаж перезапуска / Ctrl+C /
+        конец демо; пустая — «причина не указана»)."""
+        reason = reason or getattr(self, '_stop_reason', '') \
+            or 'причина не указана'
         self.stop_event.set()
         # Счётчики токенов (п92, владелец 2026-12-22): сохранить при
         # выключении (помимо периодического _counter_tick) — иначе
@@ -700,7 +714,8 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 self._server.close()
         except OSError:
             pass
-        self.log.info('демон: стоп received=%s dropped=%s strangers=%s',
+        self.log.info('демон: стоп причина=%s received=%s dropped=%s '
+                      'strangers=%s', reason,
                       self.received, self.dropped, len(self.strangers))
 
     def _throttle_warning(self):
@@ -1727,6 +1742,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             conn.close()
 
     def op_stop(self, req):
+        self._stop_reason = 'команда stop'
         self.stop_event.set()
         return {'stopping': True, 'pid': os.getpid()}
 
@@ -1925,6 +1941,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 if time.time() >= deadline:
                     break
                 time.sleep(0.2)
+        self._stop_reason = 'перезапуск: дренаж завершён'
         self.stop_event.set()
 
     def _notify_restart_aborted(self, rc):

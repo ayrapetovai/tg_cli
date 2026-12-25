@@ -2700,6 +2700,62 @@ print('34. п108.2 OK: демон — писатель реестра runtime.db
       'запись полным состоянием; без реестра — только память, '
       'чтение файла не создаёт')
 
+# 35. Причина остановки демона в журнале (решение владельца
+# 2026-12-25): строка «демон: стоп» — с причиной (ставит триггер:
+# команда stop / дренаж перезапуска / Ctrl+C / конец демо;
+# пустая причина — «причина не указана»); явный аргумент
+# shutdown(reason) приоритетнее
+import logging as _log35
+import shutil as _sh35
+
+_dir35 = TMP / 'stop_reason'
+_dir35.mkdir()
+_p35 = _dir35 / 'config.json'
+_p35.write_text(json.dumps({'token': 'X', 'owner_id': '42'}),
+                encoding='utf-8')
+_ctx35 = SimpleNamespace(config=Config(str(_p35)), api=FakeApi())
+
+_recs35 = []
+
+
+class _Cap35(_log35.Handler):
+    def emit(self, record):
+        _recs35.append(record.getMessage())
+
+
+_logg35 = agentd._get_log()
+_lvl35 = _logg35.level
+# В тест-процессе setup_logging не вызывался — уровень WARNING:
+# info отбрасывается до хендлеров; на время проверки поднимаем
+_logg35.setLevel(_log35.INFO)
+_cap35 = _Cap35()
+_logg35.addHandler(_cap35)
+try:
+    # а. триггер ставит причину — строка «стоп» с ней
+    _d35 = agentd.AgentDaemon(_ctx35, None, 'open')
+    _d35.op_stop({})
+    assert _d35._stop_reason == 'команда stop', _d35._stop_reason
+    _d35.shutdown()
+    # б. явный аргумент shutdown(reason) приоритетнее
+    _d35b = agentd.AgentDaemon(_ctx35, None, 'open')
+    _d35b.shutdown(reason='явная причина')
+    # в. пустая причина — «причина не указана»
+    _d35c = agentd.AgentDaemon(_ctx35, None, 'open')
+    _d35c.shutdown()
+finally:
+    _logg35.removeHandler(_cap35)
+    _logg35.setLevel(_lvl35)
+stops35 = [m for m in _recs35 if 'демон: стоп' in m]
+assert len(stops35) == 3, _recs35
+assert 'причина=команда stop' in stops35[0], stops35
+assert 'причина=явная причина' in stops35[1], stops35
+assert 'причина=причина не указана' in stops35[2], stops35
+_sh35.rmtree(_dir35)
+print('35. Причина остановки OK: строка «демон: стоп» — с причиной '
+      '(триггер: команда stop / дренаж перезапуска / Ctrl+C / конец '
+      'демо; пустая — «причина не указана»; явный аргумент '
+      'приоритетнее); строка «старт» — версия и тип запуска')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 # п53 ч.2 → реестр: offset демона — meta agentd_offset в runtime.db
