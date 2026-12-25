@@ -562,12 +562,17 @@ check('schedule: ок — задание создано',
 #      расписание повтора + периодическая (интервал и якорный)
 d, api = make_daemon(chat_label={'title': 'Цель'})
 d._harness_is_admin = True
+# at с датой — дата динамическая (образец test_scheduler секция 16e:
+# захардкоженная дата прухнет, когда пройдёт — parse_at ответит
+# «дата в прошлом», и превью покажет сырое значение без метки)
+at_str = time.strftime('%d.%m.%Y %H:%M',
+                       time.localtime(time.time() + 86400))
 res, t = run_confirm(d, 'schedule',
                      {'action': 'add', 'chat': '123',
-                      'text': 'x', 'at': '25.12.2026 09:00'})
+                      'text': 'x', 'at': at_str})
 wait_for(lambda: len(api.sent) == 1)
 check('schedule: at — дата + одноразовая',
-      '25.12.2026 09:00 — одноразовая' in api.sent[0][1])
+      f'{at_str} — одноразовая' in api.sent[0][1])
 d._confirm_resolve({'text': '/cancel'})
 t.join(5)
 res, t = run_confirm(d, 'schedule',
