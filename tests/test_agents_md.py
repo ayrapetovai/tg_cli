@@ -21,7 +21,8 @@
   * интеграция Harness: админ-ход — блок после системного промпта и до
     блока Current chat; user-ход — промпт без инжекта; agents_md=False —
     без инжекта; Session.workdir приоритетнее дефолта harness.workdir;
-    context_usage учитывает блок (оценка не расходится с запросом).
+    context_usage НЕ ищет AGENTS.md (поиск — только на активном ходе,
+    решение владельца 2026-12-25).
 
 Запуск: python test_agents_md.py (cwd не важен).
 """
@@ -310,11 +311,22 @@ check('Session.workdir: приоритет над дефолтом harness.workd
       ('Instructions from: %s' % f_other in sys_msg)
       and ('Instructions from: %s' % f_wd not in sys_msg))
 
-# context_usage: оценка включает блок (не расходится с запросом)
-u_on = h.context_usage(1)
-u_off = h2.context_usage(3)
-check('context_usage: оценка с инструкциями больше (блок учтён)',
-      u_on is not None and u_off is not None and u_on['est'] > u_off['est'])
+# context_usage: оценка НЕ ищет AGENTS.md (решение владельца
+# 2026-12-25: поиск — только на активном ходе) — оценка от инструкций
+# не зависит
+empty_wd = str(TMP / 'ctx_empty')
+os.makedirs(empty_wd, exist_ok=True)
+big = write_file(TMP / 'ctx_big' / AGENTS_MD_NAME, 'x' * 5000)
+llm_a = FakeLLM([text_resp('ок')])
+h_a = Harness(llm_a, agents_md_global=big, workdir=empty_wd)
+h_a.handle(11, 'привет', is_admin=True)
+llm_b = FakeLLM([text_resp('ок')])
+h_b = Harness(llm_b, workdir=empty_wd)
+h_b.handle(11, 'привет', is_admin=True)
+u_a = h_a.context_usage(11)
+u_b = h_b.context_usage(11)
+check('context_usage: оценка не ищет AGENTS.md (не зависит от инструкций)',
+      u_a is not None and u_b is not None and u_a['est'] == u_b['est'])
 
 # Итог
 print()
