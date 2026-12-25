@@ -1,0 +1,587 @@
+"""Живой чат-режим: интерактивная переписка с собеседником (chatting).
+
+Вынесено из commands.py дословно (п82.3): командная механика чата —
+cmd_chatting (поток-приёмник входящих, слив вывода, отправка набранных
+строк), /-команды чата (_inchat_*: собеседнику не уходят), буфер
+сессии (_MemHistory), разбор имён команд (_inchat_resolve).
+Регистрация команды 'chatting' — декоратором @command при импорте
+модуля; commands.py импортирует его голым импортом в конце файла
+(атрибуты не читает), поэтому реестр команд наполняется всегда и
+порядок импорта commands / commands_chatting не важен. Общие
+хелперы (_members_report, _int_arg, tokenize, ...) импортируются из
+commands.py; _fmt_member и _members_report остались там же — их
+использует cmd_members.
+"""
+
+import os
+import queue
+import shutil
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from .api import TelegramError
+from .commands import (CommandError, _int_arg, _members_report,
+                       _remember_files, _sender_name, command,
+                       default_download_dir, tokenize)
+from .ui import Colors
+
+
+def _can_use_editor():
+    """Живая консоль Windows: редактор строки с перерисовкой (chatting)."""
+    return os.name == 'nt' and sys.stdin.isatty() and sys.stdout.isatty()
+
+
+# ---- команды внутри chatting (строки с '/') ---------------------------------------
+# обрабатываются клиентом и НЕ уходят собеседнику; имя можно набирать не
+# полностью — уникальный префикс, как в основном режиме (resolve_command)
+INCHAT_COMMANDS = ('download', 'history', 'quit', 'exit', 'help',
+                   'chat', 'members', 'photo', 'edit', 'delete', 'react')
+
+# короткая подсказка в баннере chatting: перечисление команд — задача /help
+INCHAT_BANNER = ('В чате есть команды — справка: /help, выход: /exit.')
+
+
+def _inchat_resolve(word):
+    """Разбор команды чата: точное имя или уникальный префикс.
+
+    Возвращает (name | None, ambiguous). Пустое слово (голый '/') даёт
+    все команды кандидатами — покажем список.
+    """
+    w = word.lower()
+    if w in INCHAT_COMMANDS:
+        return w, []
+    matches = [n for n in INCHAT_COMMANDS if n.startswith(w)]
+    if len(matches) == 1:
+        return matches[0], []
+    return None, sorted(matches)
+
+
+class _MemHistory:
+    """deque сессии chatting с лимитами: сообщения + мегабайты (конфиг).
+
+    Запись — словарь _buf_entry; в объём считается строка отрисовки
+    (основную память она и занимает). Лимиты — history_max_messages /
+    history_max_mb (конфиг; ≤0 — лимит выключен). Переполнение —
+    удаляется самое старое; в буфере остаются последние записи.
+    """
+
+    def __init__(self, max_messages=0, max_mb=0.0):
+        self.dq = deque()
+        self.max_messages = max(0, int(max_messages or 0))
+        self.max_bytes = int(float(max_mb or 0) * 1024 * 1024)
+        self.bytes = 0
+
+    @staticmethod
+    def _size(entry):
+        return len(str((entry or {}).get('line') or '').encode('utf-8'))
+
+    def append(self, entry):
+        self.dq.append(entry)
+        self.bytes += self._size(entry)
+        while len(self.dq) > 1 and (
+                (self.max_messages and len(self.dq) > self.max_messages)
+                or (self.max_bytes and self.bytes > self.max_bytes)):
+            self.bytes -= self._size(self.dq.popleft())
+
+    def __len__(self):
+        return len(self.dq)
+
+    def __iter__(self):
+        return iter(self.dq)
+
+    def __getitem__(self, idx):
+        return self.dq[idx]
+
+
+def _buf_entry(ui, u, m):
+    """Запись буфера сессии chatting: строка + данные медиа + автор.
+
+    kind — тип медиа сообщения ('doc' / 'photo') или None; file —
+    (file_id, имя), если file_id известен (Bot API). В user-режиме
+    (MTProto) file_id нет: скачивание идёт по id сообщения, там
+    важны kind и mid. who — отображаемое имя автора (для /members).
+    Буфер отдаёт /history и служит источником для /download и /photo.
+    """
+    line = ui.render_chat_message(u)
+    fid = name = None
+    kind = None
+    doc = m.get('document')
+    if isinstance(doc, dict):
+        kind = 'doc'
+        if doc.get('file_id'):
+            fid, name = doc['file_id'], doc.get('file_name')
+    else:
+        photo = m.get('photo')
+        if isinstance(photo, list) and photo:
+            biggest = photo[-1] if isinstance(photo[-1], dict) else None
+            if biggest is not None:
+                kind = 'photo'
+                fid = biggest.get('file_id')
+    who = None
+    sender = m.get('from')
+    if isinstance(sender, dict):
+        who = _sender_name(sender)
+    return {'line': line, 'mid': m.get('message_id'), 'kind': kind,
+            'who': who, 'file': (fid, name) if fid else None}
+
+
+def _inchat_fetch(ctx, chat, args, ui, entry, src):
+    """Скачать медиа из записи буфера/реестра в папку (args[0] или Downloads).
+
+    Запись: 'file' — (file_id, имя) или None, 'mid' — id сообщения. Файл,
+    уже лежащий в папке назначения, повторно не скачивается. user-режим —
+    download_message(chat, mid); bot — getFile + download_file по file_id.
+    """
+    dest = args[0] if args else str(default_download_dir())
+    api = ctx.api
+    fid, name = entry['file']
+    mid = entry.get('mid')
+    if hasattr(api, 'download_message'):        # user-режим (MTProto)
+        if mid is None:
+            raise CommandError(
+                'В user-режиме файл скачивается из сообщения чата; в истории '
+                'сессии подходящего файла нет')
+        if name and (Path(dest) / name).exists():
+            ui.warn(f'Файл {name} уже в папке {dest} — не качаю')
+            return
+        path, info = api.download_message(chat, mid, dest)
+    else:                                       # bot: getFile + download_file
+        info0 = api.get_file(fid)
+        real_name = Path(str(info0.get('file_path') or name or fid)).name
+        if (Path(dest) / real_name).exists():
+            ui.warn(f'Файл {real_name} уже в папке {dest} — не качаю')
+            return
+        path, info = api.download_file(fid, dest)
+    ui.success(f'Скачано ({src}): {path} '
+               f'({info.get("file_size", "?")} байт)')
+
+
+def _inchat_download(ctx, chat, args, ui, buf):
+    """/download [папка]: последний файл истории (документ или фото).
+
+    Источник: последнее сообщение с медиа в буфере сессии; если их не
+    было — последний знакомый файл из реестра (files).
+    """
+    entry = next((e for e in reversed(buf) if e.get('kind')), None)
+    if entry is None:
+        files = ctx.config.data.get('files') or {}
+        if not files:
+            raise CommandError(
+                'Нет файлов в истории этого чата и в реестре файлов '
+                '(они копятся из updates/watch/chatting — список: files)')
+        fid, hint = next(reversed(files.items()))
+        _inchat_fetch(ctx, chat, args, ui,
+                      {'mid': None, 'file': (fid, None), 'kind': None},
+                      f'реестр файлов ({hint})')
+        return
+    _inchat_fetch(ctx, chat, args, ui, entry, 'история сессии')
+
+
+def _inchat_photo(ctx, chat, args, ui, buf):
+    """/photo [папка]: последнее фото из истории сессии."""
+    entry = next((e for e in reversed(buf)
+                  if e.get('kind') == 'photo'), None)
+    if entry is None:
+        raise CommandError(
+            'Нет фото в истории этой сессии. Знакомые файлы (в т.ч. фото) '
+            '— команда files; конкретный — file <file_id> [папка]')
+    _inchat_fetch(ctx, chat, args, ui, entry, 'история сессии, фото')
+
+
+def _inchat_history(buf, args, ui):
+    """/history [N]: последние N сообщений сессии (по умолчанию 5)."""
+    n = _int_arg(args, 0, 'N', default=5)
+    if n <= 0:
+        raise CommandError('N должно быть целым положительным числом')
+    if not buf:
+        ui.warn('История пуста: в этой сессии chatting сообщений ещё не было')
+        return
+    entries = list(buf)[-n:]
+    ui.print(f'Последние {len(entries)} сообщ. (сессия chatting):')
+    for e in entries:
+        if e.get('line'):
+            ui.print('  ' + e['line'])
+    if len(buf) < n:
+        ui.dim(f'В буфере всего {len(buf)}: история ограничена текущей '
+               'сессией chatting — сообщения до её начала API не отдаёт')
+
+
+def _inchat_chat(ctx, chat, ui):
+    """/chat: инфо о текущем чате (getChat — оба режима)."""
+    info = ctx.api.get_chat(chat)
+    cid = info.get('id', chat)
+    types = {'private': 'личный чат', 'group': 'группа',
+             'supergroup': 'супергруппа', 'channel': 'канал'}
+    t = info.get('type')
+    title = (info.get('title') or info.get('first_name') or '').strip()
+    ui.print(f'Чат: {title or "(без названия)"}')
+    ui.print(f'  ID:   {cid}')
+    ui.print(f'  Тип: {types.get(t, t or "неизвестен")}')
+    if info.get('username'):
+        ui.print(f'  Username: @{info["username"]}')
+
+
+def _inchat_members(ctx, chat, args, ui, buf):
+    """/members [N]: участники — число + список до N человек (N=20)."""
+    limit = _int_arg(args, 0, 'N', default=20)
+    if limit <= 0:
+        raise CommandError('N должно быть целым положительным числом')
+    _members_report(ctx.api, chat, limit, ui, buf)
+
+
+def _inchat_edit(ctx, chat, args, ui):
+    """/edit <message_id> <новый текст...>: изменить своё сообщение.
+
+    message_id берётся из ленты chatting или /history. Править можно только
+    свои сообщения (право Telegram); чужое — ошибка API.
+    """
+    if not args:
+        raise CommandError('Использование: /edit <message_id> <текст...>')
+    mid = _int_arg(args, 0, 'message_id')
+    text = ' '.join(args[1:]).strip()
+    if not text:
+        raise CommandError('/edit: пустой новый текст сообщения')
+    ctx.api.edit_message_text(chat, mid, text)
+    ui.success(f'Отредактировано: сообщение #{mid}')
+
+
+def _inchat_delete(ctx, chat, args, ui):
+    """/delete <message_id>: удалить своё сообщение."""
+    if not args:
+        raise CommandError('Использование: /delete <message_id>')
+    mid = _int_arg(args, 0, 'message_id')
+    ctx.api.delete_message(chat, mid)
+    ui.success(f'Сообщение #{mid} удалено')
+
+
+def _inchat_react(ctx, chat, args, ui):
+    """/react <message_id> <эмодзи>: поставить реакцию на сообщение.
+
+    В личном чате бот реакцию поставить не может (ограничение Bot API);
+    в группах/каналах — зависит от доступных реакций и прав.
+    """
+    if not args:
+        raise CommandError('Использование: /react <message_id> <эмодзи>')
+    mid = _int_arg(args, 0, 'message_id')
+    if len(args) < 2:
+        raise CommandError('/react: не указан эмодзи реакции')
+    emoji = args[1]
+    ctx.api.set_message_reaction(chat, mid, emoji)
+    ui.success(f'Реакция {emoji} на сообщение #{mid} поставлена')
+
+
+INCHAT_HELP_LINES = (
+    'Команды чата (строка с / не уходит собеседнику):',
+    '  /download [папка] — скачать последний файл из истории чата:',
+    '     берётся последнее сообщение с документом или фото в этой',
+    '     сессии; если таких не было — последний знакомый файл из',
+    '     реестра (список — команда files в основном режиме). Если файл',
+    '     уже лежит в папке назначения, не качает заново. Без папки —',
+    '     системный Downloads. Примеры: /download D:\\Загрузки,',
+    '     /d "C:\\my docs"',
+    '  /photo [папка] — скачать последнее фото из истории сессии',
+    '     (без папки — системный Downloads). Пример: /photo D:\\Pictures',
+    '  /history [N] — напечатать последние N сообщений этой сессии',
+    '     (по умолчанию 5). Пример: /history 20',
+    '  /chat — инфо о текущем чате: ID, тип, название, username',
+    '  /members [N] — участники: число + список до N человек (N по',
+    '     умолчанию 20). User-режим берёт список из Telegram; Bot API',
+    '     его не отдаёт — покажет знакомых из этой сессии',
+    '  /edit <message_id> <новый текст...> — отредактировать своё',
+    '     сообщение (id — в ленте или /history). Пример: /edit 123 текст',
+    '  /delete <message_id> — удалить своё сообщение.',
+    '     Пример: /delete 123',
+    '  /react <message_id> <эмодзи> — поставить реакцию на сообщение.',
+    '     Пример: /react 123 👍 (в личном чате бот реакцию не ставит)',
+    '  /help — эта справка',
+    '  /quit, /exit — выйти из chatting (пустая строка и Ctrl+C — тоже)',
+    '',
+    'Имя команды можно не набирать полностью — работает уникальный',
+    'префикс, как в основном режиме: /p, /c, /m, /q, /he (help), /hi',
+    '(history), /r (react), /del (delete), /ed (edit). /d (download/',
+    'delete) и /e (edit/exit) — неоднозначны, клиент покажет кандидатов;',
+    'голый "/" — весь список команд.',
+)
+
+
+def _inchat_help(ui):
+    """/help: справка по командам чата."""
+    for ln in INCHAT_HELP_LINES:
+        ui.print(ln)
+
+
+@command('chatting', 'chatting [chat_id]',
+         'Живой чат: входящие сообщения появляются сразу, каждая набранная '
+         'строка уходит собеседнику. Выход: Ctrl+C, пустая строка или '
+         '/quit. Команды чата: /download [папка], /photo [папка], '
+         '/history [N], /chat, /members, /edit, /delete, /react, /help, '
+         '/quit, /exit (имя можно не набирать полностью)',
+         aliases=('talk',))
+def cmd_chatting(ctx, args, ui):
+    if args:
+        chat = args[0]
+    elif ctx.config.owner_id is not None:
+        # п109: fallback — личка владельца (default_chat удалён)
+        chat = str(ctx.config.owner_id)
+    else:
+        raise CommandError(
+            'Нужен чат: укажи chatting <chat_id> или задай owner_id '
+            'в конфиге (по умолчанию — личка владельца)')
+    api = ctx.api
+
+    # Название чата (баннер) и свой id (фильтр эха своих сообщений)
+    title = ''
+    my_id = None
+    try:
+        info = api.get_chat(chat)
+        title = info.get('title') or info.get('first_name') or ''
+    except TelegramError:
+        pass
+    try:
+        my_id = (api.get_me() or {}).get('id')
+    except TelegramError:
+        pass
+
+    ctx.config.remember_chat(chat, title or str(chat))
+    ctx.config.save()
+
+    # Поток-приёмник: апдейты печатаются по мере поступления, пока основной
+    # поток ждёт ввода. Чужие чаты и своё эхо отфильтровываются.
+    stop = threading.Event()
+    received = [0]
+    pending = queue.Queue()   # отрендеренные строки для redraw ввода
+    # История сессии: /history и /download (лимиты — конфиг
+    # history_max_messages / history_max_mb; ≤0 — без лимита)
+    buf = _MemHistory(ctx.config.history_max_messages,
+                      ctx.config.history_max_mb)
+    hist = []                 # история сообщений этой сессии chatting
+    sent_msgs = {}            # message_id -> время отправки (сек)
+    read_shown = set()        # уже показанные отметки «прочитано»
+    sent_lock = threading.Lock()   # sent_msgs правит main, читает приёмник
+
+    def on_read(chat_id, max_id):
+        """Собеседник прочитал наши сообщения до max_id (только MTProto)."""
+        if str(chat_id) != str(chat):
+            return
+        ts = time.strftime('%H:%M:%S', time.localtime())
+        with sent_lock:
+            items = sorted(sent_msgs)
+        for mid in items:
+            if mid <= max_id and mid not in read_shown:
+                read_shown.add(mid)
+                pending.put(f'[{ts}] прочитано (сообщ. #{mid})')
+
+    if hasattr(api, 'read_notify'):
+        api.read_notify = on_read
+
+    def receiver():
+        offset = None
+        learned = []   # апдейты целевого чата для реестра файлов
+        while not stop.is_set():
+            t0 = time.monotonic()
+            try:
+                updates = api.get_updates(offset=offset, timeout=2,
+                                          limit=100, socket_timeout=5)
+            except TelegramError as e:
+                # сетевая ошибка не фатальна: сообщаем и повторяем
+                pending.put(f'(ошибка updates: {e} — повторяю...)')
+                stop.wait(2)
+                continue
+            for u in updates:
+                offset = u.get('update_id', offset or 0) + 1
+                if stop.is_set():
+                    break
+                m = u.get('message') or u.get('edited_message')
+                if not m or str((m.get('chat') or {}).get('id')) != str(chat):
+                    continue  # сообщения других чатов не показываем
+                if m.get('out'):
+                    continue  # своё исходящее (эхо MTProto)
+                frm = m.get('from') or {}
+                if my_id is not None and frm.get('id') == my_id:
+                    continue
+                received[0] += 1
+                learned.append(u)   # файл из целевого чата — в реестр
+                entry = _buf_entry(ui, u, m)   # история для /history
+                buf.append(entry)
+                if entry['line']:
+                    pending.put(entry['line'])
+            if learned:
+                _remember_files(ctx, learned)  # конфиг пишет только приёмник
+                learned = []   # обработанные не переписывать каждый цикл
+            # Мок-режимы отвечают мгновенно — не крутим CPU впустую
+            if not updates and time.monotonic() - t0 < 0.5:
+                stop.wait(0.25)
+
+    thread = threading.Thread(target=receiver, name='tg-chatting',
+                              daemon=True)
+    thread.start()
+
+    ui.info(f'chatting: чат {chat}' + (f' «{title}»' if title else '')
+            + '. Набранная строка уходит сразу; '
+              'Ctrl+C или пустая строка — выход.')
+    if hasattr(api, 'read_notify'):
+        ui.dim('   Отправленные сообщения помечаются временем отправки '
+               'и отметкой «прочитано» (MTProto).')
+    else:
+        ui.dim('   Примечание: Bot API не передаёт факт прочтения — '
+               'отметок «прочитано» не будет (в user-режиме есть).')
+    ui.dim('   ' + INCHAT_BANNER)
+
+    def drain():
+        """Показать накопленные строки (fallback без редактора)."""
+        while True:
+            try:
+                ui.print(pending.get_nowait())
+            except queue.Empty:
+                return
+
+    editor = None
+    if _can_use_editor():
+        from .editor import MsvcrtEditor
+        editor = MsvcrtEditor()
+
+    # Без редактора (stdin/stdout не терминал, например запуск из скрипта)
+    # основной поток висит на input() — входящим строкам нельзя копить в
+    # очереди до следующего Enter: отдельный поток печатает их сразу,
+    # по мере поступления. В редакторе так нельзя (перерисовка строки
+    # ввода) — там строки забирает pending ввода.
+    drainer = None
+    if editor is None:
+        def pipe_drainer():
+            while not stop.is_set():
+                try:
+                    line = pending.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                ui.print(line)
+
+        drainer = threading.Thread(target=pipe_drainer, name='tg-drain',
+                                   daemon=True)
+        drainer.start()
+
+    sent = 0
+    try:
+        while True:
+            try:
+                if editor is not None:
+                    # строка перерисовывается: сообщение собеседника →
+                    # строка стирается, сообщение печатается, промпт и
+                    # набранный текст возвращаются; erase_on_enter —
+                    # отправленная строка стирается, и строка «Вы: ...»
+                    # встаёт на её место (чат-лента вместо эха ввода)
+                    line = editor.read_line('→ ', history=hist,
+                                            pending=pending,
+                                            erase_on_enter=True)
+                else:
+                    line = input('→ ')
+            except EOFError:
+                sys.stdout.write('\n')
+                break
+            except KeyboardInterrupt:
+                sys.stdout.write('\n')
+                break
+            text = line.strip()
+            if text.startswith('/'):
+                # команда чата: собеседнику не уходит, обрабатывает клиент
+                toks = tokenize(text[1:])
+                word = toks[0].lower() if toks else ''
+                name, amb = _inchat_resolve(word)
+                if name in ('quit', 'exit'):
+                    break
+                if name is None:
+                    shown = f'/{word}' if word else '/'
+                    if amb:
+                        ui.error(f'Неоднозначная команда "{shown}": '
+                                 'кандидаты: '
+                                 + ', '.join('/' + a for a in amb))
+                    else:
+                        ui.error(f'Неизвестная команда "{shown}" — '
+                                 'список команд: /help')
+                    continue
+                try:
+                    if name == 'download':
+                        _inchat_download(ctx, chat, toks[1:], ui, buf)
+                    elif name == 'photo':
+                        _inchat_photo(ctx, chat, toks[1:], ui, buf)
+                    elif name == 'chat':
+                        _inchat_chat(ctx, chat, ui)
+                    elif name == 'members':
+                        _inchat_members(ctx, chat, toks[1:], ui, buf)
+                    elif name == 'edit':
+                        _inchat_edit(ctx, chat, toks[1:], ui)
+                    elif name == 'delete':
+                        _inchat_delete(ctx, chat, toks[1:], ui)
+                    elif name == 'react':
+                        _inchat_react(ctx, chat, toks[1:], ui)
+                    elif name == 'help':
+                        _inchat_help(ui)
+                    else:
+                        _inchat_history(buf, toks[1:], ui)
+                except (CommandError, TelegramError) as e:
+                    ui.error(e)
+                continue
+            if not text or text.lower() in ('exit', 'quit', '/exit',
+                                            '/quit'):
+                break
+            try:
+                msg = api.send_message(chat, text)
+                sent += 1
+                mid = msg.get('message_id')
+                sent_at = msg.get('date') or time.time()
+                if mid is not None:
+                    with sent_lock:
+                        sent_msgs[mid] = sent_at
+                ts = time.strftime('%H:%M:%S', time.localtime(sent_at))
+                # эхо набранной строки стирается — сообщение встаёт на его
+                # место (в редакторе это делает erase_on_enter, здесь — вручную)
+                if editor is None:
+                    _erase_last_input_line(line)
+                # своё сообщение — красным, хвост приглушённый; оба цвета
+                # зависят от msg_colors (colors off — строка полностью
+                # обычный текст)
+                ui.print(ui.paint(f'[{ts}] Вы: {text}', Colors.RED,
+                                  msg_color=True)
+                         + ui.paint(f' (отправлено '
+                                    f'#{mid if mid is not None else "?"})',
+                                    Colors.GRAY, msg_color=True))
+                # своё сообщение — в буфере сессии (для /history)
+                _own = {'message': {'message_id': mid,
+                                    'date': int(sent_at),
+                                    'chat': {'id': chat}, 'text': text,
+                                    'out': True}}
+                buf.append(_buf_entry(ui, _own, _own['message']))
+                if editor is None:
+                    drain()
+            except KeyboardInterrupt:
+                sys.stdout.write('\n')
+                break
+            except TelegramError as e:
+                ui.error(e)
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
+        if drainer is not None:
+            drainer.join(timeout=0.5)
+    drain()
+    ui.success(f'Выход из chatting: отправлено {sent}, '
+               f'получено {received[0]}.')
+
+
+def _erase_last_input_line(typed):
+    """Стереть последнюю эхо-строку ввода (фолбэк без msvcrt-редактора).
+
+    input() уже перевёл строку — поднимаемся на одну вверх и стираем её;
+    затем вывод отправленного сообщения встаёт на её место. Делается
+    только в живом терминале и только если строка точно умещается в
+    одну физическую (перенос строки сломал бы «подъём наверх»).
+    """
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    width = shutil.get_terminal_size().columns
+    if len('→ ') + len(typed) >= width:
+        return
+    sys.stdout.write('\x1b[1A\r\x1b[K')
+    sys.stdout.flush()

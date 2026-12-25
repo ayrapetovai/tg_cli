@@ -2735,3 +2735,41 @@ ceiling — промпт собирается как ход этой роли): 
 компактификации (_ceiling) считается в ходе со свежей ролью. Тесты:
 test_harness_session_store.py секция 12 (+3 проверки); миграция со
 старой схемы проверена отдельно (ALTER + round-trip admin-роли).
+
+## п82.3: инчат-REPL chatting — перенос в commands_chatting.py (2026-12-25, v1.48.229)
+
+commands.py — реестр, контекст, обработчики и диспетчер команд;
+интерактивный чат-режим cmd_chatting с /-командами чата (_inchat_*),
+буфером сессии (_MemHistory) и механикой приёмника/слива выводимых
+строк занимал в нём ~550 строк и тематически вытягивался в отдельный
+модуль (вторая REPL-механика после repl.py — п82.3 реестра
+предложений).
+
+Перенесено дословно в commands_chatting.py (587 строк, LF — прецедент
+п82.1/п82.2/п82.4): _can_use_editor, INCHAT_COMMANDS/INCHAT_BANNER/
+INCHAT_HELP_LINES, _inchat_resolve, _MemHistory, _buf_entry,
+_inchat_fetch/download/photo/history/chat/members/edit/delete/react/
+help, декоратор @command('chatting') и cmd_chatting (поток-приёмник
+входящих, drain/pipe_drainer, провязка MsvcrtEditor, диспетчер
+/-команд), _erase_last_input_line.
+
+Остались в commands.py (4163 → 3609 строк): _fmt_member и
+_members_report — их использует основная команда cmd_members (общие,
+не инчат); автодополнение/токенизация/резолв (tokenize,
+resolve_command, complete_command_*, resolve_chat_ref/file_ref) —
+ядро диспетчера, не тема чат-режима. Осиротевшие импорты
+threading/deque/Colors удалены (ноль использований в остатке).
+
+Связь модулей: commands_chatting импортирует из commands хелперы
+(CommandError, _int_arg, _members_report, _remember_files,
+_sender_name, command, default_download_dir, tokenize); commands
+импортирует commands_chatting голым импортом В КОНЦЕ файла —
+регистрация 'chatting' (алиас 'talk') происходит при импорте
+commands любым потребителем, а голый импорт не читает атрибуты
+модуля, поэтому цикл commands <-> commands_chatting безопасен в
+любом порядке импорта (оба порядка проверены раздельными
+интерпретаторами). Реэкспорт имён блока в commands.py не сделан:
+внешних потребителей нуль (grep по репозиторию), мишени monkeypatch
+тестов — все _agent_*/cmd_user/_new_user_api (вне блока). Слияние с
+repl.py (первый вариант реестра) не делалось: взаимный импорт
+сделал бы цикл хрупким.
