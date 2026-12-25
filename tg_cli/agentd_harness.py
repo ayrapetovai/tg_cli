@@ -24,7 +24,7 @@ from .agentd_util import (AGENT_TYPING_REFRESH, HARNESS_ERROR_TEXT,
                           HARNESS_SEND_RETRIES, HARNESS_SEND_RETRY_DELAY,
                           HARNESS_TYPING_SAFETY_CAP,
                           HARNESS_VISION_MAX_BYTES, HARNESS_VISION_MIME,
-                          _agent_image_info, _msg_plural)
+                          _agent_image_info, _chat_not_found, _msg_plural)
 from .agentd_tools import HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS
 
 
@@ -911,6 +911,14 @@ class HarnessMixin:
             except TelegramError as e:
                 self.log.error('harness: не отправлен ответ чат=%s (попытка %s/%s): %s',
                                cid, attempt, HARNESS_SEND_RETRIES, e)
+                if attempt == 1 and _chat_not_found(e):
+                    # п102 (решение владельца 2026-12-25): отдельная
+                    # пометка — сырой ошибки API недостаточно для
+                    # диагностики; один раз (дальнейшие попытки — та
+                    # же ошибка, шум не нужен)
+                    self.log.warning('harness: чат=%s — chat not found: '
+                                     'чат, вероятно, удалён или бот '
+                                     'исключён', cid)
                 if attempt < HARNESS_SEND_RETRIES:
                     # 429: серверная пауза (п73.3) — не жать, уважать её
                     ra = getattr(e, 'retry_after', None)

@@ -10,7 +10,7 @@ import time
 from .api import TelegramError
 from .agentd_util import (AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
                           SCHED_TASK_MARK, SCHED_TEXT_MARK,
-                          _sched_late_note)
+                          _chat_not_found, _sched_late_note)
 
 
 class TicksMixin:
@@ -101,7 +101,16 @@ class TicksMixin:
                 done.add(id(rec))
                 self._log_sent(rec['chat'], msg, rec['text'], 'queue',
                                (rec.get('kwargs') or {}).get('reply_to'))
-            except TelegramError:
+            except TelegramError as e:
+                if _chat_not_found(e) and not rec.get('gone'):
+                    # п102 (решение владельца 2026-12-25): отдельная
+                    # пометка (чат, вероятно, удалён или бот исключён);
+                    # один раз на запись — флаг в памяти (схема
+                    # реестра фиксирована, лишние поля не едут)
+                    rec['gone'] = True
+                    self.log.warning('очередь: чат=%s — chat not found: '
+                                     'чат, вероятно, удалён или бот '
+                                     'исключён', rec['chat'])
                 rec['tries'] = rec.get('tries', 0) + 1
                 changed = True
                 if rec['tries'] >= 3:
@@ -157,6 +166,12 @@ class TicksMixin:
                 # виток; confirm(False) вернёт разовое в активные
                 self.log.error('планировщик: не отправлено задание %s: %s',
                                rec['id'], e)
+                if _chat_not_found(e):
+                    # п102 (решение владельца 2026-12-25): отдельная
+                    # пометка (чат, вероятно, удалён или бот исключён)
+                    self.log.warning('планировщик: чат=%s — chat not '
+                                     'found: чат, вероятно, удалён или '
+                                     'бот исключён', rec['chat'])
                 try:
                     self.scheduler.confirm_delivered(rec['id'], False)
                 except Exception:

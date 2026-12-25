@@ -357,6 +357,14 @@ def _bot_cannot(e):
     return getattr(e, 'error_code', None) in (400, 403)
 
 
+def _chat_not_found(e):
+    """Ошибка отправки «chat not found» (Bot API 400): чат, вероятно,
+    удалён или бот исключён (п102, решение владельца 2026-12-25:
+    отдельная пометка в журнале — раньше видна была только сырая
+    ошибка API)."""
+    return 'chat not found' in str(e).lower()
+
+
 def _agent_voice_transcript(ctx, d):
     """Голосовое сообщение → {'text': ...} либо {'error': ...} (None — не голос).
 

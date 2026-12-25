@@ -404,6 +404,8 @@ class UserApi:
                                            events.MessageDeleted())
             self._client.add_event_handler(self._on_read,
                                            events.MessageRead())
+            self._client.add_event_handler(self._on_chat_action,
+                                           events.ChatAction())
 
         try:
             # Telethon/sqlite не создают родительские папки — гарантируем
@@ -634,6 +636,37 @@ class UserApi:
             if cid is None or not event.max_id:
                 return
             self.read_notify(int(cid), int(event.max_id))
+        except Exception:
+            pass  # обработчик не должен ронять соединение
+
+    def _on_chat_action(self, event):
+        """п102 (решение владельца 2026-12-25): ChatAction — события
+        жизни чата → очередь дренажа (ключ 'chat_action'; демон
+        логирует в журнал). Пушатся ТОЛЬКО события состава/создания
+        (участник пришёл/вышел/исключён, чат создан) — смена темы/
+        фото, закрепление не логируются (шуму владельца не нужны).
+        Обработчик не должен ронять соединение."""
+        try:
+            cid = getattr(event, 'chat_id', None)
+            if cid is None:
+                return
+            if not (event.user_joined or event.user_added
+                    or event.user_left or event.user_kicked
+                    or event.created):
+                return
+            self._push('chat_action', {
+                'chat_id': cid,
+                # имя — из кэша сущностей (marked id совпадает с
+                # ключами _remember_names), иначе — из события
+                'chat': (self._entity_names.get(cid)
+                         or event.new_title),
+                'user_ids': list(getattr(event, 'user_ids', None) or []),
+                'joined': bool(event.user_joined),
+                'added': bool(event.user_added),
+                'left': bool(event.user_left),
+                'kicked': bool(event.user_kicked),
+                'created': bool(event.created),
+            })
         except Exception:
             pass  # обработчик не должен ронять соединение
 

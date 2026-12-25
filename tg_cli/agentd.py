@@ -56,7 +56,8 @@ from .agentd_proto import (BIND_RETRY_SEC, BIND_RETRY_STEP,
 from .agentd_spawn import (DETACH_ENV, RESTART_PORT_WAIT, spawn_detached,
                            wait_port_free)
 from .agentd_updates import (REPLY_TEXT_LIMIT, _agent_msg, _answer_cb,
-                             _reply_fragment)
+                             _chat_action_log, _reply_fragment,
+                             _service_event)
 from .agentd_util import (AGENT_BACKOFF_BASE, AGENT_BACKOFF_CAP,
                           AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
                           ALLOWED_UPDATES, ASK_TIMEOUT_DEFAULT,
@@ -77,7 +78,8 @@ from .agentd_util import (AGENT_BACKOFF_BASE, AGENT_BACKOFF_CAP,
                           SENT_TEXT_CAP, USER_LOGIN_RETRY_SEC,
                           USER_UPDATES_DRAIN_SEC, _agent_image_info,
                           _agent_voice_transcript, _bot_cannot,
-                          _fmt_uptime, _msg_plural, _rank_contacts)
+                          _chat_not_found, _fmt_uptime, _msg_plural,
+                          _rank_contacts)
 from .agentd_tools import (HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS,
                            HARNESS_TOOL_SCHEMAS)
 
@@ -844,12 +846,31 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         if not items:
             return 0
         n = len(items)
+        # п102 (решение владельца 2026-12-25): служебные события
+        # (ChatAction — участник пришёл/вышел/исключён, чат создан) →
+        # журнал, НЕЗАВИСИМО от chat_history: в историю служебные не
+        # пишем (решение владельца), но журнал пишется и при выключен
+        # зеркале. Свой аккаунт покинул чат — WARNING (владелец должен
+        # узнать, почему чат молчит)
+        for u in items:
+            if isinstance(u, dict) and u.get('chat_action') is not None:
+                with self.lock:
+                    uid = (getattr(self, '_user_info', None)
+                           or {}).get('id')
+                rec = _chat_action_log(u['chat_action'], uid)
+                if rec is not None:
+                    if rec[0] == 'warning':
+                        self.log.warning(rec[1])
+                    else:
+                        self.log.info(rec[1])
         ch = getattr(self, '_chathistory', None)
         if (ch is not None
                 and getattr(self.cfg, 'harness_mirror_user_chats', True)):
             for u in items:
                 if not isinstance(u, dict):
                     continue
+                if 'chat_action' in u:
+                    continue   # п102: служебное — только журнал
                 try:
                     d = _agent_msg(u, allow_out=True)
                 except Exception:
@@ -949,6 +970,18 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             new += 1
             with self.lock:
                 self.raw_ring.append(u)   # сырой апдейт — в кольцо (tail)
+            # п102 (решение владельца 2026-12-25): служебные события
+            # жизни чата → журнал (до фильтра _agent_msg: служебные
+            # сообщения без контента он отсеивает молча). В inbox и
+            # харнес не кладём, в chat_history не пишем — только
+            # журнал; поток дальше идёт как прежде (у служебного
+            # апдейта _agent_msg — None)
+            svc = _service_event(u)
+            if svc is not None:
+                if svc[0] == 'warning':
+                    self.log.warning(svc[1])
+                else:
+                    self.log.info(svc[1])
             if u.get('callback_query'):
                 # нажатие кнопки отвечаем всегда (даже если чат
                 # отфильтрован сессией) — иначе «крутилка» вечная

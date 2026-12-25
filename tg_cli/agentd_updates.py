@@ -317,3 +317,122 @@ def _agent_msg(u, allow_out=False):
             if fo.get('message_id') is not None:
                 d['forward_mid'] = fo['message_id']
     return d
+
+
+# п102 (решение владельца 2026-12-25): служебные события жизни чата →
+# журнал (journal.log). Охват — все режимы (bot — апдейты, user —
+# Telethon ChatAction); в inbox/харнес не кладём (модели шум не
+# нужен), в chat_history не пишем — только журнал. Формат — как у
+# бан-лога: чат, событие, имя чата; уровни: INFO — пришёл/вышел/
+# создана группа, WARNING — исключён/ограничен/свой аккаунт покинул
+# чат (владелец должен узнать, почему чат молчит).
+
+
+def _svc_base(cid, title):
+    """Основа строки служебного лога: чат + имя (если есть)."""
+    s = f'служебное: чат={cid}'
+    if title:
+        s += f' имя={title!r}'
+    return s
+
+
+def _service_event(u):
+    """Служебный апдейт Bot API → ('info'|'warning', текст журнала)
+    или None (не служебное событие).
+
+    Источники (Bot API): my_chat_member — статус БОТА в чате
+    (добавлен/вышел/исключён/ограничен/создан); message со служебными
+    полями — new_chat_members/left_chat_member (состав),
+    migrate_from/migrate_to (миграция группы),
+    group_chat_created/supergroup_chat_created (создание группы).
+    my_chat_member пишется только при смене статуса (old != new) —
+    иначе шум. «Чат удалён» отдельным типом не гарантировано —
+    диагностика по ошибке отправки «chat not found» (_chat_not_found,
+    пометка в журнале)."""
+    cm = u.get('my_chat_member')
+    if isinstance(cm, dict):
+        chat = cm.get('chat') or {}
+        new_s = (cm.get('new_chat_member') or {}).get('status')
+        old_s = (cm.get('old_chat_member') or {}).get('status')
+        if not new_s or new_s == old_s:
+            return None
+        base = _svc_base(_id_str(chat.get('id')),
+                         chat.get('title') or chat.get('first_name'))
+        if new_s == 'created':
+            return 'info', base + ' событие=чат создан'
+        if new_s == 'kicked':
+            return 'warning', base + ' событие=бот исключён из чата'
+        if new_s == 'restricted':
+            return 'warning', base + ' событие=бот ограничен'
+        if new_s == 'left':
+            return 'info', base + ' событие=бот вышел из чата'
+        if new_s in ('member', 'administrator', 'owner'):
+            if old_s in (None, 'left', 'kicked'):
+                return 'info', base + ' событие=бот добавлен в чат'
+            return 'info', base + f' событие=права бота: {new_s}'
+        return 'info', base + f' событие=статус бота: {new_s}'
+    m = u.get('message')
+    if isinstance(m, dict):
+        chat = m.get('chat') or {}
+        base = _svc_base(_id_str(chat.get('id')),
+                         chat.get('title') or chat.get('first_name'))
+        mf = m.get('migrate_from')
+        if isinstance(mf, dict) and mf.get('id') is not None:
+            return ('info', base + ' событие=миграция: чат мигрировал '
+                    'с чата=' + _id_str(mf['id']))
+        mt = m.get('migrate_to')
+        if isinstance(mt, dict) and mt.get('id') is not None:
+            return ('info', base + ' событие=миграция: чат мигрирует '
+                    'на чат=' + _id_str(mt['id']))
+        if m.get('group_chat_created') or m.get('supergroup_chat_created'):
+            return 'info', base + ' событие=группа создана'
+        nm = m.get('new_chat_members')
+        if isinstance(nm, list) and nm:
+            names = [_sender_name(x) or str(x.get('id'))
+                     for x in nm if isinstance(x, dict)]
+            if names:
+                return ('info', base + ' событие=участник(и) пришли: '
+                        + ', '.join(names))
+        lm = m.get('left_chat_member')
+        if isinstance(lm, dict):
+            name = _sender_name(lm) or str(lm.get('id'))
+            return 'info', base + f' событие=участник вышел: {name}'
+    return None
+
+
+def _chat_action_log(p, my_id=None):
+    """ChatAction user-режима (user_api._on_chat_action → очередь
+    дренажа) → ('info'|'warning', текст журнала) или None (событие не
+    логируем: смена темы/фото, закрепление — не жизнь состава).
+
+    Свой аккаунт (my_id в user_ids — marked id пользователя совпадает
+    с исходным): вышел/исключён — WARNING; Telethon не различает
+    добровольный выход и исключение (UpdateChatParticipantDelete) —
+    метка честная. Прочие участники — INFO."""
+    if not isinstance(p, dict):
+        return None
+    cid = p.get('chat_id')
+    if cid is None:
+        return None
+    title = p.get('chat')
+    base = f'служебное (user): чат={cid}'
+    if title:
+        base += f' имя={title!r}'
+    uids = ', '.join(str(x) for x in (p.get('user_ids') or []))
+    mine = my_id is not None and str(my_id) in uids
+    if p.get('created'):
+        return 'info', base + ' событие=чат создан'
+    if p.get('kicked'):
+        if mine:
+            return 'warning', base + ' событие=аккаунт исключён из чата'
+        return 'info', base + ' событие=участник исключён: ' + uids
+    if p.get('left'):
+        if mine:
+            return ('warning', base + ' событие=аккаунт покинул чат '
+                    '(вышел или исключён — источник не различает)')
+        return 'info', base + ' событие=участник вышел: ' + uids
+    if p.get('joined') or p.get('added'):
+        how = 'пришёл сам' if p.get('joined') else 'добавлен'
+        who = 'аккаунт' if mine else 'участник'
+        return 'info', base + f' событие={who} {how}: ' + uids
+    return None
