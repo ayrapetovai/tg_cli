@@ -813,7 +813,8 @@ class _Harness18:
                images=None, chat_title=None,   # п58: картинки; п68:
                session_key=None,               # контекст чата; п101:
                steer_drain=None,               # ключ сессии;
-               steer_restore=None):            # steering 2026-12-20
+               steer_restore=None,             # steering 2026-12-20
+               on_activity=None):              # п118.1: живая сводка
         # (ask — только текст, без заголовка); колбэки демона —
         # фейк их не использует
         self.calls18.append((chat_id, text, is_admin, author_id))

@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты п118: verbose — сводка активности хода (решения
-владельца 2026-12-25).
+"""Юнит-тесты п118/п118.1: ЖИВАЯ сводка активности хода (verbose).
 
-Демон БЕЗ участия LLM дописывает сводку активности хода в чат:
-строки — текст-наррация модели рядом с вызовами либо фразы
-категорий тулзов; дописывание — редактирование сообщения ответа
-(полный текст + новая строка), рендер — markdown-политика ответа.
-Гейты: harness.verbosity (dialog/verbose/verbatim; дефолт dialog);
-только ходы админа (user-роли всегда dialog); тулзов не было —
-сводки нет; итог send-тула не правится (сводка новым сообщением);
-системные ответы не сводятся; доставка ответа не удалась —
-сводка пропускается.
+Решения владельца 2026-12-25: демон БЕЗ участия LLM ведёт в чат
+сообщение-сводку активности хода — ОТДЕЛЬНОЕ сообщение, которое
+РАСТЁТ по мере отработки тулзов (первая строка — send, следующие
+дописываются правкой того же сообщения; «дописываем в предыдущее
+сообщение, если оно есть»). Строки — текст-наррация модели рядом с
+вызовами либо фразы категорий тулзов; рендер — markdown-политика
+ответа. Гейты: harness.verbosity (dialog/verbose/verbatim; дефолт
+dialog); только ходы админа (user-роли всегда dialog); тулзов не
+было — сводки нет; системные ответы не сводятся. п118.1 — живой
+вывод на границах итераций (callback on_activity харнеса), а не
+дописывание в конец ответа (как было в п118 v1).
 
 Запуск: python test_verbosity.py (cwd не важен).
 """
@@ -18,7 +19,6 @@ import json
 import shutil
 import sys
 import tempfile
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,8 +30,8 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 from tg_cli import agentd
 from tg_cli import secrets_store
 from tg_cli.agentd_harness import (_TURN_SUMMARY_LINE_CAP,
-                                   _turn_summary_line,
-                                   _turn_summary_lines)
+                                   _TURN_SUMMARY_TOTAL_CAP,
+                                   _turn_summary_line)
 from tg_cli.api import TelegramError
 from tg_cli.config import Config
 from tg_cli.harness import Harness, LLMError
@@ -97,7 +97,7 @@ check('конфиг: мусор — dialog',
       all(make_cfg({'verbosity': v}).harness_verbosity == 'dialog'
           for v in (123, '', 'x', None, ['verbose'], True)))
 
-# ---- B. Харнес: сбор активности итераций ---------------------------
+# ---- B. Харнес: сбор активности + живой callback -------------------
 
 
 class FakeLLM:
@@ -120,27 +120,44 @@ def _resp(text, calls=None, total=10):
                       'total_tokens': total}}
 
 
-llm = FakeLLM([
+_TOOLS = [{'type': 'function',
+           'function': {'name': 'read', 'description': 'чтение',
+                        'parameters': {}}}]
+
+seen = []
+h = Harness(FakeLLM([
     _resp('изучаю файлы',
           [{'id': '1', 'name': 'read', 'arguments': '{}'}]),
     _resp('готово'),
-])
-h = Harness(llm, executor=lambda name, args: 'ok',
-            tool_schemas=[{'type': 'function',
-                           'function': {'name': 'read',
-                                        'description': 'чтение',
-                                        'parameters': {}}}],
-            max_iters=5)
-r = h.handle(10, 'посмотри', is_admin=True)
-check('харнес: активность — текст модели + имена тулзов итерации',
-      r['activity'] == [{'text': 'изучаю файлы', 'tools': ['read']}])
+]), executor=lambda name, args: 'ok', tool_schemas=_TOOLS, max_iters=5)
+r = h.handle(10, 'посмотри', is_admin=True,
+             on_activity=lambda act: seen.append(act))
+check('харнес: callback на итерацию с тулзами (текст + имена)',
+      seen == [{'text': 'изучаю файлы', 'tools': ['read']}])
 check('харнес: ответ и счётчик итераций как обычно',
       r['text'] == 'готово' and r['iterations'] == 1)
+check('харнес: активность собрана как раньше (ключ результата)',
+      r['activity'] == [{'text': 'изучаю файлы', 'tools': ['read']}])
 
+seen2 = []
 h2 = Harness(FakeLLM([_resp('простой ответ')]))
-r2 = h2.handle(11, 'привет', is_admin=True)
-check('харнес: тулзов не было — активность пуста',
-      r2['activity'] == [])
+r2 = h2.handle(11, 'привет', is_admin=True,
+               on_activity=lambda a: seen2.append(a))
+check('харнес: тулзов не было — callback не вызван, активность пуста',
+      seen2 == [] and r2['activity'] == [])
+
+
+def _bad_hook(act):
+    raise RuntimeError('сбой хука')
+
+
+h3 = Harness(FakeLLM([
+    _resp('ok', [{'id': '1', 'name': 'read', 'arguments': '{}'}]),
+    _resp('готово'),
+]), executor=lambda name, args: 'ok', tool_schemas=_TOOLS, max_iters=5)
+r3 = h3.handle(12, 'посмотри', is_admin=True, on_activity=_bad_hook)
+check('харнес: провал callback хода не роняет (ответ цел)',
+      r3['text'] == 'готово' and r3['iterations'] == 1)
 
 # ---- C. Строки сводки (чистые функции) -----------------------------
 
@@ -150,7 +167,7 @@ check('строка: текст модели приоритетнее катег
 check('строка: текст усечён до потолка',
       (lambda t: t.startswith('x' * _TURN_SUMMARY_LINE_CAP)
        and t.endswith('…'))(
-          _turn_summary_line({'text': 'x' * 900, 'tools': []})))
+           _turn_summary_line({'text': 'x' * 900, 'tools': []})))
 check('строка: категории тулзов без дублей',
       _turn_summary_line({'text': None,
                           'tools': ['read', 'glob', 'grep']})
@@ -168,14 +185,8 @@ check('строка: доставочные тулзы — не рабочая �
       == '')
 check('строка: неизвестный тул — по имени',
       _turn_summary_line({'tools': ['custom']}) == 'использую custom')
-check('строки: по одной на итерацию',
-      _turn_summary_lines([{'text': 'а', 'tools': ['read']},
-                           {'text': None, 'tools': ['write']}])
-      == ['а', 'правлю файлы'])
-check('строки: пустая активность — пусто',
-      _turn_summary_lines([]) == [] and _turn_summary_lines(None) == [])
 
-# ---- D/E. Демон: sent_out, дописывание, фолбэки --------------------
+# ---- D. Демон: живой хук сводки (_live_summary_hook) ---------------
 
 
 class SumAPI:
@@ -207,89 +218,93 @@ _SEC = {'enabled': True, 'model': 'm'}
 
 api = SumAPI()
 d = make_daemon(api, _SEC)
-box = []
-ok = d._send_answer('100', 'ответ', sent_out=box)
-check('_send_answer: sent_out — сообщение при успехе',
-      ok is True and len(box) == 1 and box[0]['message_id'] == 101)
-check('_send_answer: без sent_out — как прежде (True)',
-      d._send_answer('100', 'ответ') is True)
-
-# Провал доставки: все попытки — TelegramError; очередь (tries=2)
-_real_sleep = time.sleep
-slept = []
-time.sleep = lambda s: slept.append(s)
-try:
-    class FailAPI(SumAPI):
-        def send_message(self, chat, text, **kw):
-            self.n += 1
-            raise TelegramError('сетевой сбой')
-
-    api_f = FailAPI()
-    d_f = make_daemon(api_f, _SEC)
-    box_f = []
-    ok_f = d_f._send_answer('100', 'ответ', sent_out=box_f)
-    check('_send_answer: провал — False, sent_out пуст, очередь на месте',
-          ok_f is False and box_f == [] and len(d_f.queue) == 1)
-finally:
-    time.sleep = _real_sleep
-
-api = SumAPI()
-d = make_daemon(api, _SEC)
-d._append_turn_summary('100', '**жирный** ответ', {'message_id': 42},
-                       [{'text': None, 'tools': ['read', 'shell']}])
-check('сводка: дописана правкой сообщения ответа (одна)',
-      len(api.edited) == 1 and api.edited[0][0] == '100'
-      and api.edited[0][1] == 42 and not api.sent)
-full = api.edited[0][2]
-check('сводка: полный текст + строка; рендер как у ответа (HTML)',
-      full.startswith('<b>жирный</b>') and 'ответ' in full
-      and 'изучаю файлы, выполняю команды' in full)
-check('сводка: parse_mode=HTML (markdown-политика)',
+hook = d._live_summary_hook('100')
+hook({'text': 'изучаю файлы', 'tools': ['read']})
+check('живая: первая строка — сообщение создано (send), чат верен',
+      len(api.sent) == 1 and api.sent[0][0] == '100'
+      and api.sent[0][1] == 'изучаю файлы' and not api.edited)
+hook({'text': None, 'tools': ['write']})
+check('живая: вторая строка — выросла правкой (полный блок)',
+      len(api.edited) == 1 and api.edited[0][1] == 101
+      and 'изучаю файлы' in api.edited[0][2]
+      and 'правлю файлы' in api.edited[0][2])
+check('живая: рендер как у ответа (parse_mode=HTML)',
       api.edited[0][3].get('parse_mode') == 'HTML')
+hook({'text': None, 'tools': ['write']})
+check('живая: соседний дубль — без новой правки', len(api.edited) == 1)
 
-api2 = SumAPI(edit_fails=True)
-d2 = make_daemon(api2, _SEC)
-d2._append_turn_summary('100', 'ответ', {'message_id': 42},
-                        [{'text': 'наррация', 'tools': []}])
-check('сводка: провал правки — фолбэк отдельным сообщением',
-      not api2.edited and len(api2.sent) == 1
-      and api2.sent[0][1] == 'наррация')
+api_d = SumAPI()
+d_d = make_daemon(api_d, _SEC)
+hook_d = d_d._live_summary_hook('100')
+hook_d({'text': None, 'tools': ['send', 'forward']})
+check('живая: только доставочные тулзы — сообщение не создано',
+      not api_d.sent and not api_d.edited)
 
-api3 = SumAPI()
-d3 = make_daemon(api3, _SEC)
-d3._append_turn_summary('100', 'внутренний', None,
-                        [{'text': None, 'tools': ['read']}])
-check('сводка: сообщения нет — новое сообщение',
-      not api3.edited and len(api3.sent) == 1
-      and api3.sent[0][1] == 'изучаю файлы')
 
-api4 = SumAPI()
-d4 = make_daemon(api4, _SEC)
-d4._append_turn_summary('100', 'ответ', {'message_id': 1}, [])
-check('сводка: активности нет — вызовов нет',
-      not api4.edited and not api4.sent)
+api_e = SumAPI(edit_fails=True)
+d_e = make_daemon(api_e, _SEC)
+hook_e = d_e._live_summary_hook('100')
+hook_e({'text': 'а', 'tools': ['read']})
+check('живая: создание удалось (send при edit_fails)',
+      len(api_e.sent) == 1)
+hook_e({'text': 'б', 'tools': ['write']})
+check('живая: провал правки — рост прекращён, ход не упал',
+      not api_e.edited)
 
-# ---- F. End-to-end: _harness_answer с режимами ---------------------
+
+class FailSendAPI(SumAPI):
+    def send_message(self, chat, text, **kw):
+        self.n += 1
+        raise TelegramError('сетевой сбой')
+
+
+api_s = FailSendAPI()
+d_s = make_daemon(api_s, _SEC)
+hook_s = d_s._live_summary_hook('100')
+hook_s({'text': 'а', 'tools': ['read']})
+hook_s({'text': 'б', 'tools': ['write']})
+check('живая: провал создания — одна попытка, рост прекращён',
+      api_s.n == 1 and not api_s.edited)
+
+api_c = SumAPI()
+d_c = make_daemon(api_c, _SEC)
+hook_c = d_c._live_summary_hook('100')
+big = 'x' * 400   # строка 401 символ (ниже потолка строки 500)
+for i in range(10):
+    hook_c({'text': f'{big}{i}', 'tools': ['read']})
+# сумма легла в потолок (_TURN_SUMMARY_TOTAL_CAP): 7 строк встало
+# (1 send + 6 правок), остальные отброшены
+check('живая: потолок суммы — сообщение не растёт сверх',
+      len(api_c.sent) == 1 and len(api_c.edited) == 6)
+
+# ---- E. End-to-end: _harness_answer с живой сводкой ----------------
 
 
 class FakeHarness:
-    def __init__(self, r=None, exc=None):
+    """handle: записывает on_activity; при exc — бросает; иначе
+    зовёт callback на каждый act из acts (имитация границ итераций)."""
+
+    def __init__(self, r=None, exc=None, acts=None):
         self.r = r
         self.exc = exc
+        self.acts = acts or []
+        self.got = 'unset'
 
     def handle(self, *a, **kw):
+        self.got = kw.get('on_activity', 'MISSING')
         if self.exc is not None:
             raise self.exc
+        if callable(self.got):
+            for act in self.acts:
+                self.got(act)
         return self.r
 
 
-def _result(sent=False, activity=None):
+def _result(sent=False):
     return {'text': 'готово', 'iterations': 2,
             'usage': {'prompt_tokens': 5, 'completion_tokens': 5,
                       'total_tokens': 10, 'cached_tokens': 0},
-            'limited': False, 'sent': sent,
-            'activity': activity if activity is not None
-            else [{'text': 'работаю', 'tools': ['read']}]}
+            'limited': False, 'sent': sent}
 
 
 MSG = {'text': 'сделай', 'message_id': 5, 'admin': True}
@@ -297,43 +312,48 @@ MSG = {'text': 'сделай', 'message_id': 5, 'admin': True}
 api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
-d.harness = FakeHarness(r=_result())
+fh = FakeHarness(r=_result(), acts=[{'text': 'работаю', 'tools': ['read']}])
+d.harness = fh
 d._harness_answer('100', dict(MSG))
-check('e2e verbose: ответ доставлен, сводка дописана в него',
-      len(api.sent) == 1 and api.sent[0][1] == 'готово'
-      and len(api.edited) == 1 and api.edited[0][1] == 101
-      and 'работаю' in api.edited[0][2])
+check('e2e verbose: callback передан харнесу', callable(fh.got))
+check('e2e verbose: живая сводка создана + ответ доставлен отдельно',
+      len(api.sent) == 2 and api.sent[0][1] == 'работаю'
+      and api.sent[1][1] == 'готово' and not api.edited)
 
 api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm'})   # dialog — дефолт
-d.harness = FakeHarness(r=_result())
+fh = FakeHarness(r=_result(), acts=[{'text': 'работаю', 'tools': ['read']}])
+d.harness = fh
 d._harness_answer('100', dict(MSG))
-check('e2e dialog: ответ как обычно, сводки нет',
-      len(api.sent) == 1 and api.sent[0][1] == 'готово' and not api.edited)
+check('e2e dialog: callback не передан, сводки нет',
+      fh.got is None and len(api.sent) == 1
+      and api.sent[0][1] == 'готово' and not api.edited)
 
 api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
-d.harness = FakeHarness(r=_result())
+fh = FakeHarness(r=_result(), acts=[{'text': 'работаю', 'tools': ['read']}])
+d.harness = fh
 msg_user = {'text': 'привет', 'message_id': 6}    # admin нет
 d._harness_answer('100', msg_user)
-check('e2e user-роль: verbose не действует — сводки нет',
-      len(api.sent) == 1 and not api.edited)
+check('e2e user-роль: verbose не действует — callback не передан',
+      fh.got is None and len(api.sent) == 1 and not api.edited)
 
 api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
-d.harness = FakeHarness(r=_result(sent=True))
+fh = FakeHarness(r=_result(sent=True),
+                 acts=[{'text': 'работаю', 'tools': ['read']}])
+d.harness = fh
 d._harness_answer('100', dict(MSG))
-check('e2e итог через тул: ответ не пересылают, сводка — новым '
-      'сообщением',
-      len(api.sent) == 1 and api.sent[0][1] == 'работаю'
-      and not api.edited)
+check('e2e итог через тул: ответ не пересылают, живая сводка на месте',
+      len(api.sent) == 1 and api.sent[0][1] == 'работаю' and not api.edited)
 
 api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
-d.harness = FakeHarness(exc=LLMError('провайдер упал'))
+fh = FakeHarness(exc=LLMError('провайдер упал'))
+d.harness = fh
 d._harness_answer('100', dict(MSG))
 check('e2e сбой модели: квитанция доставлена, сводки нет',
       len(api.sent) == 1 and not api.edited)
@@ -341,10 +361,11 @@ check('e2e сбой модели: квитанция доставлена, св�
 api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
-d.harness = FakeHarness(r=_result(activity=[]))
+fh = FakeHarness(r=_result(), acts=[])   # тулзов не было
+d.harness = fh
 d._harness_answer('100', dict(MSG))
-check('e2e ход без тулзов: сводка не дописывается',
-      len(api.sent) == 1 and not api.edited)
+check('e2e ход без тулзов: сводка не создаётся',
+      len(api.sent) == 1 and api.sent[0][1] == 'готово' and not api.edited)
 
 shutil.rmtree(TMP, ignore_errors=True)
 

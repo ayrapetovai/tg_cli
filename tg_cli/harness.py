@@ -1220,7 +1220,7 @@ class Harness:
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
                images=None, chat_title=None, session_key=None,
-               steer_drain=None, steer_restore=None):
+               steer_drain=None, steer_restore=None, on_activity=None):
         """Обработать одно сообщение до конца. Возврат:
         {'text': ответ, 'iterations': раундов, 'usage': {токены},
          'limited': попалась на потолок или нет, 'sent': доставочный
@@ -1236,6 +1236,12 @@ class Harness:
         история хода откачена (как при LLMError), steer-сообщения
         возвращены в inbox, вместо ответа — квитанция прерывания
         {'interrupted': True, 'system': True, 'text': ⏹ ...}.
+
+        on_activity — п118.1: callback живой сводки хода (verbose).
+        Вызывается на каждой границе итерации с тулзами (ДО
+        исполнения тулзов) с dict {'text', 'tools'} — демон ведёт
+        сообщение-сводку в чате без участия LLM. Провал callback
+        хода не роняет (сводка — косметика).
 
         images — картинки сообщения (п58): список {'name', 'mime',
         'url'} (url — data-URL base64). В историю сессии НЕ попадают —
@@ -1368,7 +1374,8 @@ class Harness:
                     session, sys_text, tools, usage,
                     img_msg=user_msg if images else None,
                     images=images, chat_key=skey,
-                    steer_drain=steer_drain, effort=effort)
+                    steer_drain=steer_drain, effort=effort,
+                    on_activity=on_activity)
             except LLMError as e:
                 # неотвеченное — откат (согласованность); если компактификация
                 # за ход подменила историю — mark устарел, чекпоинт не трогаем
@@ -1453,15 +1460,17 @@ class Harness:
             self.sessions.persist(skey, session)
 
     def _loop(self, session, sys_text, tools, usage, img_msg=None,
-              images=None, chat_key=None, steer_drain=None, effort=None):
+              images=None, chat_key=None, steer_drain=None, effort=None,
+              on_activity=None):
         iterations = 0
         wrap_at = max(1, self.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
         tool_imgs = []   # п62: картинки view_image — видимы в ходу
         sent = False     # п84: доставочный вызов в последнем раунде
-        # п118: активность итераций с тулзами — для сводки хода
-        # (verbose, agentd_harness._append_turn_summary): текст
-        # модели рядом с вызовами + имена тулзов. При ошибке/
+        # п118/п118.1: активность итераций с тулзами — для сводки
+        # хода (verbose, agentd_harness._live_summary_hook, callback
+        # on_activity): текст модели рядом с вызовами + имена тулзов.
+        # При ошибке/
         # прерывании ход откачен — активность не нужна (возврат
         # только на успешном пути)
         activity = []
@@ -1533,8 +1542,18 @@ class Harness:
                 # сводки verbose): текст модели рядом с вызовами
                 # (наррация — данные уже есть, доп. вызов LLM не
                 # нужен) + имена тулзов
-                activity.append({'text': resp.get('text'),
-                                 'tools': [c.get('name') for c in calls]})
+                act = {'text': resp.get('text'),
+                       'tools': [c.get('name') for c in calls]}
+                activity.append(act)
+                # п118.1: живая сводка — callback на границе итерации
+                # (ДО исполнения тулзов): демон ведёт сообщение-сводку
+                # в чате. Провал callback хода не роняет (сводка —
+                # косметика)
+                if on_activity is not None:
+                    try:
+                        on_activity(act)
+                    except Exception:
+                        pass
                 sent = False   # п84: счётчик сбрасывается на раунд
                 for call in calls:
                     # Жёсткое прерывание (п50): перед исполнением
