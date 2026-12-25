@@ -71,6 +71,15 @@ HARNESS_DEFAULTS = {
                                   # None — не передавать; только ходы
                                   # админа (решение владельца
                                   # 2026-12-24)
+    'verbosity': 'dialog',        # режим промежуточного вывода хода
+                                  # (п118, решение владельца
+                                  # 2026-12-25): dialog — только
+                                  # ответ; verbose — сводка
+                                  # активностей дописывается в
+                                  # ответ хода; verbatim —
+                                  # зарезервирован (размышления +
+                                  # счётчики — не реализован,
+                                  # работает как dialog)
     'counter_update_interval': 30,  # интервал сохранения счётчиков
                                   # токенов (п92, владелец
                                   # 2026-12-22): минуты; 0 —
@@ -940,6 +949,21 @@ class Config:
         жёсткий отказ старта при enabled — harness_config_error."""
         return _harness_reasoning_effort(
             self.harness.get('reasoning_effort'))
+
+    @property
+    def harness_verbosity(self):
+        """Режим промежуточного вывода хода (п118, решение владельца
+        2026-12-25): dialog (дефолт — только ответ) / verbose (сводка
+        активностей дописывается демоном в ответ хода; только ходы
+        админа — user-роли всегда dialog, параметр на них не действует)
+        / verbatim (зарезервирован: размышления + счётчики тулзов —
+        не реализован, поведение как dialog). Мусор/пусто — dialog."""
+        v = self.harness.get('verbosity')
+        if not isinstance(v, str):
+            return HARNESS_DEFAULTS['verbosity']
+        v = v.strip().lower()
+        return v if v in ('dialog', 'verbose', 'verbatim') \
+            else HARNESS_DEFAULTS['verbosity']
 
     @property
     def harness_counter_update_interval(self):

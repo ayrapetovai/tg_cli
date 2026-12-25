@@ -26,6 +26,72 @@ from .agentd_util import (AGENT_TYPING_REFRESH, HARNESS_ERROR_TEXT,
                           HARNESS_VISION_MAX_BYTES, HARNESS_VISION_MIME,
                           _agent_image_info, _chat_not_found, _msg_plural)
 from .agentd_tools import HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS
+from .harness_proc import shell_tool_name
+
+
+# п118: verbose — категории тулзов → фразы сводки активности (решение
+# владельца 2026-12-25: строка только текст, демон делает её БЕЗ
+# участия LLM). Приоритет: если модель написала текст рядом с
+# вызовами — строкой служит этот текст (наррация: данные уже есть в
+# ответе, доп. вызов LLM не нужен); иначе — фраза категории.
+# Неизвестный тул — «использую <имя>».
+_TURN_SUMMARY_SHELL = {'shell', shell_tool_name()}   # имя платформы (п113) + алиас
+# Доставочные тулзы (send/send_media/forward — механизм доставки п84)
+# не считаются рабочей активностью: сводка описывает работу, доставка
+# — не работа (итог от тула остаётся как есть — решение владельца
+# 2026-12-25). Текст-наррация рядом с таким вызовом строкой остаётся.
+_TURN_SUMMARY_DELIVERY = frozenset({'send', 'send_media', 'forward'})
+_TURN_SUMMARY_CATEGORIES = (
+    (('read', 'glob', 'grep', 'view_image'), 'изучаю файлы'),
+    (('python',), 'выполняю код'),
+    (('write', 'edit'), 'правлю файлы'),
+    (('webfetch', 'websearch'), 'изучаю веб'),
+    (('edit_message', 'delete', 'react', 'pin', 'unpin', 'pinned'),
+     'управляю сообщениями'),
+)
+_TURN_SUMMARY_LINE_CAP = 500   # потолок длины строки (символов)
+
+
+def _turn_summary_line(act):
+    """Одна строка сводки за итерацию хода: текст модели (с усечением
+    до потолка) или фразы категорий тулзов (без дублей). Пустая
+    строка — итерация не даёт вклада (тулзы доставочные, текста нет)."""
+    act = act or {}
+    text = str(act.get('text') or '').strip()
+    if text:
+        if len(text) > _TURN_SUMMARY_LINE_CAP:
+            text = text[:_TURN_SUMMARY_LINE_CAP].rstrip() + '…'
+        return text
+    phrases = []
+    for name in (act.get('tools') or ()):
+        n = str(name or '')
+        if not n or n in _TURN_SUMMARY_DELIVERY:
+            continue
+        if n in _TURN_SUMMARY_SHELL:
+            phrase = 'выполняю команды'
+        else:
+            phrase = None
+            for names, p in _TURN_SUMMARY_CATEGORIES:
+                if n in names:
+                    phrase = p
+                    break
+            if phrase is None:
+                phrase = f'использую {n}'
+        if phrase not in phrases:
+            phrases.append(phrase)
+    return ', '.join(phrases)
+
+
+def _turn_summary_lines(activity):
+    """Строки сводки активности хода (п118): по одной на итерацию с
+    тулзами. Пустой список — тулзов не было (решение владельца
+    2026-12-25: сводку не дописываем) или вкладов нет."""
+    lines = []
+    for act in (activity or ()):
+        line = _turn_summary_line(act)
+        if line:
+            lines.append(line)
+    return lines
 
 
 class HarnessMixin:
@@ -889,7 +955,7 @@ class HarnessMixin:
         merged['sources'] = sources
         return merged
 
-    def _send_answer(self, cid, text):
+    def _send_answer(self, cid, text, sent_out=None):
         """Доставка ответа харнеса в чат с ретраями (сетевые сбои Telegram
         transient): при TelegramError повтор через HARNESS_SEND_RETRY_DELAY,
         всего HARNESS_SEND_RETRIES попыток. Если не вышло — ответ не теряется
@@ -898,7 +964,11 @@ class HarnessMixin:
 
         Markdown-политика как у инструмента send (_md_kwargs): конфиг
         send_md по умолчанию true — ответ модели конвертируется в HTML
-        с parse_mode=HTML, иначе Telegram показывает разметку как есть."""
+        с parse_mode=HTML, иначе Telegram показывает разметку как есть.
+
+        sent_out (п118) — список: при успешной отправке в него
+        кладётся сообщение ответа (message_id нужен для дописывания
+        сводки активности хода в сообщение ответа)."""
         kwargs, need_md = self._md_kwargs({})
         orig_text = text      # для журнала — оригинал до md-конвертации
         text = self._md_text(text, need_md)
@@ -907,6 +977,8 @@ class HarnessMixin:
             try:
                 msg = self.api.send_message(cid, text, **kwargs)
                 self._log_sent(cid, msg, orig_text, 'answer')
+                if sent_out is not None:
+                    sent_out.append(msg)
                 return True
             except TelegramError as e:
                 self.log.error('harness: не отправлен ответ чат=%s (попытка %s/%s): %s',
@@ -938,6 +1010,53 @@ class HarnessMixin:
         self.log.warning('harness: ответ чат=%s не доставлен, передан в '
                          'очередь отложенной отправки', cid)
         return False
+
+    def _append_turn_summary(self, cid, answer, msg, activity):
+        """п118 (решение владельца 2026-12-25): verbose — сводка
+        активности хода дописывается демоном БЕЗ участия LLM.
+
+        msg — сообщение ответа, доставленное демоном (_send_answer):
+        дописывание редактированием (полный текст + новая строка —
+        решение владельца: «дописывание путём редактирования
+        сообщения»). msg=None — сообщения нет (итог доставлен
+        send-тулом — сообщение модели не правится, решение: «итог
+        остаётся как есть»): сводка уходит новым сообщением.
+
+        Строки — _turn_summary_lines (текст-наррация модели либо
+        фразы категорий тулзов); рендер — та же markdown-политика,
+        что у ответа (_md_kwargs/_md_text: «тоже через рендер»).
+        chat_history не пишется: сводка — мета, не контент (история
+        хранит оригинал ответа). Провал правки (сообщение удалено,
+        лимит 4096) — фолбэк: сводка отдельным сообщением; сбой и
+        его — только журнал (ход уже завершён, ход не роняем)."""
+        lines = _turn_summary_lines(activity)
+        if not lines:
+            return
+        block = '\n'.join(lines)
+        kwargs, need_md = self._md_kwargs({})
+        mid = (msg or {}).get('message_id')
+        if msg is not None and mid is not None:
+            full = self._md_text(str(answer or '') + '\n' + block,
+                                 need_md)
+            try:
+                self.api.edit_message_text(cid, mid, full, **kwargs)
+                self.log.info('harness: сводка хода дописана чат=%s '
+                              'сообщение=%s строк=%s',
+                              cid, mid, len(lines))
+                return
+            except TelegramError as e:
+                self.log.warning('harness: сводка хода чат=%s '
+                                 'сообщение=%s не дописана: %s — '
+                                 'отдельным сообщением', cid, mid, e)
+        try:
+            self.api.send_message(cid, self._md_text(block, need_md),
+                                  **kwargs)
+            self.log.info('harness: сводка хода чат=%s отправлена '
+                          'отдельным сообщением, строк=%s',
+                          cid, len(lines))
+        except TelegramError as e:
+            self.log.warning('harness: сводка хода чат=%s не '
+                             'отправлена: %s', cid, e)
 
     def _harness_images(self, cid, d):
         """Картинка сообщения → (images, notes) для харнеса (п58).
@@ -1347,8 +1466,9 @@ class HarnessMixin:
         is_admin_turn = bool(d.get('admin'))
         r_sent = bool((r or {}).get('sent'))
         system_answer = err or (r or {}).get('system')
+        sent_box = []   # п118: сообщение ответа для дописывания сводки
         if system_answer or not r_sent:
-            self._send_answer(cid, answer)
+            self._send_answer(cid, answer, sent_out=sent_box)
             # доставка демоном в админском чате — наблюдаемое
             # событие в логе (п85: обычный путь финала без send;
             # п87: маркер переименован — «доставка=страховка» →
@@ -1367,6 +1487,27 @@ class HarnessMixin:
         self.log.info('harness: ответ чат=%s длина=%s итераций=%s токенов=%s (кэш=%s)%s',
                       cid, len(answer), (r or {}).get('iterations'),
                       net, cached, mark)
+        # п118 (решение владельца 2026-12-25): verbose — сводка
+        # активности хода дописывается демоном (без участия LLM).
+        # Гейты: только ход админа (user-роли всегда dialog — параметр
+        # на них не действует); системные ответы (сбой модели,
+        # квитанции) не сводятся; тулзов не было — сводки нет.
+        # Итог, доставленный send-тулом (п84), не правится: сводка
+        # новым сообщением. Доставка ответа не удалась (ушла в
+        # очередь) — сводка пропускается: ответа в чате ещё нет.
+        if is_admin_turn and not system_answer:
+            activity = (r or {}).get('activity')
+            # getattr: голые демоны тестов (cfg — SimpleNamespace без
+            # новых свойств) — прецедент _log_sent; у реального
+            # демона свойство всегда есть
+            verb = getattr(self.cfg, 'harness_verbosity', 'dialog')
+            if activity and verb == 'verbose':
+                if sent_box:
+                    self._append_turn_summary(cid, answer, sent_box[0],
+                                              activity)
+                elif r_sent:
+                    self._append_turn_summary(cid, answer, None,
+                                              activity)
 
     def _harness_typing(self, cid, done, cap=None):
         """Поддержание «печатает…» на всё время жизни хода (решение

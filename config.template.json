@@ -34,6 +34,7 @@
     "max_iters": 25,
     "temperature": 0.5,
     "reasoning_effort": null,
+    "verbosity": "dialog",
     "counter_update_interval": 30,
     "prompts": {"admin": null, "user": null},
     "agents_md": true,

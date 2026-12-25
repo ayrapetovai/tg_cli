@@ -1224,7 +1224,10 @@ class Harness:
         """Обработать одно сообщение до конца. Возврат:
         {'text': ответ, 'iterations': раундов, 'usage': {токены},
          'limited': попалась на потолок или нет, 'sent': доставочный
-         вызов (send/send_media/forward) был в последнем тул-раунде}.
+         вызов (send/send_media/forward) был в последнем тул-раунде,
+         'activity': п118 — активность итераций с тулзами для
+         сводки хода (verbose): [{'text': текст модели рядом с
+         вызовами или None, 'tools': [имена тулзов]}]}.
         'sent' — сигнал гейта п84: демон доставляет финальный
         текст, если sent=False (модель отчиталась не тулом — ответ не
         потерялся); system-ответы доставляются всегда (гейт демона).
@@ -1361,7 +1364,7 @@ class Harness:
                  'total_tokens': 0, 'cached_tokens': 0}
         try:
             try:
-                answer, iterations, sent = self._loop(
+                answer, iterations, sent, activity = self._loop(
                     session, sys_text, tools, usage,
                     img_msg=user_msg if images else None,
                     images=images, chat_key=skey,
@@ -1437,7 +1440,12 @@ class Harness:
             # — саммари пишется заранее, на потолке подменится без вызова
             self._bg_start(session, skey, sys_text=sys_text, tools=tools)
             return {'text': answer, 'iterations': iterations,
-                    'usage': usage, 'limited': False, 'sent': sent}
+                    'usage': usage, 'limited': False, 'sent': sent,
+                    # п118: активность итераций с тулзами (сводка
+                    # verbose): [{'text': текст модели рядом с
+                    # вызовами или None, 'tools': [имена]}]; пустой
+                    # список — тулзов не было
+                    'activity': activity}
         finally:
             # Сохранение покрывает все исходы: успех (включая
             # компактификацию — история к этому моменту переписана)
@@ -1451,6 +1459,12 @@ class Harness:
         wrap_note = None
         tool_imgs = []   # п62: картинки view_image — видимы в ходу
         sent = False     # п84: доставочный вызов в последнем раунде
+        # п118: активность итераций с тулзами — для сводки хода
+        # (verbose, agentd_harness._append_turn_summary): текст
+        # модели рядом с вызовами + имена тулзов. При ошибке/
+        # прерывании ход откачен — активность не нужна (возврат
+        # только на успешном пути)
+        activity = []
         try:
             while True:
                 # Жёсткое прерывание (п50): /stop админа из чата
@@ -1504,17 +1518,23 @@ class Harness:
                     answer = resp.get('text') or ''
                     session.history.append({'role': 'assistant',
                                             'content': answer})
-                    return answer, iterations, sent
+                    return answer, iterations, sent, activity
                 if iterations >= self.max_iters:
                     # лимит: сообщение ассистента с tool_calls не клаём
                     # (иначе в истории висит вызов без результата)
                     return (f'Лимит итераций инструментов исчерпан '
                             f'({self.max_iters}): вопрос остался без ответа.'
-                            ), iterations, sent
+                            ), iterations, sent, activity
                 iterations += 1
                 session.history.append({'role': 'assistant',
                                         'content': resp.get('text'),
                                         'tool_calls': calls})
+                # п118: итерация с тулзами — в активность хода (для
+                # сводки verbose): текст модели рядом с вызовами
+                # (наррация — данные уже есть, доп. вызов LLM не
+                # нужен) + имена тулзов
+                activity.append({'text': resp.get('text'),
+                                 'tools': [c.get('name') for c in calls]})
                 sent = False   # п84: счётчик сбрасывается на раунд
                 for call in calls:
                     # Жёсткое прерывание (п50): перед исполнением
