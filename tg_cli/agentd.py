@@ -183,15 +183,14 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # п109 — имя owner_id)
         self.owner_id = self.cfg.owner_id
         self.log = _get_log()
-        # Offset апдейтов (п53 ч.2, решение владельца 2026-12-22):
-        # персистится в файл рядом с конфигом (прецедент
-        # harness.usage.json, п92); восстановление на старте — крэш
-        # между получением батча и подтверждением серверу больше не
-        # даёт повторной доставки обработанных апдейтов. Битый/
-        # отсутствующий файл — фолбэк 0. Явный offset (аргумент)
-        # приоритетнее файла (тесты)
-        self.offset_path = (Path(self.cfg.path).parent
-                            / 'agentd.offset.json')
+        # Offset апдейтов (п53 ч.2, решение владельца 2026-12-22 →
+        # реестр: решение владельца 2026-12-25, файл
+        # agentd.offset.json упразднён): meta agentd_offset в
+        # runtime.db; восстановление на старте — крэш между
+        # получением батча и подтверждением серверу больше не даёт
+        # повторной доставки обработанных апдейтов. Битый/
+        # отсутствующий снимок — фолбэк 0. Явный offset (аргумент)
+        # приоритетнее реестра (тесты)
         self.offset = (self._load_offset() if offset is None
                        else offset)
         # Первая запись за жизнь демона — info-строка в журнал
@@ -888,50 +887,39 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
     # ---- offset апдейтов: персист (п53 ч.2) ----------------------------------
 
     def _load_offset(self):
-        """Восстановить offset из файла (п53 ч.2, решение владельца
-        2026-12-22): нет файла/битый JSON/отрицательный — 0 (чистый
-        старт: getUpdates без offset вернёт неподтверждённые
-        апдейты сервера)."""
-        try:
-            data = json.loads(self.offset_path.read_text(encoding='utf-8'))
-            off = int(data['offset'])
-        except (OSError, ValueError, TypeError, KeyError):
-            return 0
-        if off < 0:
-            return 0
+        """Восстановить offset из реестра (п53 ч.2; runtime.db —
+        решение владельца 2026-12-25): нет снимка/битый/отрицательный
+        — 0 (чистый старт: getUpdates без offset вернёт
+        неподтверждённые апдейты сервера)."""
+        off = self.cfg.runtime.get_agentd_offset()
         if off > 0:
-            self.log.info('демон: offset восстановлен: %d (%s)', off,
-                          self.offset_path)
+            self.log.info('демон: offset восстановлен: %d (реестр '
+                          'runtime.db)', off)
         return off
 
     def _persist_offset(self):
-        """Записать offset в файл (п53 ч.2): атомарно (tmp+replace —
-        прецедент persist_usage, п92), best-effort — сбой записи не
-        роняет конвейер (warning). offset=0 — не пишем (пока нечего
-        персистить). Первая запись за жизнь демона — info-строка в
-        журнал (владелец 2026-12-22); последующие молчат. Вызывается
-        на границе батча (_process_updates) и при выключении
-        (shutdown)."""
+        """Записать offset в реестр (п53 ч.2; runtime.db — решение
+        владельца 2026-12-25): best-effort — сбой записи не роняет
+        конвейер (реестр предупреждает внутри). offset=0 — не пишем
+        (пока нечего персистить). Первая запись за жизнь демона —
+        info-строка в журнал (владелец 2026-12-22); последующие
+        молчат. Вызывается на границе батча (_process_updates) и при
+        выключении (shutdown)."""
         # getattr: голые демоны тестов (__new__ без __init__) —
         # паттерн _confirm_cancel
-        path = getattr(self, 'offset_path', None)
-        if path is None or not self.offset:
+        if not getattr(self, 'offset', 0):
             return
-        try:
-            tmp = path.with_name(path.name + '.tmp')
-            tmp.write_text(json.dumps({'offset': self.offset}),
-                           encoding='utf-8')
-            tmp.replace(path)
-        except OSError as e:
-            self.log.warning('демон: offset не сохранён: %s', e)
+        store = getattr(getattr(self, 'cfg', None), 'runtime', None)
+        if store is None:
             return
+        store.set_agentd_offset(self.offset)
         # Наблюдаемость (владелец 2026-12-22): первая запись за жизнь
         # демона — info; дальше молчим (каждая пачка — спам). getattr:
         # голые демоны тестов (__new__) — флаг может отсутствовать
         if not getattr(self, '_offset_logged', False):
             self._offset_logged = True
-            self.log.info('демон: offset сохранён: %d (%s)',
-                          self.offset, path)
+            self.log.info('демон: offset сохранён: %d (реестр '
+                          'runtime.db)', self.offset)
 
     # ---- обработка апдейтов (главный поток) ------------------------------------
 

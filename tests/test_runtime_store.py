@@ -27,7 +27,9 @@ Config.remember_chat/last_offset/set_last_offset; путь runtime.db —
 при повторной синхронизации, битые записи пропускаются, чтение без
 файла — пусто (файл не создаётся). История REPL (repl_history —
 писатель клиент; решение владельца 2026-12-25: history.txt
-упразднён) — round-trip, полная замена.
+упразднён) — round-trip, полная замена. Offset демона
+(agentd_offset — meta; решение владельца 2026-12-25: файл
+agentd.offset.json упразднён) — round-trip, мусор/отрицательный — 0.
 
 Запуск: python test_runtime_store.py (cwd не важен).
 """
@@ -386,6 +388,37 @@ check('repl_history: пустая синхронизация — таблица 
 st17x = RuntimeErrorStore(TMP / 'rt17_nofile.db')
 check('repl_history: чтение без файла — [] (файл не создаётся)',
       st17x.history_all() == [] and not (TMP / 'rt17_nofile.db').exists())
+
+# 18. Offset демона (п53 ч.2 → реестр; решение владельца
+# 2026-12-25: файл agentd.offset.json упразднён): meta
+# agentd_offset — round-trip, отрицательный/мусор — 0, чтение без
+# файла — 0 (файл не создаётся)
+p18 = TMP / 'rt18.db'
+st18 = RuntimeErrorStore(p18)
+st18.set_agentd_offset(12345)
+check('agentd_offset: round-trip', st18.get_agentd_offset() == 12345)
+st18.set_agentd_offset(0)
+check('agentd_offset: ноль перезаписал', st18.get_agentd_offset() == 0)
+conn18 = sqlite3.connect(str(p18))
+try:
+    conn18.execute("UPDATE meta SET value = '-5' "
+                   "WHERE key = 'agentd_offset'")
+    conn18.commit()
+finally:
+    conn18.close()
+check('agentd_offset: отрицательный — 0', st18.get_agentd_offset() == 0)
+conn18 = sqlite3.connect(str(p18))
+try:
+    conn18.execute("UPDATE meta SET value = 'abc' "
+                   "WHERE key = 'agentd_offset'")
+    conn18.commit()
+finally:
+    conn18.close()
+check('agentd_offset: мусор — 0', st18.get_agentd_offset() == 0)
+st18x = RuntimeErrorStore(TMP / 'rt18_nofile.db')
+check('agentd_offset: чтение без файла — 0 (файл не создаётся)',
+      st18x.get_agentd_offset() == 0
+      and not (TMP / 'rt18_nofile.db').exists())
 
 # Итог
 print()

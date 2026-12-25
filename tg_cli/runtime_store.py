@@ -13,10 +13,12 @@ runtime.db рядом с конфигом (прецедент: chat_history.db).
     «по времени, как у Telegram»; ≤0 — без чистки);
   * chats — знакомые чаты ({chat_id: название}, updates/watch/
     chatting); без TTL (реестр ограничен числом чатов);
-  * meta — last_offset (offset поллинга getUpdates в watch) и
-    счётчики токенов Harness (ключ harness_usage — п92 → реестр,
-    решение владельца 2026-12-25: файл harness.usage.json
-    упразднён);
+  * meta — last_offset (offset поллинга getUpdates в watch), offset
+    апдейтов демона (ключ agentd_offset — п53 ч.2 → реестр,
+    решение владельца 2026-12-25: файл agentd.offset.json
+    упразднён) и счётчики токенов Harness (ключ harness_usage —
+    п92 → реестр, решение владельца 2026-12-25: файл
+    harness.usage.json упразднён);
   * bans — баны и счётчики хак-попыток демона (п108.2): забаненный
     автор переживает рестарт;
   * strangers — незнакомцы и временные разрешения демона (п108.2):
@@ -31,9 +33,11 @@ runtime.db рядом с конфигом (прецедент: chat_history.db).
 Писатели (п108.2): клиент (REPL/CLI-команды) — files/chats и
 repl_history (полная синхронизация при выходе REPL); демон —
 bans/strangers/send_queue (единственный писатель, полная
-синхронизация таблицы) и счётчики токенов Harness (meta
-harness_usage — периодически + при выключении); CLI И демон —
-schedule (per-job upsert — взаимной перезаписи нет). Гонки между процессами переваривает SQLite
+синхронизация таблицы), счётчики токенов Harness (meta
+harness_usage — периодически + при выключении) и offset апдейтов
+(meta agentd_offset — граница батча + выключение); CLI И демон —
+schedule (per-job upsert — взаимной перезаписи нет). Гонки между
+процессами переваривает SQLite
 (локи + busy_timeout). Чистка: при создании (force) и в процессе не
 чаще раза в 24 часа (прецедент: chat_history); после удалений —
 VACUUM (SQLite не сжимает файл после DELETE). Ошибки — warning:
@@ -216,6 +220,55 @@ class RuntimeErrorStore:
                 conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: last_offset не сохранён: %s', e)
+
+    # ---- offset апдейтов демона (п53 ч.2 → реестр; решение
+    # владельца 2026-12-25: файл agentd.offset.json упразднён) ----
+
+    def get_agentd_offset(self):
+        """Offset апдейтов getUpdates демона. 0 — не задан/мусор
+        (чтение не создаёт файл, прецедент: last_offset)."""
+        if not self._path or not os.path.exists(self._path):
+            return 0
+        try:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key = 'agentd_offset'"
+                ).fetchone()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            return 0
+        if not row:
+            return 0
+        try:
+            off = int(row[0])
+        except (TypeError, ValueError):
+            return 0
+        return off if off >= 0 else 0
+
+    def set_agentd_offset(self, value):
+        """Сохранить offset апдейтов демона (писатель — демон:
+        граница батча + выключение, п53 ч.2). Мусор — warning."""
+        if not self._path:
+            return
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            _log.warning('runtime: agentd_offset не сохранён — мусор: %r',
+                         value)
+            return
+        try:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    'INSERT OR REPLACE INTO meta (key, value) '
+                    "VALUES ('agentd_offset', ?)", (str(value),))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: agentd_offset не сохранён: %s', e)
 
     # ---- счётчики токенов Harness (п92 → реестр; решение владельца
     # 2026-12-25: файл harness.usage.json упразднён) -------------------------------

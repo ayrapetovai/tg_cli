@@ -4,9 +4,9 @@
 Проверяет: старт на порту конфига, poll/cursor, send, send_later (очередь),
 wait (таймаут), flag/бан, admin-маркер, chats, export_records, status (pid),
 typing, skip, stop; SessionNotRunning после остановки; файлов сессии нет
-(в каталоге config.json; agentd.offset.json — п53 ч.2, персист offset
-демона; runtime.db — п108.2, демон-писатель: баны/незнакомцы/очередь
-переживают рестарт).
+(в каталоге config.json; offset демона — п53 ч.2 → реестр runtime.db,
+решение владельца 2026-12-25: agentd.offset.json упразднён; runtime.db —
+п108.2, демон-писатель: баны/незнакомцы/очередь переживают рестарт).
 """
 import json
 import os
@@ -2078,55 +2078,77 @@ print('29. п97 OK: источник пересылки (канал — из Bot
       'медиа без текста при пересылке видно)')
 
 # 30. п53 ч.2: персист offset апдейтов (решение владельца
-# 2026-12-22) — демон пишет next_offset в файл рядом с конфигом
-# (agentd.offset.json, прецедент harness.usage.json п92) и
-# восстанавливает на старте: окно крэша между получением батча и
-# подтверждением серверу больше не даёт повторной доставки
-# обработанных апдейтов. Битый/отсутствующий файл — фолбэк 0;
-# явный offset (аргумент) приоритетнее файла (тесты)
+# 2026-12-22 → реестр: решение владельца 2026-12-25, файл
+# agentd.offset.json упразднён) — демон пишет offset в meta
+# agentd_offset реестра runtime.db и восстанавливает на старте:
+# окно крэша между получением батча и подтверждением серверу
+# больше не даёт повторной доставки обработанных апдейтов.
+# Битый/отсутствующий снимок — фолбэк 0; явный offset (аргумент)
+# приоритетнее реестра (тесты)
 import shutil as _sh30
+import sqlite3 as _sql30
+from tg_cli.runtime_store import RuntimeErrorStore as _RT30
 
-off30 = TMP / 'off30'
-off30.mkdir()
-p30 = off30 / 'config.json'
-p30.write_text(json.dumps({'token': 'X', 'owner_id': '42',
-                           'agent_port': PORT}), encoding='utf-8')
-ctx30 = SimpleNamespace(config=Config(str(p30)), api=FakeApi())
-# а. нет файла — offset 0 (чистый старт)
-d30 = agentd.AgentDaemon(ctx30, None, 'open')
-assert d30.offset == 0 and not d30.offset_path.exists()
-# б. восстановление на старте: файл с offset 42
-d30.offset_path.write_text('{"offset": 42}', encoding='utf-8')
-assert agentd.AgentDaemon(ctx30, None, 'open').offset == 42
-# в. битый файл — фолбэк 0
-d30.offset_path.write_text('мусор', encoding='utf-8')
-assert agentd.AgentDaemon(ctx30, None, 'open').offset == 0
-# г. мусор в значении — фолбэк 0
-d30.offset_path.write_text('{"offset": "abc"}', encoding='utf-8')
-assert agentd.AgentDaemon(ctx30, None, 'open').offset == 0
-# д. явный offset (аргумент) приоритетнее файла
-d30.offset_path.write_text('{"offset": 42}', encoding='utf-8')
-assert agentd.AgentDaemon(ctx30, None, 'open', 7).offset == 7
-# е. граница батча: _process_updates продвигает offset и пишет файл
-d30.offset_path.unlink()
-d30e = agentd.AgentDaemon(ctx30, None, 'open')
+
+def make_off(name, offset_arg=None, pre_offset=None, raw_value=None):
+    """Демон в своём каталоге: реестр offset — runtime.db рядом с
+    конфигом."""
+    d_dir = TMP / name
+    d_dir.mkdir()
+    p = d_dir / 'config.json'
+    p.write_text(json.dumps({'token': 'X', 'owner_id': '42',
+                             'agent_port': PORT}), encoding='utf-8')
+    st = _RT30(d_dir / 'runtime.db')
+    if raw_value is not None:
+        # битый снимок — пишем в обход валидации стора
+        conn = _sql30.connect(str(d_dir / 'runtime.db'))
+        try:
+            conn.execute(
+                'CREATE TABLE IF NOT EXISTS meta ('
+                "key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '')")
+            conn.execute(
+                "INSERT INTO meta (key, value) "
+                "VALUES ('agentd_offset', ?)", (raw_value,))
+            conn.commit()
+        finally:
+            conn.close()
+    elif pre_offset is not None:
+        st.set_agentd_offset(pre_offset)
+    ctx = SimpleNamespace(config=Config(str(p)), api=FakeApi())
+    d = (agentd.AgentDaemon(ctx, None, 'open') if offset_arg is None
+         else agentd.AgentDaemon(ctx, None, 'open', offset_arg))
+    return d, st
+
+
+# а. нет снимка — offset 0 (чистый старт); чтение реестр не создаёт
+d30, st30 = make_off('off_a')
+assert d30.offset == 0
+assert not (TMP / 'off_a' / 'runtime.db').exists()
+# б. восстановление на старте: в реестре offset 42
+d30b, _ = make_off('off_b', pre_offset=42)
+assert d30b.offset == 42
+# в. мусор в реестре — фолбэк 0
+d30c, _ = make_off('off_c', raw_value='abc')
+assert d30c.offset == 0
+# г. явный offset (аргумент) приоритетнее реестра
+d30d, _ = make_off('off_d', offset_arg=7, pre_offset=42)
+assert d30d.offset == 7
+# д. граница батча: _process_updates продвигает offset и пишет реестр
+d30e, st30e = make_off('off_e')
 d30e._process_updates([{'update_id': 100}])   # минимальный апдейт
 assert d30e.offset == 101, d30e.offset
-assert json.loads(d30.offset_path.read_text(encoding='utf-8')) \
-    == {'offset': 101}
-# ж. пустой батч и offset=0 — не пишем (нечего персистить)
-d30.offset_path.unlink()
-d30g = agentd.AgentDaemon(ctx30, None, 'open', 0)
-d30g._process_updates([])
-d30g._persist_offset()
-assert not d30.offset_path.exists()
-# з. shutdown сохраняет offset (помимо персиста на границе батча)
-d30h = agentd.AgentDaemon(ctx30, None, 'open', 0)
-d30h.offset = 55
-d30h.shutdown()
-assert json.loads(d30.offset_path.read_text(encoding='utf-8')) \
-    == {'offset': 55}
-# и. первая запись за жизнь демона — одна info-строка в журнал
+assert st30e.get_agentd_offset() == 101
+# е. пустой батч и offset=0 — не пишем (нечего персистить)
+d30f, st30f = make_off('off_f', offset_arg=0)
+d30f._process_updates([])
+d30f._persist_offset()
+assert st30f.get_agentd_offset() == 0
+# ж. shutdown сохраняет offset (помимо персиста на границе батча)
+d30g, st30g = make_off('off_g', offset_arg=0)
+d30g.offset = 55
+d30g.shutdown()
+assert st30g.get_agentd_offset() == 55
+# з. первая запись за жизнь демона — одна info-строка в журнал
 # (владелец 2026-12-22): последующие записи молчат
 import logging as _log30
 recs30 = []
@@ -2145,7 +2167,7 @@ _logg30.setLevel(_log30.INFO)
 _cap30 = _Cap30()
 _logg30.addHandler(_cap30)
 try:
-    d30i = agentd.AgentDaemon(ctx30, None, 'open', 0)
+    d30i, _ = make_off('off_i', offset_arg=0)
     d30i.offset = 77
     d30i._persist_offset()
     d30i.offset = 78
@@ -2155,9 +2177,12 @@ finally:
     _logg30.setLevel(_lvl30)
 saved30 = [m for m in recs30 if 'offset сохранён' in m]
 assert len(saved30) == 1 and '77' in saved30[0], recs30
-_sh30.rmtree(off30)
-print('30. п53 ч.2 OK: offset персистится в agentd.offset.json рядом с '
-      'конфигом — восстановление на старте (битый/отсутствующий — '
+for _n30 in ('off_a', 'off_b', 'off_c', 'off_d', 'off_e', 'off_f',
+             'off_g', 'off_i'):
+    _sh30.rmtree(TMP / _n30)
+print('30. п53 ч.2 OK: offset апдейтов демона персистится в реестр '
+      'runtime.db (meta agentd_offset; файл agentd.offset.json '
+      'упразднён) — восстановление на старте (битый/отсутствующий — '
       'фолбэк 0; явный аргумент приоритетнее), запись на границе '
       'батча и при выключении, пустой батч/offset=0 — без записи; '
       'первая запись за жизнь демона — info-строка в журнал')
@@ -2677,11 +2702,12 @@ print('34. п108.2 OK: демон — писатель реестра runtime.db
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
-# п53 ч.2: agentd.offset.json — легитимный runtime-файл демона
-# (персист offset; installer RUNTIME_FILE_GLOBS покрывает)
+# п53 ч.2 → реестр: offset демона — meta agentd_offset в runtime.db
+# (файл agentd.offset.json упразднён — решение владельца
+# 2026-12-25; installer RUNTIME_FILE_GLOBS покрывает legacy-остатки)
 # п108.2: runtime.db — реестр рантайм-данных (демон — писатель;
 # installer RUNTIME_FILE_GLOBS покрывает: runtime.db*)
-assert files == ['agentd.offset.json', 'config.json', 'runtime.db'], \
+assert files == ['config.json', 'runtime.db'], \
     f'лишние файлы: {files}'
 assert not (TMP / 'agent').exists(), 'каталога agent быть не должно!'
 print('ВСЕ ЮНИТ-ТЕСТЫ ПРОШЛИ')
