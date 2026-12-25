@@ -609,7 +609,8 @@ print('3. uninstall OK: отказ при живом демоне (ответ и
 # 4. uninstall: демон не мешает — удаление runtime и __pycache__
 u_dir2 = TMP / 'cfg_rm'
 u_dir2.mkdir()
-for name in ('config.json', 'client.log', 'client.log.1', 'harness.session',
+for name in ('config.json', 'journal.log', 'journal.log.1',
+             'client.log', 'client.log.1', 'harness.session',
              'harness.session-wal', 'chat_history.db', 'chat_history.db-wal',
              'chat_history.db-shm', 'harness.mcp.json', 'harness.usage.json',
              'history.txt', 'schedule.json', 'user.session',

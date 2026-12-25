@@ -45,10 +45,11 @@ uninstall:
      (сначала останови: python main.py agent stop). Консервативно:
      «не жив» только при явном отказе порта (SessionNotRunning);
      любой ответ, auth-отказ или таймаут — на порту что-то есть;
-  2. удаление runtime-файлов каталога конфига (config.json*, client.log*,
+  2. удаление runtime-файлов каталога конфига (config.json*,
+      journal.log* с legacy client.log*,
      harness.session* c sidecar'ами SQLite, chat_history.db* c
      sidecar'ами, harness.mcp.json*, harness.usage.json*, user.session*,
-     history.txt, schedule.json) и каталогов file_snapshots/, models/
+     history.txt, schedule.json, agentd.offset.json*) и каталогов file_snapshots/, models/
      (голос/TTS);
   3. чистка __pycache__ в репозитории (скрытые каталоги и venv не
      трогаем); каталог репозитория сам не затрагивается — файлы под
@@ -96,11 +97,13 @@ OPTIONAL_COMPONENTS = (
 # история чатов); harness.mcp.json* — кэш отложенных тулов MCP
 # (фикс 2026-12-21: не покрывалась — кэш оставался на диске);
 # runtime.db* — реестр рантайм-данных (п108 клиент; п108.2 —
-# демон-писатель: баны/незнакомцы/очередь/расписание); schedule.json —
-# легаси-хранилище планировщика (перенесено в runtime.db; код
-# миграции удалён — файл остаётся только на старых установках,
-# чистится при uninstall)
-RUNTIME_FILE_GLOBS = ('config.json*', 'client.log*', 'harness.session*',
+# демон-писатель: баны/незнакомцы/очередь/расписание); schedule.json,
+# client.log*, harness.usage.json*, agentd.offset.json* — легаси
+# (перенесено в runtime.db / журнал переименован в journal.log —
+# решение владельца 2026-12-25; файлы остаются только на старых
+# установках, чистятся при uninstall)
+RUNTIME_FILE_GLOBS = ('config.json*', 'journal.log*', 'client.log*',
+                      'harness.session*',
                       'chat_history.db*', 'harness.mcp.json*',
                       'user.session*', 'history.txt', 'schedule.json',
                       'harness.usage.json*', 'agentd.offset.json*',

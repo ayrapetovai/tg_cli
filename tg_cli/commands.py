@@ -1608,7 +1608,7 @@ def _agent_serve(ctx, args, ui):
             if proc.poll() is not None:
                 raise CommandError(
                     f'демон не запустился (код возврата '
-                    f'{proc.returncode}) — см. client.log')
+                    f'{proc.returncode}) — см. journal.log')
             try:
                 resp = agentd.client_call(ctx.config, 'status', timeout=0.5)
                 pid = resp.get('pid') or proc.pid
@@ -1617,7 +1617,7 @@ def _agent_serve(ctx, args, ui):
                 time.sleep(0.2)   # демон ещё поднимает сокет — ждём
         if pid is None:
             raise CommandError('демон не ответил за 15 секунд — '
-                               'см. client.log')
+                               'см. journal.log')
         receipt = {'ok': True, 'serving': True, 'pid': pid,
                    'mode': mode, 'detached': True,
                    'port': ctx.config.agent_port}
@@ -1658,7 +1658,7 @@ def _agent_serve(ctx, args, ui):
         # restart) stdio — /dev/null, traceback иначе теряется —
         # перезапуск «съедал» демона тихо (инцидент 2026-12-19: bind
         # не прошёл из-за TIME_WAIT, замена умерла без следа). Пишем
-        # traceback в client.log, исключение — как раньше.
+        # traceback в journal.log, исключение — как раньше.
         _get_log().exception('демон: сбой запуска')
         raise
 
@@ -2897,7 +2897,7 @@ def _agent_msg_op(ctx, op, args, ui):
          '(судья — LLM; счётчики и бан живут в памяти serve, сбрасываются '
          'при перезапуске; бан при превышении порога — конфиг '
          'hack_ban_threshold, по умолчанию 3; владельца не банить; '
-         'события флагов и баны пишутся в общий лог client.log — '
+         'события флагов и баны пишутся в общий лог journal.log — '
          'у бана хвост последних сообщений автора, ban_log_messages '
          'по умолчанию 10); '
          'strangers — список незнакомцев, чьи сообщения отбросил белый '

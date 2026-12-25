@@ -47,7 +47,7 @@ WEB_SEARCH_SNIPPET_LIMIT = 500
 # ---- веб-инструменты (п48 PROPOSALS.md) -------------------------------------
 # webfetch / websearch — по образцу opencode (docs/tools «Web»): чтение
 # страницы и поиск. Реализация — только стандартная библиотека
-# (urllib + html.parser). Аудит — client.log (как shell). Ошибки —
+# (urllib + html.parser). Аудит — journal.log (как shell). Ошибки —
 # ToolError (текст уходит модели строкой «Ошибка инструмента: ...»).
 # webfetch при сбое верификации сертификата достраивает цепочку через
 # chain-движок Windows (system_chain, п48.1) и повторяет запрос.
@@ -193,7 +193,7 @@ def web_fetch(arguments, fetch_max_chars=WEB_FETCH_DEFAULT_CHARS,
     WEB_FETCH_MAX_BYTES; HTML — текст (script/style вырезаны);
     усечение до fetch_max_chars символов с пометкой. Бинарный контент
     (картинки/архивы/видео) — ToolError. При сбое верификации
-    сертификата цепочка достраивается ОС (п48.1). Аудит — client.log."""
+    сертификата цепочка достраивается ОС (п48.1). Аудит — journal.log."""
     if not isinstance(arguments, dict):
         arguments = {}
     url = str(arguments.get('url') or '').strip()
@@ -287,7 +287,7 @@ def web_search(arguments, provider=None, api_key=None, chat_id=None):
     harness.websearch_provider (дефолт tavily); без ключа — keyless.
     Результат — JSON {query, provider, count, results:[{title, url,
     snippet}]}. Дневной потолок — на стороне демона (_harness_tool).
-    Аудит — client.log."""
+    Аудит — journal.log."""
     if not isinstance(arguments, dict):
         arguments = {}
     query = str(arguments.get('query') or '').strip()

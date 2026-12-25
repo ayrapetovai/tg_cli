@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Общее логирование клиента (решение владельца, 2026-12-17).
 
-Один файл ~/.tg_cli/client.log: ротация по размеру (log_max_mb /
+Один файл ~/.tg_cli/journal.log: ротация по размеру (log_max_mb /
 log_backups), формат «время уровень сообщение». Логи только в файл —
 stdout остаётся чистым JSON-выводом машины. Файл защищается так же,
 как конфиг (0600). Ошибки настройки не роняют клиент: без файла
@@ -19,7 +19,7 @@ from . import security
 from .config import mask_secret_line
 
 LOGGER_NAME = 'tg_cli'
-LOG_FILENAME = 'client.log'
+LOG_FILENAME = 'journal.log'
 
 
 class _SecretMaskFilter(logging.Filter):
@@ -28,7 +28,7 @@ class _SecretMaskFilter(logging.Filter):
 
     Токен-подобные подстроки в сообщении и строковых аргументах
     записи — замаскированы: превью команд/кода (shell/code), бан-
-    хвосты и URL не оставляют секретов в client.log. Ошибка
+    хвосты и URL не оставляют секретов в journal.log. Ошибка
     маскировки лог не роняет (best effort)."""
 
     def filter(self, record):

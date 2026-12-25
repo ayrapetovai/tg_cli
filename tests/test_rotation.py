@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Тест ротации client.log: временный конфиг с крошечным log_max_mb."""
+"""Тест ротации journal.log: временный конфиг с крошечным log_max_mb."""
 import json
 import os
 import subprocess
@@ -41,7 +41,7 @@ def cli(*args):
 # демон пишет старт в лог
 rc, out = cli('agent', 'serve', '--detach', '--open')
 print('serve:', rc, out.strip()[:120])
-log = tmp / 'client.log'
+log = tmp / 'journal.log'
 # п60: появление лога — опросом, не сном (serve --detach уже дождался
 # ответа демона: первая запись в лог сделана)
 deadline = time.time() + 5
@@ -53,20 +53,20 @@ print('status:', rc, out.strip()[:100])
 rc, out = cli('agent', 'stop')
 print('stop:', rc, out.strip()[:100])
 # п60: ротация (maxBytes=104 байт) срабатывает на записях сразу после
-# старта — ждём client.log.1 опросом, не сном
-rot1 = tmp / 'client.log.1'
+# старта — ждём journal.log.1 опросом, не сном
+rot1 = tmp / 'journal.log.1'
 deadline = time.time() + 3
 while time.time() < deadline and not rot1.exists():
     time.sleep(0.1)
 
 files = sorted(p.name for p in tmp.iterdir())
 print('files:', files)
-rotated = tmp / 'client.log.1'
+rotated = tmp / 'journal.log.1'
 if rotated.exists():
-    print('ROTATION OK: client.log.1 существует,',
+    print('ROTATION OK: journal.log.1 существует,',
           rotated.stat().st_size, 'байт')
 else:
     # смотрим, сколько записей в основном логе
     text = log.read_text(encoding='utf-8') if log.exists() else ''
-    print('ROTATION MISSING; строк в client.log:', len(text.splitlines()))
+    print('ROTATION MISSING; строк в journal.log:', len(text.splitlines()))
     print(json.dumps(text[:400], ensure_ascii=True))

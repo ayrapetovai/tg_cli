@@ -161,7 +161,7 @@ v1.48.118–119 (get_dialogs — в тулзе chats, отправка/исто�
   ошибка. Семейство: send, send_media, edit, delete, react, pin,
   unpin, forward, chats (+ диалоги аккаунта), chat_history (+ live-
   ветка с аккаунта для чатов вне стора). Квитанции — поле account;
-  аудит — client.log; журнал sent — метка.
+  аудит — журнал (journal.log; до 2026-12-25 — client.log); журнал sent — метка.
 - 2026-12-20 (владелец): **параметр `account` у тулз-отправителей +
   анонс аккаунта перед личкой третьему лицу** (v1.48.120, вариант
   «анонс + выбор» — развитие §5.2 rev после разбора инцидента с
@@ -260,7 +260,7 @@ v1.48.118–119 (get_dialogs — в тулзе chats, отправка/исто�
 - `user_login_enabled` + сессия валидна (`get_me_quiet`) → dual-режим
   (бот + user);
 - `user_login_enabled` + сессии нет/невалидна → старт **bot-only**,
-  маркер «ожидает user-логина» в `agent status` и client.log, тулзы
+  маркер «ожидает user-логина» в `agent status` и journal.log, тулзы
   u_* не выдаются (отказа старта нет — бот продолжает работать);
 - `user_login_enabled` + нет api_id/api_hash → отказ старта (п3.1).
 

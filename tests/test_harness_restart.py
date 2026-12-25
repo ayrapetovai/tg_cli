@@ -18,7 +18,7 @@ SHELL_MAX_TIMEOUT), «демон выбирает больший таймаут�
 флага = дренаж + запас, конфиг harness.restart_drain_timeout),
 информативный отказ при повторном restart; п59 — гонка TIME_WAIT на
 порту перезапуска (повторы bind у server_socket, отказ сразу при
-живом слушателе) и traceback сбоя запуска в client.log (тихая смерть
+живом слушателе) и traceback сбоя запуска в journal.log (тихая смерть
 detached-дочки); фича 2026-12-22 — отчёт о перезапуске в чат бота
 (флаг RESTART_REPORT_ENV = pid старого демона, _report_restart,
 проводка _agent_serve); п105 — handshake перед стопом старого
@@ -434,7 +434,7 @@ check('п50 ч.2: конфиг 900 > максимума shell — потолок
 #     TIME_WAIT старого демона), а её stderr — /dev/null. server_socket:
 #     живой слушатель — отказ сразу (прежняя семантика); остаток
 #     TIME_WAIT — повторы bind до дедлайна; сбой запуска — traceback
-#     в client.log.
+#     в journal.log.
 
 # 17.1 Живой слушатель: CommandError сразу, без повторов (быстро)
 port17 = free_port()
@@ -596,7 +596,7 @@ finally:
 check('константы повторов bind',
       agentd.BIND_RETRY_SEC >= 30.0 and 0 < agentd.BIND_RETRY_STEP <= 2.0)
 
-# 17.6 Сбой запуска до главного цикла — traceback в client.log: у
+# 17.6 Сбой запуска до главного цикла — traceback в journal.log: у
 #      detached-дочки stdio — /dev/null, без записи в лог сбой старта
 #      тих (перезапуск «съедал» демона — инцидент 2026-12-19)
 import logging
@@ -637,7 +637,7 @@ finally:
     agentd.AgentDaemon = real_daemon_cls17
     log17.removeHandler(h17)
 check('сбой запуска: исключение продублировано наверх', raised17)
-check('сбой запуска: traceback в client.log',
+check('сбой запуска: traceback в journal.log',
       any(r.levelno >= logging.ERROR
           and 'сбой запуска' in r.getMessage()
           and r.exc_info is not None for r in cap17))

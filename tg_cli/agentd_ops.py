@@ -575,7 +575,7 @@ class OpsMixin:
         account_pref (§5.2 rev): 'user' — только аккаунт (не подключён
         — честная ошибка); 'bot' — только бот (ошибка финальна, без
         фолбэка); None/'auto' — бот первый, фолбэк по _bot_cannot.
-        Аудит — client.log."""
+        Аудит — journal.log."""
         if account_pref == 'user':
             uapi = self._route_user_api()
             if uapi is None:
@@ -1073,7 +1073,7 @@ class OpsMixin:
             lambda: self.api.set_message_reaction(chat, mid, emoji),
             lambda u: u.set_message_reaction(chat, mid, emoji),
             chat=chat)
-        # Аудит (запрос владельца 2026-12-22): до этого в client.log
+        # Аудит (запрос владельца 2026-12-22): до этого в journal.log
         # попадала только фолбэк-маршрутизация — успешная реакция
         # ботом не оставляла следа (у send есть _log_sent). Строка —
         # при КАЖДОЙ реакции, независимо от пути (бот/аккаунт)
