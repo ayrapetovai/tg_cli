@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты фазы 2 харнеса: клиент LLM (tg_cli.harness.LLMClient).
+"""Юнит-тесты фазы 2 харнеса: клиент LLM (tg_cli.harness_llm.LLMClient).
 
 Два слоя проверки:
   1. Контракт нормализации на сценарном транспорте: текст, tool_calls
@@ -26,7 +26,9 @@ import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import tg_cli.harness as harness_mod
+# клиент LLM переехал в harness_llm (п82.2): мишени патчей констант
+# ретраев — там; из harness имена работают через реэкспорт
+import tg_cli.harness_llm as llm_mod
 from tg_cli.harness import (LLMClient, LLMError, LLMAbort,
                             TurnInterrupted)
 
@@ -270,8 +272,8 @@ BASE = f'http://127.0.0.1:{PORT}/v1'
 try:
     # п53 ч.1: ретраи включены — в тестах не ждём реальный backoff
     # (секция 3 проверяет его план и Retry-After отдельно)
-    ORIG_DELAYS = harness_mod.RETRY_DELAYS
-    harness_mod.RETRY_DELAYS = (0.01, 0.01)
+    ORIG_DELAYS = llm_mod.RETRY_DELAYS
+    llm_mod.RETRY_DELAYS = (0.01, 0.01)
 
     # 2a. Полный цикл: URL, auth, тело запроса, нормализация ответа
     c = LLMClient(BASE, 'sk-test', 'test-model')
@@ -310,7 +312,7 @@ try:
         check('500: код и сообщение провайдера',
               '500' in str(e) and 'boom' in str(e))
     check('500: ретраи — попыток ровно RETRY_ATTEMPTS',
-          len(STATE['seen']) - seen_before == harness_mod.RETRY_ATTEMPTS)
+          len(STATE['seen']) - seen_before == llm_mod.RETRY_ATTEMPTS)
 
     # 2d. Не-JSON в ответе
     STATE['mode'] = 'notjson'
@@ -331,7 +333,7 @@ try:
     except LLMError as e:
         check('таймаут: понятная ошибка', 'таймаут' in str(e))
     check('таймаут: ретраи — три попытки',
-          len(STATE['seen']) - seen_before == harness_mod.RETRY_ATTEMPTS)
+          len(STATE['seen']) - seen_before == llm_mod.RETRY_ATTEMPTS)
     check('таймаут: не висит вечно (< 3 c с ретраями)',
           time.time() - t0 < 3.0)
 
@@ -345,7 +347,7 @@ try:
     check('503→200: сервер получил два запроса',
           STATE['n503'] == 2 and len(STATE['seen']) - seen_before == 2)
 finally:
-    harness_mod.RETRY_DELAYS = ORIG_DELAYS
+    llm_mod.RETRY_DELAYS = ORIG_DELAYS
     srv.shutdown()
     srv.server_close()
 
@@ -353,8 +355,8 @@ finally:
 
 # Сценарный транспорт: ретраи без реальных пауз (план backoff и
 # Retry-After проверяются точечно ниже)
-ORIG_DELAYS33 = harness_mod.RETRY_DELAYS
-harness_mod.RETRY_DELAYS = (0.01, 0.01)
+ORIG_DELAYS33 = llm_mod.RETRY_DELAYS
+llm_mod.RETRY_DELAYS = (0.01, 0.01)
 try:
     # 3a. Транзиентный сбой (сеть) — повтор успешен
     calls33 = []
@@ -387,7 +389,7 @@ try:
         check('3b. исчерпание: финальная ошибка — та же, что без ретраев',
               '503' in str(e))
     check('3b. исчерпание: попыток ровно RETRY_ATTEMPTS',
-          len(calls33b) == harness_mod.RETRY_ATTEMPTS)
+          len(calls33b) == llm_mod.RETRY_ATTEMPTS)
 
     # 3c. Нетранзиентный (401) — без ретрая
     calls33c = []
@@ -445,13 +447,13 @@ try:
                            status=429, retry_after=0.0, retryable=True)
         return MSG(content='ok')
 
-    harness_mod.RETRY_DELAYS = (99.0, 99.0)
+    llm_mod.RETRY_DELAYS = (99.0, 99.0)
     t0 = time.time()
     c = LLMClient('http://x/v1', 'k', 'm', transport=ra33)
     r = c.complete([])
     check('3f. Retry-After уважается (план backoff не сработал)',
           r['text'] == 'ok' and time.time() - t0 < 5.0)
-    harness_mod.RETRY_DELAYS = (0.01, 0.01)
+    llm_mod.RETRY_DELAYS = (0.01, 0.01)
 
     # 3g. /stop в паузе между попытками — жёсткое прерывание (п50):
     # ход не ждёт свой backoff
@@ -473,23 +475,23 @@ try:
     # 3h. Retry-After из заголовка: секунды — числа, дата/мусор/
     # отсутствие — None (ретрай по плану backoff)
     check('3h. Retry-After: секунды разобраны',
-          harness_mod._retry_after_seconds('5') == 5.0
-          and harness_mod._retry_after_seconds('0.5') == 0.5
-          and harness_mod._retry_after_seconds(' 7 ') == 7.0)
+          llm_mod._retry_after_seconds('5') == 5.0
+          and llm_mod._retry_after_seconds('0.5') == 0.5
+          and llm_mod._retry_after_seconds(' 7 ') == 7.0)
     check('3h. Retry-After: дата/мусор/нет — None',
-          harness_mod._retry_after_seconds(
+          llm_mod._retry_after_seconds(
               'Wed, 21 Oct 2026 07:28:00 GMT') is None
-          and harness_mod._retry_after_seconds('много') is None
-          and harness_mod._retry_after_seconds(None) is None)
+          and llm_mod._retry_after_seconds('много') is None
+          and llm_mod._retry_after_seconds(None) is None)
 
     # 3i. Retry-After с потолком: провайдер просит минуту — ждём не
     # больше RETRY_AFTER_MAX (минуты не вешают ход)
     c33i = LLMClient('http://x/v1', 'k', 'm')
     check('3i. Retry-After: зажим RETRY_AFTER_MAX',
           c33i._retry_delay(LLMError('x', retry_after=999.0), 0)
-          == harness_mod.RETRY_AFTER_MAX)
+          == llm_mod.RETRY_AFTER_MAX)
 finally:
-    harness_mod.RETRY_DELAYS = ORIG_DELAYS33
+    llm_mod.RETRY_DELAYS = ORIG_DELAYS33
 
 # Итог
 print()

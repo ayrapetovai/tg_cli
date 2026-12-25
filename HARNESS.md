@@ -2652,3 +2652,26 @@ is_animated/is_video; _agent_image_info для статичного
 Тесты: test_harness_compaction.py секции 10b (per-tool: чекпоинт
 появляется до конца раунда из 3 тулов) и 10c (оценка: картинка чата
 и view_image учитываются, складываются).
+
+## Разделение harness.py: LLM-клиент и сессии (п82.2; 2026-12-25, v1.48.226)
+
+Дословный перенос (прецедент п82.1/82.5 — модули agentd_*.py):
+harness.py 2621 → 1931 строк. Два новых модуля:
+
+- harness_llm.py (442 строки): клиент LLM — LLMError/TurnInterrupted/
+  LLMAbort, квитанция прерывания (INTERRUPT_TEXT/interrupt_text),
+  транспорт _http_transport, нормализация ответа, константы ретраев
+  (DEFAULT_TIMEOUT, RETRY_*);
+- harness_session.py (311 строк): Session/SessionStore (SQLite-
+  персистентность, TTL, потолок файла, VACUUM) и константы чистки
+  (_HISTORY_ROLES, _CLEANUP_*).
+
+Реэкспорт из harness.py сохранён: имена остаются импортируемыми из
+harness как прежде (agentd.py, agentd_harness.py, тесты — импорты не
+тронуты). Мишени патчей констант ретраев и _retry_after_seconds в
+test_harness_llm переведены на harness_llm (код читает свои глобалы;
+прецедент п82.1: socket/BIND_RETRY_STEP → agentd_proto). Зависимости
+однонаправленные: harness_llm — только logging_setup;
+harness_session — security + logging_setup; harness.py импортирует
+оба и реэкспортирует. Бюджеты (TokenBudget/WebSearchBudget) и
+промпты/AGENTS.md остались в harness.py (опциональная часть п82.2).
