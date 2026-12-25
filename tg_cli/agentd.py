@@ -294,9 +294,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         self._confirm = None
         # Реестр опросных клавиатур (п119, решение владельца
         # 2026-12-25): (chat_id, message_id) сообщений с inline-
-        # кнопками от send-тула модели; нажатие гасит клавиатуру
-        # (_drop_poll_kbd). В памяти (рестарт — клавиатура останется,
-        # harmless); потолок — OpsMixin._POLL_KB_CAP
+        # кнопками от send-тула модели; ответ на опрос (нажатие
+        # кнопки или текст-ответ) гасит клавиатуру
+        # (_drop_poll_kbd). В памяти (рестарт — клавиатура
+        # останется, harmless); потолок — OpsMixin._POLL_KB_CAP
         self._poll_kb = {}
         # Кэш человекочитаемых имён чатов для уведомлений (п95):
         # str(chat_id) → имя | None (отказ тоже кэшируется)
@@ -1101,11 +1102,19 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 # чата); soft-флаг (квитанция poll/wait) — только
                 # админ. В группах — только админ (как раньше)
                 self._check_interrupt(d, soft=False)
-            # п119: нажатие опросной кнопки — гасим клавиатуру
-            # (best-effort, до записи в inbox: нажатие дальше
-            # обрабатывается как обычно — отдельным ходом)
-            if not consumed and d.get('type') == 'callback':
-                self._drop_poll_kbd(d)
+            # п119: опрос отвечен — гасим клавиатуру (best-effort,
+            # до записи в inbox: ответ дальше обрабатывается как
+            # обычно — отдельным ходом). Триггеры: нажатие кнопки
+            # (callback) и обычный текст-ответ на опрос (фикс
+            # владельца 2026-12-25: при текстовом ответе кнопки
+            # оставались — опрос считается отвеченным любым ответом)
+            if not consumed:
+                if d.get('type') == 'callback':
+                    self._drop_poll_kbd(d.get('chat_id'),
+                                        d.get('message_id'))
+                elif d.get('reply_to') is not None:
+                    self._drop_poll_kbd(d.get('chat_id'),
+                                        d.get('reply_to'))
             if d.get('media') == 'voice':
                 res = _agent_voice_transcript(self.ctx, d)
                 if res:
@@ -1594,17 +1603,18 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             self.log.info('confirm: кнопки не сняты чат=%s msg=%s: %s',
                           chat_id, message_id, e)
 
-    def _drop_poll_kbd(self, d):
-        """п119 (решение владельца 2026-12-25): нажатие опросной
-        кнопки гасит клавиатуру сообщения — пустая inline-клавиатура
+    def _drop_poll_kbd(self, chat_id, mid):
+        """п119 (решение владельца 2026-12-25): опрос отвечен —
+        клавиатура сообщения гаснет: пустая inline-клавиатура
         (кнопки исчезают, текст остаётся; прецедент
         _drop_confirm_kbd; «вернуть обычную» Bot API не умеет —
-        editMessageReplyMarkup правит только inline). Реестр —
-        только опросы модели (send с buttons); чужие кнопки (CLI
-        --buttons) не трогаем. Best-effort: сбой — отметка в лог,
-        нажатие обрабатывается как обычно."""
-        chat_id = d.get('chat_id')
-        mid = d.get('message_id')
+        editMessageReplyMarkup правит только inline). Триггеры:
+        нажатие кнопки (callback) и обычный текст-ответ на опрос
+        (фикс владельца 2026-12-25: при текстовом ответе кнопки
+        оставались). Реестр — только опросы модели (send с
+        buttons); чужие кнопки (CLI --buttons) не трогаем.
+        Best-effort: сбой — отметка в лог, ответ обрабатывается
+        как обычно."""
         if chat_id is None or mid is None:
             return
         key = (str(chat_id), mid)
