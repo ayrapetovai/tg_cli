@@ -35,6 +35,82 @@ from .agentd_util import (ASK_TIMEOUT_DEFAULT, ASK_TIMEOUT_MAX, BATCH_CAP,
 class OpsMixin:
     """Миксин AgentDaemon: методы работают с состоянием демона через self."""
 
+    # ---- п119: кнопки-опрос send-тула (решение владельца ----------
+    # 2026-12-25): метка кнопки — число (1–99) или одна буква
+    # (латиница/кириллица); стиль «варианты в тексте, номера в
+    # кнопках»; потолок числа кнопок; ряды клавиатуры демон
+    # раскладывает сам (дополнение владельца: много кнопок —
+    # несколько рядов, поровну); реестр опросных клавиатур — для
+    # гашения после нажатия (_drop_poll_kbd).
+    _POLL_BUTTONS_MAX = 10
+    _POLL_ROW_MAX = 4
+    _POLL_KB_CAP = 100      # записей реестра (старые вытесняются)
+    _POLL_LABEL_RE = re.compile(r'^\d{1,2}$|^[A-Za-zА-Яа-яЁё]$')
+
+    def _poll_buttons(self, req):
+        """Кнопки опроса send-тула → нормализованный список меток.
+
+        Жёсткая валидация (решение владельца 2026-12-25): плоский
+        массив; каждая метка — число 1–99 (JSON-число приводится)
+        или одна буква; дубли и потолок _POLL_BUTTONS_MAX —
+        ошибка. Пустой массив — ошибка (кнопок нет — опроса нет).
+        Ключа нет (None) — [] (без кнопок)."""
+        raw = req.get('buttons')
+        if raw is None:
+            return []
+        if isinstance(raw, (list, tuple)) and not raw:
+            raise CommandError(
+                'send: buttons — пустой массив (нужны метки '
+                'кнопок: числа или буквы)')
+        if not isinstance(raw, (list, tuple)):
+            raise CommandError(
+                'send: buttons — массив меток (числа или буквы), '
+                f'получено {type(raw).__name__}')
+        labels = []
+        for item in raw:
+            if isinstance(item, bool):
+                raise CommandError(
+                    'send: buttons — метка кнопки: число 1–99 или '
+                    'одна буква (получено true/false)')
+            if isinstance(item, (int, float)):
+                label = str(int(item)) if float(item).is_integer() \
+                    else str(item)
+            else:
+                label = str(item or '').strip()
+            if not self._POLL_LABEL_RE.match(label):
+                raise CommandError(
+                    f'send: buttons — метка кнопки «{label}»: число '
+                    '1–99 или одна буква (латиница/кириллица); текст '
+                    'варианта — в сообщении, не в кнопке')
+            if label in labels:
+                raise CommandError(
+                    f'send: buttons — дубль метки «{label}»')
+            labels.append(label)
+        if len(labels) > self._POLL_BUTTONS_MAX:
+            raise CommandError(
+                f'send: buttons — не более {self._POLL_BUTTONS_MAX} '
+                f'кнопок (получено {len(labels)})')
+        return labels
+
+    @classmethod
+    def _poll_rows(cls, labels):
+        """Ряды inline-клавиатуры (п119): много кнопок демон раскладывает
+        сам — поровну по рядам, потолок _POLL_ROW_MAX в ряду (дополнение
+        владельца 2026-12-25). Метка = callback_data (номер варианта)."""
+        n = len(labels)
+        if not n:
+            return []
+        rows = -(-n // cls._POLL_ROW_MAX)      # ceil(n / max)
+        out = []
+        i = 0
+        base, extra = divmod(n, rows)
+        for r in range(rows):
+            size = base + (1 if r < extra else 0)
+            out.append([{'text': l, 'callback_data': l}
+                        for l in labels[i:i + size]])
+            i += size
+        return out
+
     # ---- операции сокета (JSON-протокол) ----------------------------------------
 
     def op_status(self, req):
@@ -607,13 +683,33 @@ class OpsMixin:
     def op_send(self, req):
         chat = req['chat']
         account_pref = self._account_pref(req, 'send')
+        # п119: кнопки-опрос — валидация + inline-клавиатура; гейт
+        # бота: user-аккаунт нажатия кнопок не получает, а фолбэк
+        # auto на аккаунт потерял бы клавиатуру — бот финален
+        buttons = self._poll_buttons(req)
+        if buttons:
+            if account_pref == 'user':
+                raise CommandError(
+                    'send: кнопки — только от бота (user-аккаунт '
+                    'нажатия кнопок не получает)')
+            account_pref = 'bot'
         # reply_to: плоский параметр схемы тула (модель шлёт плоско)
         # ИЛИ внутри kwargs (CLI --reply-to кладёт туда); API
         # sendMessage его поддерживает (прецедент send_media)
         kwargs = dict(req.get('kwargs') or {})
+        if buttons and 'reply_markup' in kwargs:
+            raise CommandError(
+                'send: buttons и reply_markup одновременно не бывают '
+                '(две клавиатуры не склеиваются)')
         reply_to = req.get('reply_to')
         if reply_to is not None:
             kwargs['reply_to'] = reply_to
+        if buttons:
+            # reply_markup — JSON-строка (транспорт call — urlencode;
+            # стиль confirm-кнопок и CLI --buttons)
+            kwargs['reply_markup'] = json.dumps(
+                {'inline_keyboard': self._poll_rows(buttons)},
+                ensure_ascii=False)
         kwargs, need_md = self._md_kwargs(kwargs)
         text = self._md_text(req['text'], need_md)
         if account_pref == 'bot' and self._user_peer(chat):
@@ -641,6 +737,16 @@ class OpsMixin:
         self._mark_sent()
         self._log_sent(chat, msg, req['text'], 'send',
                        kwargs.get('reply_to'), account=account)
+        if buttons:
+            # п119: реестр опросных клавиатур — нажатие погасит
+            # кнопки (_drop_poll_kbd в потоке опроса)
+            mid = (msg or {}).get('message_id')
+            if mid is not None:
+                with self.lock:
+                    if len(self._poll_kb) >= self._POLL_KB_CAP:
+                        self._poll_kb.pop(next(iter(self._poll_kb)),
+                                          None)
+                    self._poll_kb[(str(chat), mid)] = True
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date'),

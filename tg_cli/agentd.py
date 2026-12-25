@@ -292,6 +292,12 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # (_confirm_request), резолвит поток опроса (_confirm_resolve),
         # снимает жёсткий /stop (_confirm_cancel)
         self._confirm = None
+        # Реестр опросных клавиатур (п119, решение владельца
+        # 2026-12-25): (chat_id, message_id) сообщений с inline-
+        # кнопками от send-тула модели; нажатие гасит клавиатуру
+        # (_drop_poll_kbd). В памяти (рестарт — клавиатура останется,
+        # harmless); потолок — OpsMixin._POLL_KB_CAP
+        self._poll_kb = {}
         # Кэш человекочитаемых имён чатов для уведомлений (п95):
         # str(chat_id) → имя | None (отказ тоже кэшируется)
         self._chat_labels = {}
@@ -1095,6 +1101,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 # чата); soft-флаг (квитанция poll/wait) — только
                 # админ. В группах — только админ (как раньше)
                 self._check_interrupt(d, soft=False)
+            # п119: нажатие опросной кнопки — гасим клавиатуру
+            # (best-effort, до записи в inbox: нажатие дальше
+            # обрабатывается как обычно — отдельным ходом)
+            if not consumed and d.get('type') == 'callback':
+                self._drop_poll_kbd(d)
             if d.get('media') == 'voice':
                 res = _agent_voice_transcript(self.ctx, d)
                 if res:
@@ -1582,6 +1593,30 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         except TelegramError as e:
             self.log.info('confirm: кнопки не сняты чат=%s msg=%s: %s',
                           chat_id, message_id, e)
+
+    def _drop_poll_kbd(self, d):
+        """п119 (решение владельца 2026-12-25): нажатие опросной
+        кнопки гасит клавиатуру сообщения — пустая inline-клавиатура
+        (кнопки исчезают, текст остаётся; прецедент
+        _drop_confirm_kbd; «вернуть обычную» Bot API не умеет —
+        editMessageReplyMarkup правит только inline). Реестр —
+        только опросы модели (send с buttons); чужие кнопки (CLI
+        --buttons) не трогаем. Best-effort: сбой — отметка в лог,
+        нажатие обрабатывается как обычно."""
+        chat_id = d.get('chat_id')
+        mid = d.get('message_id')
+        if chat_id is None or mid is None:
+            return
+        key = (str(chat_id), mid)
+        with self.lock:
+            if key not in self._poll_kb:
+                return
+            self._poll_kb.pop(key, None)
+        try:
+            self.api.edit_message_reply_markup(chat_id, mid)
+        except TelegramError as e:
+            self.log.info('опрос: кнопки не погашены чат=%s msg=%s: %s',
+                          chat_id, mid, e)
 
     def _confirm_cancel(self, word):
         """Снять задачу на подтверждение (жёсткий /stop, п95):

@@ -79,8 +79,18 @@ def _fmt_unix(ts):
 def _chathistory_text(rec):
     """Отображаемый текст записи истории: текст сообщения, иначе
     транскрипт голосового, иначе метка медиа; кап
-    CHATHISTORY_TEXT_CAP символов (с маркером усечения)."""
+    CHATHISTORY_TEXT_CAP символов (с маркером усечения). п119:
+    нажатие кнопки (type=callback) — метка «[нажатие кнопки «N» на
+    сообщении #M]» вместо дубля текста сообщения-контекста."""
     rec = rec if isinstance(rec, dict) else {}
+    if rec.get('type') == 'callback':
+        data = str(rec.get('data') or '').strip()
+        mid = rec.get('message_id')
+        if mid is not None:
+            return (f'[нажатие кнопки «{data}» на сообщении #{mid}]'
+                    if data else
+                    f'[нажатие кнопки на сообщении #{mid}]')
+        return '[нажатие кнопки]'
     text = str(rec.get('text') or '').strip()
     if not text:
         text = str(rec.get('transcript') or '').strip()

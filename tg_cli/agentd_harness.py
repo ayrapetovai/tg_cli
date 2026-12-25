@@ -275,6 +275,12 @@ class HarnessMixin:
         if op in ('send', 'send_later'):
             chat = req.get('chat')
             section, preview = 'Текст', req.get('text') or ''
+            # п119: кнопки опроса — в превью подтверждения (иначе
+            # владелец подтверждает вслепую)
+            btns = req.get('buttons')
+            if btns:
+                preview += ('\nКнопки: '
+                            + ', '.join(str(b) for b in btns))
         elif op == 'send_media':
             chat = req.get('chat')
             section, preview = 'Медиа', self._media_preview(req)
@@ -809,7 +815,12 @@ class HarnessMixin:
     def _steerable(d):
         """Фильтр steering v1: текст (или расшифровка голосового),
         без медиа, не слэш-команда. Медиа/команды — обычная
-        очередь (см. _harness_enqueue)."""
+        очередь (см. _harness_enqueue). п119 (решение владельца
+        2026-12-25): нажатие кнопки — НЕ steer: обычная очередь
+        (в конец, после текущего хода); text у такой записи —
+        текст сообщения-контекста, внедрять его в ход не нужно."""
+        if d.get('type') == 'callback':
+            return False
         text = (d.get('transcript') or d.get('text') or '').strip()
         if not text or d.get('media') or text.startswith('/'):
             return False
@@ -1302,6 +1313,20 @@ class HarnessMixin:
             if emo:
                 return f'{head}реакция от {who_s} — {emo}]'
             return f'{head}{who_s} убрал реакцию]'
+        # п119 (решение владельца 2026-12-25): нажатие опросной
+        # кнопки — строка для модели (номер варианта + сообщение-
+        # контекст); клавиатуру демон гасит на приёме
+        # (_drop_poll_kbd). Без ветки запись была бы дублем текста
+        # сообщения-контекста — data кнопки терялась бы
+        if d.get('type') == 'callback':
+            mid = d.get('message_id')
+            data = str(d.get('data') or '').strip()
+            if mid is not None:
+                head = (f'[нажатие кнопки «{data}» на сообщении #{mid}'
+                        if data else
+                        f'[нажатие кнопки на сообщении #{mid}')
+                return head + self._author_tag(d) + ']'
+            return '[нажатие кнопки]'
         text = (d.get('transcript') or d.get('text') or '').strip()
         fwd = self._forward_marker(d)
         if not text:
