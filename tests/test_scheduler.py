@@ -15,6 +15,9 @@ max_jobs/min_interval, list/del, tick: сработка разового + fired
 when_str (человекочитаемая дата срабатывания в квитанциях). п55:
 имя задания (add --name / del по имени), in_str и пометка опоздания,
 якорный повтор daily/weekdays (--every «ключ ЧЧ:ММ», kind recurring).
+п79.3/п80: reschedule (смена kind — как при add; задания в окне
+доставки невидимы) и skip (сдвиг на один слот; once — пометка
+skipped и TTL-чистка) — планировщик и инструмент.
 
 Запуск: python test_scheduler.py (cwd не важен).
 """
@@ -1079,6 +1082,179 @@ check('cli add --every мусор — CommandError',
 ok, msg = run_cli(['add', '100', 'текст', '--every', 'daily 25:00'], cfg17)
 check('cli add --every daily 25:00 — CommandError',
       not ok and 'время' in msg)
+
+# 19. п79.3/п80: правка на лету — reschedule/skip (решения
+# владельца 2026-12-25: смена kind — как при add (новое расписание
+# определяет поведение полностью, старые поля стираются); skip —
+# сдвиг на один слот (interval — от старого when, recurring —
+# следующий слот по расписанию, once — пометка skipped); задания в
+# окне доставки (pending_delivered) и неактивные не видятся;
+# подтверждение владельцем — гейт (секция 23c
+# test_harness_send_approval.py))
+t19 = time.mktime((2026, 12, 25, 8, 0, 0, 0, 0, -1))
+s19 = Scheduler(TMP / 'sched_resched.json')
+j19 = s19.add('100', 'правь меня', 'task', when=t19 + 3600,
+              name='фикс19')
+# 19a. смена kind: once → interval (старый when заменён)
+r19 = s19.reschedule(j19['id'], interval_sec=1800, now=t19)
+check('reschedule once→interval: kind и interval_sec',
+      r19['kind'] == 'interval' and r19['interval_sec'] == 1800)
+check('reschedule: первое срабатывание — now + интервал',
+      r19['when'] == t19 + 1800)
+check('reschedule: created/name/text/chat/type сохранены',
+      r19['created'] == j19['created']
+      and r19.get('name') == 'фикс19' and r19['text'] == 'правь меня'
+      and r19['chat'] == '100' and r19['type'] == 'task')
+# 19b. interval → recurring: interval_sec стёрт, when — по расписанию
+r19b = s19.reschedule(name='фикс19',
+                      recur={'hour': 9, 'minute': 0, 'days': None},
+                      now=t19)
+check('reschedule interval→recurring: recur задан, interval_sec стёрт',
+      r19b['kind'] == 'recurring' and 'interval_sec' not in r19b
+      and r19b['when']
+      == time.mktime((2026, 12, 25, 9, 0, 0, 0, 0, -1)))
+# 19c. recurring → once: recur стёрт
+r19c = s19.reschedule(j19['id'], when=t19 + 600)
+check('reschedule recurring→once: when задан, recur стёрт',
+      r19c['kind'] == 'once' and 'recur' not in r19c
+      and r19c['when'] == t19 + 600)
+# 19d. last_fired сохраняется, status — active
+s19._jobs[j19['id']]['last_fired'] = t19 - 100
+r19d = s19.reschedule(j19['id'], when=t19 + 900, now=t19)
+check('reschedule: last_fired сохранён, status active',
+      r19d.get('last_fired') == t19 - 100
+      and r19d['status'] == 'active')
+# 19e. валидация расписания — та же, что у add
+for nm, kw in (('два расписания', {'when': t19 + 60,
+                                   'interval_sec': 600}),
+               ('интервал ниже минимума', {'interval_sec': 10}),
+               ('мусор recur', {'recur': {'hour': 25, 'minute': 0}})):
+    try:
+        s19.reschedule(j19['id'], now=t19, **kw)
+        check(f'reschedule: {nm} — ошибка', False)
+    except ScheduleError:
+        check(f'reschedule: {nm} — ошибка', True)
+# 19f. не найдено — id и имя
+try:
+    s19.reschedule('nosuchid', when=t19 + 60)
+    check('reschedule: неведомый id — ошибка', False)
+except ScheduleError as e:
+    check('reschedule: неведомый id — ошибка', 'не найдено' in str(e))
+try:
+    s19.skip(name='nosuch')
+    check('skip: неведомое имя — ошибка', False)
+except ScheduleError as e:
+    check('skip: неведомое имя — ошибка', 'не найдено' in str(e))
+# 19g. skip interval: слот от старого when (не от now); просрочка —
+# не специально (тих сработает с пометкой на следующем тике)
+s19g = Scheduler(TMP / 'sched_skip.json')
+jg = s19g.add('100', 'интервал', 'task', interval_sec=1800, now=t19)
+wg = jg['when']    # t19 + 1800
+skg = s19g.skip(jg['id'], now=t19 + 60)
+check('skip interval: when + интервал (слот от старого when, не now)',
+      skg['when'] == wg + 1800 and skg['status'] == 'active')
+jg2 = s19g.add('100', 'просроченный', 'task', interval_sec=600,
+               now=t19 - 7200)    # when = t19 - 6600 — в прошлом
+skg2 = s19g.skip(jg2['id'], now=t19)
+check('skip просроченного: слот вперёд, задание всё ещё активно',
+      skg2['when'] == t19 - 6000 and skg2['status'] == 'active')
+# 19h. skip recurring: следующий слот по расписанию (строго после when)
+s19h = Scheduler(TMP / 'sched_skip_recur.json')
+jh = s19h.add('100', 'якорь', 'task',
+              recur={'hour': 9, 'minute': 0, 'days': None}, now=t19)
+skh = s19h.skip(jh['id'], now=t19 + 60)
+check('skip recurring: следующий слот расписания (строго после when)',
+      skh['when'] == time.mktime((2026, 12, 26, 9, 0, 0, 0, 0, -1)))
+# 19i. skip once: пометка skipped + last_fired; тик не срабатывает;
+# TTL-чистка как у fired
+s19i = Scheduler(TMP / 'sched_skip_once.json', retention_days=1)
+ji = s19i.add('100', 'разовое', 'task', when=time.time() + 3600)
+ski = s19i.skip(ji['id'])
+check('skip once: status skipped + last_fired поставлен',
+      ski['status'] == 'skipped' and ski.get('last_fired'))
+fired_i = s19i.tick(now=time.time() + 7200)
+check('skip once: тик не срабатывает',
+      not any(f['id'] == ji['id'] for f in fired_i))
+s19i._jobs[ji['id']]['last_fired'] = time.time() - 2 * 86400
+s19i.tick(now=time.time())
+check('skip once: TTL-чистка как у fired',
+      ji['id'] not in s19i._jobs)
+# 19j. окно доставки и неактивные — не видятся; confirm не мешает
+s19j = Scheduler(TMP / 'sched_pending.json')
+jp = s19j.add('100', 'доставка', 'task', when=time.time() - 10)
+s19j.tick()
+check('pending: после тика задание в окне доставки',
+      'pending_delivered' in s19j._jobs[jp['id']])
+try:
+    s19j.reschedule(jp['id'], interval_sec=600)
+    check('reschedule: задание в окне доставки — невидимо', False)
+except ScheduleError as e:
+    check('reschedule: задание в окне доставки — невидимо',
+          'не найдено' in str(e))
+try:
+    s19j.skip(jp['id'])
+    check('skip: задание в окне доставки — невидимо', False)
+except ScheduleError as e:
+    check('skip: задание в окне доставки — невидимо',
+          'не найдено' in str(e))
+s19j.confirm_delivered(jp['id'], True)
+check('pending: confirm_delivered не затронут (fired)',
+      s19j._jobs[jp['id']].get('status') == 'fired')
+try:
+    s19j.skip(jp['id'])
+    check('skip: fired-задание — невидимо', False)
+except ScheduleError as e:
+    check('skip: fired-задание — невидимо', 'не найдено' in str(e))
+# 19k. инструмент schedule: ветки reschedule/skip (op_schedule)
+d19 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+d19.scheduler = Scheduler(TMP / 'sched_tool19.json')
+d19._harness_is_admin = True
+d19._harness_chat = '321'
+a19 = d19.op_schedule({'action': 'add', 'text': 'правка',
+                       'in': '2h', 'name': 'тул19'})
+jid19 = a19['job']['id']
+r19op = d19.op_schedule({'action': 'reschedule', 'id': jid19,
+                         'every': '30m'})
+check('инструмент reschedule: interval + when_str в квитанции',
+      r19op.get('ok') and r19op['job']['kind'] == 'interval'
+      and r19op['job']['interval_sec'] == 1800
+      and r19op['job'].get('when_str'))
+sk19op = d19.op_schedule({'action': 'skip', 'name': 'тул19'})
+check('инструмент skip по имени: when сдвинут на слот',
+      sk19op.get('ok')
+      and sk19op['job']['when'] == r19op['job']['when'] + 1800)
+a19b = d19.op_schedule({'action': 'add', 'text': 'разовое',
+                        'in': '1h'})
+sk19b = d19.op_schedule({'action': 'skip', 'id': a19b['job']['id']})
+check('инструмент skip once: status skipped в квитанции',
+      sk19b.get('ok') and sk19b['job']['status'] == 'skipped')
+# ошибки: не-админ / нет id и имени / мусор / не найдено
+d19._harness_is_admin = False
+try:
+    d19.op_schedule({'action': 'skip', 'id': jid19})
+    check('инструмент skip: не-админ — отказ', False)
+except CommandError as e:
+    check('инструмент skip: не-админ — отказ', 'администратору' in str(e))
+d19._harness_is_admin = True
+try:
+    d19.op_schedule({'action': 'reschedule', 'every': '30m'})
+    check('инструмент reschedule: нет id/имени — отказ', False)
+except CommandError as e:
+    check('инструмент reschedule: нет id/имени — отказ',
+          'id' in str(e) and 'имя' in str(e))
+try:
+    d19.op_schedule({'action': 'reschedule', 'id': jid19,
+                     'in': 'мусор'})
+    check('инструмент reschedule: мусор в расписании — отказ', False)
+except CommandError as e:
+    check('инструмент reschedule: мусор в расписании — отказ',
+          'формат' in str(e))
+try:
+    d19.op_schedule({'action': 'skip', 'id': 'zzz19'})
+    check('инструмент skip: неведомый id — «не найдено»', False)
+except CommandError as e:
+    check('инструмент skip: неведомый id — «не найдено»',
+          'не найдено' in str(e))
 
 # Итог
 print()

@@ -49,6 +49,17 @@
 
 Догон просроченного (решение плана): разовые — догоняем (как
 send-later); интервальные — пропускаем (иначе после простоя шквал).
+
+Правка на лету (п79.3/п80, решения владельца 2026-12-25):
+    reschedule — смена расписания задания (ровно одно из when/
+    interval_sec/recur — правила те же, что у add; смена kind:
+    новое расписание определяет поведение ПОЛНОСТЬЮ, старые поля
+    стираются; created/last_fired/имя сохраняются); skip — пропуск
+    одного срабатывания без отправки (interval — when + интервал;
+    recurring — следующий слот по расписанию; once — пометка
+    status='skipped' и TTL-чистка как у fired). reschedule/skip
+    НЕ видят задания в окне доставки/подтверждения (маркер
+    pending_delivered) и неактивные — «не найдено».
 """
 import datetime
 import json
@@ -351,10 +362,57 @@ def format_late(sec):
     return f'{n} {unit}'
 
 
+def _check_schedule(when, interval_sec, recur, min_interval):
+    """Валидация расписания — общие правила add и reschedule
+    (п79.3/п80): ровно одно из трёх; интервал — не меньше
+    min_interval; recur — hour/minute/days в границах. Возвращает
+    нормализованные значения (recur — словарь с тремя ключами).
+    Мусор — ScheduleError (сообщения те же, что были в add)."""
+    schedules = [s is not None
+                 for s in (when, interval_sec, recur)]
+    if sum(schedules) != 1:
+        raise ScheduleError('нужно ровно одно расписание: when '
+                            '(разовое), interval_sec (интервал) '
+                            'или recur (якорный повтор)')
+    if interval_sec is not None:
+        interval_sec = int(interval_sec)
+        if interval_sec < min_interval:
+            raise ScheduleError(
+                f'интервал меньше минимума ({min_interval} с)')
+    if recur is not None:
+        # якорный повтор (п55 ч.1 п.5): hour/minute/days в границах
+        try:
+            hour, minute = int(recur['hour']), int(recur['minute'])
+        except (KeyError, TypeError, ValueError):
+            raise ScheduleError(
+                'recur должен быть словарём с hour/minute/days'
+            ) from None
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            raise ScheduleError(
+                f'некорректное время повтора: {hour}:{minute}')
+        days = recur.get('days')
+        if days is not None:
+            days = [int(d) for d in days]
+            if not days or not all(0 <= d <= 6 for d in days):
+                raise ScheduleError(
+                    'recur days — список weekday() 0 (пн) .. 6 (вс)')
+            recur = {'hour': hour, 'minute': minute, 'days': days}
+        else:
+            recur = {'hour': hour, 'minute': minute, 'days': None}
+    return when, interval_sec, recur
+
+
+def _not_found_msg(job_id, name):
+    """Сообщение «не найдено» для reschedule/skip (п79.3/п80) — тот
+    же формат, что у del в op_schedule."""
+    target = str(job_id or '').strip() or str(name or '').strip()
+    return f'задание {target!r} не найдено'
+
+
 class Scheduler:
     """Хранилище расписаний: файл рядом с конфигом, переживает
-    рестарт. Операции: add / list / del / tick. Все изменения —
-    атомарная запись (tmp + replace, как Config.save)."""
+    рестарт. Операции: add / list / del / reschedule / skip / tick.
+    Все изменения — атомарная запись (tmp + replace, как Config.save)."""
 
     def __init__(self, path, max_jobs=DEFAULT_MAX_JOBS,
                  min_interval=DEFAULT_MIN_INTERVAL,
@@ -454,37 +512,9 @@ class Scheduler:
                 raise ScheduleError(
                     f'имя {name!r} уже занято (id: {", ".join(dup)}) — '
                     'выбери другое имя или отменить старое')
-        schedules = [s is not None
-                     for s in (when, interval_sec, recur)]
-        if sum(schedules) != 1:
-            raise ScheduleError('нужно ровно одно расписание: when '
-                                '(разовое), interval_sec (интервал) '
-                                'или recur (якорный повтор)')
-        if interval_sec is not None:
-            interval_sec = int(interval_sec)
-            if interval_sec < self.min_interval:
-                raise ScheduleError(
-                    f'интервал меньше минимума ({self.min_interval} с)')
-        if recur is not None:
-            # якорный повтор (п55 ч.1 п.5): hour/minute/days в границах
-            try:
-                hour, minute = int(recur['hour']), int(recur['minute'])
-            except (KeyError, TypeError, ValueError):
-                raise ScheduleError(
-                    'recur должен быть словарём с hour/minute/days'
-                ) from None
-            if not (0 <= hour <= 23 and 0 <= minute <= 59):
-                raise ScheduleError(
-                    f'некорректное время повтора: {hour}:{minute}')
-            days = recur.get('days')
-            if days is not None:
-                days = [int(d) for d in days]
-                if not days or not all(0 <= d <= 6 for d in days):
-                    raise ScheduleError(
-                        'recur days — список weekday() 0 (пн) .. 6 (вс)')
-                recur = {'hour': hour, 'minute': minute, 'days': days}
-            else:
-                recur = {'hour': hour, 'minute': minute, 'days': None}
+        # валидация расписания — общая с reschedule (п79.3/п80)
+        when, interval_sec, recur = _check_schedule(
+            when, interval_sec, recur, self.min_interval)
         active = [j for j in self._jobs.values()
                   if j.get('status') == 'active']
         if len(active) >= self.max_jobs:
@@ -543,6 +573,106 @@ class Scheduler:
                 self._save()
                 return dict(job)
         return None
+
+    def _find_editable(self, job_id, name):
+        """Задание для reschedule/skip (п79.3/п80): активное и НЕ в
+        окне доставки/подтверждения (без маркера pending_delivered —
+        решение владельца 2026-12-25: reschedule/skip такие задания
+        не видят). Приоритет — id, затем имя (имена уникальны среди
+        активных). Не найдено — None."""
+        self._load()
+        job_id = str(job_id or '').strip()
+        name = str(name or '').strip()
+        if job_id:
+            job = self._jobs.get(job_id)
+            if (job is not None
+                    and job.get('status') == 'active'
+                    and 'pending_delivered' not in job):
+                return job
+            return None
+        if name:
+            for j in self._jobs.values():
+                if (j.get('status') == 'active'
+                        and 'pending_delivered' not in j
+                        and str(j.get('name') or '') == name):
+                    return j
+        return None
+
+    def reschedule(self, job_id=None, name=None, when=None,
+                   interval_sec=None, recur=None, now=None):
+        """Смена расписания задания (п79.3/п80, решения владельца
+        2026-12-25): kind и расписание заменяются ПОЛНОСТЬЮ (правила
+        те же, что у add: первое срабатывание — when / now +
+        interval_sec / next_recur_time); старые поля расписания
+        (when/interval_sec/recur) стираются. Сохраняются created/
+        last_fired/name/type/chat/text. Задания в окне доставки/
+        подтверждения (pending_delivered) и неактивные не видятся.
+        Не найдено или мусор в расписании — ScheduleError."""
+        job = self._find_editable(job_id, name)
+        if job is None:
+            raise ScheduleError(_not_found_msg(job_id, name))
+        now = now or time.time()
+        when, interval_sec, recur = _check_schedule(
+            when, interval_sec, recur, self.min_interval)
+        # смена kind (решение владельца 2026-12-25): новое
+        # расписание — полная картина, старые поля стираются
+        for k in ('when', 'interval_sec', 'recur'):
+            job.pop(k, None)
+        if when is not None:
+            job['kind'] = 'once'
+            job['when'] = float(when)
+        elif interval_sec is not None:
+            job['kind'] = 'interval'
+            job['interval_sec'] = interval_sec
+            job['when'] = now + interval_sec    # первое срабатывание
+        else:
+            # якорный повтор: первое срабатывание — ближайшее по
+            # расписанию (как в add)
+            job['kind'] = 'recurring'
+            job['recur'] = recur
+            job['when'] = next_recur_time(recur, now)
+        self._save()
+        return dict(job)
+
+    def skip(self, job_id=None, name=None, now=None):
+        """Пропуск одного срабатывания без отправки (п79.3/п80,
+        решения владельца 2026-12-25): interval — when сдвигается
+        на один интервал вперёд (слот от старого when, не от now);
+        recurring — на следующий слот по расписанию (строго после
+        текущего when); once — задание помечается пропущенным
+        (status='skipped', last_fired ставится — TTL-чистка как у
+        fired; решение владельца 2026-12-25: «пометить пропущенным
+        и всё»). Просрочка не трактуется специально: если после
+        сдвига when ещё в прошлом, следующий тик сработает с
+        пометкой опоздания (шквал не копится). Не найдено —
+        ScheduleError."""
+        job = self._find_editable(job_id, name)
+        if job is None:
+            raise ScheduleError(_not_found_msg(job_id, name))
+        now = now or time.time()
+        kind = job.get('kind')
+        if kind == 'once':
+            job['status'] = 'skipped'
+            job['last_fired'] = now
+        elif kind == 'interval':
+            try:
+                job['when'] = (float(job['when'])
+                               + int(job['interval_sec']))
+            except (KeyError, TypeError, ValueError):
+                raise ScheduleError(
+                    'задание повреждено: нет when/interval_sec'
+                ) from None
+        elif kind == 'recurring':
+            try:
+                job['when'] = next_recur_time(job['recur'],
+                                              job.get('when') or 0)
+            except (KeyError, TypeError, ValueError):
+                raise ScheduleError(
+                    'задание повреждено: нет recur') from None
+        else:
+            raise ScheduleError(f'неизвестный вид задания: {kind!r}')
+        self._save()
+        return dict(job)
 
     def tick(self, now=None):
         """Обработать наступившие задания. Возвращает список
@@ -623,14 +753,15 @@ class Scheduler:
         self._save()
 
     def _purge_fired(self, now):
-        """TTL сработавших разовых: старше retention_days — удалить
-        из расписания."""
+        """TTL сработавших и пропущенных разовых: старше
+        retention_days — удалить из расписания (skipped — п79.3/п80:
+        «пометить пропущенным и всё», чистка как у fired)."""
         if not self.retention_days or self.retention_days <= 0:
             return
         cutoff = now - self.retention_days * 86400
         for jid in list(self._jobs.keys()):
             j = self._jobs[jid]
-            if (j.get('status') == 'fired'
+            if (j.get('status') in ('fired', 'skipped')
                     and j.get('last_fired', 0) < cutoff):
                 self._jobs.pop(jid, None)
 

@@ -797,6 +797,31 @@ class OpsMixin:
             self.queue.append(rec)
         return {'chat_id': rec['chat'], 'send_at': rec['send_at']}
 
+    def _schedule_parse(self, req):
+        """Параметры расписания in/at/every для add и reschedule
+        (п79.3/п80): ровно один параметр; мусор — CommandError со
+        списком форматов (модель сама поправится). Возвращает
+        kwargs для Scheduler.add/reschedule."""
+        given = [s for s in ('in', 'at', 'every')
+                 if req.get(s) is not None and str(req[s]).strip()]
+        if len(given) != 1:
+            raise CommandError('нужно ровно одно расписание: in '
+                               '(N + s/m/h/d, любое целое: 30m, 90m, '
+                               '2h) | at (HH:MM | ДД.ММ.ГГГГ ЧЧ:ММ | '
+                               'день недели «понедельник 09:30») | '
+                               'every (интервал N + s/m/h/d ИЛИ '
+                               'якорный повтор: «daily 09:00» / '
+                               '«будни 09:00» / «пн 09:30»)')
+        try:
+            if given[0] == 'in':
+                return {'when': time.time()
+                        + scheduler_mod.parse_duration(req['in'])}
+            if given[0] == 'at':
+                return {'when': scheduler_mod.parse_at(req['at'])}
+            return scheduler_mod.parse_every(req['every'])
+        except scheduler_mod.ScheduleError as e:
+            raise CommandError(str(e))
+
     def op_schedule(self, req):
         """Инструмент schedule (п54 v2): задания планировщика —
         задача для харнеса (автономный ход). Только админ (явная
@@ -808,10 +833,18 @@ class OpsMixin:
         chat — строковый id чата (решение 2026-12-21: хранимый ключ);
         пропущен — текущий чат хода (инъекция в сессию чата
         создания). del — отмена по id; list — активные задания.
-        Квитанции list/add содержат when_str — человекочитаемую
-        дату срабатывания (решение 2026-12-21). Ошибки —
-        CommandError: харнес превратит в строку для модели, цикл не
-        падает."""
+        reschedule/skip — правка на лету (п79.3/п80, решения
+        владельца 2026-12-25): reschedule меняет расписание (in/
+        at/every как у add; kind может смениться — новое расписание
+        определяет поведение полностью); skip пропускает одно
+        срабатывание (interval/recurring — сдвиг на следующий слот,
+        once — пометка skipped). Задания в окне доставки/
+        подтверждения (pending_delivered) и неактивные для обеих
+        операций не видны.
+        Квитанции list/add/reschedule/skip содержат when_str —
+        человекочитаемую дату срабатывания (решение 2026-12-21).
+        Ошибки — CommandError: харнес превратит в строку для
+        модели, цикл не падает."""
         if not getattr(self, '_harness_is_admin', False):
             raise CommandError('schedule доступен только '
                                'администратору')
@@ -850,9 +883,34 @@ class OpsMixin:
             if job is None:
                 raise CommandError(f'задание {target!r} не найдено')
             return {'ok': True, 'deleted': job}
+        if action in ('reschedule', 'skip'):
+            # правка на лету (п79.3/п80, решение владельца
+            # 2026-12-25): id или имя; задания в окне доставки
+            # (pending_delivered) и неактивные не видны — «не
+            # найдено» (решение владельца 2026-12-25)
+            job_id = str(req.get('id') or '').strip()
+            name = str(req.get('name') or '').strip()
+            if not job_id and not name:
+                raise CommandError(f'для {action} нужен id задания '
+                                   'или имя')
+            try:
+                if action == 'skip':
+                    job = sch.skip(job_id or None, name or None)
+                else:
+                    job = sch.reschedule(job_id or None, name or None,
+                                         **self._schedule_parse(req))
+            except scheduler_mod.ScheduleError as e:
+                raise CommandError(str(e))
+            # when_str + recur_str — человекочитаемое расписание в
+            # квитанции (как у add/list)
+            job['when_str'] = scheduler_mod.format_when(job.get('when'))
+            job['recur_str'] = scheduler_mod.format_recur(
+                job.get('recur'))
+            return {'ok': True, 'job': job}
         if action != 'add':
             raise CommandError(f'неизвестное действие schedule: '
-                               f'{action!r} (add|del|list)')
+                               f'{action!r} (add|del|list|reschedule|'
+                               f'skip)')
         text = str(req.get('text') or '').strip()
         if not text:
             raise CommandError('для add нужен текст-инструкция задания')
@@ -864,28 +922,10 @@ class OpsMixin:
         if not chat:
             raise CommandError('не указан чат: укажи chat (id чата — '
                                'строка)')
-        given = [s for s in ('in', 'at', 'every')
-                 if req.get(s) is not None and str(req[s]).strip()]
-        if len(given) != 1:
-            raise CommandError('нужно ровно одно расписание: in '
-                               '(N + s/m/h/d, любое целое: 30m, 90m, '
-                               '2h) | at (HH:MM | ДД.ММ.ГГГГ ЧЧ:ММ | '
-                               'день недели «понедельник 09:30») | '
-                               'every (интервал N + s/m/h/d ИЛИ '
-                               'якорный повтор: «daily 09:00» / '
-                               '«будни 09:00» / «пн 09:30»)')
         name = str(req.get('name') or '').strip() or None
         try:
-            if given[0] == 'in':
-                job = sch.add(chat, text, 'task', name=name,
-                              when=time.time()
-                              + scheduler_mod.parse_duration(req['in']))
-            elif given[0] == 'at':
-                job = sch.add(chat, text, 'task', name=name,
-                              when=scheduler_mod.parse_at(req['at']))
-            else:
-                job = sch.add(chat, text, 'task', name=name,
-                              **scheduler_mod.parse_every(req['every']))
+            job = sch.add(chat, text, 'task', name=name,
+                          **self._schedule_parse(req))
         except scheduler_mod.ScheduleError as e:
             raise CommandError(str(e))
         # when_str + recur_str рядом с when — человекочитаемая дата и

@@ -147,9 +147,11 @@ class HarnessMixin:
             # постановке в очередь; op_* — прямой путь CLI)
             return self._harness_confirm_dispatch(op, req)
         if op == 'schedule':
-            # п95: подтверждение — только постановка задания (add;
-            # решение владельца 2026-12-22); del/list — напрямую
-            if str(req.get('action') or '').strip().lower() == 'add':
+            # п95: подтверждение — постановка задания (add; решение
+            # владельца 2026-12-22) и правка на лету (reschedule/
+            # skip; решение владельца 2026-12-25); del/list — напрямую
+            if str(req.get('action') or '').strip().lower() \
+                    in ('add', 'reschedule', 'skip'):
                 return self._harness_confirm_dispatch('schedule', req)
         if op == 'save_media':
             # п58.2: картинка текущего сообщения → файл на диске
@@ -186,15 +188,28 @@ class HarnessMixin:
             chat = req.get('chat')
             section, preview = 'Медиа', self._media_preview(req)
         elif op == 'schedule':
-            # chat — как в op_schedule: req.chat или чат текущего
-            # хода; нигде нет — op сам честно донесёт об ошибке
-            chat = (str(req.get('chat') or '').strip()
-                    or str(getattr(self, '_harness_chat', '')
-                           or '').strip()) or None
-            # без заголовка блока (правка владельца 2026-12-22:
-            # первое «Задание:» убрано — в превью уже есть своя
-            # структура: Имя/Когда/Задание)
-            section, preview = None, self._schedule_preview(req)
+            act = str(req.get('action') or '').strip().lower()
+            if act == 'add':
+                # chat — как в op_schedule: req.chat или чат текущего
+                # хода; нигде нет — op сам честно донесёт об ошибке
+                chat = (str(req.get('chat') or '').strip()
+                        or str(getattr(self, '_harness_chat', '')
+                               or '').strip()) or None
+                # без заголовка блока (правка владельца 2026-12-22:
+                # первое «Задание:» убрано — в превью уже есть своя
+                # структура: Имя/Когда/Задание)
+                section, preview = None, self._schedule_preview(req)
+            else:
+                # reschedule/skip (п79.3/п80 — подтверждение
+                # владельцем, решение 2026-12-25): целевой чат — чат
+                # задания (он сработает там); превью — старое → новое
+                job = self._schedule_find(req)
+                chat = (str((job or {}).get('chat') or '').strip()
+                        or str(req.get('chat') or '').strip()
+                        or str(getattr(self, '_harness_chat', '')
+                               or '').strip()) or None
+                section, preview = None, \
+                    self._schedule_edit_preview(req, job)
         else:                                    # forward
             chat = req.get('to')
             section = ('Копия'
@@ -301,6 +316,94 @@ class HarnessMixin:
         return next((str(req[k]).strip() for k in ('in', 'at', 'every')
                      if req.get(k) is not None
                      and str(req[k]).strip()), '?')
+
+    def _schedule_find(self, req):
+        """Задание для превью reschedule/skip (п79.3/п80): поиск
+        среди активных (id, затем имя — как в op_schedule).
+        Задания в окне доставки (pending_delivered) не видим — как
+        и op. Не найдено — None (превью честно скажет «не найдено»,
+        op донесёт ошибку)."""
+        job_id = str(req.get('id') or '').strip()
+        name = str(req.get('name') or '').strip()
+        sch = getattr(self, 'scheduler', None)
+        if sch is None:
+            return None
+        for j in sch.list_jobs():
+            if 'pending_delivered' in j:
+                continue
+            if job_id:
+                if j.get('id') == job_id:
+                    return j
+            elif name and str(j.get('name') or '') == name:
+                return j
+        return None
+
+    def _schedule_kind_str(self, job):
+        """Вид расписания задания человекочитаемо («разовое»,
+        «каждые 30 минут», «ежедневно 09:00») — для превью
+        reschedule/skip («Было:»). Мусор — '?'."""
+        kind = job.get('kind')
+        try:
+            if kind == 'once':
+                return 'разовое'
+            if kind == 'interval':
+                return ('каждые '
+                        + scheduler_mod.format_late(
+                            int(job['interval_sec'])))
+            if kind == 'recurring':
+                return scheduler_mod.format_recur(job['recur']) or '?'
+        except (KeyError, TypeError, ValueError):
+            pass
+        return '?'
+
+    def _skip_when_str(self, job):
+        """Строка «Стало» для skip в превью: новый when (интервал —
+        слот от старого when, якорь — следующий слот по расписанию)
+        или «пропущено» (once — решение владельца 2026-12-25:
+        пометить пропущенным). Задание не найдено — '?'."""
+        if job is None:
+            return '?'
+        kind = job.get('kind')
+        if kind == 'once':
+            return 'пропущено (разовое больше не сработает)'
+        try:
+            if kind == 'interval':
+                ts = float(job['when']) + int(job['interval_sec'])
+            elif kind == 'recurring':
+                ts = scheduler_mod.next_recur_time(job['recur'],
+                                                   job['when'])
+            else:
+                return '?'
+            return scheduler_mod.format_when(ts) or '?'
+        except (KeyError, TypeError, ValueError):
+            return '?'
+
+    def _schedule_edit_preview(self, req, job):
+        """Превью reschedule/skip для уведомления (п79.3/п80,
+        решение владельца 2026-12-25 — подтверждать оба): задание
+        (имя/id) + «Было:» (when + вид расписания) + «Стало:».
+        Задание не найдено — «Было: не найдено» (op честно донесёт
+        ошибку). «Стало» для reschedule — как у add
+        (_schedule_when_str: первая сработка + одноразовая/
+        периодическая); для skip — новый when или «пропущено»."""
+        action = str(req.get('action') or '').strip().lower()
+        # имя — из задания (человекочитаемо для владельца), затем
+        # из запроса (имя, id)
+        target = (str((job or {}).get('name') or '').strip()
+                  or str(req.get('name') or '').strip()
+                  or str(req.get('id') or '').strip() or '?')
+        parts = [f'Задание: {target}']
+        if job is None:
+            parts.append('Было: не найдено')
+        else:
+            parts.append('Было: {} ({})'.format(
+                scheduler_mod.format_when(job.get('when')) or '?',
+                self._schedule_kind_str(job)))
+        if action == 'skip':
+            parts.append(f'Стало: {self._skip_when_str(job)}')
+        else:
+            parts.append(f'Стало: {self._schedule_when_str(req)}')
+        return '\n'.join(parts)
 
     def _harness_save_media(self, req):
         """save_media (п58.2/п58.3): картинка → файл на диске.

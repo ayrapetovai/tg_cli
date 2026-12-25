@@ -23,8 +23,9 @@ CommandError; админы не настроены — фича пропущен
 задачи — обычное сообщение; просроченное нажатие поглощается тихо,
 чужие кнопки — как прежде; send_later — гейт при постановке в
 очередь; schedule — гейт на add (del/list напрямую, превью
-«Задание»); п84 — отмена доставкой не считается (sent False, финал
-доставит демон).
+«Задание»); п79.3/п80 — reschedule/skip тоже подтверждаются
+(превью старое → новое, skip once — «пропущено»); п84 — отмена
+доставкой не считается (sent False, финал доставит демон).
 
 Стабы: FakeAPI, FakeLLM, потоки.
 Запуск: python test_harness_send_approval.py (cwd не важен).
@@ -636,6 +637,104 @@ try:
 except CommandError as e:
     check('schedule: нет чата — CommandError, без уведомления',
           'чат' in str(e).lower() and api.sent == [])
+
+# 23c. schedule reschedule/skip — гейт (п79.3/п80, решение
+#      владельца 2026-12-25: подтверждать оба; превью старое →
+#      новое; skip once — «пропущено»)
+d, api = make_daemon(chat_label={'title': 'Цель'})
+d._harness_is_admin = True
+j23 = d.scheduler.add('123', 'правка', 'task', interval_sec=1800,
+                      name='фикс23')
+res, t = run_confirm(d, 'schedule',
+                     {'action': 'reschedule', 'id': j23['id'],
+                      'every': '2h'})
+wait_for(lambda: len(api.sent) == 1)
+check('schedule reschedule: уведомление (задание + старое → новое)',
+      'Задание: фикс23' in api.sent[0][1]
+      and 'Было: ' in api.sent[0][1]
+      and 'каждые 30 минут' in api.sent[0][1]
+      and 'Стало: ' in api.sent[0][1]
+      and 'каждые 2 часа' in api.sent[0][1])
+d._confirm_resolve({'text': '/cancel'})
+t.join(5)
+check('schedule reschedule: отмена — расписание не тронуто',
+      res.get('r') == 'Отменено владельцем'
+      and d.scheduler._jobs[j23['id']]['interval_sec'] == 1800)
+res, t = run_confirm(d, 'schedule',
+                     {'action': 'reschedule', 'name': 'фикс23',
+                      'every': '1h'})
+wait_for(lambda: len(api.sent) == 2)
+d._confirm_resolve({'text': '/ok'})
+t.join(5)
+check('schedule reschedule: ок — расписание изменено',
+      d.scheduler._jobs[j23['id']]['interval_sec'] == 3600)
+res, t = run_confirm(d, 'schedule',
+                     {'action': 'skip', 'id': j23['id']})
+wait_for(lambda: len(api.sent) == 3)
+w23_mid = d.scheduler._jobs[j23['id']]['when']
+check('schedule skip: уведомление (старое/новое when)',
+      'Задание: фикс23' in api.sent[2][1]
+      and 'Было: ' in api.sent[2][1]
+      and 'Стало: ' in api.sent[2][1])
+d._confirm_resolve({'text': '/ok'})
+t.join(5)
+check('schedule skip: ок — when сдвинут на слот',
+      d.scheduler._jobs[j23['id']]['when'] == w23_mid + 3600)
+# skip once — «пропущено (разовое больше не сработает)»
+jo23 = d.scheduler.add('123', 'разовое', 'task',
+                       when=time.time() + 3600, name='once23')
+res, t = run_confirm(d, 'schedule',
+                     {'action': 'skip', 'name': 'once23'})
+wait_for(lambda: len(api.sent) == 4)
+check('schedule skip once: уведомление — «пропущено»',
+      'пропущено' in api.sent[3][1])
+d._confirm_resolve({'text': '/ok'})
+t.join(5)
+check('schedule skip once: ок — status skipped',
+      d.scheduler._jobs[jo23['id']]['status'] == 'skipped')
+# диспетчер: reschedule/skip идут через гейт (не напрямую, как
+# del/list)
+d, api = make_daemon(chat_label={'title': 'Цель'})
+d._harness_is_admin = True
+jd23 = d.scheduler.add('123', 'x', 'task', interval_sec=600,
+                       name='д23')
+resd = {}
+
+
+def _run23():
+    resd['r'] = d._harness_tool('schedule',
+                                {'action': 'skip', 'id': jd23['id']})
+
+
+th23 = threading.Thread(target=_run23, daemon=True)
+th23.start()
+check('schedule skip: диспетчер — через гейт (уведомление)',
+      wait_for(lambda: len(api.sent) == 1)
+      and 'Задание:' in api.sent[0][1])
+d._confirm_resolve({'text': '/ok'})
+th23.join(5)
+check('schedule skip: диспетчер — после ок применено',
+      (resd.get('r') or {}).get('ok') is True)
+# флаг выкл — напрямую (без уведомления)
+d, api = make_daemon(confirm=False)
+d._harness_is_admin = True
+jf23 = d.scheduler.add('123', 'x', 'task', interval_sec=600,
+                       name='ф23')
+r23 = d._harness_confirm_dispatch('schedule',
+                                  {'action': 'skip', 'id': jf23['id']})
+check('schedule skip: флаг выкл — напрямую, без уведомления',
+      (r23 or {}).get('ok') is True and api.sent == [])
+# не найдено и нет чата — op сам доносит (спрашивать нечего)
+d, api = make_daemon()
+d._harness_is_admin = True
+try:
+    d._harness_confirm_dispatch('schedule',
+                                {'action': 'skip', 'id': 'zzz23'})
+    check('schedule skip: не найдено — CommandError, без уведомления',
+          False)
+except CommandError as e:
+    check('schedule skip: не найдено — CommandError, без уведомления',
+          'не найдено' in str(e) and api.sent == [])
 
 print(f'всего проверок: {TOTAL}')
 if FAILED:
