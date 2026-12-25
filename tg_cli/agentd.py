@@ -72,6 +72,7 @@ from .agentd_util import (AGENT_BACKOFF_BASE, AGENT_BACKOFF_CAP,
                           HARNESS_VISION_MAX_BYTES, MEDIA_INDEX_CAP,
                           RAW_RING, RESTART_DRAIN_TIMEOUT,
                           RESTART_HANDSHAKE_GRACE, RESTART_PORT_MARGIN,
+                          RESTART_CONT_ENV, RESTART_CONT_MARK,
                           RESTART_REPORT_ENV, RESTART_WAIT_ENV,
                           SCHED_TASK_MARK,
                           SCHED_TEXT_MARK, SENT_LOG_CAP, SENT_ORIGINS,
@@ -148,7 +149,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
     _rt = None
 
     def __init__(self, ctx, filt_allow, mode, offset=None,
-                 restart_report_from=None):
+                 restart_report_from=None, restart_continue_chat=None):
         self.ctx = ctx
         self.cfg = ctx.config
         # Секреты демон только читает (п103 уровень 1, п106): только
@@ -256,6 +257,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # ставит дочка перезапуска (флаг RESTART_REPORT_ENV, _agent_serve);
         # None — отчёт не нужен (обычный старт)
         self._restart_report_from = restart_report_from
+        # Ключ сессии для продолжения после перезапуска (п104′): ставит
+        # дочка перезапуска (флаг RESTART_CONT_ENV, _agent_serve); новый
+        # демон на старте инжектит в её очередь «продолжай работу»
+        # (_inject_continuation). None — обычный старт/тихий перезапуск
+        self._restart_continue_chat = restart_continue_chat
         # Потолок дренажа (п46): конфиг harness.restart_drain_timeout
         # (мусор/отсутствие — дефолт RESTART_DRAIN_TIMEOUT внутри
         # свойства); дочка перезапуска ждёт порт на этот потолок + запас.
@@ -637,6 +643,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # блокирует старт главного цикла; сбой — warning в лог
             threading.Thread(target=self._report_restart,
                              daemon=True).start()
+        # п104′: перезапуск с продолжением — запись «продолжай работу»
+        # в очередь харнеса целевого чата (дешёвый put, без сети —
+        # сразу; луп харнеса подхватит как автономный ход)
+        self._inject_continuation()
         try:
             while not self.stop_event.is_set():
                 # Поддержание «печатает…»: окно «взято в работу, но не
@@ -1860,12 +1870,43 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         освобождения порта и поднимает serve), этот демон
         останавливается после дренажа очереди харнеса — модель успевает
         доехать ответом-подтверждением в чат.
+
+        п104′ (решение владельца 2026-12-25): аргумент continue (bool) —
+        перезапуск с продолжением: ключ целевой сессии едет в ENV
+        (RESTART_CONT_ENV), новый демон на старте инжектит в её очередь
+        «Демон перезапущен (pid X → Y), продолжай работу» — модель
+        просыпается и продолжает. Цель: сессия хода, откуда вызвали
+        рестарт (в группе — «chat:author»); без контекста хода (сокет/
+        CLI) — личка владельца (рестарт — дело админа). continue нет/
+        false — тихий перезапуск (отчёт о замене как раньше).
         """
         # Оп получает весь запрос (сокет: params + op/auth; харнес:
-        # аргументы инструмента) — «нет аргументов» = всё кроме op/auth
-        extra = sorted(k for k in (req or {}) if k not in ('op', 'auth'))
+        # аргументы инструмента) — «нет аргументов» = всё кроме
+        # op/auth/continue (п104′)
+        extra = sorted(k for k in (req or {})
+                       if k not in ('op', 'auth', 'continue'))
         if extra:
-            raise CommandError('у restart нет аргументов (см. help agent)')
+            raise CommandError('у restart есть только аргумент continue '
+                               '(см. help agent)')
+        cont = (req or {}).get('continue')
+        if cont is None:
+            cont = False    # null/нет — тихий перезапуск
+        if not isinstance(cont, bool):
+            raise CommandError('restart: continue — логический аргумент '
+                               '(true/false)')
+        # п104′: цель продолжения — сессия вызывающего хода (в группе —
+        # «chat:author»); без контекста хода — личка владельца. None
+        # (владелец не задан) — рестарт без инжекта (warning в логе)
+        cont_chat = None
+        if cont:
+            cont_chat = (getattr(self, '_harness_session_key', None)
+                         or getattr(self, '_harness_chat', None)
+                         or self._confirm_chat())
+            cont_chat = str(cont_chat) if cont_chat is not None else None
+            if cont_chat is None:
+                self.log.warning('п104′: continue запрошен, но цель не '
+                                 'определена (нет контекста хода и '
+                                 'owner_id) — перезапуск тихий')
         with self.lock:
             if self._restarting:
                 # п46: информативный отказ — что держит дренаж и сколько
@@ -1881,11 +1922,14 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # RESTART_REPORT_ENV: pid старого демона для отчёта замены
             # (фича 2026-12-22: отчёт на ЛЮБОЙ перезапуск — вызов
             # инструмента и CLI agent restart сходятся здесь)
-            proc = spawn_detached(
-                [], self.ctx,
-                extra_env={RESTART_WAIT_ENV:
-                           str(self._drain_timeout + RESTART_PORT_MARGIN),
-                           RESTART_REPORT_ENV: str(os.getpid())})
+            env = {RESTART_WAIT_ENV:
+                   str(self._drain_timeout + RESTART_PORT_MARGIN),
+                   RESTART_REPORT_ENV: str(os.getpid())}
+            if cont_chat:
+                # п104′: цель продолжения — новый демон инжектит
+                # «продолжай работу» в её очередь на старте
+                env[RESTART_CONT_ENV] = cont_chat
+            proc = spawn_detached([], self.ctx, extra_env=env)
         except OSError as e:
             with self.lock:
                 self._restarting = False
@@ -1895,12 +1939,59 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # (_restart_stop): умерла — старый демон продолжает работу
         self._restart_proc = proc
         self.log.info('демон: перезапуск запрошен pid=%s — замена pid=%s '
-                      'ждёт порт; стоп после дренажа харнеса',
-                      os.getpid(), proc.pid)
+                      'ждёт порт; стоп после дренажа харнеса%s',
+                      os.getpid(), proc.pid,
+                      f'; продолжение → сессия {cont_chat}' if cont_chat
+                      else '')
         threading.Thread(target=self._restart_stop, daemon=True).start()
         return {'restarting': True, 'pid': os.getpid(),
                 'child_pid': proc.pid, 'port': self.cfg.agent_port,
-                'drain_sec': self._drain_timeout}
+                'drain_sec': self._drain_timeout,
+                'continuation': cont_chat}
+
+    def _inject_continuation(self):
+        """п104′ (решение владельца 2026-12-25): перезапуск с
+        продолжением — новый демон на старте кладёт в очередь харнеса
+        запись «Демон перезапущен (pid X → Y), продолжай работу»
+        (прецедент задания-задачи _schedule_task: прямой put,
+        admin=True — автономный ход с инструментами).
+
+        Значение флага (RESTART_CONT_ENV) — ключ сессии вызывающего
+        хода: личный чат — «chat», групповой — «chat:author» (п101).
+        Очередь харнеса ключуется chat_id, а сессионный ключ ход
+        собирает из chat_type+author_id (_harness_turn) — разбираем:
+        составной ключ → group-запись с автором (ход пойдёт в админ-
+        сессию группы), одиночный — личка. Вызывается из run();
+        без флага — no-op. Харнес выключен — warning, перезапуск
+        тихий (запись некуда положить)."""
+        chat = self._restart_continue_chat
+        if not chat:
+            return    # обычный старт/тихий перезапуск — продолжения нет
+        if self.harness is None or self._harness_q is None:
+            self.log.warning('п104′: флаг продолжения есть, но харнес '
+                             'выключен — запись потеряна (чат=%s)', chat)
+            return
+        chat = str(chat)
+        if ':' in chat:
+            cid, aid = chat.rsplit(':', 1)
+            chat_type = 'group'
+        else:
+            cid, aid = chat, chat
+            chat_type = None
+        old = self._restart_report_from or '?'
+        text = (RESTART_CONT_MARK
+                + f'Демон перезапущен (pid {old} → {os.getpid()}), '
+                  'продолжай работу.')
+        d = {'text': text,
+             'admin': True,
+             'author_id': aid,          # псевдо-автор (прецедент п54)
+             'message_id': None,
+             'date': time.time()}
+        if chat_type:
+            d['chat_type'] = chat_type  # групповой ключ → сессия хода
+        self._harness_q.put((cid, d))
+        self.log.info('п104′: продолжение инжектнуто — очередь харнеса '
+                      'чат=%s', chat)
 
     def _report_restart(self):
         """Отчёт о перезапуске демона в чат бота (фича, решение

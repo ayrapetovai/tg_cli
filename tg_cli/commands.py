@@ -1545,6 +1545,10 @@ def _agent_serve(ctx, args, ui):
     # замена пошлёт отчёт в чат бота; потребляется так же (не течёт в
     # shell-дети харнеса)
     restart_report = os.environ.pop(agentd.RESTART_REPORT_ENV, None)
+    # Флаг продолжения (п104′): ключ сессии, куда новый демон
+    # инжектнет «продолжай работу»; потребляется так же (не течёт в
+    # shell-дети харнеса)
+    restart_cont = os.environ.pop(agentd.RESTART_CONT_ENV, None)
     serve_args = list(args)   # для detached-дочки (REPL-запуск)
     args, detach = _pop_flag(args, ('--detach',))
     args, allow_spec = _pop_opt(args, '--allow')
@@ -1652,7 +1656,8 @@ def _agent_serve(ctx, args, ui):
                                ctx.config.agent_port, port_wait)
     try:
         agentd.AgentDaemon(ctx, filt_allow, mode,
-                           restart_report_from=restart_report).run()
+                           restart_report_from=restart_report,
+                           restart_continue_chat=restart_cont).run()
     except Exception:
         # Сбой до главного цикла: у detached-дочки (и замены после
         # restart) stdio — /dev/null, traceback иначе теряется —

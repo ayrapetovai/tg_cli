@@ -24,7 +24,11 @@ detached-дочки); фича 2026-12-22 — отчёт о перезапуск
 проводка _agent_serve); п105 — handshake перед стопом старого
 демона (замена умерла — перезапуск отменяется, старый демон
 продолжает работу и уведомляет чат админа; жива — стоп после
-grace; стабы без poll() — стоп как раньше).
+grace; стабы без poll() — стоп как раньше). п104′ — перезапуск с
+продолжением (решение владельца 2026-12-25): аргумент continue,
+цель (ключ сессии хода) в ENV RESTART_CONT_ENV, инжект «продолжай
+работу» на старте нового демона (_inject_continuation), проводка
+_agent_serve, схема тула.
 
 Запуск: python test_harness_restart.py (cwd не важен).
 """
@@ -257,7 +261,8 @@ try:
     d10.op_restart({'x': 1})
     check('op_restart: аргументы — ошибка', False)
 except CommandError as e:
-    check('op_restart: аргументы — ошибка', 'нет аргументов' in str(e))
+    check('op_restart: аргументы — ошибка',
+          'только аргумент continue' in str(e))
 agentd.spawn_detached = fake_spawn
 try:
     r10 = d10.op_restart({'op': 'restart', 'auth': 'секрет'})
@@ -916,6 +921,186 @@ try:
           r19.get('restarting') is True)
 finally:
     agentd.spawn_detached = real_spawn
+
+# 20. п104′ (решение владельца 2026-12-25): перезапуск с продолжением
+#     — аргумент continue: ключ сессии вызывающего хода едет в ENV
+#     (RESTART_CONT_ENV), новый демон на старте инжектит в его очередь
+#     «продолжай работу» (_inject_continuation); без флага — тихий
+#     перезапуск. Цель: сессия хода (личный чат — chat_id, групповой —
+#     «chat:author»); без контекста хода — личка владельца
+
+# 20.1 continue=True в контексте хода — цель: ключ сессии
+d20 = make_daemon()
+d20._harness_chat = '555'
+d20._harness_session_key = '555:777'
+agentd.spawn_detached = fake_spawn
+try:
+    r20 = d20.op_restart({'continue': True})
+finally:
+    agentd.spawn_detached = real_spawn
+env20 = spawned.get('args', (None, None, {}))[2] or {}
+check('п104′: continue=True — RESTART_CONT_ENV = ключ сессии хода',
+      env20.get(agentd.RESTART_CONT_ENV) == '555:777')
+check('п104′: квитанция содержит continuation',
+      r20.get('continuation') == '555:777')
+
+# 20.2 Без контекста хода (сокет/CLI) — фолбэк: личка владельца
+d20b = make_daemon()
+agentd.spawn_detached = fake_spawn
+try:
+    r20b = d20b.op_restart({'continue': True})
+finally:
+    agentd.spawn_detached = real_spawn
+env20b = spawned.get('args', (None, None, {}))[2] or {}
+check('п104′: без контекста хода — цель личка владельца (owner_id)',
+      env20b.get(agentd.RESTART_CONT_ENV) == cfg.owner_id
+      and r20b.get('continuation') == cfg.owner_id)
+
+# 20.3 continue=False/нет — тихий перезапуск: флага нет
+d20c = make_daemon()
+agentd.spawn_detached = fake_spawn
+try:
+    r20c = d20c.op_restart({'continue': False})
+finally:
+    agentd.spawn_detached = real_spawn
+env20c = spawned.get('args', (None, None, {}))[2] or {}
+check('п104′: continue=False — без RESTART_CONT_ENV',
+      agentd.RESTART_CONT_ENV not in env20c
+      and r20c.get('continuation') is None)
+
+# 20.4 continue не-булевый — ошибка
+d20d = make_daemon()
+try:
+    d20d.op_restart({'continue': 'да'})
+    check('п104′: continue не-булевый — ошибка', False)
+except CommandError as e:
+    check('п104′: continue не-булевый — ошибка',
+          'логический' in str(e))
+
+# 20.5 Владелец не задан и контекста нет — тихий рестарт, warning
+p20i = TMP / 'cfg20i.json'
+p20i.write_text(json.dumps({'token': 'X',
+                            'agent_port': free_port()}),
+                encoding='utf-8')
+d20i = agentd.AgentDaemon(
+    SimpleNamespace(config=Config(str(p20i)), api=FakeApi(),
+                    demo=False, backend='bot', token_override=None),
+    None, 'allow')
+agentd.spawn_detached = fake_spawn
+try:
+    r20i = d20i.op_restart({'continue': True})
+finally:
+    agentd.spawn_detached = real_spawn
+env20i = spawned.get('args', (None, None, {}))[2] or {}
+check('п104′: цель не определена — тихий перезапуск, без флага',
+      agentd.RESTART_CONT_ENV not in env20i
+      and r20i.get('continuation') is None)
+
+# 20.6 _inject_continuation: флаг есть — запись в очередь (маркер,
+#      admin=True, pid старого→новый); составной ключ — group+автор
+d20e = make_daemon()
+d20e.harness = object()      # стаб «харнес включён»
+d20e._harness_q = queue.Queue()
+d20e._restart_continue_chat = '555'
+d20e._restart_report_from = '111'
+d20e._inject_continuation()
+chat20, ev20 = d20e._harness_q.get_nowait()
+check('п104′: инжект — чат + запись «продолжай работу»',
+      chat20 == '555'
+      and ev20['text'].startswith(agentd.RESTART_CONT_MARK)
+      and 'pid 111 →' in ev20['text']
+      and 'продолжай работу' in ev20['text']
+      and ev20.get('admin') is True)
+d20e2 = make_daemon()
+d20e2.harness = object()
+d20e2._harness_q = queue.Queue()
+d20e2._restart_continue_chat = '-100:42'
+d20e2._inject_continuation()
+chat20b, ev20b = d20e2._harness_q.get_nowait()
+check('п104′: инжект — групповой ключ разобран (chat_id + автор)',
+      chat20b == '-100' and ev20b.get('author_id') == '42'
+      and ev20b.get('chat_type') == 'group')
+# Без флага — очередь пуста
+d20f = make_daemon()
+d20f._harness_q = queue.Queue()
+d20f._inject_continuation()
+check('п104′: без флага — очередь пуста', d20f._harness_q.empty())
+# Харнес выключен — warning, без падения
+cap20 = []
+
+
+class _Capture20(logging.Handler):
+    def emit(self, record):
+        cap20.append(record)
+
+
+log20 = logging.getLogger('tg_cli')
+h20 = _Capture20()
+log20.addHandler(h20)
+d20g = make_daemon()
+d20g._restart_continue_chat = '555'
+raised20 = False
+try:
+    d20g._inject_continuation()
+except Exception:
+    raised20 = True
+finally:
+    log20.removeHandler(h20)
+check('п104′: харнес выключен — без падения, warning в лог',
+      raised20 is False
+      and any(r.levelno >= logging.WARNING
+              and 'запись потеряна' in r.getMessage()
+              for r in cap20))
+
+# 20.7 Проводка _agent_serve: флаг → конструктор демона
+#      (restart_continue_chat), потреблён из environ
+agentd.wait_port_free = lambda port, timeout=None: True
+
+
+class FakeDaemonCls20:
+    kw = {}
+
+    def __init__(self, *a, **kw):
+        FakeDaemonCls20.kw = kw
+
+    def run(self):
+        pass
+
+
+real_daemon_cls20 = agentd.AgentDaemon
+agentd.AgentDaemon = FakeDaemonCls20
+os.environ[agentd.RESTART_CONT_ENV] = '555'
+consumed20 = None
+try:
+    commands_mod._agent_serve(ctx13, ['--open'], None)
+    # Захват до safety-pop в finally: проверка должна падать без проводки
+    consumed20 = agentd.RESTART_CONT_ENV not in os.environ
+finally:
+    os.environ.pop(agentd.RESTART_CONT_ENV, None)
+    agentd.wait_port_free = real_wait
+    agentd.AgentDaemon = real_daemon_cls20
+check('п104′: _agent_serve передаёт флаг демону '
+      '(restart_continue_chat)',
+      FakeDaemonCls20.kw.get('restart_continue_chat') == '555')
+check('п104′: флаг потреблён из environ', consumed20 is True)
+
+# 20.8 Схема тула: continue — булев, не обязательный; вызов модели
+#      _harness_tool('restart', {'continue': True}) — цель из хода
+schema20 = next(t for t in agentd.HARNESS_TOOL_SCHEMAS
+                if t['function']['name'] == 'restart')
+params20 = schema20['function']['parameters']
+check('п104′: схема — continue булев, не обязательный',
+      params20['properties'].get('continue', {}).get('type') == 'boolean'
+      and 'continue' not in params20.get('required', []))
+d20h = make_daemon()
+d20h._harness_chat = '555'
+agentd.spawn_detached = fake_spawn
+try:
+    r20h = d20h._harness_tool('restart', {'continue': True})
+finally:
+    agentd.spawn_detached = real_spawn
+check('п104′: _harness_tool restart continue=True — цель из хода',
+      r20h.get('restarting') is True and r20h.get('continuation') == '555')
 
 # Итог
 print()
