@@ -167,7 +167,7 @@ def _inchat_download(ctx, chat, args, ui, buf):
     """
     entry = next((e for e in reversed(buf) if e.get('kind')), None)
     if entry is None:
-        files = ctx.config.data.get('files') or {}
+        files = ctx.config.runtime.get_files()
         if not files:
             raise CommandError(
                 'Нет файлов в истории этого чата и в реестре файлов '
@@ -346,7 +346,6 @@ def cmd_chatting(ctx, args, ui):
         pass
 
     ctx.config.remember_chat(chat, title or str(chat))
-    ctx.config.save()
 
     # Поток-приёмник: апдейты печатаются по мере поступления, пока основной
     # поток ждёт ввода. Чужие чаты и своё эхо отфильтровываются.

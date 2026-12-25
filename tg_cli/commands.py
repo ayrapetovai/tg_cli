@@ -235,16 +235,13 @@ def _sender_name(s):
 
 
 def _remember_chats(ctx, updates):
-    changed = False
     for u in updates:
         m = _upd_msg(u)
         chat = m.get('chat') or {}
         if 'id' in chat:
             title = (chat.get('title') or chat.get('first_name')
                      or chat.get('username') or str(chat['id']))
-            changed |= ctx.config.remember_chat(chat['id'], title)
-    if changed:
-        ctx.config.save()
+            ctx.config.remember_chat(chat['id'], title)
 
 
 # Подсказки для автодополнения file_id по типу медиа
@@ -253,21 +250,16 @@ _FILE_LABELS = {'video': 'видео', 'video_note': 'видеокружок',
                 'animation': 'гифка', 'sticker': 'стикер'}
 
 
-def _put_file(files, file_id, hint):
-    if files.get(file_id) == hint:
-        return False
-    files[file_id] = hint
-    return True
-
-
 def _remember_files(ctx, updates):
     """Запомнить file_id из сообщений (для дополнения команды file).
 
     Подсказка: имя файла (документы) или тип медиа; при наличии — обрезанный
-    caption, чтобы различать похожие файлы.
+    caption, чтобы различать похожие файлы. file_unique_id (п108) —
+    перманентный идентификатор: если Telegram перевыпустит file_id
+    того же файла, запись реестра получит новый file_id. Реестр
+    (SQLite) пишет себя сам — config.save() не нужен.
     """
-    files = ctx.config.data.setdefault('files', {})
-    changed = False
+    store = ctx.config.runtime
     for u in updates:
         m = _upd_msg(u)
         caption = (m.get('caption') or '').strip()[:40]
@@ -276,20 +268,21 @@ def _remember_files(ctx, updates):
             hint = doc.get('file_name') or 'документ'
             if caption:
                 hint += f' — {caption}'
-            changed |= _put_file(files, doc['file_id'], hint)
+            store.remember_file(doc['file_id'],
+                                doc.get('file_unique_id'), hint)
         photo = m.get('photo')
         if isinstance(photo, list) and photo:
             biggest = photo[-1] if isinstance(photo[-1], dict) else None
             if biggest and biggest.get('file_id'):
                 hint = 'фото' + (f' — {caption}' if caption else '')
-                changed |= _put_file(files, biggest['file_id'], hint)
+                store.remember_file(biggest['file_id'],
+                                    biggest.get('file_unique_id'), hint)
         for key, label in _FILE_LABELS.items():
             media = m.get(key)
             if isinstance(media, dict) and media.get('file_id'):
                 hint = label + (f' — {caption}' if caption else '')
-                changed |= _put_file(files, media['file_id'], hint)
-    if changed:
-        ctx.config.save()
+                store.remember_file(media['file_id'],
+                                    media.get('file_unique_id'), hint)
 
 
 CHAT_ACTIONS = {'typing', 'upload_photo', 'record_video', 'upload_video',
@@ -449,7 +442,7 @@ def cmd_status(ctx, args, ui):
                  + (f'  ({src})' if src else ''))
     ui.print(f'Режим:       {"демо (офлайн-симуляция)" if ctx.demo else "боевой"}')
     ui.print(f'Offset поллинга:  {ctx.config.last_offset}')
-    ui.print(f'Знакомых чатов:   {len(ctx.config.data.get("chats", {}))}')
+    ui.print(f'Знакомых чатов:   {len(ctx.config.runtime.get_chats())}')
 
 
 @command('demo', 'demo [on|off]',
@@ -845,7 +838,8 @@ def _remember_chat_photo(ctx, info):
 
     Bot API: getChat отдаёт ChatPhoto ({small_file_id,
     small_photo_file_id}); фото в сообщениях — список PhotoSize
-    ({file_id}). В реестр кладём все идентификаторы.
+    ({file_id}). В реестр кладём все идентификаторы. У ChatPhoto нет
+    file_unique_id (п108) — uid не передаём.
     """
     title = (info.get('title') or info.get('first_name')
              or str(info.get('id', '?')))
@@ -856,13 +850,10 @@ def _remember_chat_photo(ctx, info):
                photo.get('file_id')]
     elif isinstance(photo, list) and photo and isinstance(photo[-1], dict):
         ids = [photo[-1].get('file_id')]
-    files = ctx.config.data.setdefault('files', {})
-    changed = False
+    store = ctx.config.runtime
     for fid in ids:
         if fid:
-            changed |= _put_file(files, fid, f'фото чата {title}')
-    if changed:
-        ctx.config.save()
+            store.remember_file(fid, None, f'фото чата {title}')
 
 
 # ---- команды: чаты --------------------------------------------------------------------
@@ -931,14 +922,14 @@ def cmd_userphoto(ctx, args, ui):
         name = info.get('title') or info.get('first_name') or ''
     except Exception:
         pass
-    files = ctx.config.data.setdefault('files', {})
+    store = ctx.config.runtime
     for p in photos:
         if p.get('file_id'):
             size = f" {p.get('width', '?')}x{p.get('height', '?')}"
-            _put_file(files, p['file_id'],
-                      (f'фото профиля {name}' if name
-                       else 'фото профиля').strip() + size)
-    ctx.config.save()
+            store.remember_file(
+                p['file_id'], p.get('file_unique_id'),
+                (f'фото профиля {name}' if name
+                 else 'фото профиля').strip() + size)
     ui.success(f'Фото профиля: {len(photos)} шт — id в реестре файлов '
                '(Tab у file, список — files)')
 
@@ -946,7 +937,7 @@ def cmd_userphoto(ctx, args, ui):
 @command('files', 'files', 'Список знакомых файлов (для Tab у команды file)',
          aliases=('lsf',))
 def cmd_files(ctx, args, ui):
-    files = ctx.config.data.get('files', {})
+    files = ctx.config.runtime.get_files()
     if not files:
         ui.warn('Пока нет знакомых файлов — копятся из updates/watch/'
                 'chatting, фото чатов и отправленных photo/doc')
@@ -959,7 +950,7 @@ def cmd_files(ctx, args, ui):
 @command('chats', 'chats', 'Список знакомых чатов (из полученных updates)',
          aliases=('ls',))
 def cmd_chats(ctx, args, ui):
-    chats = ctx.config.data.get('chats', {})
+    chats = ctx.config.runtime.get_chats()
     if not chats:
         ui.warn('Пока нет знакомых чатов — выполни "updates" или "watch"')
         return
@@ -1019,10 +1010,9 @@ def cmd_watch(ctx, args, ui):
                 count += 1
             if updates:
                 empty_polls = 0
-                ctx.config.data['last_offset'] = offset
+                ctx.config.set_last_offset(offset)
                 _remember_chats(ctx, updates)
                 _remember_files(ctx, updates)
-                ctx.config.save()
             else:
                 empty_polls += 1
                 if ctx.demo and empty_polls >= 2:
@@ -1031,8 +1021,7 @@ def cmd_watch(ctx, args, ui):
     except KeyboardInterrupt:
         ui.warn(f'\nОстановка. Получено апдейтов: {count}. '
                 f'Offset сохранён: {offset}')
-        ctx.config.data['last_offset'] = offset
-        ctx.config.save()
+        ctx.config.set_last_offset(offset)
 
 
 # ---- режим agent: постоянная сессия в чате для LLM и скриптов ---------------------
@@ -3491,7 +3480,7 @@ def resolve_chat_ref(config, value):
     tail = tail.strip()
     if not head or not _looks_like_chat(tail):
         return value
-    for cid, title in (config.data.get('chats') or {}).items():
+    for cid, title in config.runtime.get_chats().items():
         if _chat_display_name(title, cid).lower() == head.lower():
             return tail
     return value
@@ -3505,7 +3494,7 @@ def complete_chat_arg(config, first_word, token):
     cmd, _amb = resolve_command(first_word)
     if cmd is None or cmd.name not in CHAT_ARG_CMDS:
         return None
-    return chat_completions(config.data.get('chats') or {}, token)
+    return chat_completions(config.runtime.get_chats(), token)
 
 
 # ---- автодополнение файлов (формат 'подсказка/file_id') --------------------------
@@ -3543,7 +3532,7 @@ def resolve_file_ref(config, value):
     tail = tail.strip()
     if not head or not tail or ' ' in tail:
         return value
-    for fid, hint in (config.data.get('files') or {}).items():
+    for fid, hint in config.runtime.get_files().items():
         if _file_display_name(hint, fid).lower() == head.lower():
             return tail
     return value
@@ -3559,9 +3548,9 @@ def complete_command_arg(config, first_word, token):
     if cmd is None:
         return None
     if cmd.name in CHAT_ARG_CMDS:
-        return chat_completions(config.data.get('chats') or {}, token)
+        return chat_completions(config.runtime.get_chats(), token)
     if cmd.name in FILE_ARG_CMDS:
-        return file_completions(config.data.get('files') or {}, token)
+        return file_completions(config.runtime.get_files(), token)
     return None
 
 

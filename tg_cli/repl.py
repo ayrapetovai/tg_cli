@@ -142,12 +142,12 @@ def _read_line_msvcrt(prompt, config):
             if cmd is None:
                 return None
             if (cmd.name in FILE_ARG_CMDS
-                    and not (config.data.get('files') or {})):
+                    and not config.runtime.get_files()):
                 return ([], 'Знакомых файлов нет: копятся из updates/'
                             'watch/chatting, фото чатов и photo/doc '
                             '(список — files)')
             if (cmd.name in CHAT_ARG_CMDS
-                    and not (config.data.get('chats') or {})):
+                    and not config.runtime.get_chats()):
                 return ([], 'Знакомых чатов нет: копятся из updates/watch/'
                             'chatting')
             return None

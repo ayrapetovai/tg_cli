@@ -1,4 +1,8 @@
-"""Конфигурация tg-cli: чат по умолчанию, offset поллинга, знакомые чаты.
+"""Конфигурация tg-cli: статические настройки клиента и демона.
+
+Принцип владельца (п108, 2026-12-24): конфиг — только статические
+данные; рантайм-реестры (знакомые файлы/чаты, offset поллинга) живут
+в SQLite runtime.db рядом с конфигом (модуль runtime_store).
 
 Файл: ~/.tg_cli/config.json (путь можно переопределить --config).
 Секреты (токен, api_id/api_hash/телефон, agent_auth, api_key
@@ -17,7 +21,7 @@ import re
 import secrets
 from pathlib import Path
 
-from . import security
+from . import runtime_store, security
 from .secrets_store import FIELD_NAMES, SecretError, default_store
 
 DEFAULT_PATH = Path.home() / '.tg_cli' / 'config.json'
@@ -457,9 +461,10 @@ class Config:
         # harness.websearch_api_key — только keyring. Легаси-ключи
         # старых конфигов load() игнорирует (фильтр по self.data).
         self.data = {
-            'last_offset': 0,       # offset для getUpdates (watch)
-            'chats': {},            # {chat_id: название} — знакомые чаты
-            'files': {},            # {file_id: подсказка} — знакомые файлы
+            'files_retention_days': 30,  # TTL реестра файлов, дни (п108,
+                                         # владелец 2026-12-25: «по
+                                         # времени, как у Telegram»;
+                                         # ≤0 — без чистки)
             'backend': 'bot',       # 'bot' | 'user' — активный бэкенд
             'user_throttle_min': 3,   # анти-flood: мин. пауза между отправками,
                                       # сек (дефолт 3–10: п73.1 аудит ToS —
@@ -527,6 +532,11 @@ class Config:
             # валидирует (валидация — на старте демона)
             'harness': copy.deepcopy(HARNESS_DEFAULTS),
         }
+        # п108: легаси-ключи рантайм-данных (files/chats/last_offset) —
+        # в схему не входят; load() перехватывает их для ленивой
+        # миграции в реестр при первом обращении (Config.runtime)
+        self._legacy_runtime = None
+        self._runtime = None
         self.load()
 
     # ---- чтение/запись ----------------------------------------------------
@@ -536,6 +546,14 @@ class Config:
             with open(self.path, encoding='utf-8-sig') as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
+                # п108: легаси-ключи рантайм-данных в схеме нет —
+                # перехватываем их до фильтра для ленивой миграции в
+                # реестр (Config.runtime; одноразово, прецедент п106)
+                legacy = {k: loaded.pop(k)
+                          for k in ('files', 'chats', 'last_offset')
+                          if k in loaded}
+                if legacy:
+                    self._legacy_runtime = legacy
                 self.data.update(
                     {k: v for k, v in loaded.items() if k in self.data})
         except FileNotFoundError:
@@ -1236,17 +1254,32 @@ class Config:
 
     # ---- прочее ---------------------------------------------------------------
     @property
+    def runtime(self):
+        """Реестр рантайм-данных (п108, решение владельца 2026-12-24):
+        SQLite runtime.db рядом с конфигом — знакомые файлы/чаты и
+        offset поллинга (конфиг — только статические настройки).
+        Ленивое создание; легаси-ключи старого конфига мигрируют в
+        реестр при первом обращении (одноразово, прецедент п106)."""
+        if self._runtime is None:
+            self._runtime = runtime_store.RuntimeErrorStore(
+                self.path.parent / 'runtime.db',
+                retention_days=self.data.get('files_retention_days'))
+            if self._legacy_runtime:
+                self._runtime.migrate(self._legacy_runtime)
+                self._legacy_runtime = None
+                self.save()   # переписываем конфиг без легаси-ключей
+        return self._runtime
+
+    @property
     def last_offset(self):
-        try:
-            return int(self.data.get('last_offset') or 0)
-        except (TypeError, ValueError):
-            return 0
+        """Offset поллинга getUpdates (watch) — реестр (п108)."""
+        return self.runtime.get_last_offset()
+
+    def set_last_offset(self, value):
+        """Сохранить offset поллинга (реестр — п108)."""
+        self.runtime.set_last_offset(value)
 
     def remember_chat(self, chat_id, title):
-        """Запомнить чат из обновления. Возвращает True, если были изменения."""
-        chats = self.data.setdefault('chats', {})
-        key = str(chat_id)
-        if chats.get(key) != title:
-            chats[key] = title
-            return True
-        return False
+        """Запомнить чат из обновления (реестр — п108).
+        Возвращает True, если были изменения."""
+        return self.runtime.remember_chat(chat_id, title)

@@ -94,11 +94,13 @@ OPTIONAL_COMPONENTS = (
 # chat_history.db* — история чатов + sidecar'ы -wal/-shm (фикс
 # 2026-12-21: не покрывалась — после uninstall оставалась полная
 # история чатов); harness.mcp.json* — кэш отложенных тулов MCP
-# (фикс 2026-12-21: не покрывалась — кэш оставался на диске)
+# (фикс 2026-12-21: не покрывалась — кэш оставался на диске);
+# runtime.db* — реестр рантайм-данных клиента (п108)
 RUNTIME_FILE_GLOBS = ('config.json*', 'client.log*', 'harness.session*',
                       'chat_history.db*', 'harness.mcp.json*',
                       'user.session*', 'history.txt', 'schedule.json',
-                      'harness.usage.json*', 'agentd.offset.json*')
+                      'harness.usage.json*', 'agentd.offset.json*',
+                      'runtime.db*')
 RUNTIME_DIRS = ('file_snapshots', 'models')
 
 # Чистка __pycache__ в репозитории: в эти каталоги не спускаемся

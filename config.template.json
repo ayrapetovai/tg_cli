@@ -1,7 +1,5 @@
 {
-  "last_offset": 0,
-  "chats": {},
-  "files": {},
+  "files_retention_days": 30,
   "backend": "bot",
   "user_throttle_min": 0,
   "user_throttle_max": 0,
