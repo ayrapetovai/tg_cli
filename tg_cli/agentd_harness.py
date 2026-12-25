@@ -1062,20 +1062,46 @@ class HarnessMixin:
         границы строк не читаются. Рендер — та же
         markdown-политика, что у ответа (_md_kwargs/_md_text).
 
+        п118.2 (решение владельца 2026-12-25, вариант 1): доставка
+        посреди хода — отчёт модели (send/send_media/forward)
+        ЗАКРЫВАЕТ сводку: следующая строка начинает НОВОЕ сообщение
+        под отчётом (только новые строки; старая сводка остаётся
+        записью ранних шагов). Иначе сводка росла бы правкой НАД
+        отчётом — хронология рвалась бы (наблюдение владельца в
+        живом тесте).
+
         Сводка — мета, не контент: в chat_history и sent_log не
         пишется (история хранит ответ). Провалы (сеть/Telegram,
         сообщение удалено, лимит 4096) — журнал, рост сводки
         прекращается, ход НЕ роняем (hook вызывается из цикла
         харнеса). Потолок суммы — _TURN_SUMMARY_TOTAL_CAP."""
         state = {'mid': None, 'lines': [],
-                 'dead': False, 'capped': False}
+                 'dead': False, 'capped': False, 'reopen': False}
 
         def hook(act):
             if state['dead'] or state['capped']:
                 return
             line = _turn_summary_line(act)
+            # п118.2 (решение владельца 2026-12-25, вариант 1):
+            # доставка посреди хода — отчёт модели (send/send_media/
+            # forward) ЗАКРЫВАЕТ сводку: следующая строка начинает
+            # НОВОЕ сообщение-сводку под отчётом (старая остаётся
+            # записью ранних шагов, в новой — только новые строки).
+            # Иначе сводка росла бы ПРАВКОЙ над отчётом — хронология
+            # рвалась бы (свежий контент выше свежего отчёта). Хук
+            # зовётся ДО исполнения тулзов — доставочный тул в act
+            # означает, что доставка будет сразу после этого вызова.
+            delivered = any(str(t or '') in _TURN_SUMMARY_DELIVERY
+                            for t in (act.get('tools') or ()))
             if not line:
+                if delivered:
+                    state['reopen'] = True
                 return   # вклад пуст (доставочные тулзы)
+            reopened = state['reopen']
+            if reopened:
+                state['reopen'] = False
+                state['mid'] = None      # новое сообщение — только
+                state['lines'] = []     # новые строки хода
             if state['lines'] and state['lines'][-1][0] == line:
                 state['lines'][-1][1] += 1   # соседний повтор — ×N
             else:
@@ -1095,11 +1121,17 @@ class HarnessMixin:
                 if state['mid'] is None:
                     msg = self.api.send_message(cid, block, **kwargs)
                     state['mid'] = msg.get('message_id')
-                    self.log.info('harness: сводка хода чат=%s создана, '
-                                  'сообщение=%s', cid, state['mid'])
+                    self.log.info('harness: сводка хода чат=%s создана%s, '
+                                  'сообщение=%s', cid,
+                                  ' (после отчёта модели)' if reopened
+                                  else '', state['mid'])
                 else:
                     self.api.edit_message_text(cid, state['mid'], block,
                                                **kwargs)
+                if delivered:
+                    # отчёт модели уйдёт НИЖЕ текущей сводки —
+                    # следующая строка начинает новое сообщение
+                    state['reopen'] = True
             except TelegramError as e:
                 # Провал (сеть, сообщение удалено, лимит) — журнал,
                 # рост прекращаем: сводка косметика, ход продолжается

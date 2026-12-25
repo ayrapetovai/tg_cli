@@ -15,7 +15,11 @@
 дефолт dialog); только ходы админа (user-роли всегда dialog); тулзов не
 было — сводки нет; системные ответы не сводятся. п118.1 — живой
 вывод на границах итераций (callback on_activity харнеса), а не
-дописывание в конец ответа (как было в п118 v1).
+дописывание в конец ответа (как было в п118 v1). п118.2 (решение
+владельца 2026-12-25, вариант 1): доставка посреди хода — отчёт
+модели (send/send_media/forward) закрывает сводку, следующая
+строка начинает НОВОЕ сообщение под отчётом (только новые строки;
+старая сводка — запись ранних шагов).
 
 Запуск: python test_verbosity.py (cwd не важен).
 """
@@ -317,6 +321,70 @@ for i in range(10):
 # (1 send + 6 правок), остальные отброшены
 check('живая: потолок суммы — сообщение не растёт сверх',
       len(api_c.sent) == 1 and len(api_c.edited) == 6)
+
+# ---- D2. п118.2: сводка переоткрывается после доставки ---------------
+
+api_r = SumAPI()
+d_r = make_daemon(api_r, _SEC)
+hook_r = d_r._live_summary_hook('100')
+hook_r({'text': 'изучаю файлы', 'tools': ['read']})   # сводка #101
+hook_r({'text': None, 'tools': ['send']})             # отчёт — вклад пуст
+check('п118.2: доставочный act — сводка не правится',
+      not api_r.edited)
+hook_r({'text': 'правлю файлы', 'tools': ['write']})  # НОВОЕ сообщение
+check('п118.2: строка после отчёта — новое сообщение '
+      '(не правка старого)',
+      len(api_r.sent) == 2 and api_r.sent[1][1]
+      == _TURN_SUMMARY_ARROW + 'правлю файлы (write)')
+hook_r({'text': None, 'tools': ['read']})
+check('п118.2: следующие строки — правка новой сводки '
+      '(только новые строки)',
+      len(api_r.edited) == 1 and api_r.edited[0][1] == 102
+      and api_r.edited[0][2] == (_TURN_SUMMARY_ARROW
+                                 + 'правлю файлы (write)\n'
+                                 + _TURN_SUMMARY_ARROW
+                                 + 'изучаю файлы (read)'))
+
+# наррация рядом с доставкой: строка в текущую сводку, затем закрытие
+api_n = SumAPI()
+d_n = make_daemon(api_n, _SEC)
+hook_n = d_n._live_summary_hook('100')
+hook_n({'text': 'а', 'tools': ['read']})              # #101
+hook_n({'text': 'шлю отчёт', 'tools': ['send']})      # правка #101 + закрытие
+check('п118.2: наррация рядом с доставкой — дописана в текущую '
+      'сводку',
+      len(api_n.sent) == 1 and len(api_n.edited) == 1
+      and api_n.edited[0][1] == 101
+      and api_n.edited[0][2].endswith('шлю отчёт'))
+hook_n({'text': 'б', 'tools': ['write']})             # НОВОЕ сообщение
+check('п118.2: после отчёта — новое сообщение с новой строкой',
+      len(api_n.sent) == 2 and api_n.sent[1][1]
+      == _TURN_SUMMARY_ARROW + 'б (write)')
+
+# несколько доставок (в одном act и подряд) — одно переоткрытие
+api_m = SumAPI()
+d_m = make_daemon(api_m, _SEC)
+hook_m = d_m._live_summary_hook('100')
+hook_m({'text': 'а', 'tools': ['read']})
+hook_m({'text': None, 'tools': ['send', 'forward']})  # две доставки
+hook_m({'text': None, 'tools': ['send']})             # и ещё одна
+hook_m({'text': 'б', 'tools': ['write']})
+check('п118.2: несколько доставок — переоткрытие одно, новое '
+      'сообщение с новыми строками',
+      len(api_m.sent) == 2 and not api_m.edited
+      and api_m.sent[1][1] == _TURN_SUMMARY_ARROW + 'б (write)')
+
+# тулзы вне доставочных сводку не закрывают (регресс)
+api_g = SumAPI()
+d_g = make_daemon(api_g, _SEC)
+hook_g = d_g._live_summary_hook('100')
+hook_g({'text': 'а', 'tools': ['read']})
+hook_g({'text': None, 'tools': ['edit_message']})     # «управляю сообщениями»
+hook_g({'text': None, 'tools': ['read']})
+check('п118.2: управленческие тулзы сводку не закрывают '
+      '(рост продолжается в том же сообщении)',
+      len(api_g.sent) == 1 and len(api_g.edited) == 2
+      and api_g.edited[1][1] == 101)
 
 # ---- E. End-to-end: _harness_answer с живой сводкой ----------------
 
