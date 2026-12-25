@@ -9,7 +9,9 @@
 вызовами либо фразы категорий тулзов; рендер — markdown-политика
 ответа. п118.1-уточнение 2026-12-25: каждая строка сводки начинается
 со стрелки «→ » — маркер границ (наррации многострочные, без маркера
-границы не читаются). Гейты: harness.verbosity (dialog/verbose/verbatim;
+границы не читаются). п118.1-уточнение 2 2026-12-25: статистика
+вызовов инструментов на каждом шаге — суффикс состава тулзов в
+скобках; соседний повтор — счётчик ×N вместо тихого дедупа. Гейты: harness.verbosity (dialog/verbose/verbatim;
 дефолт dialog); только ходы админа (user-роли всегда dialog); тулзов не
 было — сводки нет; системные ответы не сводятся. п118.1 — живой
 вывод на границах итераций (callback on_activity харнеса), а не
@@ -166,7 +168,7 @@ check('харнес: провал callback хода не роняет (отве�
 
 check('строка: текст модели приоритетнее категорий',
       _turn_summary_line({'text': 'читаю конфиг', 'tools': ['read']})
-      == 'читаю конфиг')
+      == 'читаю конфиг (read)')
 check('строка: текст усечён до потолка',
       (lambda t: t.startswith('x' * _TURN_SUMMARY_LINE_CAP)
        and t.endswith('…'))(
@@ -174,20 +176,32 @@ check('строка: текст усечён до потолка',
 check('строка: категории тулзов без дублей',
       _turn_summary_line({'text': None,
                           'tools': ['read', 'glob', 'grep']})
-      == 'изучаю файлы')
+      == 'изучаю файлы (read, glob, grep)')
 check('строка: шелл — имя платформы и алиас; python — код',
       _turn_summary_line({'tools': [shell_tool_name()]})
-      == 'выполняю команды'
-      and _turn_summary_line({'tools': ['shell']}) == 'выполняю команды'
-      and _turn_summary_line({'tools': ['python']}) == 'выполняю код')
+      == f'выполняю команды ({shell_tool_name()})'
+      and _turn_summary_line({'tools': ['shell']})
+      == 'выполняю команды (shell)'
+      and _turn_summary_line({'tools': ['python']})
+      == 'выполняю код (python)')
 check('строка: несколько категорий — в порядке тулзов',
       _turn_summary_line({'tools': ['write', 'shell']})
-      == 'правлю файлы, выполняю команды')
+      == 'правлю файлы, выполняю команды (write, shell)')
 check('строка: доставочные тулзы — не рабочая активность',
       _turn_summary_line({'tools': ['send', 'forward', 'send_media']})
       == '')
 check('строка: неизвестный тул — по имени',
-      _turn_summary_line({'tools': ['custom']}) == 'использую custom')
+      _turn_summary_line({'tools': ['custom']})
+      == 'использую custom (custom)')
+check('строка: состав тулзов — повторы ×N в порядке первого '
+      'вхождения',
+      _turn_summary_line({'text': None,
+                          'tools': ['read', 'glob', 'read']})
+      == 'изучаю файлы (read ×2, glob)')
+check('строка: доставочные тулзы вне состава (при наррации)',
+      _turn_summary_line({'text': 'шлю отчёт',
+                          'tools': ['send', 'read']})
+      == 'шлю отчёт (read)')
 
 # ---- D. Демон: живой хук сводки (_live_summary_hook) ---------------
 
@@ -226,18 +240,30 @@ hook({'text': 'изучаю файлы', 'tools': ['read']})
 check('живая: первая строка — сообщение создано (send), чат верен, '
       'стрелка в начале',
       len(api.sent) == 1 and api.sent[0][0] == '100'
-      and api.sent[0][1] == _TURN_SUMMARY_ARROW + 'изучаю файлы'
+      and api.sent[0][1] == _TURN_SUMMARY_ARROW + 'изучаю файлы (read)'
       and not api.edited)
 hook({'text': None, 'tools': ['write']})
 check('живая: вторая строка — выросла правкой (полный блок, стрелка '
       'в каждой строке)',
       len(api.edited) == 1 and api.edited[0][1] == 101
-      and api.edited[0][2] == (_TURN_SUMMARY_ARROW + 'изучаю файлы\n'
-                               + _TURN_SUMMARY_ARROW + 'правлю файлы'))
+      and api.edited[0][2] == (_TURN_SUMMARY_ARROW
+                               + 'изучаю файлы (read)\n'
+                               + _TURN_SUMMARY_ARROW
+                               + 'правлю файлы (write)'))
 check('живая: рендер как у ответа (parse_mode=HTML)',
       api.edited[0][3].get('parse_mode') == 'HTML')
 hook({'text': None, 'tools': ['write']})
-check('живая: соседний дубль — без новой правки', len(api.edited) == 1)
+check('живая: соседний повтор — счётчик ×2 правкой (не тихий '
+      'пропуск)',
+      len(api.edited) == 2
+      and api.edited[1][2] == (_TURN_SUMMARY_ARROW
+                               + 'изучаю файлы (read)\n'
+                               + _TURN_SUMMARY_ARROW
+                               + 'правлю файлы (write) ×2'))
+hook({'text': None, 'tools': ['write']})
+check('живая: ещё повтор — счётчик ×3',
+      len(api.edited) == 3
+      and api.edited[2][2].endswith('правлю файлы (write) ×3'))
 
 api_ar = SumAPI()
 d_ar = make_daemon(api_ar, _SEC)
@@ -245,7 +271,8 @@ hook_ar = d_ar._live_summary_hook('100')
 hook_ar({'text': 'строка\nвнутри', 'tools': ['read']})
 check('живая: стрелка только в начало строки-отчёта (внутренний '
       'перенос наррации — без маркера)',
-      api_ar.sent[0][1] == _TURN_SUMMARY_ARROW + 'строка\nвнутри')
+      api_ar.sent[0][1]
+      == _TURN_SUMMARY_ARROW + 'строка\nвнутри (read)')
 
 api_d = SumAPI()
 d_d = make_daemon(api_d, _SEC)
@@ -332,7 +359,7 @@ d._harness_answer('100', dict(MSG))
 check('e2e verbose: callback передан харнесу', callable(fh.got))
 check('e2e verbose: живая сводка создана + ответ доставлен отдельно',
       len(api.sent) == 2
-      and api.sent[0][1] == _TURN_SUMMARY_ARROW + 'работаю'
+      and api.sent[0][1] == _TURN_SUMMARY_ARROW + 'работаю (read)'
       and api.sent[1][1] == 'готово' and not api.edited)
 
 api = SumAPI()
@@ -363,7 +390,7 @@ d.harness = fh
 d._harness_answer('100', dict(MSG))
 check('e2e итог через тул: ответ не пересылают, живая сводка на месте',
       len(api.sent) == 1
-      and api.sent[0][1] == _TURN_SUMMARY_ARROW + 'работаю'
+      and api.sent[0][1] == _TURN_SUMMARY_ARROW + 'работаю (read)'
       and not api.edited)
 
 api = SumAPI()

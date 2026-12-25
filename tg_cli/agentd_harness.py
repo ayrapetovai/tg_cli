@@ -59,18 +59,46 @@ _TURN_SUMMARY_TOTAL_CAP = 3000
 # читается. Маркер у начала строки-отчёта (send/правка), внутренние
 # переносы наррации — без маркера.
 _TURN_SUMMARY_ARROW = '→ '
+# п118.1-уточнение 2 (решение владельца 2026-12-25): статистика
+# вызовов инструментов на каждом шаге — суффикс состава тулзов в
+# скобках (_turn_summary_tools) + счётчик ×N соседнего повтора
+# вместо тихого дедупа.
+
+
+def _turn_summary_tools(act):
+    """Состав тулзов шага — суффикс строки сводки в скобках: имена в
+    порядке первого вхождения, повторы ×N; доставочные тулзы не
+    считаются рабочей активностью (как фразы категорий). Пустая
+    строка — состава нет (тулзы доставочные или их нет)."""
+    counts = {}
+    order = []
+    for name in (act.get('tools') or ()):
+        n = str(name or '')
+        if not n or n in _TURN_SUMMARY_DELIVERY:
+            continue
+        if n not in counts:
+            counts[n] = 0
+            order.append(n)
+        counts[n] += 1
+    return ', '.join(f'{n} ×{counts[n]}' if counts[n] > 1 else n
+                     for n in order)
 
 
 def _turn_summary_line(act):
     """Одна строка сводки за итерацию хода: текст модели (с усечением
-    до потолка) или фразы категорий тулзов (без дублей). Пустая
-    строка — итерация не даёт вклада (тулзы доставочные, текста нет)."""
+    до потолка) или фразы категорий тулзов (без дублей) + суффикс
+    состава тулзов в скобках (п118.1-уточнение 2: статистика вызовов
+    на каждом шаге, как бейджи opencode). Пустая строка — итерация не
+    даёт вклада (тулзы доставочные, текста нет)."""
     act = act or {}
     text = str(act.get('text') or '').strip()
+    comp = _turn_summary_tools(act)
+    suffix = f' ({comp})' if comp else ''
     if text:
-        if len(text) > _TURN_SUMMARY_LINE_CAP:
-            text = text[:_TURN_SUMMARY_LINE_CAP].rstrip() + '…'
-        return text
+        if len(text) + len(suffix) > _TURN_SUMMARY_LINE_CAP:
+            text = (text[:max(0, _TURN_SUMMARY_LINE_CAP - len(suffix))]
+                    .rstrip() + '…')
+        return text + suffix
     phrases = []
     for name in (act.get('tools') or ()):
         n = str(name or '')
@@ -88,7 +116,7 @@ def _turn_summary_line(act):
                 phrase = f'использую {n}'
         if phrase not in phrases:
             phrases.append(phrase)
-    return ', '.join(phrases)
+    return ', '.join(phrases) + suffix
 
 
 class HarnessMixin:
@@ -1013,11 +1041,14 @@ class HarnessMixin:
         строки растут правкой (edit_message_text — полный блок всех
         строк). Решение владельца: «в виде отдельного сообщения-
         сводки, которое растёт» — дописываем в уже созданное в ходе
-        сообщение, если оно есть. Соседние дубли не добавляются
-        (та же фраза дважды — не растим). Каждая строка блока
-        начинается со стрелки «→ » (_TURN_SUMMARY_ARROW, уточнение
-        2026-12-25): наррации многострочные, без маркера границы
-        строк не читаются. Рендер — та же
+        сообщение, если оно есть. Соседний повтор (та же строка
+        дважды) — не тихий пропуск, а счётчик: у предыдущей строки
+        ×N (решение владельца 2026-12-25, вариант 1: статистика
+        вызовов на каждом шаге — суффикс состава тулзов в скобках
+        _turn_summary_tools + счётчик повторов). Каждая строка
+        блока начинается со стрелки «→ » (_TURN_SUMMARY_ARROW,
+        уточнение 2026-12-25): наррации многострочные, без маркера
+        границы строк не читаются. Рендер — та же
         markdown-политика, что у ответа (_md_kwargs/_md_text).
 
         Сводка — мета, не контент: в chat_history и sent_log не
@@ -1025,17 +1056,22 @@ class HarnessMixin:
         сообщение удалено, лимит 4096) — журнал, рост сводки
         прекращается, ход НЕ роняем (hook вызывается из цикла
         харнеса). Потолок суммы — _TURN_SUMMARY_TOTAL_CAP."""
-        state = {'mid': None, 'lines': [], 'last': None,
+        state = {'mid': None, 'lines': [],
                  'dead': False, 'capped': False}
 
         def hook(act):
             if state['dead'] or state['capped']:
                 return
             line = _turn_summary_line(act)
-            if not line or line == state['last']:
-                return   # вклад пуст (доставочные тулзы) / соседний дубль
-            joined = '\n'.join(_TURN_SUMMARY_ARROW + l
-                               for l in state['lines'] + [line])
+            if not line:
+                return   # вклад пуст (доставочные тулзы)
+            if state['lines'] and state['lines'][-1][0] == line:
+                state['lines'][-1][1] += 1   # соседний повтор — ×N
+            else:
+                state['lines'].append([line, 1])
+            joined = '\n'.join(
+                _TURN_SUMMARY_ARROW + l + (f' ×{c}' if c > 1 else '')
+                for l, c in state['lines'])
             if len(joined) > _TURN_SUMMARY_TOTAL_CAP:
                 state['capped'] = True
                 self.log.info('harness: сводка хода чат=%s — сумма '
@@ -1060,8 +1096,6 @@ class HarnessMixin:
                                  '— рост сводки прекращён', cid, e)
                 state['dead'] = True
                 return
-            state['lines'].append(line)
-            state['last'] = line
 
         return hook
 
