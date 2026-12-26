@@ -18,6 +18,7 @@ import getpass as _getpass_mod
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -76,8 +77,17 @@ assert installer.TEMPLATE_NAME == 'config.template.jsonc', \
 tpl_text = tpl_path.read_text(encoding='utf-8')
 tpl = jsonc.loads(tpl_text)   # п122: шаблон — JSONC (комментарии)
 assert isinstance(tpl, dict)
-# п122 Д4: шаблон — с комментариями по ключам
+# п122 Д4: шаблон — с комментариями по ключам; комментарии
+# однострочные, без ссылок на задачи/даты/файлы (решение владельца
+# 2026-12-26)
 assert '//' in tpl_text, 'шаблон без комментариев (п122 Д4)'
+_comments = [c.strip() for c in tpl_text.splitlines()
+             if c.strip().startswith('//')]
+assert _comments, 'шаблон без комментариев'
+_bad = [c for c in _comments
+        if re.search(r'\bп\d+', c) or re.search(r'\d{4}-\d{2}-\d{2}', c)
+        or re.search(r'\.(md|json|jsonc|jsonl|db|session)\b', c)]
+assert not _bad, f'комментарии шаблона со ссылками на задачи/даты/файлы: {_bad}'
 ref = Config(str(TMP / 'ref_нет_такого.json')).data  # дефолты конфига
 assert set(tpl) == set(ref), f'расхождение полей: {set(tpl) ^ set(ref)}'
 assert set(tpl['harness']) == set(ref['harness']), \
