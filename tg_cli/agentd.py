@@ -138,6 +138,24 @@ def detached():
 STOP_COMMANDS = frozenset({'/stop'})
 
 
+# ---- команды демона (квитанции без LLM) -----------------------------------------
+
+# Реестр собственных команд демона (п128, решение владельца
+# 2026-12-26): команды-квитанции, НЕ требующие LLM/харнеса —
+# обрабатываются самим демоном (_daemon_native_command в
+# _process_updates) и работают при ЛЮБОМ состоянии харнеса. До п128
+# /status жил в харнес-потоке (agentd_harness._harness_answer) и при
+# harness.enabled=false молчал — живой кейс владельца 2026-12-26:
+# бот не ответил на /status после свежей установки. Формат:
+# команда → {'handler': имя метода демона, 'admin_only': гейт
+# админа}. Расширение реестра — одна строка. /stop и /ok//cancel —
+# отдельные механизмы (демон-level, п50/п95/п123), в реестр не
+# входят; /wipe//start — команды харнеса (нужны сессия/LLM).
+DAEMON_COMMANDS = {
+    '/status': {'handler': '_daemon_cmd_status', 'admin_only': True},
+}
+
+
 # ---- демон --------------------------------------------------------------------
 
 class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
@@ -1137,6 +1155,12 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 # чата); soft-флаг (квитанция poll/wait) — только
                 # админ. В группах — только админ (как раньше)
                 self._check_interrupt(d, soft=False)
+            if not consumed:
+                # п128: собственные команды демона (реестр
+                # DAEMON_COMMANDS) — квитанции без LLM: потребляются
+                # ДО inbox/харнеса, работают при ЛЮБОМ состоянии
+                # харнеса (аудит — chat_history пишется ниже)
+                consumed = self._daemon_native_command(cid_s, d)
             # п119: опрос отвечен — гасим клавиатуру (best-effort,
             # до записи в inbox: ответ дальше обрабатывается как
             # обычно — отдельным ходом). Триггеры: нажатие кнопки
@@ -1698,6 +1722,69 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             drop = (task.get('msg_chat'), task.get('msg_id'))
         self._drop_confirm_kbd(*drop)
         return True
+
+    def _daemon_native_command(self, cid, d):
+        """Диспетчер собственных команд демона (реестр
+        DAEMON_COMMANDS, п128): команды-квитанции без LLM — работают
+        при ЛЮБОМ состоянии харнеса (до п128 /status жил в
+        харнес-потоке и при enabled=false молчал).
+
+        Строгое совпадение текста после strip (как у команд харнеса:
+        «/status плиз» — обычный текст; метку «[сообщение #N]» демон
+        во вход не приклеивает — она живёт в харнес-вводе). Только
+        обычные сообщения: нажатие кнопки — не команда (у callback
+        text — текст ИСХОДНОГО сообщения, agentd_updates._agent_callback);
+        реакция текста не несёт. Гейт admin — по реестру: не-админу
+        команда — обычный текст (как раньше). Групповой чат — гейт
+        адресации как у харнеса (_group_addressed): не адресовано
+        боту — пропуск (прежняя семантика).
+
+        Обработчик и доставка — в потоке: проба модели (до
+        STATUS_MODEL_PROBE_SEC) и доставка с ретраями не должны
+        блокировать опрос (принцип п55.4 — голосовые). Возвращает
+        consumed: True — команда поглощена (в inbox не кладётся,
+        харнес не получает; аудит — chat_history в _process_updates)."""
+        if d.get('type'):
+            return False            # нажатие/реакция — не команда
+        text = str(d.get('text') or '').strip()
+        if not text.startswith('/'):
+            return False
+        entry = DAEMON_COMMANDS.get(text)
+        if entry is None:
+            return False
+        if entry.get('admin_only') and not d.get('admin'):
+            return False            # не-админу — обычный текст
+        if not self._group_addressed(d):
+            return False            # группа не адресована боту — как раньше
+        handler = getattr(self, entry['handler'], None)
+        if handler is None:
+            self.log.error('п128: обработчик команды %s не найден: %s',
+                           text, entry['handler'])
+            return False
+        self.log.info('п128: команда %s чат=%s — обработка демоном',
+                      text, cid)
+
+        def _run():
+            try:
+                answer = handler(cid, d)
+            except Exception as e:
+                self.log.error('п128: команда %s чат=%s сбой: %s',
+                               text, cid, e)
+                return
+            if answer:
+                self._send_answer(cid, answer)
+
+        threading.Thread(target=_run, daemon=True).start()
+        return True
+
+    def _daemon_cmd_status(self, cid, d):
+        """п128: /status — сводка демона + проба модели (при
+        включённом харнесе; при выключенном — «Харнес: выключен»,
+        без пробы). Раньше — ветка харнес-хода (п91); теперь
+        демон-level. Роль сессии командой больше не ставится: её
+        ставят обычные ходы (решение владельца 2026-12-26 — полный
+        перенос на демон-level)."""
+        return self._status_summary(cid, d.get('author_id'))
 
     def _drop_confirm_kbd(self, chat_id, message_id):
         """Снять кнопки подтверждения (запрос владельца

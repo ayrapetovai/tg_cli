@@ -1454,13 +1454,6 @@ class HarnessMixin:
                 im['name'] for im in images) + ']'
         if not text:
             return
-        # п91: /status — квитанция демона (гейт admin — как у /stop):
-        # строгое совпадение после strip и ведущей метки «[сообщение
-        # #N]» (как у команд харнеса); не-админу — обычный текст модели
-        raw_cmd = text.strip()
-        if raw_cmd.startswith('[сообщение #') and '] ' in raw_cmd:
-            raw_cmd = raw_cmd.split('] ', 1)[1].strip()
-        status_cmd = raw_cmd == '/status' and bool(d.get('admin'))
         self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
         # Ключ сессии хода (п101, изоляция в группах — решение
         # владельца 2026-12-22): ход члена группы и ход владельца
@@ -1516,57 +1509,26 @@ class HarnessMixin:
 
         err = False
         try:
-            if status_cmd:
-                # п91: /status — LLM не вызывается: сводка демона и
-                # проба статуса модели (system: доставка всегда,
-                # токенов ноль; история сессии не затрагивается)
-                # /status — ход админа (гейт admin): роль сессии —
-                # 'admin', как в handle(). Роль персистится (SQLite),
-                # но записи до миграции — 'user' до первого хода;
-                # /status ставит её сразу, иначе «Контекст: этот
-                # чат» после рестарта считался бы по user-окну
-                # (потолок 13600 вместо admin 217600). Чужой
-                # сессии не создаём (только чтение)
-                sess = self.harness.sessions.chats().get(
-                    self._harness_session_key)
-                if sess is not None:
-                    sess.role = 'admin'
-                # п100.1: запись помечается прочитанной ДО сводки —
-                # квитанция не должна насчитывать себя (обычная
-                # пометка ставится после хода, а сводка вычисляется
-                # внутри него: без этого /status при пустом бэклоге
-                # всегда показывал «непрочитанных 1» — себя;
-                # повторная пометка после хода идемпотентна)
-                self._harness_mark_read(self._turn_records(d))
-                r = {'text': self._status_summary(cid,
-                                                  d.get('author_id')),
-                     'iterations': 0,
-                     'usage': {'prompt_tokens': 0,
-                               'completion_tokens': 0,
-                               'total_tokens': 0, 'cached_tokens': 0},
-                     'limited': False, 'sent': False, 'system': True}
-                answer = r['text']
-            else:
-                # п118.1: verbose — живая сводка активности хода:
-                # callback харнесу (on_activity), вызывается на каждой
-                # границе итерации с тулзами. Гейт: только ход админа
-                # (user-роли всегда dialog — решение 2026-12-25);
-                # /status (system) через handle здесь не идёт — хук
-                # не участвует
-                verb = getattr(self.cfg, 'harness_verbosity', 'dialog')
-                on_activity = (self._live_summary_hook(cid)
-                               if self._harness_is_admin
-                               and verb == 'verbose' else None)
-                r = self.harness.handle(
-                    cid, text, is_admin=bool(d.get('admin')),
-                    author_id=d.get('author_id'),
-                    images=images or None,
-                    chat_title=d.get('chat'),
-                    session_key=self._harness_session_key,
-                    steer_drain=_steer_drain,
-                    steer_restore=_steer_restore,
-                    on_activity=on_activity)
-                answer = r.get('text') or ''
+            # п118.1: verbose — живая сводка активности хода:
+            # callback харнесу (on_activity), вызывается на каждой
+            # границе итерации с тулзами. Гейт: только ход админа
+            # (user-роли всегда dialog — решение 2026-12-25).
+            # /status до сюда не доходит (п128: команду потребляет
+            # демон до очереди харнеса)
+            verb = getattr(self.cfg, 'harness_verbosity', 'dialog')
+            on_activity = (self._live_summary_hook(cid)
+                           if self._harness_is_admin
+                           and verb == 'verbose' else None)
+            r = self.harness.handle(
+                cid, text, is_admin=bool(d.get('admin')),
+                author_id=d.get('author_id'),
+                images=images or None,
+                chat_title=d.get('chat'),
+                session_key=self._harness_session_key,
+                steer_drain=_steer_drain,
+                steer_restore=_steer_restore,
+                on_activity=on_activity)
+            answer = r.get('text') or ''
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)
             answer = HARNESS_ERROR_TEXT

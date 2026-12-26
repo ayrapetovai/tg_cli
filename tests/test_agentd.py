@@ -2825,6 +2825,11 @@ class _Proc36:
     def _confirm_resolve(self, d):
         return False
 
+    # п128: диспетчер собственных команд демона — НАСТОЯЩАЯ реализация
+    # (голосовое текста не несёт → False; заглушке нужна только
+    # поверхность метода конвейера _process_updates)
+    _daemon_native_command = agentd.AgentDaemon._daemon_native_command
+
     def _drop_poll_chat_kbd(self, chat_id):
         pass
 
