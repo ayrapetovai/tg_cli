@@ -35,7 +35,10 @@ install (решение владельца, п47 PROPOSALS.md):
      user login — сессия аккаунта; bot+user — оба). После
      успешного user login — твой ID (из клиента сессии): вопрос,
      внести ли его в конфиг владельцем (owner_id); «нет»/EOF —
-     подсказка: где конфиг и как записать ID вручную.
+     подсказка: где конфиг и как записать ID вручную. В bot-режиме
+     ID владельца спрашивают видимым prompt'ом (узнать:
+     @userinfobot; Enter — пропуск) — из сессии взять нечего
+     (бот-токен знает только бота).
   Демон НЕ запускается автоматически (решение владельца): заполнив
   плейсхолдеры в конфиге (<LLM API URL>, <имя модели>), запусти
   вручную — python main.py agent serve --detach --allow ID.
@@ -394,7 +397,10 @@ def _offer_primary_auth(cfg_path, mode):
     существующий функционал по режиму: login (проверка токена бота
     через getMe; если токена нет — скрытый prompt), user login
     (сессия аккаунта: телефон, код из Telegram, 2FA-пароль).
-    bot+user — оба. EOF/KeyboardInterrupt обрабатывает вызывающий."""
+    bot+user — оба. В bot-режиме после login — ID владельца
+    видимым prompt'ом (решение владельца 2026-12-26, п127): из
+    сессии взять нечего, бот-токен знает только бота.
+    EOF/KeyboardInterrupt обрабатывает вызывающий."""
     print()
     print('  == Первичная аутентификация ==')
     if mode == 'user':
@@ -423,6 +429,10 @@ def _offer_primary_auth(cfg_path, mode):
     if mode == 'both':
         ctx = _run_cli_command(cfg_path, ['user', 'login'])
         _offer_owner_id(cfg_path, ctx)
+    elif mode == 'bot':
+        # bot-режим: из сессии ID не взять (бот-токен знает только
+        # бота) — ID владельца спросим видимым prompt'ом (п127)
+        _offer_owner_id_manual(cfg_path)
 
 
 def _offer_owner_id(cfg_path, ctx):
@@ -432,7 +442,8 @@ def _offer_owner_id(cfg_path, ctx):
     внести ли его в конфиг владельцем (owner_id). «Да» — записываем,
     если поле не задано (задан другой ID — пометка, без изменений);
     «нет»/EOF — подсказка: где конфиг и как записать ID вручную.
-    Логин не удался — пометка (ID не получен)."""
+    Логин не удался — пометка (ID не получен). Хвост вопроса —
+    общий с bot-режимом (_ask_write_owner_id)."""
     api = getattr(ctx, '_api', None)
     me = None
     if api is not None and hasattr(api, 'get_me_quiet'):
@@ -454,7 +465,47 @@ def _offer_owner_id(cfg_path, ctx):
     uname = me.get('username') or ''
     tail = ' '.join(p for p in (who, f'(@{uname})' if uname else '') if p)
     print(f'  Твой ID: {uid}' + (f' ({tail})' if tail else ''))
+    _ask_write_owner_id(cfg_path, uid)
 
+
+def _offer_owner_id_manual(cfg_path):
+    """ID владельца в bot-режиме (решение владельца 2026-12-26, п127):
+    из сессии взять нечего — бот-токен знает только бота (Telegram не
+    раскрывает боту ID его владельца), ID спрашиваем видимым
+    prompt'ом (узнать: @userinfobot); Enter — пропуск. Дальше — тот
+    же консервативный хвост, что в user-режиме (_ask_write_owner_id).
+    Остатки вставки терминала очищаются (sanitize_secret, п125)."""
+    from tg_cli.api import sanitize_secret
+
+    try:
+        uid = sanitize_secret(input('  Твой числовой ID Telegram'
+                                    ' (узнать: @userinfobot;'
+                                    ' Enter — пропустить): '))
+        while uid and not uid.isdigit():
+            print('    ID должен быть числом — введи ещё раз'
+                  ' (Enter — пропустить)')
+            uid = sanitize_secret(input('  Твой ID: '))
+    except (EOFError, KeyboardInterrupt):
+        print()
+        print('    ввод недоступен/прерван — ID владельца не введён;'
+              ' добавь его вручную позже (owner_id в конфиге)')
+        return
+    if not uid:
+        print('    пропущено: owner_id не задан — впиши свой ID в'
+              ' конфиг позже ("owner_id": "<ID>"); с заданным'
+              ' owner_id демон стартует без --allow (белый список —'
+              ' владелец)')
+        return
+    print(f'  Твой ID: {uid}')
+    _ask_write_owner_id(cfg_path, uid)
+
+
+def _ask_write_owner_id(cfg_path, uid):
+    """Хвост вопроса о владельце (общий для user- и bot-режимов):
+    «Внести в конфиг владельцем? [Y/n]» — «да» записывает ID в
+    owner_id, если поле не задано (задан другой ID — пометка, без
+    изменений; дубль — пометка); «нет»/EOF — подсказка: где конфиг и
+    как записать ID вручную."""
     def _manual_hint():
         print(f'    Подсказка: конфиг — {cfg_path};')
         print('    открой его в редакторе, найди поле "owner_id",')

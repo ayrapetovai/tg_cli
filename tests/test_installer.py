@@ -606,6 +606,108 @@ installer._run_cli_command = orig_run_cli_2h
 print('2h. п103 OK: ID владельца — из сессии, вопрос [Y/n], запись в'
       ' owner_id, подсказка при «нет»/EOF, пометка при сбое логина')
 
+# 2i. п127 (решение владельца 2026-12-26): ID владельца в bot-режиме —
+#     видимый prompt (из сессии взять нечего: бот-токен знает только
+#     бота); Enter — пропуск; не-число — повторный вопрос; «нет»/EOF —
+#     подсказка; остатки вставки терминала очищаются (sanitize_secret,
+#     п125). Хвост вопроса общий с user-режимом (_ask_write_owner_id)
+bot_calls = []
+
+
+def _stub_run_cli_bot(cfg_path, argv):
+    bot_calls.append(list(argv))
+    print(f'    [стаб] tg-cli {" ".join(argv)}')
+    return _NoApiCtx()
+
+
+def _run_bot_setup(inputs, gets, cfg_name, eof=False):
+    secrets_store._store = None    # новый MemoryStore на прогон
+    sys.stdin = _FakeStdin(True)
+    builtins.input = _ScriptedEOF(inputs) if eof else _Scripted(inputs)
+    _getpass_mod.getpass = _Scripted(gets)
+    orig = installer._run_cli_command
+    installer._run_cli_command = _stub_run_cli_bot
+    try:
+        return quiet(installer.do_install, TMP / cfg_name,
+                     installer.REPO_DIR, dry_run=False)
+    finally:
+        installer._run_cli_command = orig
+        builtins.input = _orig_input
+        _getpass_mod.getpass = _orig_getpass
+        sys.stdin = _FakeStdin(False)
+
+
+# bot-режим, auth «y», ID введён, «да»: login вызван, owner_id записан
+del bot_calls[:]
+rc, out = _run_bot_setup(['1', 'y', '473734258', 'y'],
+                         ['tok-bot-1'], 'cfg_bot_owner_yes')
+assert rc == 0, out
+assert bot_calls == [['login']], out
+assert 'Твой числовой ID Telegram' in out, out
+assert 'Твой ID: 473734258' in out, out
+assert 'добавлен в owner_id' in out, out
+saved = jsonc.loads((TMP / 'cfg_bot_owner_yes' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
+assert saved['owner_id'] == '473734258', saved
+
+# bot-режим, ID пропущен (Enter): подсказка, owner_id не задан
+del bot_calls[:]
+rc, out = _run_bot_setup(['1', 'y', ''], ['tok-bot-2'], 'cfg_bot_owner_skip')
+assert rc == 0, out
+assert bot_calls == [['login']], out
+assert 'пропущено: owner_id не задан' in out, out
+saved = jsonc.loads((TMP / 'cfg_bot_owner_skip' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
+assert not saved.get('owner_id'), saved
+
+# bot-режим, не-число — повторный вопрос, затем число и «да»
+del bot_calls[:]
+rc, out = _run_bot_setup(['1', 'y', 'abc', '473734258', 'y'],
+                         ['tok-bot-3'], 'cfg_bot_owner_retry')
+assert rc == 0, out
+assert 'ID должен быть числом' in out, out
+saved = jsonc.loads((TMP / 'cfg_bot_owner_retry' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
+assert saved['owner_id'] == '473734258', saved
+
+# bot-режим, ID введён, «нет»: подсказка (где конфиг / как вручную),
+# owner_id не тронут
+del bot_calls[:]
+rc, out = _run_bot_setup(['1', 'y', '473734258', 'n'],
+                         ['tok-bot-4'], 'cfg_bot_owner_no')
+assert rc == 0, out
+assert 'Подсказка: конфиг' in out and '"owner_id"' in out, out
+assert '473734258' in out, out
+saved = jsonc.loads((TMP / 'cfg_bot_owner_no' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
+assert not saved.get('owner_id'), saved
+
+# bot-режим, EOF на вводе ID: аккуратный пропуск, owner_id не тронут
+del bot_calls[:]
+rc, out = _run_bot_setup(['1', 'y'], ['tok-bot-5'],
+                         'cfg_bot_owner_eof', eof=True)
+assert rc == 0, out
+assert 'ID владельца не введён' in out, out
+saved = jsonc.loads((TMP / 'cfg_bot_owner_eof' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
+assert not saved.get('owner_id'), saved
+
+# bot-режим, ID с остатками вставки терминала (bracketed paste) —
+# очищается (sanitize_secret, п125), в owner_id попадает чистое число
+del bot_calls[:]
+paste_id = '\x1b[200~473734258\x1b[201~'
+rc, out = _run_bot_setup(['1', 'y', paste_id, 'y'],
+                         ['tok-bot-6'], 'cfg_bot_owner_paste')
+assert rc == 0, out
+assert 'Твой ID: 473734258' in out, out
+saved = jsonc.loads((TMP / 'cfg_bot_owner_paste' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
+assert saved['owner_id'] == '473734258', saved
+
+print('2i. п127 OK: ID владельца в bot-режиме — видимый prompt, запись'
+      ' в owner_id, повтор при не-числе, пропуск/подсказка, очистка'
+      ' остатков вставки')
+
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'
 u_dir.mkdir()
