@@ -2697,6 +2697,61 @@ def _agent_export(ctx, args, ui):
                 'note': note})
 
 
+def _agent_backup(ctx, args, ui):
+    """agent backup <файл.zip>: резервная копия данных демона (п24,
+    решение владельца 2026-12-26).
+
+    Состав (согласован владельцем): персистентное состояние рядом с
+    конфигом — config.json, runtime.db, harness.session,
+    chat_history.db, logs.jsonl (+ротации), harness.mcp.json,
+    file_snapshots/. Исключены models/ (большие, перекачиваются) и
+    user.session (чувствительный); секретов на диске нет (п106:
+    keyring). SQLite-файлы — копия через backup API: консистентный
+    снапшот и при работающем демоне (останавливать не нужно).
+    Квитанция: {ok, path, bytes, files, [skipped], note}."""
+    if len(args) != 1:
+        raise CommandError('Использование: agent backup <файл.zip> '
+                           '(см. help agent)')
+    from . import backup as backup_mod
+    _agent_out(backup_mod.backup_data(ctx.config, Path(args[0])))
+
+
+def _agent_restore(ctx, args, ui):
+    """agent restore <файл.zip>: восстановление данных демона из
+    архива (п24; restore — в том же решении владельца 2026-12-26).
+
+    Гейт: демон должен быть ОСТАНОВЛЕН — перезапись живого состояния
+    опасна (демон позже пишет своё поверх). Существующие файлы/
+    file_snapshots отводятся в .bak перед перезаписью; пути архива
+    валидируются (zip-slip); незнакомые записи игнорируются. Секреты
+    в архив не входят (keyring) — на новой машине вводятся заново.
+    Квитанция: {ok, path, restored, [replaced], [ignored], note}."""
+    if len(args) != 1:
+        raise CommandError('Использование: agent restore <файл.zip> '
+                           '(см. help agent)')
+    src = Path(args[0])
+    if not src.is_file():
+        raise CommandError(f'архив не найден: {src}')
+    from . import agentd
+    try:
+        resp = agentd.client_call(ctx.config, 'status', timeout=5.0)
+    except agentd.SessionNotRunning:
+        resp = None          # демон остановлен — восстанавливаем
+    except CommandError as e:
+        # демон не отвечает (таймаут/обрыв): проверить нельзя —
+        # восстановление требует остановленного демона
+        raise CommandError(
+            f'не удалось проверить состояние демона ({e}) — '
+            'восстановление требует остановленного демона '
+            '(проверь: agent status)') from None
+    if resp is not None:
+        raise CommandError(
+            f'демон запущен (pid {resp.get("pid")}) — останови его '
+            '(agent stop) перед восстановлением')
+    from . import backup as backup_mod
+    _agent_out(backup_mod.restore_data(ctx.config, src))
+
+
 # Лимиты размера отправляемого медиа (Bot API); в user-режиме не применяем
 _MEDIA_LIMITS = {'send-photo': 10 * 1024 * 1024,
                  'send-file': 50 * 1024 * 1024,
@@ -2960,7 +3015,12 @@ def _agent_msg_op(ctx, op, args, ui):
           'status/stop — состояние и остановка сессии; '
           'restart — перезапуск без гонки (квитанция сразу; демон '
           'останавливается после текущего ответа, замена ждёт освобождения '
-          'порта и поднимается на том же порту). Ответы — JSON '
+          'порта и поднимается на том же порту; '
+          'backup <файл.zip>|restore <файл.zip> — резервная копия и '
+          'восстановление данных демона (SQLite — консистентный '
+          'снапшот без остановки демона; restore требует '
+          'остановленного демона; секреты в архив не входят). '
+          'Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
     try:
@@ -2999,6 +3059,7 @@ def cmd_agent(ctx, args, ui):
                 '[--limit N] | '
                 'agent batch <json> | '
                 'agent doctor | '
+                'agent backup <файл.zip> | agent restore <файл.zip> | '
                 'agent pin <chat_id> <message_id> [--silent] | '
                 'agent unpin <chat_id> <message_id|--all> | '
                 'agent pinned <chat_id> | '
@@ -3065,6 +3126,10 @@ def cmd_agent(ctx, args, ui):
             _agent_stop(ctx, rest, ui)
         elif sub == 'restart':
             _agent_restart(ctx, rest, ui)
+        elif sub == 'backup':
+            _agent_backup(ctx, rest, ui)
+        elif sub == 'restore':
+            _agent_restore(ctx, rest, ui)
         else:
             raise CommandError(
                 f'Неизвестная субкоманда: {sub}. '
@@ -3073,7 +3138,7 @@ def cmd_agent(ctx, args, ui):
                 'edit, delete, react, chats, flag, strangers, '
                 'allow-stranger, export, status, tail, forward, copy, '
                 'download, search, sent, chat-history, chat-stats, batch, doctor, '
-                'pin, unpin, pinned, stop, restart')
+                'pin, unpin, pinned, stop, restart, backup, restore')
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1

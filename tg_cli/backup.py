@@ -1,0 +1,338 @@
+# -*- coding: utf-8 -*-
+"""Резервная копия и восстановление данных демона (п24, решение
+владельца 2026-12-26: backup + restore сразу, состав согласован).
+
+Состав архива — персистентное состояние рядом с конфигом:
+config.json, runtime.db, harness.session, chat_history.db,
+logs.jsonl (+ ротации logs.jsonl.N), harness.mcp.json,
+file_snapshots/. Исключены: models/ (модели whisper — большие,
+перекачиваются voice setup) и user.session (MTProto-авторизация —
+чувствительный); секретов на диске нет по построению (п106: keyring)
+— на новой машине вводятся заново.
+
+Архив хранит файлы ПО РОЛЯМ (имена относительно каталога данных),
+а не по абсолютным путям: harness.session/chat_history.db могут
+иметь свой путь (конфиг), но в архиве носят дефолтные имена —
+архив переносим между машинами/конфигами, при восстановлении
+ложится в путь, который разрешает ТЕКУЩИЙ конфиг.
+
+SQLite-файлы (runtime.db, harness.session, chat_history.db)
+копируются через backup API (sqlite3): консистентный снапшот даже
+при работающем демоне (останавливать демон для backup НЕ нужно).
+Прочее — обычное копирование; file_snapshots — best effort (чистка
+снимков может гнаться с копией: пропавший файл пропускается).
+
+Восстановление: гейт «демон остановлен» — на стороне CLI-обработчика
+(модуль про сокеты ничего не знает): перезапись живого состояния
+опасна (демон позже пишет своё поверх). Существующие файлы/каталог
+file_snapshots перед перезаписью ОТВОДЯТСЯ в .bak (честный путь
+отката). Пути архива валидируются (zip-slip): абсолютный путь или
+компонент '..' — восстановление отклоняется ЦЕЛИКОМ; незнакомые
+записи игнорируются (в квитанции).
+"""
+
+import os
+import re
+import shutil
+import sqlite3
+import tempfile
+import zipfile
+from pathlib import Path
+
+from . import security
+from .commands import CommandError
+
+# Ротации журнала: logs.jsonl.N (N — цифры;RotatingFileHandler)
+_ROT_RE = re.compile(r'^logs\.jsonl\.(\d+)$')
+
+# SQLite-файлы: копия через backup API (консистентный снапшот)
+_SQLITE_NAMES = frozenset({'runtime.db', 'harness.session',
+                           'chat_history.db'})
+
+_SNAP_DIR = 'file_snapshots'
+
+# Имена-роли в архиве (скалярные файлы; ротации — по маске,
+# file_snapshots — по префиксу)
+_KNOWN_NAMES = frozenset({'config.json', 'runtime.db', 'harness.session',
+                          'chat_history.db', 'logs.jsonl',
+                          'harness.mcp.json'})
+
+_NOTE = ('секреты (keyring) в архив не входят — на новой машине '
+         'вводятся заново (токен и пр.); models/ и user.session '
+         'исключены; архив содержит персональные данные (история '
+         'чатов, сессии, журнал) — храни соответственно')
+
+
+def _data_dir(cfg):
+    """Каталог данных демона: рядом с файлом конфига."""
+    return Path(cfg.path).parent
+
+
+def _scalar_files(cfg):
+    """(имя-роль в архиве, путь на диске) для скалярных файлов.
+
+    harness.session/chat_history.db — из конфига (свой путь возможен,
+    относительный разрешается от каталога конфига), остальное —
+    рядом с конфигом."""
+    d = _data_dir(cfg)
+    try:
+        hs = cfg.harness_session_path
+    except Exception:
+        hs = None
+    try:
+        ch = cfg.harness_chat_history_path
+    except Exception:
+        ch = None
+    return [
+        ('config.json', Path(cfg.path)),
+        ('runtime.db', d / 'runtime.db'),
+        ('harness.session', Path(hs) if hs else d / 'harness.session'),
+        ('chat_history.db', Path(ch) if ch else d / 'chat_history.db'),
+        ('logs.jsonl', d / 'logs.jsonl'),
+        ('harness.mcp.json', d / 'harness.mcp.json'),
+    ]
+
+
+def _log_rotations(d):
+    """Ротации logs.jsonl.N, присутствующие на диске (N — цифры)."""
+    out = []
+    try:
+        for p in sorted(d.iterdir()):
+            if p.is_file() and _ROT_RE.match(p.name):
+                out.append((p.name, p))
+    except OSError:
+        pass
+    return out
+
+
+def _sqlite_copy(src, tmp_dir):
+    """Консистентная копия SQLite через backup API: источник может
+    быть открыт демоном — read-only подключение + backup безопасен
+    (блокировки ждут до 5 с; битый файл/долгая блокировка —
+    sqlite3.Error на вызывающем)."""
+    dst = Path(tmp_dir) / (src.name + '.copy')
+    src_conn = sqlite3.connect(src.resolve().as_uri() + '?mode=ro',
+                               uri=True, timeout=5.0)
+    try:
+        dst_conn = sqlite3.connect(str(dst))
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+    finally:
+        src_conn.close()
+    return dst
+
+
+def backup_data(cfg, dest):
+    """Собрать архив данных демона: dest — путь к ФАЙЛУ (.zip).
+
+    Отсутствующие файлы — не ошибка (демон мог ещё не работать):
+    в архив просто не попадают; skipped — только про ошибки
+    копирования (битый SQLite и т.п.). Запись атомарная: временный
+    файл в том же каталоге → replace (существующий архив заменяется).
+    Квитанция: {ok, path, bytes, files, [skipped], note}."""
+    dest = Path(dest)
+    if dest.is_dir():
+        raise CommandError(f'путь резервной копии должен быть файлом, '
+                           f'не каталогом: {dest}')
+    d = _data_dir(cfg)
+    if not d.is_dir():
+        raise CommandError(f'каталог данных не найден: {d}')
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise CommandError(f'не удалось создать каталог {dest.parent}: {e}') \
+            from None
+    tmp = dest.parent / f'{dest.name}.tmp{os.getpid()}'
+    files = []       # (имя-роль в архиве, путь-источник)
+    skipped = []     # {file, reason} — ошибки копирования
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            for arc, p in _scalar_files(cfg):
+                if not p.is_file():
+                    continue
+                # Роль в архиве решает, а не basename: кастомный путь
+                # harness.session — всё равно SQLite-роль
+                if arc in _SQLITE_NAMES:
+                    try:
+                        files.append((arc, _sqlite_copy(p, Path(td))))
+                    except (sqlite3.Error, OSError) as e:
+                        skipped.append({'file': arc, 'reason': str(e)})
+                else:
+                    files.append((arc, p))
+            files.extend(_log_rotations(d))
+            snap = d / _SNAP_DIR
+            if snap.is_dir():
+                for p in sorted(snap.rglob('*')):
+                    if not p.is_file():
+                        continue
+                    rel = p.relative_to(snap).as_posix()
+                    try:
+                        files.append((f'{_SNAP_DIR}/{rel}', p))
+                    except ValueError:      # теоретически: вне snap
+                        continue
+            with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zf:
+                for arc, p in files:
+                    try:
+                        zf.write(p, arc)
+                    except OSError as e:
+                        # best effort: файл пропал между обходом и
+                        # записью (чистка снимков) — пропускаем
+                        skipped.append({'file': arc, 'reason': str(e)})
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            raise CommandError(f'не удалось записать архив {dest}: {e}') \
+                from None
+    try:
+        os.replace(tmp, dest)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise CommandError(f'не удалось заменить архив {dest}: {e}') from None
+    receipt = {'ok': True, 'path': str(dest),
+               'bytes': dest.stat().st_size,
+               'files': sorted(arc for arc, _ in files),
+               'note': _NOTE}
+    if skipped:
+        receipt['skipped'] = skipped
+    return receipt
+
+
+def _bad_entry(n):
+    """Недопустимый путь записи архива (zip-slip): абсолютный
+    (unix '/', windows диск) или компонент '..'."""
+    if n.startswith('/') or n.startswith('\\'):
+        return True
+    if re.match(r'^[A-Za-z]:', n):
+        return True
+    return any(part == '..' for part in n.replace('\\', '/').split('/'))
+
+
+def _is_known(n):
+    """Имя-роль архива известно (иначе — игнор при восстановлении)."""
+    return (n in _KNOWN_NAMES or bool(_ROT_RE.match(n))
+            or n.startswith(_SNAP_DIR + '/'))
+
+
+def _target_path(cfg, d, n):
+    """Путь на диске для имени-роли архива (file_snapshots/ —
+    отдельно, каталогом)."""
+    if n == 'config.json':
+        return Path(cfg.path)
+    if n == 'runtime.db':
+        return d / 'runtime.db'
+    if n == 'harness.session':
+        try:
+            hs = cfg.harness_session_path
+        except Exception:
+            hs = None
+        return Path(hs) if hs else d / 'harness.session'
+    if n == 'chat_history.db':
+        try:
+            ch = cfg.harness_chat_history_path
+        except Exception:
+            ch = None
+        return Path(ch) if ch else d / 'chat_history.db'
+    if n == 'logs.jsonl' or _ROT_RE.match(n):
+        return d / n
+    if n == 'harness.mcp.json':
+        return d / 'harness.mcp.json'
+    return None
+
+
+def _aside_file(target, replaced):
+    """Существующий файл — в отвод (.bak; прежний .bak удаляется)."""
+    if not target.exists():
+        return
+    bak = target.with_name(target.name + '.bak')
+    if bak.exists() or bak.is_symlink():
+        bak.unlink()
+    target.rename(bak)
+    replaced.append(str(target))
+
+
+def _aside_dir(target, replaced):
+    """Существующий каталог — в отвод (.bak; прежний .bak удаляется)."""
+    if not target.is_dir():
+        return
+    bak = target.with_name(target.name + '.bak')
+    if bak.is_dir():
+        shutil.rmtree(bak, ignore_errors=True)
+    elif bak.exists():
+        bak.unlink()
+    target.rename(bak)
+    replaced.append(str(target))
+
+
+def restore_data(cfg, src):
+    """Восстановить данные демона из архива: src — путь к zip.
+
+    Гейт «демон остановлен» — на стороне CLI (модуль про сокеты не
+    знает). Существующие файлы/каталог file_snapshots отводятся в
+    .bak перед перезаписью (replaced в квитанции). Пути архива
+    валидируются (zip-slip) ЦЕЛИКОМ до записи; незнакомые записи
+    игнорируются (ignored). Квитанция: {ok, path, restored,
+    [replaced], [ignored], note}."""
+    src = Path(src)
+    if not src.is_file():
+        raise CommandError(f'архив не найден: {src}')
+    if not zipfile.is_zipfile(src):
+        raise CommandError(f'архив не распознан (не zip): {src}')
+    with zipfile.ZipFile(src) as zf:
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+        # Валидация — до любой записи: всё или ничего
+        for i in infos:
+            if _bad_entry(i.filename):
+                raise CommandError(
+                    f'архив содержит недопустимый путь: {i.filename} — '
+                    'восстановление отклонено')
+        known = [(i, i.filename.replace('\\', '/'))
+                 for i in infos if _is_known(i.filename.replace('\\', '/'))]
+        ignored = [i.filename for i in infos
+                   if not _is_known(i.filename.replace('\\', '/'))]
+        file_entries = [(i, n) for i, n in known
+                        if not n.startswith(_SNAP_DIR + '/')]
+        snap_entries = [(i, n) for i, n in known
+                        if n.startswith(_SNAP_DIR + '/')]
+        d = _data_dir(cfg)
+        security.create_private_dir(d)
+        restored = []
+        replaced = []
+        try:
+            for info, n in file_entries:
+                target = _target_path(cfg, d, n)
+                if target is None:      # теоретически: роль не разобрана
+                    ignored.append(n)
+                    continue
+                _aside_file(target, replaced)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(zf.read(info))
+                security.harden_file(target)   # best effort
+                restored.append(n)
+            if snap_entries:
+                snap_dir = d / _SNAP_DIR
+                _aside_dir(snap_dir, replaced)
+                for info, n in snap_entries:
+                    rel = n[len(_SNAP_DIR) + 1:]
+                    target = snap_dir / rel    # rel проверен: без '..'
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(zf.read(info))
+                    security.harden_file(target)
+                    restored.append(n)
+        except OSError as e:
+            raise CommandError(
+                f'восстановление прервано: {e} — проверь состояние '
+                'каталога данных (прежние версии отведены в .bak)') \
+                from None
+    note = ('секреты в архив не входят (keyring) — введи заново; '
+            'перезапусти демон (agent serve --detach), чтобы состояние '
+            'подхватилось')
+    if 'config.json' not in restored:
+        note += '; config.json в архиве не было — текущий конфиг не тронут'
+    receipt = {'ok': True, 'path': str(src), 'restored': restored,
+               'note': note}
+    if replaced:
+        receipt['replaced'] = replaced
+    if ignored:
+        receipt['ignored'] = ignored
+    return receipt
