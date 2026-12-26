@@ -4,9 +4,11 @@
 и без сети, возвращает правдоподобные фейковые данные).
 """
 
+import http.client
 import json
 import mimetypes
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -30,6 +32,39 @@ class TelegramError(Exception):
         self.retry_after = None
 
 
+# Остатки ввода секрета в терминале (баг-репорт установки, Linux,
+# Python 3.14): вставка буфера посылает терминал маркерами bracketed
+# paste (ESC[200~ … ESC[201~), кроме них — прочие CSI-
+# последовательности, управляющие символы и пробелы (переносы строк
+# при вставке). Токен/api_hash/api_id/телефон/код легально только из
+# печатных символов без пробелов: strip() убирает лишь края, а мусор
+# внутри попадает в URL запроса и роняет вызов (http.client
+# InvalidURL «URL can't contain control characters» — установщик
+# падал на login вместо понятной ошибки).
+_CSI_RE = re.compile('\x1b\\[[0-?]*[ -/]*[@-~]')
+
+
+def sanitize_secret(raw, keep_ws=False):
+    """Очистка секрета от остатков ввода в терминале.
+
+    Убирает CSI-последовательности (маркеры bracketed paste и прочие),
+    управляющие символы и пробелы (краевые и внутренние). keep_ws=True
+    (облачный пароль 2FA — пробелы в нём легальны) — пробелы
+    сохраняются. None/'' → ''."""
+    if not raw:
+        return ''
+    s = _CSI_RE.sub('', raw)
+    out = []
+    for ch in s:
+        if ch.isspace():
+            if keep_ws:
+                out.append(ch)
+            continue
+        if ch.isprintable():
+            out.append(ch)
+    return ''.join(out)
+
+
 def _guess_type(filename):
     ctype, _ = mimetypes.guess_type(str(filename))
     return ctype or 'application/octet-stream'
@@ -51,7 +86,7 @@ class TelegramApi:
     """Тонкая обёртка над Bot API: call() + удобные методы."""
 
     def __init__(self, token, timeout=30.0):
-        token = (token or '').strip()
+        token = sanitize_secret(token)   # остатки ввода — чистим здесь
         if not token:
             raise TelegramError('Пустой токен бота')
         self.token = token
@@ -104,6 +139,11 @@ class TelegramApi:
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode('utf-8'))
+        except http.client.InvalidURL as e:
+            # Страховка: токен чистится в __init__ — URL всегда чистый;
+            # ловушка на случай прочих источников битого URL (баг-репорт
+            # установки: InvalidURL ронял вызов вместо понятной ошибки)
+            raise TelegramError(f'Некорректный URL запроса: {e}') from None
         except urllib.error.HTTPError as e:
             raw = e.read().decode('utf-8', 'replace')
             try:

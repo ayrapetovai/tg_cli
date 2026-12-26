@@ -17,7 +17,8 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-from .api import MockApi, TelegramApi, TelegramError
+from .api import (MockApi, TelegramApi, TelegramError,
+                  sanitize_secret)
 from .config import is_placeholder, mask_token
 from .logging_setup import get_logger as _get_log
 from .secrets_store import SecretError
@@ -322,6 +323,17 @@ def cmd_login(ctx, args, ui):
         token = None    # плейсхолдер в keyring — не задан (переводим
                         # на скрытый ввод)
     if token:
+        # Остатки вставки терминала в keyring (баг-репорт установки,
+        # 2026-12-26): сохранённый токен чистим и перезаписываем —
+        # иначе он ломает URL запросов (самолечение; чистый токен не
+        # трогаем)
+        clean = sanitize_secret(token)
+        if clean != token:
+            try:
+                ctx.config.set_token(clean)
+            except SecretError:
+                pass    # keyring недоступен — работаем с чистым в памяти
+            token = clean
         # Повторный вход без ввода токена: он уже есть в keyring
         who = ctx.api.get_me()  # бросит TelegramError при невалидном токене
         src = ctx.config.token_source
@@ -334,8 +346,8 @@ def cmd_login(ctx, args, ui):
             'Сохранённого токена нет и интерактивного ввода нет: '
             'запусти login в терминале (токен введут скрытым '
             "prompt'ом)")
-    token = getpass.getpass('Токен бота (@BotFather, скрытый ввод): ')
-    token = token.strip() if token else ''
+    token = sanitize_secret(getpass.getpass(
+        'Токен бота (@BotFather, скрытый ввод): '))
     if not token:
         raise CommandError('Токен не введён')
     if ctx.demo:
@@ -407,7 +419,7 @@ def cmd_secrets(ctx, args, ui):
             value = input(f'{desc} ({name}): ')
         else:
             value = getpass.getpass(f'{desc} ({name}, скрытый ввод): ')
-        value = value.strip() if value else ''
+        value = sanitize_secret(value)
         if not value:
             raise CommandError('Значение не введено')
         try:
@@ -504,13 +516,12 @@ def cmd_user(ctx, args, ui):
                 'tools)')
         if api_id is None:
             # api_id — идентификатор (не пароль): видимый prompt
-            s = input('api_id (my.telegram.org): ').strip()
+            s = sanitize_secret(input('api_id (my.telegram.org): '))
             try:
                 api_id = int(s)
             except ValueError:
                 raise CommandError('api_id должен быть целым числом') from None
-        api_hash = getpass.getpass('api_hash (скрытый ввод): ')
-        api_hash = api_hash.strip() if api_hash else ''
+        api_hash = sanitize_secret(getpass.getpass('api_hash (скрытый ввод): '))
         if not api_hash:
             raise CommandError('api_hash не введён')
         try:
@@ -584,7 +595,7 @@ def cmd_user(ctx, args, ui):
                     'Телефон не сохранён и интерактивного ввода нет: '
                     'запусти user login в терминале (телефон запросят '
                     'prompt\'ом)')
-            phone = input('Телефон (+79991234567): ').strip()
+            phone = sanitize_secret(input('Телефон (+79991234567): '))
         if not phone:
             raise CommandError('Телефон не введён')
 
@@ -593,10 +604,13 @@ def cmd_user(ctx, args, ui):
         def prompt_code(sent):
             ui.info(f'Код отправлен ({getattr(sent, "type", "?")}). '
                     'Проверь Telegram на устройстве.')
-            return input('Код: ')
+            return sanitize_secret(input('Код: '))
 
         def prompt_password():
-            return getpass.getpass('Облачный пароль (2FA): ')
+            # Облачный пароль (2FA): пробелы в нём легальны — чистим
+            # только маркеры вставки и управляющие символы (keep_ws)
+            return sanitize_secret(
+                getpass.getpass('Облачный пароль (2FA): '), keep_ws=True)
 
         try:
             me = api.login(phone, prompt_code, prompt_password)

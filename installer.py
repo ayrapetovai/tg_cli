@@ -266,10 +266,12 @@ def _setup_bot_token(cfg):
     Enter — пропуск. Возвращает True, если сохранён."""
     import getpass
 
+    from tg_cli.api import sanitize_secret
     from tg_cli.secrets_store import SecretError
 
-    val = getpass.getpass('  Токен бота (@BotFather, скрытый ввод)'
-                          ' (Enter — пропустить): ').strip()
+    val = sanitize_secret(getpass.getpass(
+        '  Токен бота (@BotFather, скрытый ввод)'
+        ' (Enter — пропустить): '))
     if not val:
         print('    пропущено: токен не задан — потом команда login')
         return False
@@ -287,15 +289,19 @@ def _setup_user_api(cfg):
     пропускается. Телефон не спрашиваем (его спросит user login)."""
     import getpass
 
+    from tg_cli.api import sanitize_secret
     from tg_cli.secrets_store import SecretError
 
-    api_id = input('  api_id (my.telegram.org → API development'
-                   ' tools; Enter — пропустить): ').strip()
+    api_id = sanitize_secret(input(
+        '  api_id (my.telegram.org → API development'
+        ' tools; Enter — пропустить): '))
     while api_id and not api_id.isdigit():
-        api_id = input('  api_id должен быть целым числом — введи ещё'
-                       ' раз (Enter — пропустить): ').strip()
-    api_hash = getpass.getpass('  api_hash (скрытый ввод;'
-                               ' Enter — пропустить): ').strip()
+        api_id = sanitize_secret(input(
+            '  api_id должен быть целым числом — введи ещё'
+            ' раз (Enter — пропустить): '))
+    api_hash = sanitize_secret(getpass.getpass(
+        '  api_hash (скрытый ввод;'
+        ' Enter — пропустить): '))
     if not api_id and not api_hash:
         print('    пропущено: потом команда user api (телефон'
               ' спросит user login)')
