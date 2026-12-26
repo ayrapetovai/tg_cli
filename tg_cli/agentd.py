@@ -387,6 +387,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # переживает рестарт (фазы 14–15, дополнение 4 HARNESS.md).
         self.harness = None
         self._harness_q = None
+        # Voice-воркер (п55.4, решение владельца 2026-12-26): очередь +
+        # поток (стартует в run()): распознавание голосовых — вне
+        # главного цикла опроса; очередь живёт столько же, сколько демон
+        self._voice_q = queue.Queue()
         # Счётчики токенов (п92 → реестр: meta harness_usage в
         # runtime.db): момент последнего периодического сохранения
         # (первый тик — через интервал)
@@ -612,6 +616,12 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             self.log.info('harness: включён модель=%s лимит_итераций=%s',
                           self.cfg.harness_model, self.cfg.harness_max_iters)
             self._prime_harness_shell()  # п114: выбор — на старте, один раз
+        # Voice-воркер (п55.4, решение владельца 2026-12-26): стартует
+        # всегда — хвост (история/inbox) полезен и при выключенном
+        # харнесe; распознавание происходит в воркере (главный цикл
+        # опроса не блокируется)
+        threading.Thread(target=self._voice_transcript_loop,
+                         daemon=True).start()
         if self._user_state == 'connecting':
             # Dual-режим (USER_ASISTANCE.md §9): user-клиент в фоне —
             # сеть не блокирует запуск бота
@@ -1128,12 +1138,16 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 elif not str(d.get('text') or '').startswith('/'):
                     self._drop_poll_chat_kbd(d.get('chat_id'))
             if d.get('media') == 'voice':
-                res = _agent_voice_transcript(self.ctx, d)
-                if res:
-                    if res.get('text'):
-                        d['transcript'] = res['text']
-                    if res.get('error'):
-                        d['transcript_error'] = res['error']
+                # п55.4 (решение владельца 2026-12-26): распознавание —
+                # в voice-воркере, НЕ в главном цикле: скачивание +
+                # whisper (секунды, на длинном голосовом — десятки) не
+                # блокируют опрос/тики/планировщик. Весь хвост
+                # (история → inbox → очередь харнеса) — за воркером:
+                # FIFO сохраняет порядок голосовых. consumed для
+                # голосового всегда False (нет текста/кнопок —
+                # _check_interrupt/_confirm_resolve — no-op)
+                self._voice_q.put((cid_s, d, line_b, room))
+                continue
             # История чата (HARNESS.md «Персистентная история чата»,
             # решение владельца 2026-12-19): постоянный аудит всех
             # сообщений, прошедших фильтры (белый список, баны), —
@@ -1182,6 +1196,73 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # доставка на старте закрыта)
             self._persist_offset()
         return new
+
+    def _voice_transcript_loop(self):
+        """Voice-воркер (п55.4, решение владельца 2026-12-26):
+        распознавание голосового + хвост записи (история → inbox →
+        очередь харнеса).
+
+        Один воркер = FIFO: два голосовых подряд распознаются и
+        ставятся в очередь в порядке arrival (поток на сообщение
+        порядок сломал бы). Главный цикл опроса распознаванием не
+        блокируется. Демон остановлен: остаток очереди не теряется
+        молча — каждая запись помечается в журнале (политика как у
+        переполнения inbox); распознаваемое в этот момент —
+        дорабатывает хвост."""
+        while not self.stop_event.is_set():
+            try:
+                item = self._voice_q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            cid_s, d, line_b, room = item
+            res = _agent_voice_transcript(self.ctx, d)
+            if res:
+                if res.get('text'):
+                    d['transcript'] = res['text']
+                if res.get('error'):
+                    d['transcript_error'] = res['error']
+            # Хвост — как хвост главного цикла для обычных сообщений:
+            # история (постоянный аудит, независимо от ёмкости inbox;
+            # ttl не персистим, п73.2), inbox (ёмкость перепроверяется
+            # под lock — гонка harmless: запись отбрасывается со
+            # счётчиком), очередь харнеса (ход стартует независимо от
+            # ёмкости inbox; п68: групповое не адресовано боту — хода
+            # нет)
+            if self._chathistory is not None and not d.get('ttl'):
+                self._chathistory.record(d)
+            if room:
+                with self.lock:
+                    if not self._room(line_b):
+                        self.dropped += 1
+                    else:
+                        self.inbox.append(d)
+                        self.inbox_bytes += line_b
+                        self.received += 1
+                        self.cond.notify_all()
+            else:
+                with self.lock:
+                    self.dropped += 1
+            if self.harness is not None:
+                if self._group_addressed(d):
+                    self._harness_enqueue(cid_s, d)
+                else:
+                    self.log.info('harness: чат=%s голосовое сообщение=%s '
+                                  'не адресовано боту — пропуск',
+                                  cid_s, d.get('message_id'))
+        # Демон остановлен: остаток очереди не теряем молча
+        lost = 0
+        while True:
+            try:
+                cid_s, d, _line_b, _room = self._voice_q.get_nowait()
+            except queue.Empty:
+                break
+            lost += 1
+            self.log.warning('voice: распознавание пропущено — демон '
+                             'остановлен чат=%s сообщение=%s',
+                             cid_s, d.get('message_id'))
+        if lost:
+            self.log.warning('voice: потеряно записей: %s — демон '
+                             'остановлен', lost)
 
     def _resolve_forward_source(self, d):
         """Источник пересылки (запрос владельца 2026-12-22; фикс

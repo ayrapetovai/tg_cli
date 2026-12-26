@@ -2766,6 +2766,190 @@ print('35. Причина остановки OK: строка «демон: ст
       'демо; пустая — «причина не указана»; явный аргумент '
       'приоритетнее); строка «старт» — версия и тип запуска')
 
+# 36. п55.4: voice-воркер (решение владельца 2026-12-26): распознавание
+# — вне главного цикла опроса: _process_updates голосовое кладёт в
+# очередь и идёт дальше; воркер выполняет хвост (история → inbox →
+# очередь харнеса), FIFO сохраняет порядок; демон остановлен — записи
+# помечаются в журнале, а не теряются молча
+import logging as _log36
+import queue as queue36
+
+
+class _Hist36:
+    """Фейковая история чата: записи собираются для проверок."""
+
+    def __init__(self):
+        self.records36 = []
+
+    def record(self, d):
+        self.records36.append(d)
+
+
+class _Proc36:
+    """Минимальный демон секции 36 (чистая память): атрибуты для
+    _process_updates (ветка voice) + вызов воркера
+    _voice_transcript_loop отсоединённо."""
+
+    def __init__(self):
+        self.log = _log36.getLogger('test36')
+        self.owner_id = '42'
+        self.offset = 0
+        self.lock = threading.Lock()
+        self.raw_ring = []
+        self.banned = set()
+        self.filt_allow = None
+        self.media_index = {}
+        self._chathistory = None
+        self.stop_event = threading.Event()
+        self._voice_q = queue36.Queue()
+        self.ctx = None            # патч транскрипции ctx игнорирует
+        self.inbox = []
+        self.inbox_bytes = 0
+        self.received = 0
+        self.dropped = 0
+        # Condition НА self.lock — как у демона (agentd.py: notify_all
+        # внутри with self.lock требует общий lock)
+        self.cond = threading.Condition(self.lock)
+        self.harness = object()    # не None — проверка enqueue
+        self.enqueued36 = []
+
+    def _room(self, line_b):
+        return True
+
+    def _check_interrupt(self, d, soft=True):
+        pass
+
+    def _confirm_resolve(self, d):
+        return False
+
+    def _drop_poll_chat_kbd(self, chat_id):
+        pass
+
+    def _persist_offset(self):
+        pass
+
+    def _group_addressed(self, d):
+        return True
+
+    def _harness_enqueue(self, cid_s, d):
+        self.enqueued36.append((cid_s, d))
+
+
+def _voice_update36(mid):
+    return {'update_id': 30 + mid, 'message': {
+        'message_id': mid, 'date': int(time.time()),
+        'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+        # владелец — спам-проверка не проходится, admin-флаг True
+        'from': {'id': 42, 'first_name': 'Босс'},
+        'voice': {'file_id': 'fid36', 'duration': 5}}}
+
+
+def _run_worker36(d36):
+    t = threading.Thread(target=agentd.AgentDaemon._voice_transcript_loop,
+                         args=(d36,), daemon=True)
+    t.start()
+    return t
+
+
+def _settle36(d36, n):
+    """Ждём, пока воркер обработает n записей в inbox."""
+    for _ in range(100):
+        if len(d36.inbox) >= n:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+_orig_transcript36 = agentd._agent_voice_transcript
+
+# 36a. Главный цикл распознаванием НЕ блокируется: _process_updates
+# кладёт голосовое в очередь и выходит сразу (фейк-распознавание 0.4 с);
+# воркер выполняет хвост: транскрипт → история → inbox → очередь харнеса
+d36 = _Proc36()
+d36._chathistory = _Hist36()
+try:
+    def _slow36(ctx, d):
+        time.sleep(0.4)
+        return {'text': 'расшифровка'}
+    agentd._agent_voice_transcript = _slow36
+    t0 = time.time()
+    n36 = agentd.AgentDaemon._process_updates(d36, [_voice_update36(7)])
+    dt36 = time.time() - t0
+    assert n36 == 1, n36
+    assert dt36 < 0.2, f'главный цикл заблокирован распознаванием: {dt36}'
+    assert d36._voice_q.qsize() == 1, d36._voice_q.qsize()
+    assert d36.inbox == [] and d36.received == 0   # хвост ещё не выполнен
+    t36 = _run_worker36(d36)
+    assert _settle36(d36, 1), 'воркер не выполнил хвост'
+    d36.stop_event.set()
+    t36.join(timeout=5)
+    assert not t36.is_alive()
+    rec36 = d36.inbox[0]
+    assert rec36['transcript'] == 'расшифровка', rec36
+    assert rec36['media'] == 'voice'
+    assert d36.received == 1 and d36.inbox_bytes > 0
+    assert d36.enqueued36 and d36.enqueued36[0][0] == '111', d36.enqueued36
+    # история получила запись ПОСЛЕ распознавания (аудит)
+    assert d36._chathistory.records36[0]['transcript'] == 'расшифровка'
+finally:
+    agentd._agent_voice_transcript = _orig_transcript36
+
+# 36b. FIFO: порядок сохраняется при асимметричных задержках; ветка
+# ошибки — transcript_error (первое медленное+ошибка, второе быстрое)
+d36 = _Proc36()
+try:
+    def _asym36(ctx, d):
+        if d['message_id'] == 7:
+            time.sleep(0.3)
+            return {'error': 'сбой движка'}
+        return {'text': 'второе'}
+    agentd._agent_voice_transcript = _asym36
+    agentd.AgentDaemon._process_updates(
+        d36, [_voice_update36(7), _voice_update36(8)])
+    t36 = _run_worker36(d36)
+    assert _settle36(d36, 2), 'воркер не выполнил 2 записи'
+    d36.stop_event.set()
+    t36.join(timeout=5)
+    ids36 = [r['message_id'] for r in d36.inbox]
+    assert ids36 == [7, 8], f'FIFO сломан: {ids36}'
+    r7, r8 = d36.inbox
+    assert r7.get('transcript_error') == 'сбой движка', r7
+    assert 'transcript' not in r7, r7
+    assert r8.get('transcript') == 'второе', r8
+finally:
+    agentd._agent_voice_transcript = _orig_transcript36
+
+# 36c. Демон остановлен: записи в очереди помечаются в журнале, а не
+# теряются молча
+d36 = _Proc36()
+_recs36 = []
+
+
+class _Cap36(_log36.Handler):
+    def emit(self, record):
+        _recs36.append(record.getMessage())
+
+
+_cap36 = _Cap36()
+d36.log.addHandler(_cap36)
+try:
+    d36.stop_event.set()          # демон уже остановлен
+    d36._voice_q.put(('111', {'message_id': 9, 'chat_id': '111'},
+                      50, True))
+    t36 = _run_worker36(d36)
+    t36.join(timeout=5)
+    assert not t36.is_alive()
+    assert d36._voice_q.qsize() == 0
+    assert d36.inbox == []        # хвост не выполнялся — запись помечена
+    assert any('пропущено' in m for m in _recs36), _recs36
+finally:
+    d36.log.removeHandler(_cap36)
+
+print('36. п55.4 OK: voice-воркер — распознавание вне главного цикла '
+      '(очередь → воркер), порядок FIFO, transcript/transcript_error → '
+      'история+inbox+очередь харнеса; демон остановлен — записи '
+      'помечаются в журнале, а не теряются молча')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 # п53 ч.2 → реестр: offset демона — meta agentd_offset в runtime.db
