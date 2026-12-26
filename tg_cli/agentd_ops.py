@@ -1208,6 +1208,7 @@ class OpsMixin:
                 f'симв.; лимит {self._POLL_QUESTION_MAX})')
         options = self._poll_options(req)
         quiz = bool(req.get('quiz'))
+        multiple_flag = bool(req.get('allows_multiple_answers'))
         # п140 (Bot API 10.5): correct_option_ids — массив индексов
         # (викторина может иметь несколько правильных ответов); legacy
         # correct_option (одиночный индекс) — всё ещё принимается
@@ -1242,6 +1243,16 @@ class OpsMixin:
                 raise CommandError(
                     'send_poll: correct_option_ids — дубли индексов')
             correct_ids = sorted(set(ids))
+            # п140 live-наблюдение: сервер отклоняет викторину с
+            # несколькими правильными без allows_multiple_answers
+            # (QUIZ_CORRECT_ANSWERS_TOO_MUCH) — честная ошибка с
+            # подсказкой вместо непрозрачного серверного отказа
+            if len(correct_ids) > 1 and not multiple_flag:
+                raise CommandError(
+                    'send_poll: викторина с несколькими правильными '
+                    'ответами требует allows_multiple_answers=true '
+                    '(иначе сервер отклоняет QUIZ_CORRECT_ANSWERS_'
+                    'TOO_MUCH)')
         elif correct is not None:
             raise CommandError(
                 'send_poll: correct_option_ids — только с quiz=true')
@@ -1313,7 +1324,7 @@ class OpsMixin:
             quiz=quiz, correct_option_ids=correct_ids,
             open_period=open_period, close_date=close_date,
             reply_to=reply_to, silent=bool(req.get('silent')),
-            multiple=bool(req.get('allows_multiple_answers')),
+            multiple=multiple_flag,
             shuffle=bool(req.get('shuffle_options')),
             hide_results=bool(req.get('hide_results_until_closes')),
             revote=None if revote is None else bool(revote),

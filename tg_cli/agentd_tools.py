@@ -199,9 +199,12 @@ HARNESS_TOOL_SCHEMAS = [
            'correct_option_ids': {'type': 'array',
                                   'items': {'type': 'integer'},
                                   'description': 'индексы правильных '
-                                                 'вариантов (0-based) — можно '
-                                                 'несколько; только с '
-                                                 'quiz=true'},
+                                                 'вариантов (0-based) — '
+                                                 'только с quiz=true; '
+                                                 'несколько индексов — '
+                                                 'только вместе с '
+                                                 'allows_multiple_'
+                                                 'answers=true'},
            'open_period': {'type': 'integer',
                            'description': 'секунд до автозакрытия (5–2628000)'},
            'close_date': {'type': 'integer',

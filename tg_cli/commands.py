@@ -2969,6 +2969,14 @@ def _agent_send_poll(ctx, args, ui):
         if len(set(ids)) != len(ids):
             raise CommandError('send-poll: --correct — дубли индексов')
         correct_ids = sorted(set(ids))
+        # п140 live-наблюдение: сервер отклоняет викторину с несколькими
+        # правильными без allows_multiple_answers
+        # (QUIZ_CORRECT_ANSWERS_TOO_MUCH)
+        if len(correct_ids) > 1 and not multi:
+            raise CommandError(
+                'send-poll: викторина с несколькими правильными '
+                'ответами требует --multi (allows_multiple_answers; '
+                'иначе сервер отклоняет QUIZ_CORRECT_ANSWERS_TOO_MUCH)')
     elif correct is not None:
         raise CommandError('send-poll: --correct — только с --quiz')
     period_n = _int_arg([period], 0, '--period') if period else None

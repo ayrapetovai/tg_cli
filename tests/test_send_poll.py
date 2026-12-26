@@ -273,6 +273,9 @@ rejects = (
       'correct_option_ids': [5]}, 'вне диапазона'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
       'quiz': True, 'correct_option_ids': [0, 0]}, 'дубли индексов'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B', 'C'],
+      'quiz': True, 'correct_option_ids': [0, 1]},
+     'allows_multiple_answers'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
       'quiz': True, 'correct_option_ids': ['x']}, 'целых'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
@@ -312,11 +315,14 @@ for req, frag in rejects:
 d.polls.clear()
 d.op_send_poll({'chat': 1, 'question': 'Столица?',
                 'options': ['A', 'Б', 'В'],
-                'quiz': True, 'correct_option_ids': [2, 0]})
+                'quiz': True, 'correct_option_ids': [2, 0],
+                'allows_multiple_answers': True})
 check('op_send_poll: викторина проходит — correct_option_ids '
-      'отсортирован (2,0 → 0,2)',
+      'отсортирован (2,0 → 0,2); несколько правильных — с '
+      'allows_multiple_answers (п140 live-правило)',
       d.polls and d.polls[0][3]['quiz'] is True
-      and d.polls[0][3]['correct_option_ids'] == [0, 2])
+      and d.polls[0][3]['correct_option_ids'] == [0, 2]
+      and d.polls[0][3]['multiple'] is True)
 d.polls.clear()
 d.op_send_poll({'chat': 1, 'question': 'Столица?', 'options': ['A', 'Б'],
                 'quiz': True, 'correct_option': 1})
@@ -791,13 +797,14 @@ check('CLI (п140): --multi/--shuffle/--hide-results/--revote/'
       and p['hide_results_until_closes'] is True
       and p['allows_revoting'] is True and p['description'] == 'Описание')
 
-capd, out = run_cli(['--options', 'A|B|C', '--quiz', '--correct',
-                     '2,0', '77', 'Сколько планет?', '--explanation',
-                     'Их восемь'])
+capd, out = run_cli(['--options', 'A|B|C', '--quiz', '--multi',
+                     '--correct', '2,0', '77', 'Сколько планет?',
+                     '--explanation', 'Их восемь'])
 p = capd['params']
-check('CLI (п140): --correct "2,0" → отсортированный массив [0, 2]; '
-      '--explanation',
+check('CLI (п140): --correct "2,0" + --multi → отсортированный массив '
+      '[0, 2]; --explanation',
       p['correct_option_ids'] == [0, 2] and p['quiz'] is True
+      and p['allows_multiple_answers'] is True
       and p['explanation'] == 'Их восемь')
 
 cli_rejects = (
@@ -819,6 +826,8 @@ cli_rejects = (
     (['123', 'Q?', '--options', '|'.join('АБВГДЕЖЗИЙКЛМ')], '2–12'),
     (['123', 'Q?', '--options', 'A|B', '--quiz', '--correct', '1,1'],
      'дубли индексов'),
+    (['123', 'Q?', '--options', 'A|B|C', '--quiz', '--correct',
+      '0,1'], 'требует --multi'),
     (['123', 'Q?', '--options', 'A|B', '--period', '60', '--close',
       str(int(time.time()) + 120)], 'только одно из'),
     (['123', 'Q?', '--options', 'A|B', '--close',
