@@ -8,7 +8,8 @@
 sha256-проверка LFS-файлов. Здесь всё то же, но на фейковом сервере
 (без сети): чанки, дозакачка, повторы, пустой чанк, sha256, игнор
 Range сервером, белый список файлов, идемпотентность setup,
-приоритет каталога <models>/<m>/ в _model.
+приоритет каталога <models>/<m>/ в _model, резолв _repo_id через
+маппинг движка (п136).
 
 Запуск: python test_voice_download.py (cwd не важен).
 """
@@ -79,6 +80,29 @@ def _with_sleep_silenced(fn):
 # 1. _repo_id + _repo_files: белый список MODEL_FILES, LFS → sha256
 assert voice._repo_id('small') == 'Systran/faster-whisper-small'
 assert voice._repo_id('org/repo') == 'org/repo'
+# п136: резолв через маппинг движка — turbo/large-v3-turbo живут на
+# mobiuslabsgmbh, distil-* на faster-distil-whisper (одного префикса
+# Systran не хватает); движок absent — фолбэк на префикс
+try:
+    from faster_whisper.utils import _MODELS as _fw_models
+except ImportError:
+    _fw_models = None
+if _fw_models:
+    assert voice._repo_id('turbo') == \
+        'mobiuslabsgmbh/faster-whisper-large-v3-turbo'
+    assert voice._repo_id('large-v3-turbo') == \
+        'mobiuslabsgmbh/faster-whisper-large-v3-turbo'
+    assert voice._repo_id('distil-large-v2') == \
+        'Systran/faster-distil-whisper-large-v2'
+else:
+    assert voice._repo_id('turbo') == 'Systran/faster-whisper-turbo'
+assert voice._repo_id(
+    'mobiuslabsgmbh/faster-whisper-large-v3-turbo') == \
+    'mobiuslabsgmbh/faster-whisper-large-v3-turbo'
+# п136: белый список покрывает оба варианта vocabulary (small — .txt,
+# turbo — .json; движок качает vocabulary.*)
+assert 'vocabulary.txt' in voice.MODEL_FILES
+assert 'vocabulary.json' in voice.MODEL_FILES
 api = [
     {'type': 'file', 'path': '.gitattributes', 'size': 1477},
     {'type': 'file', 'path': 'model.bin', 'size': 483546902,

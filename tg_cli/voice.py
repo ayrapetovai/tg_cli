@@ -28,10 +28,13 @@ DEFAULT_LANGUAGE = 'ru'   # язык по умолчанию (п133); '' в ко
 # Закачка модели (п131): API-список файлов HF (tree/main) + resolve-URL
 HF_API = 'https://huggingface.co'
 # Белый список файлов репозитория под закачку (что нужно для загрузки/
-# инференса; .gitattributes/README не нужны)
+# инференса; .gitattributes/README не нужны). vocabulary.txt/.json —
+# вариант — зависит от репо (small — .txt, turbo — .json; движок качает
+# vocabulary.* — п136)
 MODEL_FILES = ('config.json', 'preprocessor_config.json',
                'tokenizer.json', 'tokenizer_config.json',
-               'vocabulary.txt', 'model.bin', 'model.safetensors')
+               'vocabulary.txt', 'vocabulary.json',
+               'model.bin', 'model.safetensors')
 _CHUNK = 4 * 1024 * 1024   # Range-чанк (4 МБ): короткие запросы — зависание не копит байты
 _TIMEOUT = 30              # socket-таймаут на чанк: нет данных 30с — завис → повтор
 _RETRIES = 5               # повторов на чанк (backoff 2→30с)
@@ -89,9 +92,21 @@ def model_installed(config, model=None):
 
 
 def _repo_id(m):
-    """Репозиторий на HF Hub: имя модели (нейминг faster-whisper,
-    например 'small') или полный ID репозитория ('org/name')."""
-    return m if '/' in m else f'Systran/faster-whisper-{m}'
+    """Репозиторий на HF Hub: полный ID ('org/name') — как есть;
+    имя модели (нейминг faster-whisper, например 'small') — через
+    маппинг движка (п136): turbo/large-v3-turbo живут на
+    mobiuslabsgmbh, distil-* на faster-distil-whisper — одного
+    префикса Systran не хватает. Маппинг недоступен (движок не
+    установлен) — фолбэк на префикс Systran."""
+    if '/' in m:
+        return m
+    try:
+        from faster_whisper.utils import _MODELS
+        if m in _MODELS:
+            return _MODELS[m]
+    except ImportError:
+        pass
+    return f'Systran/faster-whisper-{m}'
 
 
 def _http_json(url):

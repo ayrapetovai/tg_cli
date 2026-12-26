@@ -6040,3 +6040,29 @@ dual-режим».
   расширена инъекцией api_id/api_hash в хранилище процесса
   (MemoryStore-хук — герметично, keyring ОС не трогается);
   существующие проверки (user + 0/0/3/10, bot-only + 0/0) целы.
+
+## п136. Voice: загрузчик резолвит репозиторий через маппинг движка — стал ставиться turbo (2026-12-26; реализовано v1.48.277, закрыто)
+
+Источник: заявка владельца (2026-12-26) — поставить large-v3-turbo
+(крупная модель лучше распознаёт английские слова в русской речи).
+Разведка: `voice setup turbo/large-v3-turbo` не работает — загрузчик
+п131 подставляет всем именам префикс `Systran/faster-whisper-`, а
+turbo живёт на `mobiuslabsgmbh/faster-whisper-large-v3-turbo`
+(маппинг движка faster-whisper 1.2.1, utils.py `_MODELS`) — отсюда
+401; у distil-* тоже другой префикс (`faster-distil-whisper-`).
+Кроме того, в turbo-репо `vocabulary.json` (у small — `vocabulary.txt`),
+а его не было в белом списке MODEL_FILES, тогда как сам движок
+скачивает `vocabulary.*`.
+
+Реализация (v1.48.277):
+- tg_cli/voice.py: _repo_id — полный ID ('org/name') проходит как
+  есть; имя модели резолвится через маппинг движка
+  (`faster_whisper.utils._MODELS`, ленивый импорт); движок не
+  установлен/имени в маппинге нет — фолбэк на префикс Systran
+  (прежнее поведение для small/medium/large-*).
+- MODEL_FILES + `vocabulary.json` (оба варианта: small — .txt, turbo
+  — .json; паттерн движка `vocabulary.*`).
+- Тесты: test_voice_download.py секция 1 — маппинг движка (turbo /
+  large-v3-turbo → mobiuslabsgmbh; distil-large-v2 →
+  faster-distil-whisper; движок недоступен — фолбэк-утверждение),
+  passthrough полного ID, белый список покрывает оба vocabulary.
