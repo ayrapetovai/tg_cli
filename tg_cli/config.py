@@ -309,7 +309,7 @@ def harness_config_error(harness_section):
     валидирует — load() терпит отсутствующий и битый файл.
 
     Лишние/неизвестные ключи в секции harness — не фатально: демон
-    стартует, но предупреждение пишется в journal.log (stderr у
+    стартует, но предупреждение пишется в logs.jsonl (stderr у
     detached-демона может быть пуст — потому не warnings, а логгер).
     """
     if not isinstance(harness_section, dict):
@@ -415,7 +415,7 @@ def mask_token(token):
 
 # Маскировка секретов в логах/истории (п103 уровень 0, пункты в/г;
 # решение владельца 2026-12-23): токен-подобные подстроки в превью
-# команд/кода (journal.log) и строках истории REPL не оставляют
+# команд/кода (logs.jsonl) и строках истории REPL не оставляют
 # секретов на диске. Паттерны: бот-токен (цифры:длинная строка),
 # api_hash (32 hex), Bearer, вид key=value.
 _SECRET_PATTERNS = (
@@ -522,7 +522,7 @@ class Config:
                                        # бан при ПРЕВЫШЕНИИ порога
                                        # (count > порог); ≤0 — бан выключен
             'ban_log_messages': 10,    # последних сообщений автора писать
-                                       # в лог при бане (journal.log);
+                                       # в лог при бане (logs.jsonl);
                                        # ≤0 — без сообщений (только события)
             'spam_max_per_min': 60,    # п20: лимит входящих сообщений от
                                        # одного автора в минуту (окно 60 с);
@@ -530,7 +530,7 @@ class Config:
                                        # в agent status (spam_drops);
                                        # админам не применяется (сообщения
                                        # владельца — не спам); ≤0 — выключен
-            'log_max_mb': 5,           # общий лог journal.log: ротация
+            'log_max_mb': 5,           # общий лог logs.jsonl: ротация
                                        # по размеру (МБ на файл)
             'log_backups': 3,          # сколько ротационных файлов держать
             'send_md': True,           # отправка с markdown-разметкой по
@@ -1224,7 +1224,7 @@ class Config:
     @property
     def ban_log_messages(self):
         """Сколько последних сообщений автора писать в лог при бане
-        (journal.log); 0 — без сообщений (только события)."""
+        (logs.jsonl); 0 — без сообщений (только события)."""
         try:
             v = int(self.data.get('ban_log_messages', 10))
         except (TypeError, ValueError):
@@ -1243,7 +1243,7 @@ class Config:
 
     @property
     def log_max_mb(self):
-        """Размер одного файла лога journal.log в МБ (по умолчанию 5)."""
+        """Размер одного файла лога logs.jsonl в МБ (по умолчанию 5)."""
         try:
             v = float(self.data.get('log_max_mb', 5))
         except (TypeError, ValueError):

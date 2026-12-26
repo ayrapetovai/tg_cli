@@ -168,7 +168,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # Валидация харнес-конфига (HARNESS.md «Конфиг»): enabled=true
         # без ключа/модели — отказ стартовать: ошибка сразу на старте,
         # а не на первом сообщении. Detached-дочка: причина уходит в
-        # journal.log, родитель репортит ненулевой код возврата.
+        # logs.jsonl, родитель репортит ненулевой код возврата.
         h_err = harness_config_error(self.cfg.data.get('harness'))
         if h_err:
             _get_log().error('демон: харнес — %s', h_err)
@@ -755,7 +755,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
     # ---- dual-режим: user-клиент (USER_ASISTANCE.md §9) ------------------------
 
     def _user_flood_notify(self, text):
-        """Анти-flood UserApi → journal.log. Секреты сюда не попадают:
+        """Анти-flood UserApi → logs.jsonl. Секреты сюда не попадают:
         текст про паузы, не про код/пароль логина (они живут только в
         терминале CLI user login — §9.1)."""
         self.log.warning('демон: user анти-flood: %s', text)
@@ -2153,7 +2153,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         note = (f'⚠️ Перезапуск не удался: демон-замена не поднялся '
                 f'(код возврата {rc}) — старый демон '
                 f'(pid {os.getpid()}) продолжает работу; '
-                f'подробности — journal.log')
+                f'подробности — logs.jsonl')
         try:
             self.api.send_message(chat, note)
             self.log.info('перезапуск отменён: уведомление отправлено '

@@ -46,7 +46,7 @@ def main(argv=None):
     ui = UI(force_color=False if ns.no_color else None)
     ui.msg_colors = bool(config.data.get('msg_colors', True))
 
-    # Общий лог клиента (~/.tg_cli/journal.log, ротация по размеру);
+    # Общий лог клиента (~/.tg_cli/logs.jsonl, ротация по размеру);
     # сбой настройки не роняет клиент (logging_setup: тихий фолбэк)
     from .logging_setup import setup_logging
     setup_logging(config)

@@ -5226,3 +5226,25 @@ _SUMMARY_HEADINGS + _has_heading — точное вхождение строк�
 для синхронной и фоновой компактификации).
 
 Тесты: tests/test_harness_compaction.py секция 20 (11 проверок).
+
+## п121. Журнал → JSONL logs.jsonl (2026-12-26; реализовано v1.48.255, закрыто)
+
+Источник: вопрос владельца — проще ли парсить логи демона в JSONL;
+решение владельца (2026-12-26): человекочитаемость не в приоритете,
+полный переход на JSONL; имя файла logs.jsonl; полный инвентарь
+call-sites сразу (без фаз).
+
+Реализация: logging_setup.py — JsonLineFormatter (одна запись —
+одна строка JSON: ts ISO-8601 с таймзоной и мс, level, msg,
+module/func/line — call-site автоматом из record, fields —
+key=value-поля текста msg, extra верхним уровнем; многострочность
+экранирована; не-сериализуемое extra — str(); фолбэк plain-строкой);
+_SecretMaskFilter расширен на строковые значения extra; миграция
+journal.log → journal.log.legacy один раз; installer globs +
+logs.jsonl*; упоминания journal.log в docstring/строках tg_cli —
+заменены. Полный инвентарь call-sites — механический (module/func/
+line + fields на КАЖДЫЙ сайт); семантические event — через extra
+(поддержан, добавляется по мере нужды).
+
+Тесты: tests/test_logging.py (15 проверок), test_rotation
+(logs.jsonl), test_secret_hygiene (extra-маскировка).

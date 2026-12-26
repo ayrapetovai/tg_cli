@@ -38,10 +38,10 @@ def cli(*args):
                        env=ENV)
     return r.returncode, (r.stdout or '') + (r.stderr or '')
 
-# демон пишет старт в лог
+# демон пишет старт в лог (п121: logs.jsonl, JSONL)
 rc, out = cli('agent', 'serve', '--detach', '--open')
 print('serve:', rc, out.strip()[:120])
-log = tmp / 'journal.log'
+log = tmp / 'logs.jsonl'
 # п60: появление лога — опросом, не сном (serve --detach уже дождался
 # ответа демона: первая запись в лог сделана)
 deadline = time.time() + 5
@@ -53,20 +53,20 @@ print('status:', rc, out.strip()[:100])
 rc, out = cli('agent', 'stop')
 print('stop:', rc, out.strip()[:100])
 # п60: ротация (maxBytes=104 байт) срабатывает на записях сразу после
-# старта — ждём journal.log.1 опросом, не сном
-rot1 = tmp / 'journal.log.1'
+# старта — ждём logs.jsonl.1 опросом, не сном
+rot1 = tmp / 'logs.jsonl.1'
 deadline = time.time() + 3
 while time.time() < deadline and not rot1.exists():
     time.sleep(0.1)
 
 files = sorted(p.name for p in tmp.iterdir())
 print('files:', files)
-rotated = tmp / 'journal.log.1'
+rotated = tmp / 'logs.jsonl.1'
 if rotated.exists():
-    print('ROTATION OK: journal.log.1 существует,',
+    print('ROTATION OK: logs.jsonl.1 существует,',
           rotated.stat().st_size, 'байт')
 else:
     # смотрим, сколько записей в основном логе
     text = log.read_text(encoding='utf-8') if log.exists() else ''
-    print('ROTATION MISSING; строк в journal.log:', len(text.splitlines()))
+    print('ROTATION MISSING; строк в logs.jsonl:', len(text.splitlines()))
     print(json.dumps(text[:400], ensure_ascii=True))

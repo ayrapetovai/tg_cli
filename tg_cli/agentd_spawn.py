@@ -34,7 +34,7 @@ def spawn_detached(sub_args, ctx, extra_env=None):
     CREATE_NEW_PROCESS_GROUP —
     без консоли, Ctrl+C родителя демона не берёт; POSIX: новая
     сессия (start_new_session). stdio — /dev/null: демон логирует
-    в journal.log. extra_env — дополнительные переменные окружения
+    в logs.jsonl. extra_env — дополнительные переменные окружения
     (перезапуск: RESTART_WAIT_ENV — дочка ждёт освобождения порта).
     """
     env = dict(os.environ)
@@ -43,7 +43,7 @@ def spawn_detached(sub_args, ctx, extra_env=None):
         env.update(extra_env)
     # Интерпретатор: на Windows не наследуем pythonw.exe — демон с
     # DETACHED_PROCESS и так стартует без консоли, а console-образ
-    # (python.exe) оставляет ошибки старта видимыми в journal.log
+    # (python.exe) оставляет ошибки старта видимыми в logs.jsonl
     # (pythonw при падении молчит: только код возврата). Нет рядом
     # python.exe (виртуальные окружения без console-скрипта) — берём
     # sys.executable как есть.

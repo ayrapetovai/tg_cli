@@ -450,7 +450,7 @@ def shell_run(arguments, workdir, chat_id=None):
     таймаут в секундах (дефолт 120, потолок 600); stdout+stderr
     объединены; в окружение — TGCLI_CHAT_ID и PYTHONIOENCODING=utf-8;
     вывод декодируется посрочно: utf-8, иначе системная CP (п44);
-    аудит в journal.log."""
+    аудит в logs.jsonl."""
     if not isinstance(arguments, dict):
         arguments = {}
     command = arguments.get('command')
@@ -558,7 +558,7 @@ def python_run(arguments, workdir, chat_id=None):
     _kill_tree + job object, _decode_shell_output, _shell_preview).
     Права — как у shell, песочницы нет (решение 5A): скрипт может
     писать файлы и ходить в сеть. Код — UTF-8, лимит 256 KB (решение
-    7B; одиночные суррогаты — ToolError). Аудит — journal.log: старт и
+    7B; одиночные суррогаты — ToolError). Аудит — logs.jsonl: старт и
     завершение с числом символов, sha256 и первыми 500 символами
     (решение 4A)."""
     if not isinstance(arguments, dict):

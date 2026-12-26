@@ -74,6 +74,13 @@ rec_num = logging.LogRecord('tg_cli', logging.INFO, __file__, 1,
                             'count %d', (5,), None)
 logging_setup._SecretMaskFilter().filter(rec_num)
 check('filter: не-строковые аргументы не тронуты', rec_num.args == (5,))
+# п121: строковые значения extra-полей тоже маскируются
+rec_extra = logging.LogRecord('tg_cli', logging.INFO, __file__, 1,
+                              'audit', None, None)
+rec_extra.event = 'curl ' + BOT_TOKEN   # как в logger.info(…, extra=…)
+logging_setup._SecretMaskFilter().filter(rec_extra)
+check('filter: строковое extra-поле замаскировано (п121)',
+      BOT_TOKEN not in rec_extra.event)
 
 # 3. sensitive_targets: schedule.json + models/ (пункт а)
 cfg_dir = TMP / 'cfg_a'

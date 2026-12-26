@@ -3162,3 +3162,37 @@ Blocked).
 обёрток в update-рамке; валидация ###/##/Чепуха/голый текст; e2e
 Чепуха — NUDGE+фолбэк; e2e ### — чекпоинт; журнал — полный текст
 после валидации).
+
+## п121: журнал → JSONL logs.jsonl (2026-12-26, v1.48.255)
+
+Решение владельца (2026-12-26): человекочитаемость не в приоритете
+— полный переход на JSONL; имя файла logs.jsonl; полный инвентарь
+call-sites сразу.
+
+Реализация (logging_setup.py):
+- LOG_FILENAME='logs.jsonl'; JsonLineFormatter: одна запись — одна
+  строка JSON: ts (ISO-8601 с таймзоной и мс), level, msg,
+  module/func/line (call-site автоматом из record — полный
+  инвентарь сайтов без правок call-sites), fields (key=value-поля
+  текста msg, _KV_RE), extra-поля верхним уровнем; ensure_ascii=
+  False; многострочный msg экранирован (запись — одна строка);
+  не-сериализуемый extra — str(); сбой сериализации — фолбэк
+  plain-строкой (логирование не роняет клиент);
+- _SecretMaskFilter расширен на строковые значения extra;
+- миграция _migrate_legacy: journal.log → journal.log.legacy один
+  раз при старте новой версии;
+- ротация (RotatingFileHandler), 0600, уровень INFO, чистый stdout
+  — без изменений;
+- installer.py: globs + logs.jsonl*; упоминания journal.log в
+  docstring/комментариях/строках tg_cli — заменены на logs.jsonl.
+
+Полный инвентарь call-sites — механический: каждый сайт
+идентифицируется module/func/line + fields из текста; семантические
+event — через extra={'event': …} (formatter поддержан, добавляются
+по мере нужды, без фаз).
+
+Тесты: test_logging.py (15 проверок: валидный JSON на строку, поля,
+многострочность, fields, extra, маскировка extra, миграция
+одноразовая, formatter-устойчивость); test_rotation — logs.jsonl;
+test_secret_hygiene — строковое extra-поле замаскировано;
+test_installer совместим (globs покрыты).

@@ -24,7 +24,7 @@ LLM (инструмент chat_history, фаза 2).
   (сверено с чейнджлогом core.telegram.org) — метка покрывает
   удаления самого бота.
 
-Ошибки персистентности/чистки — warning в journal.log: демон жив
+Ошибки персистентности/чистки — warning в logs.jsonl: демон жив
 (паттерн SessionStore)."""
 
 import json

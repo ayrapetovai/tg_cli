@@ -102,7 +102,8 @@ OPTIONAL_COMPONENTS = (
 # (перенесено в runtime.db / журнал переименован в journal.log —
 # решение владельца 2026-12-25; файлы остаются только на старых
 # установках, чистятся при uninstall)
-RUNTIME_FILE_GLOBS = ('config.json*', 'journal.log*', 'client.log*',
+RUNTIME_FILE_GLOBS = ('config.json*', 'logs.jsonl*', 'journal.log*',
+                      'client.log*',
                       'harness.session*',
                       'chat_history.db*', 'harness.mcp.json*',
                       'user.session*', 'history.txt', 'schedule.json',
