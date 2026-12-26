@@ -1247,7 +1247,16 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         блокируется. Демон остановлен: остаток очереди не теряется
         молча — каждая запись помечается в журнале (политика как у
         переполнения inbox); распознаваемое в этот момент —
-        дорабатывает хвост."""
+        дорабатывает хвост.
+
+        п129 (решение владельца 2026-12-26): нераспознанное
+        голосовое — квитанция демона в чат (любая ошибка
+        распознавания или тишина вместо речи): отправитель всегда
+        знает исход; без LLM, при ЛЮБОМ состоянии харнеса
+        (прецедент п128). Доставка — после хвоста (аудит не ждёт
+        сети), в потоке воркера (принцип п55.4), штатной
+        _send_answer (ретраи + очередь отложенной); групповой чат —
+        гейт адресации; дедупликации нет — по одной на сообщение."""
         while not self.stop_event.is_set():
             try:
                 item = self._voice_q.get(timeout=0.5)
@@ -1255,11 +1264,15 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 continue
             cid_s, d, line_b, room = item
             res = _agent_voice_transcript(self.ctx, d)
+            receipt = None            # п129: причина квитанции (None — тихо)
             if res:
                 if res.get('text'):
                     d['transcript'] = res['text']
                 if res.get('error'):
                     d['transcript_error'] = res['error']
+                    receipt = res['error']         # п129: любая ошибка
+                elif not res.get('text'):
+                    receipt = 'речь не услышана'   # п129: тишина вместо речи
             # Хвост — как хвост главного цикла для обычных сообщений:
             # история (постоянный аудит, независимо от ёмкости inbox;
             # ttl не персистим, п73.2), inbox (ёмкость перепроверяется
@@ -1288,6 +1301,18 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                     self.log.info('harness: чат=%s голосовое сообщение=%s '
                                   'не адресовано боту — пропуск',
                                   cid_s, d.get('message_id'))
+            # п129: квитанция демона — исход виден отправителю
+            # всегда (групповой чат не адресован боту — тишина,
+            # как без хода харнеса)
+            if receipt is not None and self._group_addressed(d):
+                mid = d.get('message_id')
+                head = (f'🎤 Голосовое сообщение #{mid} не распознано'
+                        if mid is not None
+                        else '🎤 Голосовое сообщение не распознано')
+                self.log.info('voice: чат=%s сообщение=%s — %s — '
+                              'квитанция отправителю',
+                              cid_s, mid, receipt)
+                self._send_answer(cid_s, f'{head}: {receipt}')
         # Демон остановлен: остаток очереди не теряем молча
         lost = 0
         while True:

@@ -2815,6 +2815,7 @@ class _Proc36:
         self.cond = threading.Condition(self.lock)
         self.harness = object()    # не None — проверка enqueue
         self.enqueued36 = []
+        self.sent36 = []           # п129: квитанции демона (ветка ошибки)
 
     def _room(self, line_b):
         return True
@@ -2841,6 +2842,12 @@ class _Proc36:
 
     def _harness_enqueue(self, cid_s, d):
         self.enqueued36.append((cid_s, d))
+
+    # п129: доставка квитанций — запись (ветка ошибки воркера зовёт
+    # _send_answer; сами квитанции покрыты в test_voice_receipt.py)
+    def _send_answer(self, cid, text):
+        self.sent36.append((cid, text))
+        return True
 
 
 def _voice_update36(mid):
