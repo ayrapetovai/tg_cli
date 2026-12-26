@@ -227,9 +227,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # (владелец 2026-12-22): наблюдаемость персиста; последующие
         # записи молчат (каждая пачка — было бы спамом)
         self._offset_logged = False
-        # п73.1: user-режим без throttle — риск ограничений аккаунта:
-        # warning на старте (дефолт с v1.48.113 — 3/10; 0/0 — только
-        # явная настройка `user throttle off` или старый конфиг)
+        # п73.1 (п135 — dual-режим): отправка с аккаунта без throttle
+        # — риск ограничений аккаунта: warning на старте (дефолт с
+        # v1.48.113 — 3/10; 0/0 — только явная настройка
+        # `user throttle off` или старый конфиг)
         w = self._throttle_warning()
         if w:
             self.log.warning('%s', w)
@@ -781,19 +782,24 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                       len(self.strangers))
 
     def _throttle_warning(self):
-        """п73.1: текст предупреждения, если user-режим включён, а
-        throttle выключен (0/0) — отправка на машинной скорости, риск
-        ограничений аккаунта. Иначе None (bot-режим или пауза задана).
-        ctx.backend в юнит-тестовых фикстурах может отсутствовать —
-        getattr (демон в проде строится из Context с backend)."""
-        if getattr(self.ctx, 'backend', None) != 'user':
+        """п73.1 (п135 — dual-режим): текст предупреждения, если
+        отправка с аккаунта возможна, а throttle выключен (0/0):
+        user-режим или dual-режим (user-клиент демона) — отправка на
+        машинной скорости, риск ограничений аккаунта. Иначе None
+        (bot-only или пауза задана). ctx.backend в юнит-тестовых
+        фикстурах может отсутствовать — getattr (демон в проде
+        строится из Context с backend)."""
+        backend = getattr(self.ctx, 'backend', None)
+        if backend != 'user' and not self.cfg.user_login_enabled:
             return None
         tmin, tmax = self.cfg.throttle
         if tmin or tmax:
             return None
-        return ('user-режим включён, но анти-flood не задан (0/0) — '
-                'отправка на машинной скорости, риск ограничений '
-                'аккаунта. Задай паузу: user throttle 3 10')
+        mode = ('user-режим включён' if backend == 'user'
+                else 'dual-режим включён (user-клиент демона)')
+        return (f'{mode}, но анти-flood не задан (0/0) — отправка на '
+                'машинной скорости, риск ограничений аккаунта. '
+                'Задай паузу: user throttle 3 10')
 
     # ---- dual-режим: user-клиент (USER_ASISTANCE.md §9) ------------------------
 

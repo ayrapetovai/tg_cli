@@ -4,8 +4,8 @@
 
 Проверяет:
   * 73.1: дефолт throttle 3/10 (пустой конфиг); явные 0/0 сохраняются;
-    warning демона при user-режиме и throttle 0/0 (и отсутствие —
-    иначе);
+    warning демона при user-режиме и throttle 0/0 (п135: dual-режим
+    тоже; и отсутствие — иначе);
   * 73.2: ttl-метка в message_to_dict (user_api) и проброс в
     _agent_msg; chat_history пропускает ttl-сообщение (решение
     владельца: не персистить, в памяти оставить — для текущего хода
@@ -84,11 +84,16 @@ def make_cfg(data):
     return Config(p)
 
 
-def make_daemon(backend, data=None):
+def make_daemon(backend, data=None, api=None):
     base = {'token': 'x',
             'harness': {'enabled': True, 'api_key': 'k', 'model': 'm'}}
     base.update(data or {})
     cfg = make_cfg(base)
+    if api:
+        # Реквизиты user-режима — только keyring (п103/п106): инъекция
+        # в хранилище процесса (MemoryStore-хук — герметично)
+        cfg._secrets.set('user_api_id', api[0])
+        cfg._secrets.set('user_api_hash', api[1])
     ctx = SimpleNamespace(config=cfg, api=SimpleNamespace(), backend=backend)
     return agentd.AgentDaemon(ctx, None, 'allow')
 
@@ -114,6 +119,23 @@ check('73.1: bot-режим + 0/0 — без warning',
       make_daemon('bot', {'user_throttle_min': 0,
                           'user_throttle_max': 0})._throttle_warning()
       is None)
+# п135: dual-режим (backend='bot' + user_login_enabled) — user-клиент
+# демона шлёт от аккаунта; warning покрывает и этот случай
+w_dual = make_daemon('bot', {'user_login_enabled': True,
+                             'user_throttle_min': 0,
+                             'user_throttle_max': 0},
+                     api=('123', 'hash'))._throttle_warning()
+check('п135: dual-режим + 0/0 — warning с подсказкой',
+      bool(w_dual) and 'dual-режим' in w_dual
+      and 'user throttle 3 10' in w_dual)
+check('п135: dual-режим + 3/10 — без warning',
+      make_daemon('bot', {'user_login_enabled': True,
+                          'user_throttle_min': 3,
+                          'user_throttle_max': 10},
+                  api=('123', 'hash'))._throttle_warning() is None)
+check('п135: dual-режим, дефолт 3/10 — без warning',
+      make_daemon('bot', {'user_login_enabled': True},
+                  api=('123', 'hash'))._throttle_warning() is None)
 
 # 3. 73.3: TelegramApi._parse — 429 с parameters.retry_after
 api = TelegramApi('x')
