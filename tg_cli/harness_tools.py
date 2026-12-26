@@ -62,11 +62,12 @@ from .harness_web import (WEB_FETCH_DEFAULT_CHARS, WEB_FETCH_MAX_BYTES,
                           WEB_SEARCH_DEFAULT_RESULTS,
                           WEB_SEARCH_MAX_RESULTS,
                           WEB_SEARCH_SNIPPET_LIMIT, WEB_SEARCH_TIMEOUT,
-                          WEB_SEARCH_URL, WEB_TOOL_NAMES, _HtmlToText,
-                          _http_error_text, _open_with_chain_fix,
-                          _RedirectRecorder, _tavily_search,
-                          _WEBSEARCH_PROVIDERS, web_execute, web_fetch,
-                          web_search)
+                          WEB_SEARCH_URL, WEB_TOOL_NAMES, _addr_is_public,
+                          _check_url_ssrf, _HtmlToText, _http_error_text,
+                          _open_with_chain_fix, _RedirectRecorder,
+                          _resolve_host_addrs, _SsrfBlocked,
+                          _tavily_search, _WEBSEARCH_PROVIDERS,
+                          web_execute, web_fetch, web_search)
 from .logging_setup import get_logger
 
 # Дефолтный лимит поиска glob/grep — как DEFAULT_SEARCH_LIMIT у

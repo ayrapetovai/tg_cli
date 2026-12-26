@@ -2,12 +2,15 @@
 """Веб-инструменты харнеса (п82.4, 2026-12-25, дословный перенос из
 harness_tools): webfetch/websearch (п48) — HTML→текст на html.parser,
 Tavily-поиск, достройка SSL-цепочки через chain-движок Windows
-(system_chain, п48.1). Зависит от harness_kernel (ToolError, _pos_int)
-однонаправленно; harness_tools реэкспортирует имена — старые импорты
-работают как прежде."""
+(system_chain, п48.1), SSRF-фильтр webfetch (п51, 2026-12-26).
+Зависит от harness_kernel (ToolError, _pos_int) однонаправленно;
+harness_tools реэкспортирует имена — старые импорты работают как
+прежде."""
 
+import ipaddress
 import json
 import re
+import socket
 import ssl
 import urllib.error
 import urllib.parse
@@ -104,47 +107,125 @@ def _http_error_text(e):
     return body[:500]
 
 
+class _SsrfBlocked(ToolError):
+    """Блокировка SSRF-фильтра (п51): ToolError с отдельным маркером —
+    web_fetch логирует блокировку (чат/url) в журнал отдельно от
+    прочих сбоев запроса."""
+
+
+def _addr_is_public(addr):
+    """Адрес публичный (п51): is_global и не multicast; IPv4-mapped
+    IPv6 разворачивается в mapped-адрес (::ffff:127.0.0.1 — блокируем,
+    ::ffff:публичный — пропускаем). Проверено на CPython: is_global
+    покрывает 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16, CGNAT
+    100.64/10, fc00::/7, fe80::/10, ::1, unspecified и документационные
+    диапазоны, но НЕ multicast (ff00::/8) — поэтому is_multicast явно."""
+    if isinstance(addr, ipaddress.IPv6Address):
+        mapped = addr.ipv4_mapped
+        if mapped is not None:
+            addr = mapped
+    return addr.is_global and not addr.is_multicast
+
+
+def _resolve_host_addrs(host):
+    """Адреса хоста для SSRF-фильтра (п51): IP-literal — напрямую;
+    спец-кодировки (decimal 2130706433, octal 0177.0.0.1, короткая
+    127.1) — семантика inet_aton; хостнейм — все результаты
+    getaddrinfo. [] — резолвер упал/пуст: запрос и так упадёт на
+    соединении тем же резолвером, фильтр обхода не создаёт."""
+    try:
+        return [ipaddress.ip_address(host)]
+    except ValueError:
+        pass
+    try:
+        return [ipaddress.IPv4Address(socket.inet_aton(host))]
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (OSError, ValueError, UnicodeError):
+        return []
+    addrs = []
+    for info in infos:
+        try:
+            addrs.append(ipaddress.ip_address(info[4][0]))
+        except (ValueError, IndexError):
+            continue
+    return addrs
+
+
+def _check_url_ssrf(url, allow_private=False):
+    """SSRF-фильтр (п51, решение владельца 2026-12-26): webfetch ходит
+    только на публичные адреса — веб-контент недостоверен (правило
+    промпта), инъекция со страницы может толкать модель к сокету
+    демона, LAN-сервисам и cloud metadata. Проверяется начальный URL
+    (web_fetch) и каждый хоп редиректа (_RedirectRecorder). Блокировка
+    — _SsrfBlocked (ToolError): loopback, приватные (10/8, 172.16/12,
+    192.168/16, CGNAT 100.64/10), link-local (169.254/16, fe80::/10),
+    fc00::/7, multicast, unspecified — включая спец-кодировки IP
+    (decimal/octal/short через inet_aton, IPv4-mapped). Ограничение v1
+    (задокументировано): DNS rebinding — между резолвом и соединением
+    DNS может вернуть другой адрес; allow_private=True
+    (harness.webfetch_allow_private) — фильтр выключен (локальные
+    эндпоинты владельца)."""
+    if allow_private:
+        return
+    try:
+        host = urllib.parse.urlsplit(url).hostname
+    except ValueError:
+        raise _SsrfBlocked(f'url: некорректный URL: {url[:200]}')
+    if not host:
+        raise _SsrfBlocked(f'url: хост не задан: {url[:200]}')
+    for addr in _resolve_host_addrs(host):
+        if not _addr_is_public(addr):
+            raise _SsrfBlocked(
+                f'url: {host} → {addr} — частный/loopback-адрес — '
+                f'webfetch заблокирован (harness.webfetch_allow_private)')
+
+
 class _RedirectRecorder(urllib.request.HTTPRedirectHandler):
     """Записывает URL редиректов: упавшая верификация может случиться
-    на сайте-цели редиректа (другой CA — п48.1)."""
+    на сайте-цели редиректа (другой CA — п48.1). Каждый хоп также
+    проверяет SSRF-фильтр (п51): частный адрес — _SsrfBlocked до
+    соединения (редирект на приватный не выполняется)."""
 
-    def __init__(self):
+    def __init__(self, allow_private=False):
         self.visited = []
+        self._allow_private = allow_private
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         self.visited.append(newurl)
+        _check_url_ssrf(newurl, self._allow_private)
         return super().redirect_request(req, fp, code, msg, headers,
                                         newurl)
 
 
-def _open_with_chain_fix(url):
+def _open_with_chain_fix(url, allow_private=False):
     """GET страницы с достройкой цепочки при сбое верификации
-    (п48.1). Попытка 1 — стандартный контекст (urlopen); при
+    (п48.1). Попытка 1 — стандартный контекст; при
     SSLCertVerificationError — цепочка строится ОС (system_chain,
     только Windows), нелистовые сертификаты грузятся якорями в
     SSL-контекст, запрос повторяется через opener с записью
     редиректов (упасть можно и на цели редиректа — достраиваем и
     её). Потолок — 3 попытки, каждый хост достраивается один раз;
-    без достройки — исходная ошибка. Бросает ToolError/HTTP-ошибки
-    как раньше."""
+    без достройки — исходная ошибка. Все попытки идут через opener
+    с redirect-обработчиком: каждый хоп проверяет SSRF-фильтр
+    (п51) — до п51 attempt 1 ходил через urlopen глобальным
+    opener'ом и редиректы не проверялись вовсе. Бросает
+    ToolError/HTTP-ошибки как раньше."""
     timeout = WEB_FETCH_TIMEOUT
     context = None
-    recorder = None
+    handler = _RedirectRecorder(allow_private=allow_private)
     fixed = set()
     for _ in range(3):
         req = urllib.request.Request(
             url, headers={'User-Agent': WEB_FETCH_USER_AGENT,
                           'Accept': '*/*'})
+        handlers = [handler]
+        if context is not None:
+            handlers.append(urllib.request.HTTPSHandler(context=context))
         try:
-            if context is None:
-                # попытка 1: стандартный путь (urlopen)
-                with urllib.request.urlopen(req, timeout=timeout) \
-                        as resp:
-                    return (resp.headers.get('Content-Type') or '',
-                            resp.read(WEB_FETCH_MAX_BYTES + 1))
-            opener = urllib.request.build_opener(
-                recorder,
-                urllib.request.HTTPSHandler(context=context))
+            opener = urllib.request.build_opener(*handlers)
             with opener.open(req, timeout=timeout) as resp:
                 return (resp.headers.get('Content-Type') or '',
                         resp.read(WEB_FETCH_MAX_BYTES + 1))
@@ -158,8 +239,7 @@ def _open_with_chain_fix(url):
             if not isinstance(reason, ssl.SSLCertVerificationError):
                 raise ToolError(f'сетевая ошибка: {reason}') from e
             # сбой верификации — достроить цепочку упавшего сайта
-            failed_url = (recorder.visited[-1]
-                          if recorder is not None and recorder.visited
+            failed_url = (handler.visited[-1] if handler.visited
                           else url)
             host = urllib.parse.urlsplit(failed_url).hostname
             if host and host not in fixed:
@@ -177,7 +257,6 @@ def _open_with_chain_fix(url):
                     get_logger().info(
                         'harness webfetch: цепочка достроена хост=%s '
                         'якорей=%d', host, len(ders))
-                    recorder = _RedirectRecorder()
                     continue
             raise ToolError(f'не удалось проверить сертификат сайта: '
                             f'{reason}') from e
@@ -187,13 +266,16 @@ def _open_with_chain_fix(url):
 
 
 def web_fetch(arguments, fetch_max_chars=WEB_FETCH_DEFAULT_CHARS,
-              chat_id=None):
+              chat_id=None, allow_private=False):
     """webfetch: страница по URL как текст (п48). Только http/https;
-    User-Agent; таймаут WEB_FETCH_TIMEOUT; чтение до
-    WEB_FETCH_MAX_BYTES; HTML — текст (script/style вырезаны);
-    усечение до fetch_max_chars символов с пометкой. Бинарный контент
-    (картинки/архивы/видео) — ToolError. При сбое верификации
-    сертификата цепочка достраивается ОС (п48.1). Аудит — logs.jsonl."""
+    SSRF-фильтр (п51): loopback/приватные/link-local-адреса —
+    ToolError (allow_private=True — выключен, конфиг
+    harness.webfetch_allow_private); User-Agent; таймаут
+    WEB_FETCH_TIMEOUT; чтение до WEB_FETCH_MAX_BYTES; HTML — текст
+    (script/style вырезаны); усечение до fetch_max_chars символов с
+    пометкой. Бинарный контент (картинки/архивы/видео) — ToolError.
+    При сбое верификации сертификата цепочка достраивается ОС
+    (п48.1). Аудит — logs.jsonl (блокировки SSRF — отдельной строкой)."""
     if not isinstance(arguments, dict):
         arguments = {}
     url = str(arguments.get('url') or '').strip()
@@ -202,9 +284,22 @@ def web_fetch(arguments, fetch_max_chars=WEB_FETCH_DEFAULT_CHARS,
     if not url.lower().startswith(('http://', 'https://')):
         raise ToolError('url: схемы http/https не поддерживаются')
     log = get_logger()
+    try:
+        _check_url_ssrf(url, allow_private)
+    except _SsrfBlocked as e:
+        log.info('harness webfetch: заблокирован адрес чат=%s '
+                 'url=%.300s (%s)', chat_id, url, e)
+        raise
     # Старт — до запроса: висящий запрос виден в диагностике (как shell)
     log.info('harness webfetch: старт чат=%s url=%.300s', chat_id, url)
-    ctype, data = _open_with_chain_fix(url)
+    try:
+        ctype, data = _open_with_chain_fix(url,
+                                           allow_private=allow_private)
+    except _SsrfBlocked as e:
+        # хоп редиректа — SSRF-фильтр (п51); URL исходный, хоп — в тексте
+        log.info('harness webfetch: заблокирован хоп редиректа чат=%s '
+                 'url=%.300s (%s)', chat_id, url, e)
+        raise
     ctype = ctype.lower()
     # Только текстовый контент: image/*, audio/*, application/
     # octet-stream и т.п. — отклоняем (бинарь модели не нужен)
@@ -315,14 +410,15 @@ def web_search(arguments, provider=None, api_key=None, chat_id=None):
 
 
 def web_execute(name, arguments, provider=None, api_key=None,
-                fetch_max_chars=WEB_FETCH_DEFAULT_CHARS, chat_id=None):
+                fetch_max_chars=WEB_FETCH_DEFAULT_CHARS, chat_id=None,
+                allow_private=False):
     """Диспетч веб-инструмента по имени (п48): webfetch / websearch.
     Вызывается из agentd._harness_tool (параметры — из конфига
     демона). Неизвестное имя — ToolError."""
     key = str(name or '')
     if key == 'webfetch':
         return web_fetch(arguments, fetch_max_chars=fetch_max_chars,
-                         chat_id=chat_id)
+                         chat_id=chat_id, allow_private=allow_private)
     if key == 'websearch':
         return web_search(arguments, provider=provider, api_key=api_key,
                           chat_id=chat_id)

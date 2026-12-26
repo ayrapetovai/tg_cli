@@ -67,6 +67,7 @@
     "websearch_provider": "tavily",
     "websearch_max_per_day": 100,
     "webfetch_max_chars": 20000,
+    "webfetch_allow_private": false,
     "mcp": null,
     "mcp_call_timeout": 60
   }

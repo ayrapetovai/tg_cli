@@ -60,8 +60,10 @@ CAPTURED = []
 
 
 def with_net(resp=None, exc=None):
-    """Патч urllib.request.urlopen: запрос записывается, возвращается
-    resp или поднимается exc."""
+    """Патч urllib.request (п51: web_fetch ходит через build_opener
+    с redirect-обработчиком, не urlopen; web_search — по-прежнему
+    urlopen): запрос записывается, возвращается resp или поднимается
+    exc."""
     CAPTURED.clear()
 
     def fake(req, timeout=None):
@@ -70,7 +72,13 @@ def with_net(resp=None, exc=None):
             raise exc
         return resp
 
-    return unittest.mock.patch('urllib.request.urlopen', fake)
+    class _FakeOpener:
+        def open(self, req, timeout=None):
+            return fake(req, timeout)
+
+    return unittest.mock.patch.multiple(
+        'urllib.request', urlopen=fake,
+        build_opener=lambda *handlers: _FakeOpener())
 
 
 # 1. HTML → текст: теги сняты, script/style вырезаны, сущности раскрыты
@@ -380,19 +388,17 @@ assert rec.visited == ['https://b.example/x'], rec.visited
 print('11a. _RedirectRecorder OK: URL редиректа записан')
 
 # 11b. сбой верификации → цепочка достроена → повтор успешен
+#      (п51: все попытки идут через build_opener — urlopen не зовётся)
 ssl_err = ssl.SSLCertVerificationError(
     20, 'unable to get local issuer certificate')
-calls = {'urlopen': 0, 'anchors': [], 'build': 0}
-
-
-def fake_urlopen_ssl(req, timeout=None):
-    calls['urlopen'] += 1
-    raise urllib.error.URLError(ssl_err)
+calls = {'open': 0, 'anchors': []}
 
 
 class FakeOpener:
     def open(self, req, timeout=None):
-        calls['build'] += 1
+        calls['open'] += 1
+        if calls['open'] == 1:
+            raise urllib.error.URLError(ssl_err)
         return FakeResp('<html><body><p>после достройки</p>'
                         '</body></html>')
 
@@ -407,22 +413,27 @@ def fake_anchors(host):
             b'-----END CERTIFICATE-----\n']
 
 
-with unittest.mock.patch('urllib.request.urlopen', fake_urlopen_ssl), \
-        unittest.mock.patch('urllib.request.build_opener',
-                            fake_build_opener), \
+with unittest.mock.patch('urllib.request.build_opener',
+                         fake_build_opener), \
         unittest.mock.patch.object(
             harness_tools.system_chain, 'anchors_for_host',
             fake_anchors):
     ctype, data = harness_tools._open_with_chain_fix(
         'https://broken.example/page')
-assert calls['urlopen'] == 1 and calls['build'] == 1, calls
+assert calls['open'] == 2, calls
 assert calls['anchors'] == ['broken.example'], calls
 assert 'после достройки' in data.decode('utf-8'), data
 print('11b. достройка цепочки OK: верификация упала → якоря ОС → '
-      'повтор через opener успешен')
+      'повтор через opener успешен (п51: через build_opener)')
 
 # 11c. цепочку достроить нельзя (пустой реестр) — понятная ошибка
-with unittest.mock.patch('urllib.request.urlopen', fake_urlopen_ssl), \
+class FailOpener:
+    def open(self, req, timeout=None):
+        raise urllib.error.URLError(ssl_err)
+
+
+with unittest.mock.patch('urllib.request.build_opener',
+                         lambda *handlers: FailOpener()), \
         unittest.mock.patch.object(
             harness_tools.system_chain, 'anchors_for_host',
             lambda host: []):
@@ -462,6 +473,207 @@ if system_chain._crypt32 is not None:
           f'доверие у {ok_n}, FFI не падает, DER валидны')
 else:
     print('12b. пропуск (crypt32 недоступен на этой платформе)')
+
+# 13. SSRF-фильтр webfetch (п51, решение владельца 2026-12-26):
+#     _addr_is_public / _resolve_host_addrs / _check_url_ssrf /
+#     хоп редиректа / web_fetch (аудит) / конфиг / прокидка демона
+import ipaddress  # noqa: E402
+import socket  # noqa: E402
+
+
+def _pub_gai(host, svc, *args, **kwargs):
+    """Стаб getaddrinfo: публичный адрес (детерминизм тестов)."""
+    return [(None, None, None, None, ('93.184.216.34', 0))]
+
+
+def _loc_gai(host, svc, *args, **kwargs):
+    """Стаб getaddrinfo: loopback (хостнейм → 127.0.0.1)."""
+    return [(None, None, None, None, ('127.0.0.1', 0))]
+
+
+# 13a. _addr_is_public: приватные/loopback/link-local/multicast —
+#      блокировка, публичные — проход; IPv4-mapped разворачивается
+for s in ('127.0.0.1', '10.1.2.3', '172.16.5.5', '192.168.0.5',
+          '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1',
+          'fc00::1', 'fe80::1', 'ff02::1', '::ffff:127.0.0.1'):
+    assert not harness_tools._addr_is_public(
+        ipaddress.ip_address(s)), s
+for s in ('93.184.216.34', '8.8.8.8', '2606:4700::1111',
+          '::ffff:8.8.8.8'):
+    assert harness_tools._addr_is_public(
+        ipaddress.ip_address(s)), s
+print('13a. _addr_is_public OK: приватные/loopback/link-local/'
+      'multicast/mapped — блокировка, публичные — проход')
+
+# 13b. _resolve_host_addrs: literal (включая спец-кодировки inet_aton),
+#      getaddrinfo (стаб), сбой резолвера → []
+assert harness_tools._resolve_host_addrs('127.0.0.1') == [
+    ipaddress.ip_address('127.0.0.1')]
+assert harness_tools._resolve_host_addrs('2130706433') == [
+    ipaddress.ip_address('127.0.0.1')]          # decimal
+assert harness_tools._resolve_host_addrs('0177.0.0.1') == [
+    ipaddress.ip_address('127.0.0.1')]          # octal
+with unittest.mock.patch('socket.getaddrinfo',
+                         lambda host, svc, *a, **k:
+                         [(None, None, None, None, ('10.0.0.7', 0)),
+                          (None, None, None, None, ('10.0.0.8', 0))]):
+    addrs = harness_tools._resolve_host_addrs('nas.example')
+assert [str(a) for a in addrs] == ['10.0.0.7', '10.0.0.8'], addrs
+
+
+def _gai_fail(host, svc, *args, **kwargs):
+    raise socket.gaierror('offline')
+
+
+with unittest.mock.patch('socket.getaddrinfo', _gai_fail):
+    assert harness_tools._resolve_host_addrs('offline.example') == []
+print('13b. _resolve_host_addrs OK: literal (decimal/octal), '
+      'getaddrinfo, сбой резолвера → []')
+
+# 13c. _check_url_ssrf: начальный URL — literal, спец-кодировки,
+#      хостнейм; allow_private — выключен; битый URL — ToolError
+with unittest.mock.patch('socket.getaddrinfo', _pub_gai):
+    for u in ['http://127.0.0.1:8765/x', 'http://10.0.0.1/',
+              'http://172.16.5.5/', 'http://192.168.1.1/',
+              'http://169.254.169.254/latest/', 'http://2130706433/',
+              'http://0177.0.0.1/', 'http://127.1/',
+              'http://[::1]/', 'http://[::ffff:127.0.0.1]/',
+              'http://[::ffff:10.0.0.1]/']:
+        try:
+            harness_tools._check_url_ssrf(u)
+            raise AssertionError(f'{u} прошёл')
+        except harness_tools.ToolError:
+            pass
+    harness_tools._check_url_ssrf('https://example.com/page')
+    harness_tools._check_url_ssrf('https://93.184.216.34/')
+with unittest.mock.patch('socket.getaddrinfo', _loc_gai):
+    for u in ['http://localhost/', 'http://nas.example/']:
+        try:
+            harness_tools._check_url_ssrf(u)
+            raise AssertionError(f'{u} прошёл')
+        except harness_tools.ToolError:
+            pass
+harness_tools._check_url_ssrf(           # allow_private — фильтр выкл.
+    'http://127.0.0.1:8765/', allow_private=True)
+try:
+    harness_tools._check_url_ssrf('http://[bad]/')
+    raise AssertionError('битый URL прошёл')
+except harness_tools.ToolError as e:
+    assert 'некорректный' in str(e), e
+print('13c. _check_url_ssrf OK: literal (включая inet_aton/mapped), '
+      'хостнейм, allow_private, битый URL')
+
+# 13d. Хоп редиректа: частный адрес — ToolError до соединения
+#      (URL записан для аудита); публичный — разрешён;
+#      allow_private — выключен
+with unittest.mock.patch('socket.getaddrinfo', _pub_gai):
+    rec = harness_tools._RedirectRecorder()
+    req0 = urllib.request.Request('https://a.example/')
+    assert rec.redirect_request(req0, None, 302, 'Found', {},
+                                'https://example.com/next') is not None
+    assert rec.visited == ['https://example.com/next'], rec.visited
+rec = harness_tools._RedirectRecorder()
+try:
+    rec.redirect_request(urllib.request.Request('https://a.example/'),
+                         None, 302, 'Found', {},
+                         'http://192.168.1.1/x')
+    raise AssertionError('редирект на приватный прошёл')
+except harness_tools.ToolError as e:
+    assert 'частный' in str(e), e
+assert rec.visited == ['http://192.168.1.1/x'], rec.visited
+rec = harness_tools._RedirectRecorder(allow_private=True)
+assert rec.redirect_request(urllib.request.Request('https://a.example/'),
+                            None, 302, 'Found', {},
+                            'http://192.168.1.1/x') is not None
+print('13d. хоп редиректа OK: приватный — ToolError (URL записан), '
+      'публичный — разрешён, allow_private — выключен')
+
+# 13e. web_fetch: частный адрес — ToolError до сети, строка аудита в
+#      журнале; allow_private — запрос уходит; хоп редиректа —
+#      отдельная строка аудита
+records13 = []
+
+
+class Capture13(logging.Handler):
+    def emit(self, record):
+        records13.append(record.getMessage())
+
+
+log13 = logging.getLogger('tg_cli')
+h13 = Capture13()
+log13.addHandler(h13)
+try:
+    with unittest.mock.patch('socket.getaddrinfo', _pub_gai):
+        with with_net(resp=FakeResp(
+                '<html><body><p>ок</p></body></html>')):
+            try:
+                harness_tools.web_fetch(
+                    {'url': 'http://127.0.0.1:8765/x'}, chat_id='42')
+                raise AssertionError('приватный прошёл')
+            except harness_tools.ToolError as e:
+                assert 'заблокирован' in str(e), e
+            assert not CAPTURED, CAPTURED      # сеть не тронута
+            r = harness_tools.web_fetch(
+                {'url': 'http://127.0.0.1:8765/x'}, chat_id='42',
+                allow_private=True)
+        assert 'ок' in r, r
+        assert len(CAPTURED) == 1 and CAPTURED[0].full_url.startswith(
+            'http://127.0.0.1'), CAPTURED
+
+        class BlockedOpener:
+            def open(self, req, timeout=None):
+                raise harness_tools._SsrfBlocked(
+                    'url: 192.168.1.1 → частный адрес — блокировка')
+
+        with unittest.mock.patch('urllib.request.build_opener',
+                                 lambda *handlers: BlockedOpener()):
+            try:
+                harness_tools.web_fetch({'url': 'https://example.com/'},
+                                        chat_id='42')
+                raise AssertionError('хоп прошёл')
+            except harness_tools.ToolError:
+                pass
+        assert any('заблокирован адрес' in m and '42' in m
+                   and '127.0.0.1' in m for m in records13), records13
+        assert any('заблокирован хоп редиректа' in m and '42' in m
+                   for m in records13), records13
+finally:
+    log13.removeHandler(h13)
+print('13e. web_fetch OK: приватный — ToolError до сети (запроса нет), '
+      'строка аудита; allow_private — уходит; хоп — отдельная строка')
+
+# 13f. Конфиг: harness_webfetch_allow_private (дефолт False; True —
+#      из конфига); демон прокидывает его в web_execute
+p13 = TMP / 'cfg_ssrf.json'
+p13.write_text(json.dumps({'token': 'x', 'owner_id': WEB_ADMIN,
+                           'harness': {'enabled': True, 'model': 'm',
+                                       'workdir': str(TMP)}}),
+               encoding='utf-8')
+assert Config(p13).harness_webfetch_allow_private is False
+p13.write_text(json.dumps({'token': 'x', 'owner_id': WEB_ADMIN,
+                           'harness': {'enabled': True, 'model': 'm',
+                                       'workdir': str(TMP),
+                                       'webfetch_allow_private': True}}),
+               encoding='utf-8')
+assert Config(p13).harness_webfetch_allow_private is True
+
+captured13 = {}
+
+
+def fake_we(name, arguments, **kw):
+    captured13.update(kw)
+    return 'ok'
+
+
+with unittest.mock.patch.object(harness_tools, 'web_execute', fake_we):
+    d13 = agentd.AgentDaemon(
+        SimpleNamespace(config=Config(p13), api=FakeAPI()),
+        {WEB_ADMIN}, 'allow')
+    d13._harness_chat = '42'
+    d13._harness_tool('webfetch', {'url': 'https://example.com/'})
+assert captured13.get('allow_private') is True, captured13
+print('13f. Конфиг/демон OK: дефолт False, из конфига True, '
+      'прокидка в web_execute')
 
 shutil.rmtree(TMP, ignore_errors=True)
 print('ВСЕ ЮНИТ-ТЕСТЫ ПРОШЛИ')

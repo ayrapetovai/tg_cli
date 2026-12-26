@@ -209,6 +209,12 @@ HARNESS_DEFAULTS = {
                                     # рестарте — как TokenBudget)
     'webfetch_max_chars': 20000,     # потолок усечения текста
                                     # страницы webfetch (символы)
+    'webfetch_allow_private': False,  # п51 (решение владельца
+                                    # 2026-12-26): SSRF-фильтр
+                                    # webfetch — loopback/приватные/
+                                    # link-local-адреса блокируются;
+                                    # True — фильтр выключен (локальные
+                                    # эндпоинты)
     # MCP (HARNESS.md «MCP: план поддержки», фаза 1): конфигурация
     # локальных stdio-серверов; клиент — фаза 2
     'mcp': None,                  # map имя сервера → конфиг
@@ -1182,6 +1188,14 @@ class Config:
         """Потолок усечения текста страницы webfetch (символы);
         мусор/ниже 0 — дефолт."""
         return self._harness_num('webfetch_max_chars')
+
+    @property
+    def harness_webfetch_allow_private(self):
+        """Обход SSRF-фильтра webfetch (bool; дефолт False —
+        loopback/приватные/link-local-адреса блокируются, п51,
+        решение владельца 2026-12-26; True — фильтр выключен для
+        локальных эндпоинтов)."""
+        return bool(self.harness.get('webfetch_allow_private', False))
 
     @property
     def harness_mcp(self):

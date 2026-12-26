@@ -230,7 +230,8 @@ class HarnessMixin:
                 provider=self.cfg.harness_websearch_provider,
                 api_key=self.cfg.harness_websearch_api_key,
                 fetch_max_chars=self.cfg.harness_webfetch_max_chars,
-                chat_id=getattr(self, '_harness_chat', None))
+                chat_id=getattr(self, '_harness_chat', None),
+                allow_private=self.cfg.harness_webfetch_allow_private)
         if op in ('send', 'send_media', 'forward', 'send_later'):
             # п95: задача на подтверждение (решение владельца
             # 2026-12-22: все доставочные тулы — send/send_media/
