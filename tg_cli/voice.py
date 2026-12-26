@@ -8,6 +8,9 @@
 (дозакачка), таймаут на чанк, повторы, проверка sha256 — стойкость к
 зависаниям длинных соединений (клиент huggingface_hub виснет на
 некоторых сетях); huggingface_hub в скачивании не участвует.
+Язык распознавания — явный (п133): voice_language из конфига
+(по умолчанию 'ru' — small на коротких фразах путает языки);
+пустая строка — авто-определение.
 """
 
 import hashlib
@@ -20,6 +23,7 @@ from pathlib import Path
 
 ENGINE_PIP = 'faster-whisper'
 DEFAULT_MODEL = 'small'
+DEFAULT_LANGUAGE = 'ru'   # язык по умолчанию (п133); '' в конфиге — авто
 
 # Закачка модели (п131): API-список файлов HF (tree/main) + resolve-URL
 HF_API = 'https://huggingface.co'
@@ -357,7 +361,9 @@ def transcribe(config, path, model=None):
     Модель берётся из аргумента или конфига (voice_model, по умолчанию
     small); установка — voice setup (п131: файлы в <models>/<m>/),
     в память грузится один раз (кэш процесса _WM_CACHE). Аудио
-    декодируется самим (_decode_audio).
+    декодируется самим (_decode_audio). Язык — явный (п133):
+    voice_language из конфига (по умолчанию 'ru'); пустая строка —
+    авто-определение (language=None, старое поведение).
     """
     if not engine_installed():
         raise VoiceError('Движок распознавания не установлен — '
@@ -368,10 +374,17 @@ def transcribe(config, path, model=None):
     p = Path(path)
     if not p.exists():
         raise VoiceError(f'Файл не найден: {path}')
+    # п133 (решение владельца 2026-12-26): язык — явный; small на
+    # коротких фразах путает языки (русская речь → польская). Не задан
+    # — DEFAULT_LANGUAGE; нормализация strip/lower; '' — авто-определение
+    lang = config.data.get('voice_language')
+    if lang is None:
+        lang = DEFAULT_LANGUAGE
+    lang = str(lang).strip().lower() or None
     try:
         wm, m = _model(config, model)
         audio = _decode_audio(p)
-        segments, info = wm.transcribe(audio)
+        segments, info = wm.transcribe(audio, language=lang)
         text = ' '.join(s.text.strip() for s in segments).strip()
     except VoiceError:
         raise
