@@ -234,24 +234,46 @@ class TelegramApi:
                                 None, reply_to, silent)
 
     def send_poll(self, chat_id, question, options, is_anonymous=True,
-                  quiz=False, correct_option=None, open_period=None,
-                  close_date=None, reply_to=None, silent=False):
-        # Нативный опрос Telegram (п138): options — JSON-строка (транспорт
-        # call — urlencode, как reply_markup/allowed_updates); лимиты
-        # Bot API: вопрос ≤300, 2–10 опций по ≤100 символов, open_period
-        # 5–600 с (валидация — на вызывающем: демон op_send_poll, CLI)
+                  quiz=False, correct_option_ids=None, open_period=None,
+                  close_date=None, reply_to=None, silent=False,
+                  multiple=False, shuffle=False, hide_results=False,
+                  revote=None, explanation=None, description=None):
+        # Нативный опрос Telegram (п138; п140 — актуализация под Bot API
+        # 10.5): options — формат InputPollOption ({"text": ...}; JSON-
+        # строка — транспорт call urlencode, как reply_markup); лимиты:
+        # вопрос ≤300, опций 1–12 по ≤100 символов, open_period/close_date
+        # 5–2628000 с (валидация — на вызывающем: демон op_send_poll, CLI).
+        # Пустые значения НЕ шлём (urlencode превращает None в «None» —
+        # сервер терпел, но это мусор в запросе).
         params = {'chat_id': chat_id, 'question': question,
-                  'options': json.dumps(list(options), ensure_ascii=False),
+                  'options': json.dumps([{'text': str(o)} for o in options],
+                                        ensure_ascii=False),
                   'is_anonymous': bool(is_anonymous),
-                  'type': 'quiz' if quiz else 'regular',
-                  'reply_to_message_id': reply_to,
-                  'disable_notification': bool(silent) or None}
-        if correct_option is not None:
-            params['correct_option_id'] = int(correct_option)
+                  'type': 'quiz' if quiz else 'regular'}
+        if reply_to is not None:
+            params['reply_parameters'] = json.dumps(
+                {'message_id': int(reply_to)})
+        if silent:
+            params['disable_notification'] = True
+        if correct_option_ids:
+            params['correct_option_ids'] = json.dumps(
+                sorted(int(i) for i in correct_option_ids))
         if open_period is not None:
             params['open_period'] = int(open_period)
         if close_date is not None:
             params['close_date'] = int(close_date)
+        if multiple:
+            params['allows_multiple_answers'] = True
+        if shuffle:
+            params['shuffle_options'] = True
+        if hide_results:
+            params['hide_results_until_closes'] = True
+        if revote is not None:
+            params['allows_revoting'] = bool(revote)
+        if explanation:
+            params['explanation'] = str(explanation)
+        if description:
+            params['description'] = str(description)
         return self.call('sendPoll', **params)
 
     def _send_media(self, method, field, chat_id, source, caption,
@@ -547,20 +569,23 @@ class MockApi(TelegramApi):
             return out
 
         if method == 'sendPoll':
-            # п138: нативный опрос — эхо вопроса/опций (options приходит
-            # JSON-строкой — транспорт call)
+            # п138/п140: нативный опрос — эхо вопроса/опций (options
+            # приходит JSON-строкой — транспорт call; формат
+            # InputPollOption — объекты {"text": ...}, строки — legacy)
             self._message_id += 1
             try:
                 opts = json.loads(params.get('options') or '[]')
             except (TypeError, ValueError):
                 opts = []
             cid = params.get('chat_id')
+            texts = [o.get('text') if isinstance(o, dict) else str(o)
+                     for o in opts]
             return {'message_id': self._message_id, 'date': int(time.time()),
                     'chat': {'id': cid, 'type': 'private',
                              'first_name': f'Чат {cid}'},
                     'poll': {'question': params.get('question'),
-                             'options': [{'text': o, 'vote_count': 0}
-                                         for o in opts],
+                             'options': [{'text': t, 'vote_count': 0}
+                                         for t in texts],
                              'total_voter_count': 0,
                              'is_anonymous': True,
                              'type': params.get('type') or 'regular'}}

@@ -6,16 +6,23 @@ v2, не реализовано); результаты — через аккау
 (get_messages → Poll.hash → GetPollResultsRequest → PollResults).
 
 Слой за слоем:
-1. api.py: send_poll собирает параметры sendPoll (options — JSON-
-   строка, транспорт call — urlencode; type/quiz/correct/open_period/
-   close_date); MockApi — явное демо-покрытие (хвост п55.6: неизвестный
-   метод — шумный отказ).
-2. Демон: op_send_poll — жёсткая валидация (вопрос ≤300, 2–10 опций
-   по ≤100, дубли, quiz+correct_option 0-based, open_period 5–600),
-   гейт «только от бота» (account="user" — ошибка), @username/+телефон
-   — бот не адресует; журнал исходящих origin=poll, media=poll.
-   op_poll_results — аккаунт не подключён — честная ошибка; иначе
-   passthrough user_api.poll_results.
+1. api.py: send_poll собирает параметры sendPoll (п140 — Bot API
+   10.5: options — формат InputPollOption {"text": ...}, JSON-строка,
+   транспорт call — urlencode; type/quiz/correct_option_ids/
+   open_period/close_date/reply_parameters/allows_multiple_answers/
+   shuffle_options/hide_results_until_closes/allows_revoting/
+   explanation/description; пустые значения не шлются); MockApi —
+   явное демо-покрытие (хвост п55.6: неизвестный метод — шумный
+   отказ).
+2. Демон: op_send_poll — жёсткая валидация (п140: вопрос ≤300, 2–12
+   опций по ≤100, дубли, quiz+correct_option_ids 0-based массив
+   (legacy correct_option — одиночный индекс), open_period 5–
+   2628000, close_date от-now 5..2628000, open_period/close_date
+   не вместе, explanation ≤200 только с quiz, description ≤1024),
+   гейт «только от бота» (account="user" — ошибка), @username/
+   +телефон — бот не адресует; журнал исходящих origin=poll,
+   media=poll. op_poll_results — аккаунт не подключён — честная
+   ошибка; иначе passthrough user_api.poll_results.
 3. user_api.poll_results: разбор ответа GetPollResults — семейство
    Updates НЕ имеет вектора messages, сообщение приезжает в
    updates[].message (UpdateNewMessage/...); фолбэк: в ответе
@@ -35,8 +42,10 @@ v2, не реализовано); результаты — через аккау
    сначала survey_results (итоги), потом delete, честная
    семантика; SENT_ORIGINS/BATCH_OPS — poll/send_poll/poll_results.
 5. CLI: agent send-poll — парсинг (--options через «|», --public,
-   --quiz/--correct, --period, --close, --reply-to, --silent),
-   валидация до отправки, сокет-команда send_poll, квитанция.
+   --quiz/--correct N[,N] — п140 массив через запятую, --period,
+   --close, --reply-to, --silent, --multi, --revote, --shuffle,
+   --hide-results, --explanation, --description), валидация до
+   отправки, сокет-команда send_poll, квитанция.
 
 Стабы: CaptureApi, FakeAPI, FakeDaemon, SimpleNamespace-клиент
 Telethon. Запуск: python test_send_poll.py (cwd не важен).
@@ -122,28 +131,50 @@ class CaptureApi(TelegramApi):
 
 cap = CaptureApi()
 msg = cap.send_poll(123, 'Вопрос?', ['A', 'Б'], is_anonymous=False,
-                    quiz=True, correct_option=1, open_period=60,
-                    close_date=999, reply_to=5, silent=True)
+                    quiz=True, correct_option_ids=[1], open_period=60,
+                    reply_to=5, silent=True)
 method, params = cap.calls[0]
 check('api: send_poll — метод sendPoll', method == 'sendPoll')
-check('api: options — JSON-строка (транспорт call)',
-      params['options'] == json.dumps(['A', 'Б'], ensure_ascii=False))
+check('api: options — InputPollOption JSON-строка (п140)',
+      params['options'] == json.dumps([{'text': 'A'}, {'text': 'Б'}],
+                                      ensure_ascii=False))
 check('api: question/chat_id', params['question'] == 'Вопрос?'
       and params['chat_id'] == 123)
-check('api: викторина — type/correct_option_id',
-      params['type'] == 'quiz' and params['correct_option_id'] == 1)
-check('api: is_anonymous/open_period/close_date/reply_to/silent',
+check('api: викторина — type/correct_option_ids (массив, JSON)',
+      params['type'] == 'quiz' and params['correct_option_ids'] == '[1]')
+check('api: is_anonymous/open_period/reply_parameters/silent (п140)',
       params['is_anonymous'] is False and params['open_period'] == 60
-      and params['close_date'] == 999
-      and params['reply_to_message_id'] == 5
+      and params['reply_parameters'] == '{"message_id": 5}'
       and params['disable_notification'] is True)
 
 cap2 = CaptureApi()
-cap2.send_poll(1, 'Q?', ['A', 'B'])
+cap2.send_poll(1, 'Q?', ['A', 'B'], multiple=True, shuffle=True,
+               hide_results=True, revote=False,
+               explanation='пояснение', description='описание')
 p2 = cap2.calls[0][1]
-check('api: regular по умолчанию, quiz-полей нет',
-      p2['type'] == 'regular' and 'correct_option_id' not in p2
-      and p2['is_anonymous'] is True and 'open_period' not in p2)
+check('api: regular по умолчанию; новые флаги Bot API 10.5 (п140)',
+      p2['type'] == 'regular' and 'correct_option_ids' not in p2
+      and p2['is_anonymous'] is True and 'open_period' not in p2
+      and p2['allows_multiple_answers'] is True
+      and p2['shuffle_options'] is True
+      and p2['hide_results_until_closes'] is True
+      and p2['allows_revoting'] is False
+      and p2['explanation'] == 'пояснение'
+      and p2['description'] == 'описание')
+
+cap3 = CaptureApi()
+cap3.send_poll(1, 'Q?', ['A', 'B'])
+p3 = cap3.calls[0][1]
+check('api: пустые значения не шлются (п140: без reply_parameters/'
+      'disable_notification/quiz-полей)',
+      'reply_parameters' not in p3 and 'disable_notification' not in p3
+      and 'correct_option_ids' not in p3 and 'explanation' not in p3
+      and 'description' not in p3 and 'allows_revoting' not in p3)
+
+cap4 = CaptureApi()
+cap4.send_poll(1, 'Q?', ['A', 'B', 'C'], close_date=999)
+p4 = cap4.calls[0][1]
+check('api: close_date — epoch-целое', p4['close_date'] == 999)
 
 mock = MockApi()
 r = mock.send_poll(111111111, 'Демо-опрос?', ['A', 'B', 'C'])
@@ -207,10 +238,14 @@ chat, question, options, kw = d.polls[0]
 check('op_send_poll: квитанция (message_id/options/account)',
       r['message_id'] == 77 and r['options'] == 2
       and r['account'] == 'bot' and r['chat_id'] == 123)
-check('op_send_poll: параметры ушли в api (анонимно по умолчанию)',
+check('op_send_poll: параметры ушли в api (анонимно по умолчанию; '
+      'п140 — дефолты пусты)',
       chat == 123 and question == 'Что выбираем?'
       and options == ['A', 'Б']
-      and kw['is_anonymous'] is True and kw['quiz'] is False)
+      and kw['is_anonymous'] is True and kw['quiz'] is False
+      and kw['correct_option_ids'] is None and kw['multiple'] is False
+      and kw['explanation'] is None and kw['description'] is None
+      and kw['revote'] is None and kw['reply_to'] is None)
 check('op_send_poll: журнал — origin=poll, media=poll, текст [опрос]',
       d.sent_log and d.sent_log[0]['origin'] == 'poll'
       and d.sent_log[0]['media'] == 'poll'
@@ -220,9 +255,9 @@ rejects = (
     ({'chat': 1, 'question': '', 'options': ['A', 'B']}, 'не указан вопрос'),
     ({'chat': 1, 'question': 'Q' * 301, 'options': ['A', 'B']},
      'слишком длинный'),
-    ({'chat': 1, 'question': 'Q', 'options': ['A']}, '2–10'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A']}, '2–12'),
     ({'chat': 1, 'question': 'Q',
-      'options': list('АБВГДЕЖЗИКЛ')}, 'не более 10'),
+      'options': list('АБВГДЕЖЗИЙКЛМ')}, 'не более 12'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'A']}, 'дубль'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', '']}, 'пустая'),
     ({'chat': 1, 'question': 'Q', 'options': 'A|B'}, 'массив строк'),
@@ -233,15 +268,37 @@ rejects = (
     ({'chat': '@user', 'question': 'Q', 'options': ['A', 'B']},
      'не адресует'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'], 'quiz': True},
-     'correct_option'),
+     'correct_option_ids'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'], 'quiz': True,
-      'correct_option': 5}, 'вне диапазона'),
+      'correct_option_ids': [5]}, 'вне диапазона'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'quiz': True, 'correct_option_ids': [0, 0]}, 'дубли индексов'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'quiz': True, 'correct_option_ids': ['x']}, 'целых'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'correct_option_ids': [0]}, 'только с quiz'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
       'correct_option': 0}, 'только с quiz'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
-      'open_period': 3}, 'лимит 5..600'),
+      'open_period': 3}, 'лимит 5..2628000'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'open_period': 2628001}, 'лимит 5..2628000'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
       'open_period': 'abc'}, 'целое число'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'open_period': 60, 'close_date': int(time.time()) + 120},
+     'только одно из'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'close_date': int(time.time()) - 10}, 'время закрытия'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'close_date': int(time.time()) + 2628001}, 'время закрытия'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'explanation': 'текст'}, 'только с quiz'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'quiz': True, 'correct_option_ids': [0],
+      'explanation': 'E' * 201}, 'слишком длинный'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'description': 'D' * 1025}, 'слишком длинный'),
 )
 for req, frag in rejects:
     try:
@@ -250,13 +307,36 @@ for req, frag in rejects:
     except CommandError as e:
         check(f'op_send_poll: отказ «{frag}»', frag in str(e))
 
-# викторина корректна
+# викторина корректна (п140: correct_option_ids — массив, правильных
+# может быть несколько; порядок в массиве не важен — сортируем)
+d.polls.clear()
+d.op_send_poll({'chat': 1, 'question': 'Столица?',
+                'options': ['A', 'Б', 'В'],
+                'quiz': True, 'correct_option_ids': [2, 0]})
+check('op_send_poll: викторина проходит — correct_option_ids '
+      'отсортирован (2,0 → 0,2)',
+      d.polls and d.polls[0][3]['quiz'] is True
+      and d.polls[0][3]['correct_option_ids'] == [0, 2])
 d.polls.clear()
 d.op_send_poll({'chat': 1, 'question': 'Столица?', 'options': ['A', 'Б'],
                 'quiz': True, 'correct_option': 1})
-check('op_send_poll: викторина проходит (correct_option 0-based)',
-      d.polls and d.polls[0][3]['quiz'] is True
-      and d.polls[0][3]['correct_option'] == 1)
+check('op_send_poll: legacy correct_option (одиночный индекс) → [1]',
+      d.polls and d.polls[0][3]['correct_option_ids'] == [1])
+
+# п140: новые параметры — passthrough в api
+d.polls.clear()
+d.op_send_poll({'chat': 1, 'question': 'Q?', 'options': ['A', 'B', 'C'],
+                'allows_multiple_answers': True, 'shuffle_options': True,
+                'hide_results_until_closes': True,
+                'allows_revoting': False, 'description': 'Описание',
+                'reply_to': 7, 'silent': True})
+kw = d.polls[0][3]
+check('op_send_poll: п140 новые параметры → api (multiple/shuffle/'
+      'hide/revote/description/reply_to/silent)',
+      kw['multiple'] is True and kw['shuffle'] is True
+      and kw['hide_results'] is True and kw['revote'] is False
+      and kw['description'] == 'Описание' and kw['reply_to'] == 7
+      and kw['silent'] is True)
 
 # poll_results: маршрутизация
 try:
@@ -454,14 +534,22 @@ svr = schemas.get('survey_results', {}).get('function', {})
 check('схема survey: question/options обязательны',
       set(sv.get('parameters', {}).get('required', []))
       == {'question', 'options'})
-check('схема survey: options — массив строк; есть quiz/open_period/'
-      'close_date/is_anonymous/reply_to',
+check('схема survey: options — массив строк; есть quiz/'
+      'correct_option_ids/open_period/close_date/is_anonymous/'
+      'reply_to (п140)',
       sv['parameters']['properties']['options']['type'] == 'array'
       and sv['parameters']['properties']['options']
           ['items']['type'] == 'string'
       and {'quiz', 'open_period', 'close_date', 'is_anonymous',
-           'reply_to', 'correct_option', 'chat'}
-      <= set(sv['parameters']['properties']))
+           'reply_to', 'correct_option_ids', 'chat',
+           'allows_multiple_answers', 'explanation', 'description',
+           'allows_revoting', 'shuffle_options',
+           'hide_results_until_closes'}
+      <= set(sv['parameters']['properties'])
+      and 'correct_option' not in sv['parameters']['properties'])
+check('схема survey (п140): correct_option_ids — массив целых',
+      sv['parameters']['properties']['correct_option_ids']
+          ['items']['type'] == 'integer')
 check('схема survey_results: message_id обязателен, chat — опционален',
       svr.get('parameters', {}).get('required') == ['message_id']
       and 'chat' in svr['parameters']['properties'])
@@ -479,6 +567,12 @@ check('промпт админа: survey — когда опрос, голоса
       'survey' in _ADMIN_TOOLS_TAIL
       and 'survey_results' in _ADMIN_TOOLS_TAIL
       and 'NOT delivered' in _ADMIN_TOOLS_TAIL)
+check('промпт админа: survey — Bot API 10.5 (п140): 2-12 вариантов, '
+      'correct_option_ids, новые режимы',
+      '2-12 options' in _ADMIN_TOOLS_TAIL
+      and 'correct_option_ids' in _ADMIN_TOOLS_TAIL
+      and 'allows_multiple_answers' in _ADMIN_TOOLS_TAIL
+      and 'hide_results_until_closes' in _ADMIN_TOOLS_TAIL)
 check('промпт админа: закрытие опроса (п139) — порядок «сначала '
       'итоги, потом delete», честная семантика «закрыл с удалением», '
       'запрет удалять до чтения',
@@ -666,7 +760,9 @@ check('CLI: сокет-команда send_poll (chat/question/options)',
       capd['op'] == 'send_poll'
       and capd['params']['chat'] == '123'
       and capd['params']['question'] == 'Что выбираем?'
-      and capd['params']['options'] == ['A', 'B', 'C'])
+      and capd['params']['options'] == ['A', 'B', 'C']
+      and capd['params']['correct_option_ids'] is None
+      and capd['params']['allows_multiple_answers'] is False)
 check('CLI: квитанция (message_id/date/options)',
       out['ok'] is True and out['message_id'] == 42
       and out['options'] == 3)
@@ -675,15 +771,38 @@ capd, out = run_cli(['--options', 'A|B', '--public', '--quiz',
                      '--correct', '1', '77', 'Столица?', '--period',
                      '60', '--reply-to', '5', '--silent'])
 p = capd['params']
-check('CLI: --public → is_anonymous=False; викторина; период; цитата',
+check('CLI: --public → is_anonymous=False; викторина; период; цитата '
+      '(correct_option_ids — массив, п140)',
       p['is_anonymous'] is False and p['quiz'] is True
-      and p['correct_option'] == 1 and p['open_period'] == 60
+      and p['correct_option_ids'] == [1] and p['open_period'] == 60
       and p['reply_to'] == 5 and p['silent'] is True
       and p['question'] == 'Столица?')
 
+# п140: новые CLI-флаги
+capd, out = run_cli(['--options', 'A|B|C', '--multi', '--shuffle',
+                     '--hide-results', '--revote', '--description',
+                     'Описание', '77', 'Выбери всех?', '--period',
+                     '120'])
+p = capd['params']
+check('CLI (п140): --multi/--shuffle/--hide-results/--revote/'
+      '--description → payload',
+      p['allows_multiple_answers'] is True
+      and p['shuffle_options'] is True
+      and p['hide_results_until_closes'] is True
+      and p['allows_revoting'] is True and p['description'] == 'Описание')
+
+capd, out = run_cli(['--options', 'A|B|C', '--quiz', '--correct',
+                     '2,0', '77', 'Сколько планет?', '--explanation',
+                     'Их восемь'])
+p = capd['params']
+check('CLI (п140): --correct "2,0" → отсортированный массив [0, 2]; '
+      '--explanation',
+      p['correct_option_ids'] == [0, 2] and p['quiz'] is True
+      and p['explanation'] == 'Их восемь')
+
 cli_rejects = (
     (['123', 'Q?'], '--options'),
-    (['123', 'Q?', '--options', 'A'], '2–10'),
+    (['123', 'Q?', '--options', 'A'], '2–12'),
     (['123', 'Q?', '--options', 'A|A'], 'дубль'),
     (['123', 'Q?', '--options', 'A|'], 'пустая'),
     (['123', 'Q?', '--options', '|'.join(['x' * 101, 'B'])],
@@ -694,7 +813,22 @@ cli_rejects = (
     (['123', 'Q?', '--options', 'A|B', '--quiz', '--correct', '9'],
      'вне диапазона'),
     (['123', 'Q?', '--options', 'A|B', '--correct', '0'], 'только с --quiz'),
-    (['123', 'Q?', '--options', 'A|B', '--period', '3'], 'лимит 5..600'),
+    (['123', 'Q?', '--options', 'A|B', '--period', '3'],
+     'лимит 5..2628000'),
+    # п140:
+    (['123', 'Q?', '--options', '|'.join('АБВГДЕЖЗИЙКЛМ')], '2–12'),
+    (['123', 'Q?', '--options', 'A|B', '--quiz', '--correct', '1,1'],
+     'дубли индексов'),
+    (['123', 'Q?', '--options', 'A|B', '--period', '60', '--close',
+      str(int(time.time()) + 120)], 'только одно из'),
+    (['123', 'Q?', '--options', 'A|B', '--close',
+      str(int(time.time()) - 10)], 'через 5..2628000 секунд'),
+    (['123', 'Q?', '--options', 'A|B', '--explanation', 'текст'],
+     'только с --quiz'),
+    (['123', 'Q?', '--options', 'A|B', '--quiz', '--correct', '0',
+      '--explanation', 'E' * 201], 'слишком длинный'),
+    (['123', 'Q?', '--options', 'A|B', '--description', 'D' * 1025],
+     'слишком длинный'),
 )
 for args, frag in cli_rejects:
     try:

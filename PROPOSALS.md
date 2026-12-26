@@ -6293,7 +6293,7 @@ GetPollVotes, GetPollStats, Add/DeletePollAnswer); в админ-логе
 явной просьбы не делал — поведение корректное).
 Связан с п140 (та же область — тулзы опросов).
 
-## п140. Актуализация sendPoll под Bot API 10.5 (2026-12-27; задача, не реализовано)
+## п140. Актуализация sendPoll под Bot API 10.5 (2026-12-27; реализовано v1.48.282, живая проверка нового формата — после рестарта)
 
 Источник: расследование «как закрывать опросы» 2026-12-27 —
 changelog Bot API 9.6–10.5 (апрель–ноябрь 2026) + актуальная
@@ -6321,12 +6321,38 @@ changelog Bot API 9.6–10.5 (апрель–ноябрь 2026) + актуаль
   `message_effect_id`, `question_parse_mode/entities`,
   `allows_multiple_answers`.
 
-Реализация (не начиналась): синхронизация api.send_poll (параметры
-+ лимиты) + op_send_poll (валидация) + схема survey + CLI
-(--correct массив? --period верхняя граница, options 1–12) +
-живая проверка викторины в новом формате + тесты + доки.
-Приоритет: средний — legacy-совместимость работает, но доки
-ушли вперёд. Триггер — команда владельца. Связан с п139.
+Реализация (v1.48.282; владелец 2026-12-27: «приступай к п140»):
+- api.send_poll: options — InputPollOption `[{"text": ...}]`
+  (документированный формат 10.5; сервер пока принимает и
+  plain-строки — живой тест п138); correct_option_ids (массив,
+  JSON, сортировка); reply_parameters `{"message_id": N}`;
+  allows_multiple_answers/shuffle_options/hide_results_until_closes/
+  allows_revoting/explanation/description; пустые значения не
+  шлются (раньше urlencode превращал None в строку «None» —
+  сервер терпел, но это мусор в запросе);
+- op_send_poll: опции 2–12 (API 1–12; минимум 2 сохранён —
+  опрос с одним вариантом всегда ошибка); open_period
+  5–2628000; close_date now+5..now+2628000; open_period/close_date
+  не вместе; correct_option_ids — диапазон/дубли/сортировка,
+  legacy correct_option (одиночный индекс) оборачивается;
+  explanation ≤200 только с quiz; description ≤1024;
+- схема survey: correct_option_ids (массив целых) + 6 новых
+  свойств; промпт админа: блок Bot API 10.5;
+- CLI: --correct N[,N] (запятая), --multi, --revote, --shuffle,
+  --hide-results, --explanation, --description; лимиты 2–12 /
+  5..2628000 / close от-now;
+- MockApi: парсит options в обоих форматах (демо-эхо живо).
+
+Сознательно вне синхронизации: parse_mode/entities, медиа
+(InputPollMedia), is_closed (превью), members_only/country_codes
+(каналы), protect_content, message_effect_id (личные чаты),
+allow_paid_broadcast (Stars), business_connection_id.
+
+Тесты: test_send_poll.py — 101 проверка; регрессия 70/70.
+Живая проверка нового формата (викторина с массивом
+correct_option_ids, несколько ответов, скрытие итогов) — после
+рестарта демона (команда владельца): отправка → чтение итогов →
+уборка. Подробности — HARNESS.md «п140». Связан с п139.
 
 ## п141. Глитч перезапуска: модель вызывает restart без continue:true — план теряется (2026-12-27; задача, не реализовано)
 

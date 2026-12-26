@@ -169,10 +169,17 @@ HARNESS_TOOL_SCHEMAS = [
            'Опрос отправляет БОТ; голоса боту НЕ доставляются — после '
            'голосования прочитай итоги тулом survey_results (chat + '
            'message_id из квитанции survey; читает аккаунт владельца, '
-           'dual-режим). Лимиты: 2–10 вариантов по ≤100 симв., вопрос '
-           '≤300 симв. Викторина: quiz=true + correct_option (индекс '
-           '0-based). Автозакрытие: open_period (5–600 сек) или '
-           'close_date (epoch).',
+           'dual-режим). Лимиты (Bot API 10.5): 2–12 вариантов по '
+           '≤100 симв., вопрос ≤300 симв. Викторина: quiz=true + '
+           'correct_option_ids (массив 0-based индексов; правильных '
+           'ответов может быть несколько). Автозакрытие: open_period '
+           '(5–2628000 сек, ~30 суток) ИЛИ close_date (epoch) — не '
+           'вместе. Ещё: allows_multiple_answers (несколько ответов '
+           'за голос), explanation (пояснение викторины при '
+           'неверном ответе, ≤200 симв.), description (описание '
+           'опроса, ≤1024 симв.), allows_revoting (переголосование), '
+           'shuffle_options (случайный порядок вариантов), '
+           'hide_results_until_closes (итоги только после закрытия).',
           {'chat': {'type': 'integer',
                     'description': 'id чата; если пропущен — текущий '
                                    'чат хода'},
@@ -180,24 +187,46 @@ HARNESS_TOOL_SCHEMAS = [
                         'description': 'вопрос опроса (1–300 символов)'},
            'options': {'type': 'array',
                        'items': {'type': 'string'},
-                       'description': 'варианты ответа (2–10, каждый '
+                       'description': 'варианты ответа (2–12, каждый '
                                       '1–100 символов, без дублей)'},
            'is_anonymous': {'type': 'boolean',
                             'description': 'анонимное голосование (по '
                                            'умолчанию true): голоса не '
                                            'видны другим'},
            'quiz': {'type': 'boolean',
-                    'description': 'викторина (один правильный ответ)'},
-           'correct_option': {'type': 'integer',
-                              'description': 'индекс правильного '
-                                             'варианта (0-based) — '
-                                             'только с quiz=true'},
+                    'description': 'викторина (правильных ответов может быть '
+                                   'несколько)'},
+           'correct_option_ids': {'type': 'array',
+                                  'items': {'type': 'integer'},
+                                  'description': 'индексы правильных '
+                                                 'вариантов (0-based) — можно '
+                                                 'несколько; только с '
+                                                 'quiz=true'},
            'open_period': {'type': 'integer',
-                           'description': 'секунд до автозакрытия '
-                                          '(5–600)'},
+                           'description': 'секунд до автозакрытия (5–2628000)'},
            'close_date': {'type': 'integer',
                           'description': 'время закрытия опроса '
-                                         '(epoch-секунды)'},
+                                         '(epoch-секунды; не вместе с '
+                                         'open_period)'},
+           'allows_multiple_answers': {'type': 'boolean',
+                                       'description': 'разрешить выбирать '
+                                                      'несколько вариантов'},
+           'explanation': {'type': 'string',
+                           'description': 'пояснение, которое увидит '
+                                          'выбравший неверный ответ (≤200 '
+                                          'симв.) — только с quiz=true'},
+           'description': {'type': 'string',
+                           'description': 'описание опроса (≤1024 символов)'},
+           'allows_revoting': {'type': 'boolean',
+                               'description': 'разрешить менять выбранный '
+                                              'ответ'},
+           'shuffle_options': {'type': 'boolean',
+                               'description': 'показать варианты в случайном '
+                                              'порядке'},
+           'hide_results_until_closes': {'type': 'boolean',
+                                         'description': 'показывать итоги '
+                                                        'только после '
+                                                        'закрытия опроса'},
            'reply_to': {'type': 'integer',
                         'description': 'номер сообщения, на которое '
                                        'отвечать (цитата)'}},

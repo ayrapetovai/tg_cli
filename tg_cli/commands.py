@@ -2884,14 +2884,18 @@ def _agent_send_media(ctx, sub, args, ui):
 
 
 def _agent_send_poll(ctx, args, ui):
-    """agent send-poll — нативный опрос Telegram (п138).
+    """agent send-poll — нативный опрос Telegram (п138; п140 —
+    актуализация под Bot API 10.5).
 
     send-poll <chat> <вопрос...> --options "A|B|C" [--public]
-    [--quiz --correct N] [--period N] [--close TS] [--reply-to ID]
-    [--silent]. Варианты — через «|» (вариант с «|» в CLI не
-    поддерживается; тул survey харнеса принимает массив). Лимиты —
-    Bot API sendPoll: вопрос ≤300 симв., 2–10 опций по ≤100 симв.,
-    период 5–600 сек (демон валидирует заново). Отправляет демон
+    [--quiz --correct N[,N]] [--period N] [--close TS] [--reply-to ID]
+    [--silent] [--multi] [--revote] [--shuffle] [--hide-results]
+    [--explanation TEXT] [--description TEXT]. Варианты — через «|»
+    (вариант с «|» в CLI не поддерживается; тул survey харнеса
+    принимает массив). --correct — 0-based индексы правильных
+    вариантов викторины, несколько — через запятую. Лимиты — Bot API
+    sendPoll 10.5: вопрос ≤300 симв., 2–12 опций по ≤100 симв.,
+    период 5–2628000 сек (демон валидирует заново). Отправляет демон
     (сокет-команда send_poll; бот финален — от аккаунта владельца
     не реализовано). Квитанция — JSON {"ok": true, "chat_id",
     "message_id", "date", "options"}; message_id нужен для чтения
@@ -2900,24 +2904,30 @@ def _agent_send_poll(ctx, args, ui):
     args, silent = _pop_flag(args, ('--silent',))
     args, public = _pop_flag(args, ('--public',))
     args, quiz = _pop_flag(args, ('--quiz',))
+    args, multi = _pop_flag(args, ('--multi',))
+    args, revote = _pop_flag(args, ('--revote',))
+    args, shuffle = _pop_flag(args, ('--shuffle',))
+    args, hide_results = _pop_flag(args, ('--hide-results',))
     args, reply_to = _pop_opt(args, '--reply-to')
     args, opts_raw = _pop_opt(args, '--options')
     args, correct = _pop_opt(args, '--correct')
     args, period = _pop_opt(args, '--period')
     args, close = _pop_opt(args, '--close')
+    args, explanation = _pop_opt(args, '--explanation')
+    args, description = _pop_opt(args, '--description')
 
     if not opts_raw:
         raise CommandError(
-            'send-poll: нужны --options "A|B|C" (2–10 вариантов, '
+            'send-poll: нужны --options "A|B|C" (2–12 вариантов, '
             'разделитель — «|»)')
     options = [o.strip() for o in str(opts_raw).split('|')]
     if any(not o for o in options):
         raise CommandError('send-poll: вариант — пустая строка')
     if len(options) != len(set(options)):
         raise CommandError('send-poll: дубль варианта')
-    if len(options) < 2 or len(options) > 10:
+    if len(options) < 2 or len(options) > 12:
         raise CommandError(
-            f'send-poll: нужно 2–10 вариантов '
+            f'send-poll: нужно 2–12 вариантов '
             f'(получено {len(options)})')
     long_opt = next((o for o in options if len(o) > 100), None)
     if long_opt is not None:
@@ -2934,26 +2944,65 @@ def _agent_send_poll(ctx, args, ui):
             f'send-poll: вопрос слишком длинный ({len(question)} '
             'симв.; лимит 300)')
 
-    correct_id = None
+    # п140: --correct — 0-based индексы, несколько через запятую
+    correct_ids = None
     if quiz:
         if correct is None:
             raise CommandError(
                 'send-poll: --quiz требует --correct N (индекс '
-                'правильного варианта, 0-based)')
-        correct_id = _int_arg([correct], 0, '--correct')
-        if not 0 <= correct_id < len(options):
+                'правильного варианта, 0-based; несколько — через '
+                'запятую)')
+        ids = []
+        for part in str(correct).split(','):
+            part = part.strip()
+            if not part:
+                continue
+            idx = _int_arg([part], 0, '--correct')
+            if not 0 <= idx < len(options):
+                raise CommandError(
+                    f'send-poll: --correct {idx} — индекс вне '
+                    f'диапазона вариантов (0..{len(options) - 1})')
+            ids.append(idx)
+        if not ids:
             raise CommandError(
-                f'send-poll: --correct {correct_id} — индекс вне '
-                f'диапазона вариантов (0..{len(options) - 1})')
+                'send-poll: --correct — индексы не заданы')
+        if len(set(ids)) != len(ids):
+            raise CommandError('send-poll: --correct — дубли индексов')
+        correct_ids = sorted(set(ids))
     elif correct is not None:
         raise CommandError('send-poll: --correct — только с --quiz')
     period_n = _int_arg([period], 0, '--period') if period else None
-    if period_n is not None and not 5 <= period_n <= 600:
+    if period_n is not None and not 5 <= period_n <= 2628000:
         raise CommandError(
-            f'send-poll: --period {period_n} — лимит 5..600 секунд')
+            f'send-poll: --period {period_n} — лимит 5..2628000 секунд')
     close_ts = _int_arg([close], 0, '--close') if close else None
+    if close_ts is not None and period_n is not None:
+        raise CommandError(
+            'send-poll: --period и --close — только одно из '
+            '(лимиты Bot API sendPoll)')
+    if close_ts is not None:
+        now = int(time.time())
+        if not (now + 5 <= close_ts <= now + 2628000):
+            raise CommandError(
+                f'send-poll: --close {close_ts} — время закрытия '
+                'должно быть через 5..2628000 секунд от текущего')
     reply_id = (_int_arg([reply_to], 0, '--reply-to')
                 if reply_to else None)
+    # п140: пояснение викторины и описание опроса
+    explanation_s = str(explanation).strip() if explanation else None
+    if explanation_s:
+        if not quiz:
+            raise CommandError(
+                'send-poll: --explanation — только с --quiz')
+        if len(explanation_s) > 200:
+            raise CommandError(
+                f'send-poll: --explanation слишком длинный '
+                f'({len(explanation_s)} симв.; лимит 200)')
+    description_s = str(description).strip() if description else None
+    if description_s and len(description_s) > 1024:
+        raise CommandError(
+            f'send-poll: --description слишком длинный '
+            f'({len(description_s)} симв.; лимит 1024)')
 
     from . import agentd
     resp = agentd.client_call(ctx.config, 'send_poll',
@@ -2961,11 +3010,17 @@ def _agent_send_poll(ctx, args, ui):
                                'options': options,
                                'is_anonymous': not public,
                                'quiz': quiz,
-                               'correct_option': correct_id,
+                               'correct_option_ids': correct_ids,
                                'open_period': period_n,
                                'close_date': close_ts,
                                'reply_to': reply_id,
-                               'silent': silent},
+                               'silent': silent,
+                               'allows_multiple_answers': multi,
+                               'allows_revoting': revote or None,
+                               'shuffle_options': shuffle,
+                               'hide_results_until_closes': hide_results,
+                               'explanation': explanation_s,
+                               'description': description_s},
                               timeout=30.0)
     _agent_out({'ok': True, 'chat_id': chat,
                 'message_id': resp.get('message_id'),
