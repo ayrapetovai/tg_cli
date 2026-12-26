@@ -41,7 +41,9 @@ install (решение владельца, п47 PROPOSALS.md):
      (бот-токен знает только бота).
   Демон НЕ запускается автоматически (решение владельца): заполнив
   плейсхолдеры в конфиге (<LLM API URL>, <имя модели>), запусти
-  вручную — python main.py agent serve --detach --allow ID.
+  вручную — python main.py agent serve --detach: белый список —
+  owner_id в конфиге (достаточно его) либо --allow ID / --open
+  (п126).
   Токен бота в конфиге не заполняется (п106): его вводят отдельным
   шагом настройки/login (скрытый prompt → keyring).
 
@@ -722,8 +724,22 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
               ' хранится в keyring); harness: секция в config.jsonc'
               ' (base_url, model) при enabled: true, ключ endpoint\'а —'
               ' secrets set harness.api_key')
-    print('    2. запусти демона: python main.py agent serve --detach'
-          ' --allow ID')
+    # п130: подсказка — п126 (owner_id в конфиге достаточно для
+    # запуска демона: белый список — владелец; --allow — лишь один
+    # из способов) и п127 (ID владельца спрашивают при установке):
+    # белый список уже задан (owner_id / agent_allow) — --allow из
+    # подсказки убираем
+    try:
+        cfg = Config(str(cfg_path))
+        whitelisted = bool(cfg.owner_id) or bool(cfg.agent_allow)
+    except Exception:      # Config терпим к битому файлу — но не падаем
+        whitelisted = False
+    if whitelisted:
+        print('    2. запусти демона: python main.py agent serve --detach')
+    else:
+        print('    2. запусти демона: python main.py agent serve --detach'
+              ' --allow ID (либо впиши owner_id в config.jsonc — тогда'
+              ' --allow не нужен)')
     return 0
 
 

@@ -708,6 +708,42 @@ print('2i. п127 OK: ID владельца в bot-режиме — видимы�
       ' в owner_id, повтор при не-числе, пропуск/подсказка, очистка'
       ' остатков вставки')
 
+# 2j. п130: подсказка «далее» — п126 (owner_id в конфиге достаточно
+#     для запуска демона) и п127 (ID спрашивают при установке): ID
+#     внесён — в подсказке нет --allow; ID пропущен — --allow ID +
+#     подсказка про owner_id; существующий конфиг с agent_allow
+#     (без owner_id) — подсказка без --allow
+del bot_calls[:]
+rc, out = _run_bot_setup(['1', 'y', '473734258', 'y'],
+                         ['tok-bot-7'], 'cfg_hint_owner')
+assert rc == 0, out
+line = next(ln for ln in out.splitlines()
+            if 'agent serve --detach' in ln)
+assert '--allow' not in line, out
+
+del bot_calls[:]
+rc, out = _run_bot_setup(['1', 'y', ''], ['tok-bot-8'], 'cfg_hint_skip')
+assert rc == 0, out
+line = next(ln for ln in out.splitlines()
+            if 'agent serve --detach' in ln)
+assert '--allow ID' in line and 'owner_id' in line, out
+
+# существующий конфиг с agent_allow — белый список задан: без --allow
+al_dir = TMP / 'cfg_hint_allow'
+al_dir.mkdir()
+(al_dir / 'config.jsonc').write_text(
+    '{\n  "agent_allow": ["42"]\n}\n', encoding='utf-8')
+rc, out = quiet(installer.do_install, al_dir, installer.REPO_DIR,
+                dry_run=False)
+assert rc == 0, out
+line = next(ln for ln in out.splitlines()
+            if 'agent serve --detach' in ln)
+assert '--allow' not in line, out
+
+print('2j. п130 OK: подсказка «далее» — ID внесён/agent_allow — '
+      'простая команда; ID пропущен — --allow ID + подсказка про '
+      'owner_id')
+
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'
 u_dir.mkdir()
