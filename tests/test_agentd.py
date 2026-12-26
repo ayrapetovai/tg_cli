@@ -1540,7 +1540,7 @@ print('24. send reply_to OK: плоский параметр и kwargs — до 
 import queue as q25
 
 d25 = _mk19()
-d25.cfg = SN18(send_md=False, harness_steer=True)
+d25.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
 d25._harness_q = q25.Queue()
 d25._harness_steer = {}
 d25._harness_turn_chat = None
@@ -1563,10 +1563,10 @@ assert [x['message_id'] for x in d25._harness_steer['100']] == [2, 5]
 
 # ключ конфига выключен — inbox не используется (прежнее поведение)
 d25._harness_steer = {}
-d25.cfg = SN18(send_md=False, harness_steer=False)
+d25.cfg = SN18(send_md=False, harness_steer=False, harness_queue_max=0)
 d25._harness_enqueue('100', {'message_id': 7, 'text': 'во время хода'})
 assert d25._harness_q.qsize() == 5 and d25._harness_steer == {}
-d25.cfg = SN18(send_md=False, harness_steer=True)
+d25.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
 
 # _steer_take/_steer_put_front: потребление и возврат в голову
 d25._harness_steer = {'100': coll19.deque([{'message_id': 8},
@@ -1643,7 +1643,7 @@ def _mk26(harness_obj):
     d._harness_abort = None
     d.lock = threading.Lock()
     d.sent_log = []
-    d.cfg = SN18(send_md=False, harness_steer=True)
+    d.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
     d.api = _Api18()
     d.harness = harness_obj
     return d
@@ -2399,7 +2399,7 @@ assert d32t._harness_input_text(
 # в. гейт steering по автору: тот же автор — в активный ход; чужой —
 #      в очередь (свой ход)
 d32 = _mk19()
-d32.cfg = SN18(send_md=False, harness_steer=True)
+d32.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
 d32._harness_q = queue18.Queue()
 d32._harness_steer = {}
 d32._harness_turn_chat = '-100'
@@ -2424,7 +2424,7 @@ assert d32._harness_q.qsize() == 1 and '-200' not in d32._harness_steer
 #      сообщений не работал; живой кейс 2026-12-22) тесты не
 #      поймали. Здесь ход идёт через _harness_turn (ответ — заглушка)
 d32w = _mk19()
-d32w.cfg = SN18(send_md=False, harness_steer=True)
+d32w.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
 d32w._harness_q = queue18.Queue()
 d32w._harness_steer = {}
 d32w._harness_stop = threading.Event()

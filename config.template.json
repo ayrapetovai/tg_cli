@@ -68,6 +68,7 @@
     "websearch_max_per_day": 100,
     "webfetch_max_chars": 20000,
     "webfetch_allow_private": false,
+    "queue_max": 10,
     "mcp": null,
     "mcp_call_timeout": 60
   }

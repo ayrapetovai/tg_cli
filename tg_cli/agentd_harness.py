@@ -796,7 +796,11 @@ class HarnessMixin:
 
         Флаг и inbox под self.lock — гонки с воркером нет; промах
         гонки harmless: сообщение уходит в очередь и обрабатывается
-        следующим ходом (не теряется)."""
+        следующим ходом (не теряется). Потолок очереди (п52, решение
+        владельца 2026-12-26): harness_queue_max записей; переполнение
+        — отбрасывание НОВОГО (порядок сообщений чата важен) со
+        счётчиком harness_dropped, аудитом и уведомлением в чат
+        происхождения."""
         aid = d.get('author_id')
         if (self.cfg.harness_steer and self._steerable(d)
                 and self._harness_turn_chat == cid_s
@@ -810,7 +814,38 @@ class HarnessMixin:
                                   '— в текущий ход', cid_s,
                                   d.get('message_id'))
                     return
+        # Потолок очереди (п52): отбрасываем НОВОЕ сообщение. Гонка
+        # qsize+put между потоками (опрос и voice-воркер) harmless:
+        # потолок — мягкая граница, перебор на единицу допустим
+        cap = self.cfg.harness_queue_max
+        if cap > 0 and self._harness_q.qsize() >= cap:
+            with self.lock:
+                self.harness_dropped += 1
+                n_dropped = self.harness_dropped
+            self.log.info('harness: очередь переполнена (потолок=%d): '
+                          'сообщение отброшено чат=%s автор=%s '
+                          'всего=%d', cap, cid_s, aid, n_dropped)
+            self._notify_queue_dropped(cid_s, cap)
+            return
         self._harness_q.put((cid_s, d))
+
+    def _notify_queue_dropped(self, cid, cap):
+        """Уведомление в чат происхождения о недоставке сообщения
+        (п52, решение владельца 2026-12-26): очередь харнеса
+        переполнена — сообщение до LLM не дошло, отправитель должен
+        повторить. Best-effort (прецедент _report_restart): сбой
+        отправки — warning в лог, демон жив. Безопасно: входящий
+        флуд уже отсекается спам-лимитом (spam_max_per_min)."""
+        text = ('⚠️ Сообщение не доставлено ассистенту: очередь '
+                f'харнеса переполнена (потолок {cap}) — отправьте '
+                'сообщение ещё раз.')
+        try:
+            self.api.send_message(cid, text)
+            self.log.info('harness: уведомление о переполнении очереди '
+                          'отправлено чат=%s', cid)
+        except Exception as e:
+            self.log.warning('harness: уведомление о переполнении '
+                             'очереди: сбой отправки чат=%s: %s', cid, e)
 
     @staticmethod
     def _steerable(d):

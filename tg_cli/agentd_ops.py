@@ -127,6 +127,7 @@ class OpsMixin:
                    'stranger_ok': sorted(self.stranger_ok),
                    'fails': self.fails, 'last_error': self.last_error,
                    'dropped': self.dropped,
+                   'harness_dropped': self.harness_dropped,
                    'queued': sum(1 for r in self.queue if not r.get('error')),
                    'queued_failed': sum(1 for r in self.queue
                                         if r.get('error'))}

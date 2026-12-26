@@ -383,6 +383,7 @@ d2.queue = []
 d2.fails = 0
 d2.last_error = None
 d2.dropped = 0
+d2.harness_dropped = 0
 d2.filt_allow = None
 d2.owner_id = None
 d2.banned = set()

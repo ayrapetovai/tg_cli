@@ -1679,7 +1679,9 @@ def _agent_status(ctx, args, ui):
     (hacks/banned — счётчики попыток и бан-лист живут в памяти
     демона; сообщения забаненных молча отбрасываются), незнакомцы (strangers/stranger_ok; подробности — команда
     agent strangers), очередь отложенной отправки (queued/queued_failed),
-    dropped (сообщения сверх лимита inbox), degraded/fails/last_error
+    dropped (сообщения сверх лимита inbox), harness_dropped (сообщения,
+    отброшенные переполненной очередью харнеса — п52),
+    degraded/fails/last_error
     (жива, но перебирает сбои опроса), harness (состояние LLM-
     ассистента внутри демона: модель, сессии, токены за день,
     заполненность контекста по сессиям — contexts/context_max_pct —
@@ -1701,8 +1703,9 @@ def _agent_status(ctx, args, ui):
         out[k] = resp.get(k)
     for k in ('mode', 'allow', 'owner_id', 'banned', 'hacks',
               'strangers', 'stranger_ok', 'fails',
-              'last_error', 'dropped', 'queued', 'queued_failed',
-              'interrupt', 'harness', 'mcp', 'user_login'):
+              'last_error', 'dropped', 'harness_dropped',
+              'queued', 'queued_failed', 'interrupt', 'harness',
+              'mcp', 'user_login'):
         v = resp.get(k)
         if v:      # непустое — показываем
             out[k] = v

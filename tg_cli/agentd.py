@@ -318,6 +318,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         self.inbox_bytes = 0        # приблизительный объём inbox (байты)
         self.received = 0
         self.dropped = 0
+        self.harness_dropped = 0  # п52: отброшено переполненной
+                                  # очереди харнеса (счётчик — agent
+                                  # status; уведомление — в чат)
         self.fails = 0
         self.raw_ring = deque(maxlen=RAW_RING)   # сырые апдейты (tail)
         self.last_error = None
@@ -702,6 +705,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             self.shutdown()
         _agent_out({'ok': True, 'stopped': True, 'received': self.received,
                     'dropped': self.dropped,
+                    'harness_dropped': self.harness_dropped,
                     'strangers': len(self.strangers)})
 
     def shutdown(self, reason=None):
@@ -744,8 +748,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         except OSError:
             pass
         self.log.info('демон: стоп причина=%s received=%s dropped=%s '
-                      'strangers=%s', reason,
-                      self.received, self.dropped, len(self.strangers))
+                      'harness_dropped=%s strangers=%s', reason,
+                      self.received, self.dropped, self.harness_dropped,
+                      len(self.strangers))
 
     def _throttle_warning(self):
         """п73.1: текст предупреждения, если user-режим включён, а
