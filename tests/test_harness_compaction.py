@@ -19,9 +19,13 @@ tool-ход), хвост до compact_keep, чекпоинт первым соо
 фингерпринт старта истории. Секция 19 — п98: окна контекста по
 ролям (context_tokens_user/context_tokens_admin), потолок по
 роли сессии, отсутствие старого единого ключа context_tokens.
+Секция 20 — п120: сверка с opencode (update-рамка с обёртками,
+строгая валидация по точному заголовку шаблона, журнал
+заполненного шаблона после валидации).
 
 Запуск: python test_harness_compaction.py (cwd не важен).
 """
+import logging
 import os
 import sys
 import time
@@ -30,7 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tg_cli.harness import (CHECKPOINT_MARK, LLMError, NUDGE, Harness,
                             SUMMARY_FRAME_PRIMARY, SUMMARY_FRAME_UPDATE,
-                            TokenBudget, _clip, _est_msgs,
+                            TokenBudget, _clip, _est_msgs, _has_heading,
                             _shrink_transcript)
 
 FAILED = []
@@ -860,6 +864,64 @@ h2.sessions.get('19e-a').role = 'admin'
 check('п98: context_usage — потолок по роли сессии',
       h2.context_usage('19e-u')['ceiling'] == 51
       and h2.context_usage('19e-a')['ceiling'] == 170)
+
+# 20. п120: сверка с opencode — update-рамка (обёртки прежнего
+#     чекпоинта), строгая валидация по точному заголовку шаблона,
+#     журнал заполненного шаблона после валидации
+check('п120: update-рамка — строка про обёртки чекпоинта',
+      'wrapper tags from the previous checkpoint' in SUMMARY_FRAME_UPDATE
+      and '`<conversation-checkpoint>`' in SUMMARY_FRAME_UPDATE)
+check('п120: валидация — точный ###-заголовок принимается',
+      _has_heading('### Completed\n- готово'))
+check('п120: валидация — точный ##-заголовок принимается',
+      _has_heading('## Objective\n- цель'))
+check('п120: валидация — произвольный «## Чепуха» не проходит',
+      not _has_heading('## Чепуха\n- x'))
+check('п120: валидация — голый текст не проходит', not _has_heading(BAD))
+
+# e2e: «## Чепуха» дважды — NUDGE и фолбэк (строгая валидация)
+llm = FakeLLM([txt('о' * 42), txt('а' * 42), txt('## Чепуха\n- x'),
+               txt('## Чепуха')])
+h = Harness(llm, context_tokens_user=60, compact_keep=10, prompts=PROMPTS)
+h.handle(20, 'у' * 42)
+h.handle(20, 'а' * 42)
+check('п120: e2e «## Чепуха» — чекпоинта нет (фолбэк)',
+      not h.sessions.get(20).history[0]['content'].startswith(CHECKPOINT_MARK))
+check('п120: e2e «## Чепуха» — NUDGE был',
+      NUDGE in llm.calls[3]['messages'][-1]['content'])
+
+# e2e: точный ###-заголовок — чекпоинт собран
+llm = FakeLLM([txt('о' * 42), txt('а' * 42), txt('### Completed\n- готово')])
+h = Harness(llm, context_tokens_user=60, compact_keep=10, prompts=PROMPTS)
+h.handle(20, 'у' * 42)
+h.handle(20, 'а' * 42)
+check('п120: e2e ###-заголовок — чекпоинт собран',
+      h.sessions.get(20).history[0]['content'].startswith(CHECKPOINT_MARK))
+
+# журнал: заполненный шаблон после валидации — полный текст
+class _Cap(logging.Handler):
+    def __init__(self):
+        logging.Handler.__init__(self, logging.INFO)
+        self.msgs = []
+
+    def emit(self, record):
+        self.msgs.append(record.getMessage())
+
+
+cap = _Cap()
+log = logging.getLogger('tg_cli')
+log.setLevel(logging.INFO)
+log.addHandler(cap)
+try:
+    llm = FakeLLM([txt('о' * 42), txt('а' * 42), txt(GOOD)])
+    h = Harness(llm, context_tokens_user=60, compact_keep=10, prompts=PROMPTS)
+    h.handle(20, 'у' * 42)
+    h.handle(20, 'а' * 42)
+finally:
+    log.removeHandler(cap)
+check('п120: журнал — заполненный шаблон после валидации (полный текст)',
+      any('сводка компактификации после валидации' in m and GOOD in m
+          for m in cap.msgs))
 
 # Итог
 print()

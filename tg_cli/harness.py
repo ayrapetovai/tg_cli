@@ -807,7 +807,10 @@ SUMMARY_FRAME_PRIMARY = (
 
 # Режим обновления (вторая и последующие компактификации): чекпоинт
 # обновляется в один консолидированный SUMMARY; новая история
-# приоритетнее старой.
+# приоритетнее старой. п120 (сверка с opencode, решение владельца
+# 2026-12-26): добавлена строка про обёртки прежнего чекпоинта
+# (compaction.ts buildPrompt, update-вариант, не-jobs) — модель не
+# воспроизводит <conversation-checkpoint>/<summary>/<recent-context>.
 SUMMARY_FRAME_UPDATE = (
     'Update the existing checkpoint in the conversation above into one '
     'consolidated summary.\n'
@@ -818,7 +821,10 @@ SUMMARY_FRAME_UPDATE = (
     'Incorporate newer requirements, decisions, progress, and context. '
     'Reconcile Work State and Next Move: move completed work out of '
     'Active, remove resolved blockers and answered questions, and '
-    'preserve unresolved or pending work.')
+    'preserve unresolved or pending work.\n'
+    'Return only the updated Markdown sections. Do not reproduce the '
+    '`<conversation-checkpoint>`, `<summary>`, or `<recent-context>` '
+    'wrapper tags from the previous checkpoint.')
 
 SUMMARY_VOLUME = (
     'Summarize only what the user and the assistant said and did. Leave '
@@ -870,6 +876,12 @@ SUMMARY_TEMPLATE = (
     '- [facts the next agent cannot continue without and cannot easily '
     'find on its own; or "(none)"]\n'
     '</template>')
+
+# п120 (сверка с opencode, compaction.ts:646): заголовки шаблона для
+# валидации — строки шаблона, начинающиеся с «##» (включая ###);
+# заполненность — точное вхождение строки ответа (strip) в список.
+_SUMMARY_HEADINGS = frozenset(l for l in SUMMARY_TEMPLATE.splitlines()
+                              if l.startswith('##'))
 
 SUMMARY_RULES = (
     'Rules:\n'
@@ -1063,8 +1075,11 @@ def _is_context_overflow(e):
 
 
 def _has_heading(text):
-    """Валидация резюме: хотя бы один заголовок шаблона («## »)."""
-    return any(line.strip().startswith('## ')
+    """Валидация резюме (п120, opencode compaction.ts:646-647): строка
+    ответа с strip() ТОЧНО входит в заголовки шаблона
+    (_SUMMARY_HEADINGS). Произвольный «## Чепуха» заголовком не
+    считается; «### Completed» — считается (входит в заголовки)."""
+    return any(line.strip() in _SUMMARY_HEADINGS
                for line in str(text or '').splitlines())
 
 
@@ -1878,15 +1893,24 @@ class Harness:
         """Вызов суммаризации + валидация + NUDGE. Текст резюме или
         None (сбой: модель недоступна / шаблон не заполнен дважды).
         Служебные токены — в отдельный учёт (не потолок пользователя).
+
+        Решение владельца 2026-12-26: после валидации ВЕСЬ заполненный
+        шаблон пишется в журнал (полным текстом, без превью — сводка
+        есть структурированная мета, правило усечённых превью касалось
+        кода/команд LLM).
         """
         resp = self._summary_call(prompt_msgs)
         text = (resp or {}).get('text') or ''
+        if not _has_heading(text):
+            # шаблон не заполнен — одно напоминание
+            resp = self._summary_call(
+                prompt_msgs + [{'role': 'user', 'content': NUDGE}])
+            text = (resp or {}).get('text') or ''
         if _has_heading(text):
+            _log.info('harness: сводка компактификации после валидации '
+                      '(%s симв.):\n%s', len(text), text)
             return text
-        resp = self._summary_call(prompt_msgs
-                                  + [{'role': 'user', 'content': NUDGE}])
-        text = (resp or {}).get('text') or ''
-        return text if _has_heading(text) else None
+        return None
 
     def _summary_call(self, messages):
         client = self.summary_client or self.client   # фаза 5: модель саммари
