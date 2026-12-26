@@ -533,8 +533,10 @@ class OpsMixin:
 
         Текст уходит в харнес ровно как настоящее сообщение:
         _harness_q → _harness_answer → handle (та же сессия, промпт,
-        инструменты); флаг admin вычисляется автоматически (id в
-        списке админов). В inbox НЕ кладём: inbox — аудит ПОЛУЧЕННЫХ
+        инструменты); автор — owner_id из конфига (хвост п55, решение
+        владельца 2026-12-26), admin — правило автора (author==
+        owner_id, п101, как в обычном потоке). В inbox НЕ кладём:
+        inbox — аудит ПОЛУЧЕННЫХ
         от Telegram сообщений и feed внешних агентов (poll/wait); ask
         — инъекция через сокет, не приём; аудит покрыт лог-строкой и
         историей сессии (текст остаётся в истории — модель помнит).
@@ -567,13 +569,20 @@ class OpsMixin:
             raise CommandError(f'таймаут должен быть от 0 до '
                                f'{ASK_TIMEOUT_MAX:g} секунд: {timeout}')
         slot = {'done': threading.Event(), 'result': None}
-        is_admin = str(chat_id) == self.owner_id
+        # Хвост п55.6 (решение владельца 2026-12-26): автор ask —
+        # owner_id из конфига (демон — та же CLI-программа, конфиг уже
+        # читает): ключ бюджета (bkey=author_id) совпадает с ключом
+        # настоящих сообщений владельца; admin — правило автора (п101:
+        # author==owner_id), как в обычном потоке. owner_id не задан —
+        # старое поведение: автор=чат, admin=False
+        aid = str(self.owner_id) if self.owner_id else str(chat_id)
+        is_admin = aid == self.owner_id
         self.log.info('harness: ask-запрос чат=%s длина=%s админ=%s',
                       chat_id, len(text), is_admin)
         self._harness_q.put((str(chat_id), {
             'text': text,
             'admin': is_admin,
-            'author_id': str(chat_id),   # ID — строки (2026-12-19)
+            'author_id': aid,   # ID — строки (2026-12-19; п55 хвост)
             'message_id': None,
             'ask_slot': slot}))
         deadline = time.time() + timeout

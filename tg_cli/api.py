@@ -532,6 +532,27 @@ class MockApi(TelegramApi):
                     'chat': {'id': params.get('chat_id')},
                     'text': params.get('text')}
 
+        # Хвост п55.6 (решение владельца 2026-12-26): методы, ранее
+        # проваливавшиеся в хвостовой return True — явные (хвост стал
+        # шумным отказом)
+        if method == 'editMessageCaption':
+            return {'message_id': params.get('message_id'),
+                    'date': int(time.time()),
+                    'chat': {'id': params.get('chat_id')},
+                    'caption': params.get('caption')}
+
+        if method == 'editMessageReplyMarkup':
+            return {'message_id': params.get('message_id'),
+                    'date': int(time.time()),
+                    'chat': {'id': params.get('chat_id')}}
+
+        if method == 'copyMessage':
+            self._message_id += 1
+            return {'message_id': self._message_id,
+                    'date': int(time.time()),
+                    'chat': {'id': params.get('chat_id')},
+                    'text': '(демо)'}
+
         if method == 'forwardMessage':
             self._message_id += 1
             return {'message_id': self._message_id, 'date': int(time.time()),
@@ -540,7 +561,14 @@ class MockApi(TelegramApi):
 
         if method in ('sendChatAction', 'deleteMessage', 'pinChatMessage',
                       'unpinChatMessage', 'leaveChat', 'setMyCommands',
-                      'setMessageReaction', 'answerCallbackQuery'):
+                      'setMessageReaction', 'answerCallbackQuery',
+                      'unpinAllChatMessages'):
             return True
 
-        return True
+        # Хвост п55.6 (решение владельца 2026-12-26): ШУМНЫЙ отказ —
+        # неизвестный метод (опечатка сценария или метод Bot API без
+        # демо-покрытия) — ошибка, а не молчаливый «успех» True. Все
+        # методы обёрток TelegramApi покрыты выше явно
+        raise TelegramError(
+            f'MockApi: неизвестный метод {method} — демо-сценарий его '
+            'не покрывает (расширь _fake)')

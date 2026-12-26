@@ -258,6 +258,15 @@ class SnapshotStore:
                 total += e.get('size', 0)
         return total
 
+    def stats(self):
+        """Публичная сводка хранилища (хвост п55.6, решение владельца
+        2026-12-26 — тулзы не трогают приватный _index): число файлов,
+        снимков, байт."""
+        self._load()
+        return {'files': len(self._index),
+                'snapshots': sum(len(v) for v in self._index.values()),
+                'bytes': self.total_size()}
+
 
 def make_store(cfg):
     """SnapshotStore из конфига (harness.snapshot_*; отсутствие

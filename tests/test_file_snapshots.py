@@ -108,6 +108,12 @@ check('snapshots: сводка хранилища',
 r = execute('snapshots', {'path': 'c.txt'}, WD, store=st)
 check('snapshots: файл без снимков — пометка',
       'no snapshots' in r)
+# 3b. stats(): публичный аксессор сводки (хвост п55.6, решение
+# владельца 2026-12-26 — тулза не трогает приватный _index)
+snap = st.stats()
+check('store.stats(): публичная сводка файлов/снимков/байт',
+      snap['files'] >= 1 and snap['snapshots'] >= 1
+      and snap['bytes'] > 0)
 
 # 4. Лимиты: max_mb (не снимаем большой), keep (вытеснение)
 big = TMP / 'big.bin'

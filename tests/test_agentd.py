@@ -868,10 +868,19 @@ assert resp18['chat_id'] == '42', resp18
 # чат ушёл строкой; admin-флаг вычисляется автоматически (42 — админ)
 assert h18.calls18 == [('42', 'привет', True, '42')], h18.calls18
 assert d18.api.sent18 == [('42', 'ответ модели')], d18.api.sent18
-# не-админский id — admin-флаг False
+# хвост п55 (решение владельца 2026-12-26): автор ask — owner_id из
+# конфига (НЕ чат): чат 111 — не владелец, но автор запроса —
+# владелец (его CLI-инструмент), admin — правило автора (True)
 resp18b = d18.op_ask({'chat': 111, 'text': 'здравствуй', 'timeout': 5})
 assert resp18b['timed_out'] is False, resp18b
-assert h18.calls18[-1] == ('111', 'здравствуй', False, '111'), h18.calls18
+assert h18.calls18[-1] == ('111', 'здравствуй', True, '42'), h18.calls18
+# owner_id не задан — старое поведение: автор=чат, admin=False
+d18.owner_id = None
+resp18b2 = d18.op_ask({'chat': 111, 'text': 'без владельца', 'timeout': 5})
+assert resp18b2['timed_out'] is False, resp18b2
+assert h18.calls18[-1] == ('111', 'без владельца', False, '111'), \
+    h18.calls18
+d18.owner_id = '42'   # вернуть (валидация 18d работает на d18)
 # дефолтный таймаут (не передан) — работает
 resp18d0 = d18.op_ask({'chat': 42, 'text': 'дефолт'})
 assert resp18d0['timed_out'] is False, resp18d0

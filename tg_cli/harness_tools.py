@@ -596,11 +596,10 @@ def snapshots_list(arguments, workdir, store=None):
     path = arguments.get('path')
     if not path:
         store.cleanup()
-        files = store._index
-        total = sum(len(v) for v in files.values())
-        return (f'file snapshots: {len(files)} file(s), {total} '
-                f'snapshot(s), {store.total_size()} bytes '
-                f'({store.root})')
+        st = store.stats()    # публичный аксессор (хвост п55.6)
+        return (f"file snapshots: {st['files']} file(s), "
+                f"{st['snapshots']} snapshot(s), {st['bytes']} bytes "
+                f"({store.root})")
     abs_path = _resolve(path, workdir)
     entries = store.list_snapshots(abs_path)
     if not entries:
