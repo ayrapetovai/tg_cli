@@ -16,6 +16,10 @@
 "msg_colors": true,
 // Голос Piper для синтеза речи (tts setup; null — дефолтный)
 "tts_voice": null,
+// Модель распознавания речи (voice setup; null — дефолтная small)
+"voice_model": null,
+// Язык распознавания речи (null — русский; пустая строка — авто-определение)
+"voice_language": null,
 // Потолок объёма истории REPL (МБ; chatting; 0 — лимит выключен)
 "history_max_mb": 100,
 // Потолок числа записей истории REPL (chatting; 0 — лимит выключен)

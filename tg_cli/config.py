@@ -509,6 +509,12 @@ class Config:
             'msg_colors': True,      # текст сообщений: собеседник зелёный,
                                      # своё красным (команда colors)
             'tts_voice': None,       # голос Piper для синтеза речи (tts setup)
+            # Распознавание речи (читает voice.py; п137 — ключи в схеме,
+            # иначе load() отбрасывает их из файла как «неизвестные»):
+            # модель — имя faster-whisper (None — small); язык — явный
+            # (None — ru, пустая строка — авто-определение)
+            'voice_model': None,
+            'voice_language': None,
             # Лимиты историй (≤0 — соответствующий лимит выключен):
             'history_max_mb': 100,        # история REPL (chatting), МБ
             'history_max_messages': 10000,  # ... сообщений
