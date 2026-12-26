@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты гейта белого списка agent serve (п126).
+"""Юнит-тесты гейта белого списка agent serve (п126/п142).
 
 Решение владельца (2026-12-26): заданного owner_id в конфиге
-достаточно для запуска демона — фолбэк: ни списка, ни --open, но
-owner_id задан → белый список = только владелец. Приоритет:
---allow (CLI) > agent_allow (конфиг) > owner_id (фолбэк). --open
-совместим с owner_id (конфликт только у --open со списком).
+достаточно для запуска демона — фолбэк: ни agent_allow, но owner_id
+задан → белый список = только владелец. Приоритет: agent_allow
+(конфиг) > owner_id (фолбэк). Решение владельца (2026-12-27, п142):
+флаги --allow/--open удалены — белый список задаётся только
+конфигом; запуск с флагом — ошибка позиционных аргументов.
 
 Демон не запускается (герметично: без сокетов и сети): AgentDaemon,
 client_call и spawn_detached — стабы; токен — MemoryStore.
@@ -136,15 +137,24 @@ filt, mode = run_serve([], make_cfg(owner=OWNER))
 check('serve: owner_id — фолбэк (список = владелец)',
       filt == {OWNER} and mode == 'allow')
 
-# 2. --allow перекрывает owner_id (приоритет CLI)
-filt, mode = run_serve(['--allow', '111,222'], make_cfg(owner=OWNER))
-check('serve: --allow приоритетнее owner_id',
-      filt == {'111', '222'} and mode == 'allow')
+# 2. п142: --allow больше не принимается — флаг уходит в позиционные
+#    аргументы → ошибка (даже при заданном owner_id)
+try:
+    run_serve(['--allow', '111,222'], make_cfg(owner=OWNER))
+    check('serve: --allow удалён (ошибка позиционных аргументов)', False)
+except CommandError as e:
+    check('serve: --allow удалён (ошибка позиционных аргументов)',
+          'позиционных аргументов' in str(e))
 
 # 3. agent_allow приоритетнее owner_id
 filt, mode = run_serve([], make_cfg(owner=OWNER, allow=['111']))
 check('serve: agent_allow приоритетнее owner_id',
       filt == {'111'} and mode == 'allow')
+
+# 3a. agent_allow пустой список — Config.agent_allow → None: фолбэк
+filt, mode = run_serve([], make_cfg(owner=OWNER, allow=[]))
+check('serve: agent_allow пустой — фолбэк owner_id',
+      filt == {OWNER} and mode == 'allow')
 
 # 4. Ничего не задано (owner_id нет/пуст) — ошибка с упоминанием
 #    owner_id (fail-closed не сломан)
@@ -156,19 +166,16 @@ for owner in (None, ''):
         check(f'serve: owner_id={owner!r} — отказ',
               'Белый список не задан' in str(e) and 'owner_id' in str(e))
 
-# 5. --open совместим с owner_id (для всех, без фильтра)
-filt, mode = run_serve(['--open'], make_cfg(owner=OWNER))
-check('serve: --open + owner_id — режим open, без фильтра',
-      filt is None and mode == 'open')
-
-# 6. --open со списком — по-прежнему конфликт (страж существующего)
+# 5. п142: --open больше не принимается — режим open недоступен из
+#    serve (белый список только конфиг); запуск с флагом — ошибка
 try:
-    run_serve(['--open', '--allow', '111'], make_cfg(owner=OWNER))
-    check('serve: --open + список — конфликт', False)
+    run_serve(['--open'], make_cfg(owner=OWNER))
+    check('serve: --open удалён (ошибка позиционных аргументов)', False)
 except CommandError as e:
-    check('serve: --open + список — конфликт', 'несовместим' in str(e))
+    check('serve: --open удалён (ошибка позиционных аргументов)',
+          'позиционных аргументов' in str(e))
 
-# 7. Квитанция detached: allow отражает фолбэк (список = владелец)
+# 6. Квитанция detached: allow отражает фолбэк (список = владелец)
 _CALLS = []
 
 

@@ -39,7 +39,7 @@ def cli(*args):
     return r.returncode, (r.stdout or '') + (r.stderr or '')
 
 # демон пишет старт в лог (п121: logs.jsonl, JSONL)
-rc, out = cli('agent', 'serve', '--detach', '--open')
+rc, out = cli('agent', 'serve', '--detach')
 print('serve:', rc, out.strip()[:120])
 log = tmp / 'logs.jsonl'
 # п60: появление лога — опросом, не сном (serve --detach уже дождался

@@ -727,11 +727,10 @@ print('2i. п127 OK: ID владельца в bot-режиме — видимы�
       ' в owner_id, повтор при не-числе, пропуск/подсказка, очистка'
       ' остатков вставки')
 
-# 2j. п130: подсказка «далее» — п126 (owner_id в конфиге достаточно
-#     для запуска демона) и п127 (ID спрашивают при установке): ID
-#     внесён — в подсказке нет --allow; ID пропущен — --allow ID +
-#     подсказка про owner_id; существующий конфиг с agent_allow
-#     (без owner_id) — подсказка без --allow
+# 2j. п130/п142: подсказка «далее» — белый список только конфиг
+#     (п126: owner_id достаточно для запуска демона; п142: флаги
+#     --allow/--open удалены): ID внесён или есть agent_allow —
+#     простая команда; ID пропущен — подсказка вписать owner_id
 del bot_calls[:]
 rc, out = _run_bot_setup(['1', 'n', 'y', '473734258', 'y'],
                          ['tok-bot-7'], 'cfg_hint_owner')
@@ -746,9 +745,9 @@ rc, out = _run_bot_setup(['1', 'n', 'y', ''], ['tok-bot-8'],
 assert rc == 0, out
 line = next(ln for ln in out.splitlines()
             if 'agent serve --detach' in ln)
-assert '--allow ID' in line and 'owner_id' in line, out
+assert '--allow' not in line and 'owner_id' in line, out
 
-# существующий конфиг с agent_allow — белый список задан: без --allow
+# существующий конфиг с agent_allow — белый список задан: простая команда
 al_dir = TMP / 'cfg_hint_allow'
 al_dir.mkdir()
 (al_dir / 'config.jsonc').write_text(
@@ -760,9 +759,8 @@ line = next(ln for ln in out.splitlines()
             if 'agent serve --detach' in ln)
 assert '--allow' not in line, out
 
-print('2j. п130 OK: подсказка «далее» — ID внесён/agent_allow — '
-      'простая команда; ID пропущен — --allow ID + подсказка про '
-      'owner_id')
+print('2j. п130/п142 OK: подсказка «далее» — ID внесён/agent_allow — '
+      'простая команда; ID пропущен — подсказка вписать owner_id')
 
 # 2k. п132: предложение харнеса в режимах с бот-бэкендом — «Включить
 #     харнес? [Y/n]» (Enter — да); «да» — base_url/model/контекст

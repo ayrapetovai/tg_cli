@@ -49,8 +49,7 @@ install (решение владельца, п47 PROPOSALS.md):
   Демон НЕ запускается автоматически (решение владельца): заполнив
   плейсхолдеры в конфиге (<LLM API URL>, <имя модели>), запусти
   вручную — python main.py agent serve --detach: белый список —
-  owner_id в конфиге (достаточно его) либо --allow ID / --open
-  (п126).
+  agent_allow или owner_id в конфиге (п126/п142).
   Токен бота в конфиге не заполняется (п106): его вводят отдельным
   шагом настройки/login (скрытый prompt → keyring).
 
@@ -574,8 +573,7 @@ def _offer_owner_id_manual(cfg_path):
     if not uid:
         print('    пропущено: owner_id не задан — впиши свой ID в'
               ' конфиг позже ("owner_id": "<ID>"); с заданным'
-              ' owner_id демон стартует без --allow (белый список —'
-              ' владелец)')
+              ' owner_id демон стартует (белый список — владелец)')
         return
     print(f'  Твой ID: {uid}')
     _ask_write_owner_id(cfg_path, uid)
@@ -811,11 +809,11 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
               ' хранится в keyring); harness: секция в config.jsonc'
               ' (base_url, model) при enabled: true, ключ endpoint\'а —'
               ' secrets set harness.api_key')
-    # п130: подсказка — п126 (owner_id в конфиге достаточно для
-    # запуска демона: белый список — владелец; --allow — лишь один
-    # из способов) и п127 (ID владельца спрашивают при установке):
-    # белый список уже задан (owner_id / agent_allow) — --allow из
-    # подсказки убираем
+    # п130/п142: подсказка — белый список только конфиг (п126:
+    # owner_id достаточно для запуска демона — белый список —
+    # владелец; п142: флаги --allow/--open удалены): задан
+    # (owner_id / agent_allow) — простая команда; не задан —
+    # подсказка вписать owner_id
     try:
         cfg = Config(str(cfg_path))
         whitelisted = bool(cfg.owner_id) or bool(cfg.agent_allow)
@@ -825,8 +823,8 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
         print('    2. запусти демона: python main.py agent serve --detach')
     else:
         print('    2. запусти демона: python main.py agent serve --detach'
-              ' --allow ID (либо впиши owner_id в config.jsonc — тогда'
-              ' --allow не нужен)')
+              ' — белый список не задан: впиши owner_id (или'
+              ' agent_allow) в config.jsonc')
     return 0
 
 

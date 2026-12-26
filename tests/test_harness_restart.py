@@ -345,13 +345,14 @@ class FakeDaemonCls:
 
 agentd.AgentDaemon = FakeDaemonCls
 (TMP / 'cfg13.json').write_text(json.dumps(
-    {'token': 'x', 'agent_port': free_port()}), encoding='utf-8')
+    {'token': 'x', 'agent_port': free_port(),
+     'owner_id': '42'}), encoding='utf-8')
 cfg13 = Config(str(TMP / 'cfg13.json'))
 ctx13 = SimpleNamespace(config=cfg13, api=FakeApi(), exit_code=0)
 os.environ[agentd.RESTART_WAIT_ENV] = '1'
 consumed = None
 try:
-    commands_mod._agent_serve(ctx13, ['--open'], None)
+    commands_mod._agent_serve(ctx13, [], None)
     # Захват ДО safety-pop в finally: проверка должна падать без фикса
     consumed = agentd.RESTART_WAIT_ENV not in os.environ
 finally:
@@ -665,12 +666,13 @@ class _BoomDaemon:
 
 agentd.AgentDaemon = _BoomDaemon
 (TMP / 'cfg17.json').write_text(json.dumps(
-    {'token': 'x', 'agent_port': free_port()}), encoding='utf-8')
+    {'token': 'x', 'agent_port': free_port(),
+     'owner_id': '42'}), encoding='utf-8')
 ctx17 = SimpleNamespace(config=Config(str(TMP / 'cfg17.json')),
                         api=FakeApi(), exit_code=0)
 raised17 = False
 try:
-    commands_mod._agent_serve(ctx17, ['--open'], None)
+    commands_mod._agent_serve(ctx17, [], None)
 except OSError:
     raised17 = True
 finally:
@@ -777,7 +779,7 @@ agentd.AgentDaemon = FakeDaemonCls18
 os.environ[agentd.RESTART_REPORT_ENV] = '111'
 consumed18 = None
 try:
-    commands_mod._agent_serve(ctx13, ['--open'], None)
+    commands_mod._agent_serve(ctx13, [], None)
     # Захват до safety-pop в finally: проверка должна падать без проводки
     consumed18 = agentd.RESTART_REPORT_ENV not in os.environ
 finally:
@@ -1107,7 +1109,7 @@ agentd.AgentDaemon = FakeDaemonCls20
 os.environ[agentd.RESTART_CONT_ENV] = '555'
 consumed20 = None
 try:
-    commands_mod._agent_serve(ctx13, ['--open'], None)
+    commands_mod._agent_serve(ctx13, [], None)
     # Захват до safety-pop в finally: проверка должна падать без проводки
     consumed20 = agentd.RESTART_CONT_ENV not in os.environ
 finally:

@@ -1824,7 +1824,8 @@ port28 = _s28.getsockname()[1]
 _s28.close()
 tmp28 = Path(tempfile.mkdtemp(prefix='tgcli_unit28_'))
 (tmp28 / 'config.json').write_text(
-    json.dumps({'token': 'X', 'agent_port': port28}), encoding='utf-8')
+    json.dumps({'token': 'X', 'agent_port': port28,
+                'owner_id': '42'}), encoding='utf-8')
 cfg28 = Config(str(tmp28 / 'config.json'))
 ctx28 = NS28(config=cfg28, api=FakeApi(), exit_code=0)
 
@@ -1841,7 +1842,7 @@ real_daemon28 = agentd.AgentDaemon
 agentd.AgentDaemon = _FakeDaemonCls28
 os28.environ[agentd.DETACH_ENV] = '1'
 try:
-    commands28._agent_serve(ctx28, ['--open'], None)
+    commands28._agent_serve(ctx28, [], None)
     consumed28 = agentd.DETACH_ENV not in os28.environ
 finally:
     os28.environ.pop(agentd.DETACH_ENV, None)
