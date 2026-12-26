@@ -36,6 +36,7 @@ from pathlib import Path
 
 from . import __version__
 from . import harness_tools
+from . import jsonc
 from .commands import CommandError
 from .logging_setup import get_logger
 
@@ -57,6 +58,9 @@ COLD_BACKOFF = (2, 8, 32, 128, 512)  # пауза перед попыткой п
 LOST_BACKOFF_CAP = 10      # потолок реконнекта после потери связи (сек)
 POLL = 0.5                 # опрос живости сервера супервайзером (сек)
 RETAINED_TTL_DAYS = 30     # TTL отложенных тулов (SAVED_TTL_MS)
+# Старое имя файла кэша отложенных тулов (до п124, 2026-12-26):
+# при старте мигрирует в mcp-config.jsonc (best effort)
+LEGACY_RETAINED_NAME = 'harness.mcp.json'
 
 
 def cold_retry_delay(failures):
@@ -448,8 +452,10 @@ class McpManager:
     wait_grace — до 2 с от старта демона); отказ холодного старта —
     backoff 2с × 4ⁿ, 6 попыток и капитуляция; потеря связи —
     реконнект 1/2/4/8 с, потолок 10. Отложенные тулзы (retained):
-    удачный tools/list сохраняется в файл (рядом с конфигом, TTL
-    30 дней) и читается при старте ДО соединений — схемы доступны
+    удачный tools/list сохраняется в mcp-config.jsonc рядом с
+    конфигом (JSONC; п124 2026-12-26 — переименование из
+    harness.mcp.json, миграция при старте; TTL 30 дней) и читается
+    при старте ДО соединений — схемы доступны
     сразу, даже если сервер лежит; вызов неподключённого сервера —
     честная ошибка модели, не падение хода.
 
@@ -759,17 +765,44 @@ class McpManager:
         """Читать отложенные тулзы при старте ДО соединений: схемы
         доступны сразу, даже если сервер лежит. Протухшие записи
         (TTL RETAINED_TTL_DAYS — число opencode) выбрасываются при
-        чтении; битый файл/запись — предупреждение в лог."""
+        чтении; битый файл/запись — предупреждение в лог.
+
+        п124 (решение владельца 2026-12-26): файл — mcp-config.jsonc
+        (JSONC — комментарии допустимы); старое имя harness.mcp.json
+        мигрирует: если нового файла нет, а старый есть — содержимое
+        переформатируется (indent; старый файл всегда писался
+        плоским json.dumps — комментариев в нём не было) и переносится
+        на новый путь. Сбой миграции — предупреждение в лог, чтение
+        со старого файла (кэш не теряем)."""
         if not self._retained_path:
             return
+        path = Path(self._retained_path)
+        src = path
+        legacy = path.with_name(LEGACY_RETAINED_NAME)
+        if not path.exists() and legacy.is_file():
+            try:
+                data = jsonc.loads(legacy.read_text(encoding='utf-8'))
+                if not isinstance(data, dict):
+                    raise ValueError('не объект')
+                tmp = str(path) + '.tmp'
+                Path(tmp).write_text(
+                    json.dumps(data, ensure_ascii=False, indent=2),
+                    encoding='utf-8')
+                os.replace(tmp, str(path))
+                legacy.unlink()
+            except (OSError, ValueError) as e:
+                self._log.warning('mcp: не удалось мигрировать файл '
+                                  'отложенных тулов %s → %s: %s '
+                                  '(читаю со старого)', legacy.name,
+                                  path.name, e)
+                src = legacy
         try:
-            raw = json.loads(Path(self._retained_path).read_text(
-                encoding='utf-8'))
+            raw = jsonc.loads(src.read_text(encoding='utf-8'))
         except FileNotFoundError:
             return
         except (OSError, ValueError) as e:
             self._log.warning('mcp: не удалось прочитать файл отложенных '
-                              'тулов %s: %s', self._retained_path, e)
+                              'тулов %s: %s', src, e)
             return
         if not isinstance(raw, dict):
             self._log.warning('mcp: мусор в файле отложенных тулов — '
@@ -799,25 +832,45 @@ class McpManager:
         файла — под локом: два сервера, подключающихся одновременно
         (параллельные супервайзеры), иначе затёрли бы записи друг
         друга. Реестр в памяти обновляем сразу — схемы не должны
-        зависеть от удачи записи файла."""
+        зависеть от удачи записи файла.
+
+        п124: файл — JSONC (mcp-config.jsonc). Запись — хирургическая
+        (jsonc.sync_text: комментарии неизменённых фрагментов
+        выживают — образец Config.save, п122); нет файла/мусор/
+        несколько полей в одной строке — полная перезапись
+        json.dumps (indent 2)."""
         if not self._retained_path:
             return
         with self._state_lock:
             self._retained[str(name)] = tools
             try:
+                path = Path(self._retained_path)
                 data = {}
-                try:
-                    raw = json.loads(Path(self._retained_path).read_text(
-                        encoding='utf-8'))
-                    if isinstance(raw, dict):
-                        data = raw
-                except (OSError, ValueError):
-                    pass    # нет файла/мусор — начинаем заново
+                raw = None
+                if path.is_file():
+                    try:
+                        raw = path.read_text(encoding='utf-8')
+                        parsed = jsonc.loads(raw)
+                        if isinstance(parsed, dict):
+                            data = parsed
+                    except (OSError, ValueError):
+                        raw = None    # мусор — начинаем заново
                 data[str(name)] = {'tools': tools, 'ts': time.time()}
-                tmp = str(self._retained_path) + '.tmp'
-                Path(tmp).write_text(json.dumps(data, ensure_ascii=False),
-                                     encoding='utf-8')
-                os.replace(tmp, str(self._retained_path))
+                new_text = None
+                if raw is not None:
+                    try:
+                        new_text, _added, _removed = jsonc.sync_text(
+                            raw, data)
+                    except (OSError, ValueError):
+                        new_text = None   # правка недоступна — целиком
+                if new_text is None:
+                    new_text = json.dumps(data, ensure_ascii=False,
+                                          indent=2)
+                elif new_text == raw:
+                    return    # без изменений — файл не трогаем
+                tmp = str(path) + '.tmp'
+                Path(tmp).write_text(new_text, encoding='utf-8')
+                os.replace(tmp, str(path))
             except OSError as e:
                 self._log.warning('mcp %s: не удалось сохранить отложенные '
                                   'тулзы: %s', name, e)

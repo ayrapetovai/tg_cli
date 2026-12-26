@@ -9,7 +9,8 @@
 не ошибка; битый SQLite — skipped с причиной; dest-каталог/нет каталога
 данных — ошибка; атомарная замена существующего архива. Restore:
 round-trip; существующие файлы/каталог в .bak (replaced); zip-slip
-отклонён ЦЕЛИКОМ; незнакомые записи — ignored; не-zip/нет файла —
+отклонён ЦЕЛИКОМ; незнакомые записи — ignored; легаси-роль кэша MCP
+harness.mcp.json → mcp-config.jsonc (п124); не-zip/нет файла —
 ошибка; config.json не в архиве — текущий конфиг не тронут. CLI:
 парсинг аргументов _agent_backup/_agent_restore; гейт restore «демон
 остановлен» (запущен/не отвечает/остановлен); диспетчер cmd_agent
@@ -74,7 +75,7 @@ def make_data_dir(name, *, with_snap=True, with_models=True):
     mk_sqlite(d / 'chat_history.db', 'ch', ['history-row'])
     (d / 'logs.jsonl').write_text('{"n": 1}\n', encoding='utf-8')
     (d / 'logs.jsonl.1').write_text('{"n": 0}\n', encoding='utf-8')
-    (d / 'harness.mcp.json').write_text('{}', encoding='utf-8')
+    (d / 'mcp-config.jsonc').write_text('{}', encoding='utf-8')
     if with_snap:
         (d / 'file_snapshots').mkdir()
         (d / 'file_snapshots' / 'snap1.txt').write_text('snap-a',
@@ -114,7 +115,7 @@ check('backup: bytes == размер файла', rec1['bytes'] == dest1.stat().
 names1 = rec1.get('files')
 check('backup: files == содержимое zip', names1 == zip_names(dest1))
 expected = {'config.json', 'runtime.db', 'harness.session', 'chat_history.db',
-            'logs.jsonl', 'logs.jsonl.1', 'harness.mcp.json',
+            'logs.jsonl', 'logs.jsonl.1', 'mcp-config.jsonc',
             'file_snapshots/snap1.txt', 'file_snapshots/sub/snap2.txt'}
 check('backup: точный состав (роли)', set(names1) == expected)
 check('backup: models/ исключены',
@@ -292,6 +293,21 @@ check('restore: незнакомые не извлечены',
       not (d12 / 'readme.txt').exists() and not (d12 / 'weird').exists())
 check('restore: известная роль восстановлена',
       (d12 / 'config.json').read_text(encoding='utf-8') == '{"agent_port": 1}')
+
+# 12b. п124: легаси-роль кэша MCP (harness.mcp.json — архивы до
+# переименования) восстанавливается в mcp-config.jsonc
+d12b = TMP / 'd12b'
+d12b.mkdir()
+cfg12b = Config(path=str(d12b / 'config.json'))
+old_zip = TMP / 'old_mcp_role.zip'
+with zipfile.ZipFile(old_zip, 'w') as zf:
+    zf.writestr('config.json', '{"agent_port": 2}')
+    zf.writestr('harness.mcp.json', '{}')
+rec12b = backup.restore_data(cfg12b, old_zip)
+check('restore: легаси-роль harness.mcp.json → mcp-config.jsonc',
+      'harness.mcp.json' in rec12b.get('restored', [])
+      and (d12b / 'mcp-config.jsonc').read_text(encoding='utf-8') == '{}'
+      and not (d12b / 'harness.mcp.json').exists())
 
 # 13. Ошибки архива: не-zip, нет файла
 try:

@@ -1512,8 +1512,10 @@ prompts/resources. Elicitation и sampling — вне объёма.
   правки конфига и рестарта демона); после реконнекта —
   tools/list и обновление схем.
 - Отложенные тулзы (retained): успешный tools/list сохраняется в
-  `~/.tg_cli/harness.mcp.json` (рядом с harness.session):
-  {сервер: {tools, ts}}; TTL 30 дней (число opencode) — протухшие
+  `~/.tg_cli/mcp-config.jsonc` (JSONC, рядом с конфигом; п124
+  2026-12-26 — переименование из harness.mcp.json, миграция при
+  старте): {сервер: {tools, ts}}; TTL 30 дней (число opencode) —
+  протухшие
   записи выбрасываются при чтении; читается при старте ДО
   соединений — схемы доступны сразу, даже если сервер лежит;
   вызов неподключённого сервера — честная ошибка модели
@@ -1556,7 +1558,8 @@ prompts/resources. Elicitation и sampling — вне объёма.
    (STARTUP_GRACE_MS), не конфиг-ключ; handshake-таймаут фикс
    10 с в MVP (30 с у opencode — под медленные remote),
    конфиг-ключ добавим, если реальные серверы упрутся.
-4. harness.mcp.json — да; per-server записей достаточно (один
+4. mcp-config.jsonc (до п124 2026-12-26 — harness.mcp.json) — да;
+   per-server записей достаточно (один
    workspace, креденшлов в MVP нет); TTL 30 дней (число opencode).
 5. Картинки отложены в фазу 5: tool-сообщения OpenAI API
    текстовые; путь картинок харнеса — через части user-сообщения

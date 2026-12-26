@@ -50,7 +50,8 @@ uninstall:
   2. удаление runtime-файлов каталога конфига (config.json*,
       journal.log* с legacy client.log*,
      harness.session* c sidecar'ами SQLite, chat_history.db* c
-     sidecar'ами, harness.mcp.json*, harness.usage.json*, user.session*,
+     sidecar'ами, mcp-config.jsonc* с legacy harness.mcp.json*,
+     harness.usage.json*, user.session*,
      history.txt, schedule.json, agentd.offset.json*) и каталогов file_snapshots/, models/
      (голос/TTS);
   3. чистка __pycache__ в репозитории (скрытые каталоги и venv не
@@ -96,8 +97,10 @@ OPTIONAL_COMPONENTS = (
 # (ничто из этого не под контролем версий; каталог репозитория не трогаем)
 # chat_history.db* — история чатов + sidecar'ы -wal/-shm (фикс
 # 2026-12-21: не покрывалась — после uninstall оставалась полная
-# история чатов); harness.mcp.json* — кэш отложенных тулов MCP
-# (фикс 2026-12-21: не покрывалась — кэш оставался на диске);
+# история чатов); mcp-config.jsonc* и легаси harness.mcp.json* —
+# кэш отложенных тулов MCP (фикс 2026-12-21: не покрывалась — кэш
+# оставался на диске; п124 2026-12-26: переименование в
+# mcp-config.jsonc, старое имя чистится как легаси);
 # runtime.db* — реестр рантайм-данных (п108 клиент; п108.2 —
 # демон-писатель: баны/незнакомцы/очередь/расписание); schedule.json,
 # client.log*, harness.usage.json*, agentd.offset.json* — легаси
@@ -107,7 +110,8 @@ OPTIONAL_COMPONENTS = (
 RUNTIME_FILE_GLOBS = ('config.json*', 'logs.jsonl*', 'journal.log*',
                       'client.log*',
                       'harness.session*',
-                      'chat_history.db*', 'harness.mcp.json*',
+                      'chat_history.db*', 'mcp-config.jsonc*',
+                      'harness.mcp.json*',
                       'user.session*', 'history.txt', 'schedule.json',
                       'harness.usage.json*', 'agentd.offset.json*',
                       'runtime.db*')

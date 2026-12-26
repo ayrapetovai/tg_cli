@@ -2706,7 +2706,7 @@ def _agent_backup(ctx, args, ui):
 
     Состав (согласован владельцем): персистентное состояние рядом с
     конфигом — config.jsonc, runtime.db, harness.session,
-    chat_history.db, logs.jsonl (+ротации), harness.mcp.json,
+    chat_history.db, logs.jsonl (+ротации), mcp-config.jsonc,
     file_snapshots/. Исключены models/ (большие, перекачиваются) и
     user.session (чувствительный); секретов на диске нет (п106:
     keyring). SQLite-файлы — копия через backup API: консистентный

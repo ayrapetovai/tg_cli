@@ -512,8 +512,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # асинхронный (потоки-супервайзеры; ход ждёт новые
             # серверы grace'ом — wait_grace в _harness_loop); отказ
             # сервера — backoff-повторы, остальные стартуют.
-            # Отложенные тулзы: harness.mcp.json рядом с конфигом
-            # (как harness.session; TTL 30 дней)
+            # Отложенные тулзы: mcp-config.jsonc рядом с конфигом
+            # (JSONC; п124 2026-12-26 — переименование из
+            # harness.mcp.json, миграция при старте; TTL 30 дней)
             self._mcp = McpManager(
                 self.cfg.harness_mcp,
                 call_timeout=self.cfg.harness_mcp_call_timeout,
@@ -521,7 +522,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 base_schemas=self._tool_schemas,
                 sink=self._tool_schemas,
                 retained_path=(Path(self.cfg.path).parent
-                               / 'harness.mcp.json'))
+                               / 'mcp-config.jsonc'))
             self._mcp.start_all()
             # Дневной потолок websearch (п48): счётчик в памяти,
             # сброс при рестарте — как TokenBudget; инструменты

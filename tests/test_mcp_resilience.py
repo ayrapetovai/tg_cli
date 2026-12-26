@@ -4,9 +4,11 @@
 
 Матрица: числа backoff (холодный старт 2с × 4ⁿ, 6 попыток и
 капитуляция; реконнект 1/2/4/8 с, потолок 10 — числа opencode
-resilience.ts); отложенные тулзы harness.mcp.json (чтение до
-соединений, TTL 30 дней, битый файл, сохранение при успехе,
-disabled не воскрешает, одновременная запись двух серверов);
+resilience.ts); отложенные тулзы mcp-config.jsonc (JSONC: чтение
+до соединений с комментариями, TTL 30 дней, битый файл, сохранение
+при успехе с хирургией — комментарии выживают, disabled не
+воскрешает, одновременная запись двух серверов; п124 — миграция
+из harness.mcp.json);
 вызов лежащего сервера — честная ошибка модели; капитуляция после
 N попыток; реконнект после смерти сервера; grace хода (медленный
 сервер не блокирует сессию); остановка при дренаже (супервайзеры
@@ -36,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd
+from tg_cli import jsonc
 from tg_cli import mcp as mcp_mod
 from tg_cli.commands import CommandError
 from tg_cli.config import Config
@@ -143,16 +146,20 @@ check('реконнект: 1/2/4/8 с, потолок 10',
 tools = [{'name': 'echo', 'description': 'эхо',
           'inputSchema': {'type': 'object', 'properties': {}}}]
 now = time.time()
-RET = TMP / 'harness.mcp.json'
-RET.write_text(json.dumps(
-    {'live': {'tools': tools, 'ts': now},
-     'stale': {'tools': tools, 'ts': now - 31 * 86400}}),
-    encoding='utf-8')
+RET = TMP / 'mcp-config.jsonc'
+# п124: файл — JSONC; комментарий в файле не мешает чтению
+RET.write_text('// отложенные тулзы (тест JSONC)\n'
+               + json.dumps(
+                   {'live': {'tools': tools, 'ts': now},
+                    'stale': {'tools': tools,
+                              'ts': now - 31 * 86400}}),
+               encoding='utf-8')
 sink = []
 mgr = McpManager({'live': {'command': ['tgcli-нет']},
                   'stale': {'command': ['tgcli-нет']}},
                  retained_path=RET, sink=sink)
-check('retained: схемы видны до соединений, протухшее выбито',
+check('retained: JSONC (комментарии) — схемы видны до соединений, '
+      'протухшее выбито',
       [s['function']['name'] for s in sink] == ['mcp__live__echo'])
 try:
     mgr.call('mcp__live__echo', {})
@@ -190,10 +197,35 @@ mgr = McpManager({'srv1': {'command': [sys.executable, str(FAKE)]},
                  retained_path=RET4, sink=sink)
 mgr.start_all()
 ok = wait_for(lambda: mgr.tool_count == 4, timeout=15)
-data = json.loads(RET4.read_text(encoding='utf-8')) \
+data = jsonc.loads(RET4.read_text(encoding='utf-8')) \
     if RET4.exists() else {}
 check('retained: одновременные подключения — обе записи в файле',
       ok and sorted(data) == ['srv1', 'srv2'])
+mgr.stop_all()
+
+# 2d. п124: миграция старого кэша (harness.mcp.json → mcp-config.jsonc):
+# нового файла нет, старый есть — содержимое переформатировано и
+# перенесено; чтение с TTL как обычно
+mig_dir = TMP / 'mig'
+mig_dir.mkdir()
+old_ret = mig_dir / 'harness.mcp.json'
+new_ret = mig_dir / 'mcp-config.jsonc'
+now2 = time.time()
+old_ret.write_text(json.dumps(
+    {'live': {'tools': tools, 'ts': now2},
+     'stale': {'tools': tools, 'ts': now2 - 31 * 86400}}),
+    encoding='utf-8')
+sink = []
+mgr = McpManager({'live': {'command': ['tgcli-нет']}},
+                 retained_path=new_ret, sink=sink)
+mig = jsonc.loads(new_ret.read_text(encoding='utf-8')) \
+    if new_ret.is_file() else {}
+check('миграция: старый файл → новый (indent, данные и ts целы)',
+      not old_ret.exists() and new_ret.is_file()
+      and sorted(mig) == ['live', 'stale']
+      and abs(mig.get('live', {}).get('ts', 0) - now2) < 120)
+check('миграция: чтение с TTL — свежая схема видна до соединений',
+      [s['function']['name'] for s in sink] == ['mcp__live__echo'])
 mgr.stop_all()
 
 # 3. Отложенные тулзы: сохранение при удачном подключении
@@ -204,13 +236,32 @@ mgr = McpManager({'fake': {'command': [sys.executable, str(FAKE)]}},
 mgr.start_all()
 check('retained: сохранены тулы успешного списка',
       wait_for(lambda: RET2.exists(), timeout=10))
-data = json.loads(RET2.read_text(encoding='utf-8'))
+data = jsonc.loads(RET2.read_text(encoding='utf-8'))
 check('retained: структура записи {tools, ts}',
       isinstance(data.get('fake'), dict)
       and [t['name'] for t in data['fake']['tools']] == ['echo', 'crash']
       and data['fake']['ts'] > time.time() - 60)
 check('retained: тулы подключённого сервера в реестре',
       wait_for(lambda: mgr.tool_count == 2, timeout=10))
+mgr.stop_all()
+
+# 3b. п124: запись — хирургическая (JSONC): комментарий владельца в
+# неизменённом фрагменте выживает, новый сервер добавляется
+RET5 = TMP / 'retained_jsonc.jsonc'
+RET5.write_text('{\n  // комментарий владельца\n  "a": '
+                + json.dumps({'tools': tools, 'ts': now}) + '\n}\n',
+                encoding='utf-8')
+sink = []
+mgr = McpManager({'fake': {'command': [sys.executable, str(FAKE)]}},
+                 retained_path=RET5, sink=sink)
+mgr.start_all()
+ok = wait_for(lambda: RET5.exists()
+              and '"fake"' in RET5.read_text(encoding='utf-8'),
+              timeout=10)
+text5 = RET5.read_text(encoding='utf-8')
+check('JSONC: хирургическая запись — комментарий выжил, сервер добавлен',
+      ok and '// комментарий владельца' in text5
+      and sorted(jsonc.loads(text5)) == ['a', 'fake'])
 mgr.stop_all()
 
 
@@ -387,8 +438,8 @@ st = d.op_status({})
 check('демон: agent status — mcp-блок с сервером',
       st.get('mcp', {}).get('slow', {}).get('status')
       in ('connecting', 'connected', 'failed'))
-check('демон: отложенный файл демона — harness.mcp.json рядом с конфигом',
-      (Path(d.cfg.path).parent / 'harness.mcp.json').exists())
+check('демон: отложенный файл демона — mcp-config.jsonc рядом с конфигом',
+      (Path(d.cfg.path).parent / 'mcp-config.jsonc').exists())
 d.shutdown()
 
 print()

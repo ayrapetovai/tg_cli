@@ -4,7 +4,7 @@
 
 Состав архива — персистентное состояние рядом с конфигом:
 config.json, runtime.db, harness.session, chat_history.db,
-logs.jsonl (+ ротации logs.jsonl.N), harness.mcp.json,
+logs.jsonl (+ ротации logs.jsonl.N), mcp-config.jsonc,
 file_snapshots/. Исключены: models/ (модели whisper — большие,
 перекачиваются voice setup) и user.session (MTProto-авторизация —
 чувствительный); секретов на диске нет по построению (п106: keyring)
@@ -52,10 +52,12 @@ _SQLITE_NAMES = frozenset({'runtime.db', 'harness.session',
 _SNAP_DIR = 'file_snapshots'
 
 # Имена-роли в архиве (скалярные файлы; ротации — по маске,
-# file_snapshots — по префиксу)
+# file_snapshots — по префиксу); 'harness.mcp.json' — легаси-роль
+# кэша отложенных тулов (до п124, 2026-12-26): восстанавливается
+# в mcp-config.jsonc (прецедент роли config.json, п122)
 _KNOWN_NAMES = frozenset({'config.json', 'runtime.db', 'harness.session',
                           'chat_history.db', 'logs.jsonl',
-                          'harness.mcp.json'})
+                          'mcp-config.jsonc', 'harness.mcp.json'})
 
 _NOTE = ('секреты (keyring) в архив не входят — на новой машине '
          'вводятся заново (токен и пр.); models/ и user.session '
@@ -89,7 +91,7 @@ def _scalar_files(cfg):
         ('harness.session', Path(hs) if hs else d / 'harness.session'),
         ('chat_history.db', Path(ch) if ch else d / 'chat_history.db'),
         ('logs.jsonl', d / 'logs.jsonl'),
-        ('harness.mcp.json', d / 'harness.mcp.json'),
+        ('mcp-config.jsonc', d / 'mcp-config.jsonc'),
     ]
 
 
@@ -235,8 +237,10 @@ def _target_path(cfg, d, n):
         return Path(ch) if ch else d / 'chat_history.db'
     if n == 'logs.jsonl' or _ROT_RE.match(n):
         return d / n
-    if n == 'harness.mcp.json':
-        return d / 'harness.mcp.json'
+    if n in ('mcp-config.jsonc', 'harness.mcp.json'):
+        # п124 (2026-12-26): переименование — и новая, и легаси-роль
+        # архива восстанавливаются в mcp-config.jsonc
+        return d / 'mcp-config.jsonc'
     return None
 
 

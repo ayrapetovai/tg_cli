@@ -645,7 +645,7 @@ for name in ('config.jsonc', 'config.json', 'journal.log',
              'journal.log.1', 'client.log', 'client.log.1',
              'harness.session', 'harness.session-wal',
              'chat_history.db', 'chat_history.db-wal',
-             'chat_history.db-shm', 'harness.mcp.json',
+             'chat_history.db-shm', 'mcp-config.jsonc', 'harness.mcp.json',
              'harness.usage.json', 'history.txt', 'schedule.json',
              'user.session', 'agentd.offset.json', 'config.jsonc.tmp',
              'config.json.tmp'):
