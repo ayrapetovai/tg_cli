@@ -916,8 +916,8 @@ join-ятся пробелами): `send 123 привет как дела`.
 {
   "files_retention_days": 30,
   "backend": "bot",
-  "user_throttle_min": 0,
-  "user_throttle_max": 0,
+  "user_throttle_min": 3,
+  "user_throttle_max": 10,
   "msg_colors": true,
   "tts_voice": null,
   "history_max_mb": 100,

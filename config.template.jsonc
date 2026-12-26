@@ -7,9 +7,9 @@
 // Активный бэкенд: 'bot' | 'user'
 "backend": "bot",
 // Анти-flood: минимальная пауза между отправками, сек (0 — выключено)
-"user_throttle_min": 0,
+"user_throttle_min": 3,
 // Анти-flood: максимальная пауза между отправками, сек (0 — выключено)
-"user_throttle_max": 0,
+"user_throttle_max": 10,
 // Dual-режим: постоянный user-клиент (Telethon) в дополнение к боту
 "user_login_enabled": false,
 // Раскраска текста сообщений: собеседник зелёный, своё красным (команда colors)

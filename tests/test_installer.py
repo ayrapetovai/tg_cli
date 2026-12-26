@@ -120,6 +120,15 @@ for key in ('base_url', 'model'):
 assert tpl['agent_port'] == 8765
 assert tpl['log_max_mb'] == 5 and tpl['log_backups'] == 3
 assert tpl['harness']['enabled'] is False
+# п134: ЗНАЧЕНИЯ шаблона == дефолтам кода (гейт сверял только
+# множества полей — расхождение значений оставалось невидимым: шаблон
+# нёс user_throttle 0/0 при дефолтах кода 3/10, п73.1). Harness:
+# base_url/model — плейсхолдеры (проверка выше), остальные — дефолтам
+_mismatch = [k for k in ref if k != 'harness' and tpl.get(k) != ref[k]]
+assert not _mismatch, f'значения шаблона != дефолтам кода: {_mismatch}'
+_hmis = [k for k in ref['harness'] if k not in ('base_url', 'model')
+         and tpl['harness'].get(k) != ref['harness'][k]]
+assert not _hmis, f'harness: значения != дефолтам: {_hmis}'
 assert 'agent_interrupt_words' not in tpl  # п123: параметр удалён — стоп-слово константа кода
 print('1. шаблон OK: все поля конфига, плейсхолдеры (base_url, model),'
       ' секретных полей нет (п106), дефолты сохранены')
