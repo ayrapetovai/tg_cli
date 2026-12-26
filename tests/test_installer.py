@@ -30,7 +30,7 @@ os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import installer
-from tg_cli import security, secrets_store
+from tg_cli import jsonc, security, secrets_store
 from tg_cli.config import Config
 
 # Детерминизм: интерактивная настройка установщика (sys.stdin.isatty)
@@ -71,8 +71,13 @@ def dead_call(cfg, op, params=None, **kw):
 #    полей в схеме нет — п106)
 tpl_path = installer.REPO_DIR / installer.TEMPLATE_NAME
 assert tpl_path.is_file(), f'{tpl_path} — шаблона нет в репозитории'
-tpl = json.loads(tpl_path.read_text(encoding='utf-8'))
+assert installer.TEMPLATE_NAME == 'config.template.jsonc', \
+    installer.TEMPLATE_NAME
+tpl_text = tpl_path.read_text(encoding='utf-8')
+tpl = jsonc.loads(tpl_text)   # п122: шаблон — JSONC (комментарии)
 assert isinstance(tpl, dict)
+# п122 Д4: шаблон — с комментариями по ключам
+assert '//' in tpl_text, 'шаблон без комментариев (п122 Д4)'
 ref = Config(str(TMP / 'ref_нет_такого.json')).data  # дефолты конфига
 assert set(tpl) == set(ref), f'расхождение полей: {set(tpl) ^ set(ref)}'
 assert set(tpl['harness']) == set(ref['harness']), \
@@ -100,15 +105,17 @@ rc, out = quiet(installer.do_install, cfg1, installer.REPO_DIR,
                 dry_run=False)
 assert rc == 0, out
 assert 'keyring (проба хранилища): работает' in out, out
-written = json.loads((cfg1 / 'config.json').read_text(encoding='utf-8'))
-assert written == tpl, 'config.json — не шаблон'
+written_text = (cfg1 / 'config.jsonc').read_text(encoding='utf-8')
+assert written_text == tpl_text, 'config.jsonc — не байт-в-байт шаблон'
+written = jsonc.loads(written_text)
+assert written == tpl, 'config.jsonc — не шаблон (данные)'
 # повторный запуск — существующий конфиг НЕ перезаписан
-(cfg1 / 'config.json').write_text(json.dumps({'token': 'KEEP'}),
-                                  encoding='utf-8')
+(cfg1 / 'config.jsonc').write_text(json.dumps({'token': 'KEEP'}),
+                                   encoding='utf-8')
 rc, out = quiet(installer.do_install, cfg1, installer.REPO_DIR,
                 dry_run=False)
 assert rc == 0 and 'НЕ перезаписан' in out, out
-kept = json.loads((cfg1 / 'config.json').read_text(encoding='utf-8'))
+kept = json.loads((cfg1 / 'config.jsonc').read_text(encoding='utf-8'))
 assert kept['token'] == 'KEEP', kept
 # dry-run — ничего не создано
 dry1 = TMP / 'cfg_dry'
@@ -131,7 +138,7 @@ for field in ('harness.base_url', 'harness.model'):
     assert field in out, out
 full_dir = TMP / 'cfg_full'
 full_dir.mkdir()
-(full_dir / 'config.json').write_text(json.dumps(
+(full_dir / 'config.jsonc').write_text(json.dumps(
     {'harness': {'enabled': True, 'base_url': 'http://x/v1',
                  'model': 'm'}},
     ensure_ascii=False), encoding='utf-8')
@@ -270,8 +277,8 @@ st = secrets_store.default_store()
 assert st.get('token') == 'token-123:abc', out
 assert st.get('user_api_id') == '12345', out
 assert st.get('user_api_hash') == 'hash-32', out
-saved = json.loads((TMP / 'cfg_setup_both' / 'config.json')
-                   .read_text(encoding='utf-8'))
+saved = jsonc.loads((TMP / 'cfg_setup_both' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
 assert saved['backend'] == 'bot' and saved['user_login_enabled'] is True, saved
 # п106: секретных полей в конфиге нет вовсе (значения — keyring)
 assert 'token' not in saved and 'user_api_hash' not in saved, saved
@@ -282,8 +289,8 @@ assert rc == 0, out
 assert 'пропущено: токен не задан' in out, out
 st2 = secrets_store.default_store()
 assert st2.get('token') is None, out
-saved = json.loads((TMP / 'cfg_setup_bot_skip' / 'config.json')
-                   .read_text(encoding='utf-8'))
+saved = jsonc.loads((TMP / 'cfg_setup_bot_skip' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
 assert saved['backend'] == 'bot' and saved['user_login_enabled'] is False, saved
 
 # Режим user: примечание про поллинг; битый api_id — повторный вопрос;
@@ -296,8 +303,8 @@ assert 'должен быть целым числом' in out, out
 st3 = secrets_store.default_store()
 assert st3.get('user_api_id') == '777', out
 assert st3.get('user_api_hash') is None, out
-saved = json.loads((TMP / 'cfg_setup_user' / 'config.json')
-                   .read_text(encoding='utf-8'))
+saved = jsonc.loads((TMP / 'cfg_setup_user' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
 assert saved['backend'] == 'user' and saved['user_login_enabled'] is True, saved
 
 # Без терминала — настройка пропущена (подсказка команд)
@@ -326,7 +333,7 @@ finally:
     builtins.input = _orig_input
 assert rc == 0, out
 assert 'настройка секретов пропущена' in out, out
-assert (TMP / 'cfg_setup_eof' / 'config.json').is_file()
+assert (TMP / 'cfg_setup_eof' / 'config.jsonc').is_file()
 
 print('2f. п103 OK: интерактивная настройка — описание/режим/шаги,'
       ' пропуски, без терминала — пропуск')
@@ -495,8 +502,8 @@ assert admin_calls == [['user', 'login']], out
 assert admin_apis[-1].closed is True, 'клиент сессии не закрыт!'
 assert 'Твой ID: 473734258' in out, out
 assert 'добавлен в owner_id' in out, out
-saved = json.loads((TMP / 'cfg_admin_yes' / 'config.json')
-                   .read_text(encoding='utf-8'))
+saved = jsonc.loads((TMP / 'cfg_admin_yes' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
 assert saved['owner_id'] == '473734258', saved
 
 # «Нет» — подсказка: конфиг и как записать ID вручную; owner_id не тронут
@@ -506,8 +513,8 @@ rc, out = _run_admin_setup(['2', '777', 'y', 'n'],
 assert rc == 0, out
 assert 'Подсказка: конфиг' in out and '"owner_id"' in out, out
 assert '473734258' in out and 'agent stop' in out, out
-saved = json.loads((TMP / 'cfg_admin_no' / 'config.json')
-                   .read_text(encoding='utf-8'))
+saved = jsonc.loads((TMP / 'cfg_admin_no' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
 assert not saved.get('owner_id'), saved
 
 # Логин не удался (ctx._api — None): пометка, вопроса о внесении нет
@@ -535,8 +542,8 @@ rc, out = _run_admin_setup(['2', '777', 'y'], ['tok-e', 'hash-e'],
                            'cfg_admin_eof', eof=True)
 assert rc == 0, out
 assert 'ID в конфиг не внесён' in out and 'Подсказка: конфиг' in out, out
-saved = json.loads((TMP / 'cfg_admin_eof' / 'config.json')
-                   .read_text(encoding='utf-8'))
+saved = jsonc.loads((TMP / 'cfg_admin_eof' / 'config.jsonc')
+                    .read_text(encoding='utf-8'))
 assert not saved.get('owner_id'), saved
 
 # Чужой ID уже задан — без изменений (консервативно, п107); прямой вызов
@@ -609,12 +616,14 @@ print('3. uninstall OK: отказ при живом демоне (ответ и
 # 4. uninstall: демон не мешает — удаление runtime и __pycache__
 u_dir2 = TMP / 'cfg_rm'
 u_dir2.mkdir()
-for name in ('config.json', 'journal.log', 'journal.log.1',
-             'client.log', 'client.log.1', 'harness.session',
-             'harness.session-wal', 'chat_history.db', 'chat_history.db-wal',
-             'chat_history.db-shm', 'harness.mcp.json', 'harness.usage.json',
-             'history.txt', 'schedule.json', 'user.session',
-             'agentd.offset.json', 'config.json.tmp'):
+for name in ('config.jsonc', 'config.json', 'journal.log',
+             'journal.log.1', 'client.log', 'client.log.1',
+             'harness.session', 'harness.session-wal',
+             'chat_history.db', 'chat_history.db-wal',
+             'chat_history.db-shm', 'harness.mcp.json',
+             'harness.usage.json', 'history.txt', 'schedule.json',
+             'user.session', 'agentd.offset.json', 'config.jsonc.tmp',
+             'config.json.tmp'):
     (u_dir2 / name).write_text('x', encoding='utf-8')
 (u_dir2 / 'file_snapshots').mkdir()
 (u_dir2 / 'file_snapshots' / 'a.bin').write_bytes(b'123')

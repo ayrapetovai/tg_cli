@@ -4,10 +4,17 @@
 данные; рантайм-реестры (знакомые файлы/чаты, offset поллинга) живут
 в SQLite runtime.db рядом с конфигом (модуль runtime_store).
 
-Файл: ~/.tg_cli/config.json (путь можно переопределить --config).
+Файл: ~/.tg_cli/config.jsonc — формат JSONC (JSON + комментарии //
+и /* */, п122, решение владельца 2026-12-26): комментарии сохраняются
+при программных изменениях (хирургическая запись, модуль jsonc),
+новое поле дополняется автокомментарием «добавлено <дата>»; путь
+можно переопределить --config (кастомный путь не мигрируется).
+Однократная миграция (Д1, без кода обратной совместимости): если
+config.jsonc нет, а config.json есть — переименование при первом
+обращении к пути по умолчанию; если есть оба — .json игнорируется.
 Секреты (токен, api_id/api_hash/телефон, agent_auth, api_key
 харнеса, ключ websearch) хранятся ТОЛЬКО в keyring (п103 уровень 1 +
-п106, решение владельца 2026-12-24): в схеме config.json секретных
+п106, решение владельца 2026-12-24): в схеме конфига секретных
 полей нет, чтение — только keyring (сервис 'tg-harness'); легаси-
 поля старых конфигов игнорируются, очистка — скрипт migrate_secrets.py
 в корне репозитория. Env-переменная токена (TELEGRAM_BOT_TOKEN)
@@ -21,10 +28,12 @@ import re
 import secrets
 from pathlib import Path
 
-from . import runtime_store, security
+from . import jsonc, runtime_store, security
 from .secrets_store import FIELD_NAMES, SecretError, default_store
 
-DEFAULT_PATH = Path.home() / '.tg_cli' / 'config.json'
+# п122 (решение владельца 2026-12-26): конфиг — JSONC (комментарии);
+# прежнее имя config.json мигрируется однократно (см. docstring)
+DEFAULT_PATH = Path.home() / '.tg_cli' / 'config.jsonc'
 
 # Дефолты секции harness (HARNESS.md, «Конфиг»): ключи файла конфига
 # (секция harness) перекрывают дефолты; отсутствие секции (и файла) —
@@ -464,7 +473,7 @@ def mask_secret_line(text):
 
 # ---- секреты (п103 уровень 1, п106) ------------------------------------------
 # Реестр полей — в secrets_store (SECRET_FIELDS); доступ — только
-# keyring (Config._secret_get); plaintext в config.json не читается:
+# keyring (Config._secret_get); plaintext в конфиге не читается:
 # полей в схеме нет, легаси-значения игнорируются (очистка файла —
 # скрипт migrate_secrets.py).
 
@@ -472,6 +481,17 @@ def mask_secret_line(text):
 class Config:
     def __init__(self, path=None, secrets=None):
         self.path = Path(path) if path else DEFAULT_PATH
+        # п122 Д1: однократная миграция config.json → config.jsonc
+        # (только путь по умолчанию; кастомный --config не трогаем;
+        # обратной совместимости нет: если .jsonc уже есть — .json
+        # игнорируется и не удаляется)
+        if self.path == DEFAULT_PATH and not self.path.exists():
+            legacy = DEFAULT_PATH.with_name('config.json')
+            if legacy.exists():
+                try:
+                    legacy.rename(self.path)
+                except OSError:
+                    pass    # не удалось — load() отработает по умолчанию
         # Хранилище секретов (п103 уровень 1, решение владельца
         # 2026-12-23): keyring по умолчанию (MemoryStore — хук
         # окружения TG_CLI_SECRETS_MEMORY); инъекция Config(secrets=…)
@@ -563,9 +583,12 @@ class Config:
     # ---- чтение/запись ----------------------------------------------------
     def load(self):
         try:
-            # utf-8-sig: терпим BOM (файл мог быть сохранён Блокнотом/PowerShell)
-            with open(self.path, encoding='utf-8-sig') as f:
-                loaded = json.load(f)
+            # utf-8-sig: терпим BOM (файл мог быть сохранён Блокнотом/
+            # PowerShell); newline='': CRLF/LF сохраняются как есть
+            # (п122: хирургическая запись работает со спанами исходного
+            # текста). Формат — JSONC (комментарии // и /* */, п122)
+            with open(self.path, encoding='utf-8-sig', newline='') as f:
+                loaded = jsonc.loads(f.read())
             if isinstance(loaded, dict):
                 # фильтр схемы: неизвестные ключи (в т.ч. легаси
                 # рантайм-данных files/chats/last_offset) — игнорируются
@@ -573,16 +596,36 @@ class Config:
                     {k: v for k, v in loaded.items() if k in self.data})
         except FileNotFoundError:
             pass
-        except (json.JSONDecodeError, OSError):
+        except (jsonc.JsoncError, OSError):
             pass  # битый конфиг не должен ронять клиент
 
     def save(self):
-        # Каталог конфига создаём сразу приватным; файл — 0600
-        # (секретов в файле нет — п106; защита от лишних читателей)
+        # п122 (решение Д3 владельца 2026-12-26): хирургическая запись
+        # с сохранением комментариев (JSONC): неизменённые участки
+        # текста не трогаются, новое поле — с автокомментарием.
+        # Файл отсутствует/не разобран (или точечная правка недоступна —
+        # несколько полей в строке) — полная перезапись json.dump.
+        # Без изменений файл не трогается.
         security.create_private_dir(self.path.parent)
+        raw = None
+        new_text = None
+        if self.path.is_file():
+            try:
+                with open(self.path, encoding='utf-8-sig',
+                          newline='') as f:
+                    raw = f.read()
+                new_text, _added, _removed = jsonc.sync_text(raw,
+                                                             self.data)
+            except (OSError, ValueError):
+                new_text = None
+        if raw is not None and new_text is not None and new_text == raw:
+            return    # нет изменений — файл не трогаем
         tmp = self.path.with_name(self.path.name + '.tmp')
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(self.data, f, ensure_ascii=False, indent=2)
+        with open(tmp, 'w', encoding='utf-8', newline='') as f:
+            if new_text is not None:
+                f.write(new_text)
+            else:
+                json.dump(self.data, f, ensure_ascii=False, indent=2)
         security.harden_file(tmp)
         tmp.replace(self.path)
         security.harden_file(self.path)
@@ -606,7 +649,7 @@ class Config:
 
     def set_token(self, token):
         """Сохранить токен бота: только keyring (п103 уровень 1, п106 —
-        в config.json секретных полей нет)."""
+        в конфиге секретных полей нет)."""
         self._secrets.set('token', token)
 
     def clear_token(self):
@@ -681,7 +724,7 @@ class Config:
     def set_user_api(self, api_id, api_hash):
         """Сохранить API-реквизиты user-режима: только keyring (п103
         уровень 1 — phone/id по решению владельца тоже в keyring;
-        п106 — в config.json полей нет)."""
+        п106 — в конфиге полей нет)."""
         self._secrets.set('user_api_id', str(api_id))
         self._secrets.set('user_api_hash', api_hash)
 
@@ -812,12 +855,12 @@ class Config:
     @property
     def agent_auth(self):
         """Auth-токен сокета агент-демона (строка; None — не задан):
-        keyring (п103 уровень 1, п106 — в config.json поля нет)."""
+        keyring (п103 уровень 1, п106 — в конфиге поля нет)."""
         return self._secret_get('agent_auth')
 
     def ensure_agent_auth(self):
         """Гарантировать auth-токен: нет — сгенерировать и сохранить
-        в keyring (п103 уровень 1, п106 — plaintext в config.json не
+        в keyring (п103 уровень 1, п106 — plaintext в конфиге не
         пишется, поля в схеме нет).
 
         Вызывается на старте agent serve (родителем до spawn); клиенты
@@ -871,7 +914,7 @@ class Config:
     @property
     def harness_api_key(self):
         """Ключ endpoint (строка; None — не задан): keyring (п103
-        уровень 1, п106 — в config.json поля нет)."""
+        уровень 1, п106 — в конфиге поля нет)."""
         return self._secret_get('harness_api_key')
 
     def set_harness_api_key(self, key):
@@ -1184,7 +1227,7 @@ class Config:
     @property
     def harness_websearch_api_key(self):
         """Ключ websearch (строка; None — keyless-режим): keyring
-        (п103 уровень 1, п106 — в config.json поля нет)."""
+        (п103 уровень 1, п106 — в конфиге поля нет)."""
         return self._secret_get('websearch_api_key')
 
     def set_websearch_api_key(self, key):

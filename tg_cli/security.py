@@ -1,7 +1,8 @@
 """Проверка и ужесточение прав на чувствительные файлы и папки.
 
 Чувствительное: каталог конфигурации (~/.tg_cli или путь из --config),
-сам config.json (токен бота, api_hash), history.txt, сессия user-режима
+сам конфиг (config.jsonc — п122; раньше config.json), history.txt,
+сессия user-режима
 (user.session* — ключи MTProto), файл сессий харнеса (harness.session*
 — история диалогов), файл истории чата (chat_history* — аудит
 сообщений), schedule.json (задания планировщика) и models/ (голос/TTS)

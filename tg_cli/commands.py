@@ -369,7 +369,7 @@ def cmd_logout(ctx, args, ui):
          'Секреты (keyring, сервис tg-harness; п103 уровень 1): '
          'list — что задано; set <поле> — скрытый ввод значения; '
          'delete <поле> — удалить. Очистку легаси-полей из '
-         'config.json делает скрипт migrate_secrets.py в корне '
+         'конфига делает скрипт migrate_secrets.py в корне '
          'репозитория')
 def cmd_secrets(ctx, args, ui):
     import getpass
@@ -2705,7 +2705,7 @@ def _agent_backup(ctx, args, ui):
     решение владельца 2026-12-26).
 
     Состав (согласован владельцем): персистентное состояние рядом с
-    конфигом — config.json, runtime.db, harness.session,
+    конфигом — config.jsonc, runtime.db, harness.session,
     chat_history.db, logs.jsonl (+ротации), harness.mcp.json,
     file_snapshots/. Исключены models/ (большие, перекачиваются) и
     user.session (чувствительный); секретов на диске нет (п106:

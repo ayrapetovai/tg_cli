@@ -82,7 +82,7 @@ v1.48.16); перезапуск демона без гонки — оп restart 
 требовать ключ — решение владельца, 2026-12-18). Ключи API хранятся
 в keyring (п103 уровень 1): `harness.api_key` /
 `harness.websearch_api_key` задаются командами `secrets set`
-(скрытый ввод), в config.json соответствующие поля всегда null.
+(скрытый ввод); секретных полей в конфиге нет вовсе (п106).
 Отсутствие конфига ошибкой НЕ является: нет файла или
 секции harness — действуют дефолты (enabled=false), и клиент
 стартует штатно в любом режиме. Харнес живёт только в демоне;
@@ -902,7 +902,7 @@ test_harness_shell (20) — зелёные; живая регрессия — 13
 
 ### Где хранить (решение)
 
-~/.tg_cli/harness.session — SQLite, один файл, рядом с config.json,
+~/.tg_cli/harness.session — SQLite, один файл, рядом с config.jsonc,
 user.session и journal.log. Обоснование:
 - Прецедент: user.session (SQLite, Telethon) в том же каталоге;
   аудит безопасности (sensitive_targets) уже покрывает каталог
@@ -1209,7 +1209,7 @@ Tavily работает **без ключа**: keyless-режим (заголо�
 `harness.websearch_api_key` — опциональный апгрейд лимитов: с ключом
 отправляется «Authorization: Bearer» (ключ имеет приоритет, лимиты
 тарифа аккаунта). Ключ — в keyring (`secrets set harness.websearch_api_key`,
-п103 уровень 1; в config.json поле null). При исчерпании лимита Tavily возвращает
+п103 уровень 1; в конфиге поля нет, п106). При исчерпании лимита Tavily возвращает
 инструкцию текстом — её тело попадает в текст ошибки (модель видит
 причину).
 
@@ -1431,7 +1431,7 @@ prompts/resources. Elicitation и sampling — вне объёма.
 - Ключи HARNESS_DEFAULTS (mcp, mcp_call_timeout) + свойства Config
   (harness_mcp / harness_mcp_call_timeout) + валидация по правилам
   выше. CLI-режим не валидирует (как все harness-ключи).
-- config.template.json — обязательный спутник: test_installer
+- config.template.jsonc — обязательный спутник: test_installer
   жёстко сверяет набор harness-ключей шаблона с дефолтами кода
   (без ключей в шаблоне тест установщика краснеет).
 - README: справочник ключей секции harness — новые ключи туда
@@ -1694,7 +1694,7 @@ inbox: контекст харнеса личками не засоряется,
 - Конфиг (секция harness, прецедент session_max_mb):
   chat_history_limit (per-chat, дефолт 10000),
   chat_history_max_mb (глобальный потолок, дефолт 50),
-  chat_history_path (опционально). Шаблон config.template.json +
+  chat_history_path (опционально). Шаблон config.template.jsonc +
   проверка набора ключей test_installer.
 - /wipe: БЕЗ изменений (история переживает — решение 1).
 - Доки: README (ключи + инструмент), HARNESS.md (эта секция).

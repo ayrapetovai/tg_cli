@@ -11,8 +11,10 @@ install (решение владельца, п47 PROPOSALS.md):
      requirements.txt; решение владельца 2026-12-23);
   2. создание каталога конфига (~/.tg_cli или --config-dir) приватным
      (security.create_private_dir: POSIX 0700, Windows — icacls);
-  3. копирование шаблона конфига (config.template.json — под контролем
-     версий в репозитории) в config.json. СУЩЕСТВУЮЩИЙ конфиг никогда
+  3. копирование шаблона конфига (config.template.jsonc — под
+     контролем версий в репозитории; формат JSONC с комментариями —
+     п122) в config.jsonc: шаблон копируется КАК ЕСТЬ (текст) —
+     комментарии сохраняются. СУЩЕСТВУЮЩИЙ конфиг никогда
      не перезаписывается;
   4. отчёт о правах каталога конфига и файла;
   5. функциональная проба хранилища секретов (п103 уровень 1,
@@ -62,7 +64,6 @@ uninstall:
 """
 import argparse
 import importlib.util
-import json
 import os
 import shutil
 import subprocess
@@ -73,11 +74,12 @@ REPO_DIR = Path(__file__).resolve().parent
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from tg_cli import __version__, agentd, security  # noqa: E402
+from tg_cli import __version__, agentd, jsonc, security  # noqa: E402
 from tg_cli.commands import CommandError  # noqa: E402
 from tg_cli.config import DEFAULT_PATH, Config, find_placeholders  # noqa: E402
 
-TEMPLATE_NAME = 'config.template.json'
+# п122: шаблон конфига — JSONC (комментарии по ключам)
+TEMPLATE_NAME = 'config.template.jsonc'
 DEFAULT_CONFIG_DIR = DEFAULT_PATH.parent
 MIN_PYTHON = (3, 9)
 
@@ -319,7 +321,7 @@ def secrets_setup(cfg):
     print('    - только в keyring ОС, сервис "tg-harness":')
     print('      Windows — Credential Manager; macOS — Keychain;')
     print('      Linux — SecretService/KWallet;')
-    print('    - config.json секретов не содержит (полей в схеме нет,'
+    print('    - конфиг секретов не содержит (полей в схеме нет,'
           ' п106);')
     print('    - ввод скрытый (пароль не эхо); идентификаторы')
     print('      (api_id, телефон) — видимый prompt;')
@@ -492,9 +494,13 @@ def check_repo(repo_dir):
 
 
 def load_template(repo_dir):
-    """Шаблон конфига из репозитория. ValueError/OSError — на мусоре."""
+    """Шаблон конфига из репозитория (JSONC — п122). ValueError/
+    OSError — на мусоре."""
     p = repo_dir / TEMPLATE_NAME
-    raw = json.loads(p.read_text(encoding='utf-8-sig'))
+    try:
+        raw = jsonc.loads(p.read_text(encoding='utf-8-sig'))
+    except jsonc.JsoncError as e:
+        raise ValueError(f'{TEMPLATE_NAME} — битый JSONC: {e}') from None
     if not isinstance(raw, dict):
         raise ValueError(f'{TEMPLATE_NAME} — не JSON-объект')
     return raw
@@ -544,11 +550,12 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
         tail = '' if has else ' (не установлен — опционально)'
         print(f'  [{mark}] {mod} — {purpose}{tail}')
     try:
-        template = load_template(repo_dir)
+        load_template(repo_dir)   # валидация шаблона (JSONC — п122)
     except (OSError, ValueError) as e:
         print(f'  [FAIL] шаблон конфига: {e}')
         return 1
-    cfg_path = config_dir / 'config.json'
+    # п122 (решение Д1): конфиг — config.jsonc (JSONC)
+    cfg_path = config_dir / 'config.jsonc'
     fresh = False
     if cfg_path.exists():
         print(f'  [ok] конфиг уже есть: {cfg_path} — НЕ перезаписан')
@@ -558,8 +565,13 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
         try:
             security.create_private_dir(config_dir)
             tmp = config_dir / (cfg_path.name + '.tmp')
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(template, f, ensure_ascii=False, indent=2)
+            # п122: шаблон копируется КАК ЕСТЬ (текст) — комментарии
+            # JSONC сохраняются (не json.dump разобранного словаря)
+            with open(repo_dir / TEMPLATE_NAME, encoding='utf-8-sig',
+                      newline='') as src:
+                tpl_text = src.read()
+            with open(tmp, 'w', encoding='utf-8', newline='') as f:
+                f.write(tpl_text)
             security.harden_file(tmp)
             tmp.replace(cfg_path)
             security.harden_file(cfg_path)
@@ -573,8 +585,9 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
     found = []
     if cfg_path.is_file():
         try:
+            # JSONC (п122): json.loads не терпит комментариев
             found = find_placeholders(
-                json.loads(cfg_path.read_text(encoding='utf-8-sig')))
+                jsonc.loads(cfg_path.read_text(encoding='utf-8-sig')))
         except (OSError, ValueError):
             found = []
         if found:
@@ -639,13 +652,13 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
                           'user login')
     print('  далее:')
     if found:
-        print('    1. заполни плейсхолдеры в config.json: '
+        print('    1. заполни плейсхолдеры в config.jsonc: '
               + ', '.join(found)
               + ' (токен и api_key — командами login / secrets set:'
-              ' хранятся в keyring, не в config.json)')
+              ' хранятся в keyring, не в конфиге)')
     else:
         print('    1. токен бота: команда login (скрытый ввод,'
-              ' хранится в keyring); harness: секция в config.json'
+              ' хранится в keyring); harness: секция в config.jsonc'
               ' (base_url, model) при enabled: true, ключ endpoint\'а —'
               ' secrets set harness.api_key')
     print('    2. запусти демона: python main.py agent serve --detach'
@@ -661,7 +674,11 @@ def daemon_status(config_dir):
     другой исход — ответ демона, auth-отказ, таймаут, мусор — на
     порту что-то есть: считаем живым.
     """
-    cfg_path = config_dir / 'config.json'
+    # п122: config.jsonc; старый config.json — fallback для гейта
+    # (проверка живости демона по порту из конфига)
+    cfg_path = config_dir / 'config.jsonc'
+    if not cfg_path.is_file() and (config_dir / 'config.json').is_file():
+        cfg_path = config_dir / 'config.json'
     try:
         cfg = Config(str(cfg_path))
     except Exception as e:  # Config терпим к битому файлу, но на всякий

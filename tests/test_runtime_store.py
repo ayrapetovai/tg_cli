@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # Герметичность секретов (п103/п106): MemoryStore вместо keyring ОС
 os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
+from tg_cli import jsonc  # noqa: E402
 from tg_cli.commands import (_remember_chat_photo, _remember_chats,  # noqa: E402
                              _remember_files)
 from tg_cli.config import Config  # noqa: E402
@@ -275,9 +276,9 @@ check('_remember_chat_photo: ChatPhoto без uid — записи без uid',
                                          'files')
               if r[0] in ('cs', 'csp')))
 
-# 12. Шаблон конфига: без легаси-ключей, TTL-ключ есть
-tpl_path = Path(__file__).resolve().parents[1] / 'config.template.json'
-tpl = json.loads(tpl_path.read_text(encoding='utf-8'))
+# 12. Шаблон конфига: без легаси-ключей, TTL-ключ есть (п122: JSONC)
+tpl_path = Path(__file__).resolve().parents[1] / 'config.template.jsonc'
+tpl = jsonc.loads(tpl_path.read_text(encoding='utf-8'))
 check('шаблон: files_retention_days есть, легаси-ключей нет',
       tpl.get('files_retention_days') == 30
       and not any(k in tpl for k in ('files', 'chats', 'last_offset')))

@@ -2,7 +2,7 @@
 """Юнит-тесты скрипта очистки секретов migrate_secrets.py (корень
 репозитория; п106, решение владельца 2026-12-24: секреты только
 keyring — нетрывиальные значения переносятся в keyring, поля
-удаляются из config.json).
+удаляются из конфига).
 
 Проверяет: перенос нетрывиальных значений (верхний уровень +
 вложенные поля), удаление полей из файла (значения, null,
@@ -28,7 +28,7 @@ os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import migrate_secrets
-from tg_cli import secrets_store
+from tg_cli import jsonc, secrets_store
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_migrate_secrets'
 if TMP.exists():
@@ -103,7 +103,7 @@ rc, out = quiet_main(['--config', str(p3)])
 check('main: rc=0 + отчёт о переносе',
       rc == 0 and 'В keyring перенесено: token' in out, out)
 check('main: отчёт об удалении поля',
-      'Из config.json удалены поля: token' in out, out)
+      'Из конфига удалены поля: token' in out, out)
 saved3 = json.loads(p3.read_text(encoding='utf-8'))
 check('main: admins сохранены', saved3.get('admins') == ['42'])
 
@@ -187,8 +187,28 @@ check('main: битый JSON — rc=1', rc == 1 and 'битый JSON' in out, ou
 p7b = TMP / 'cfg7b.json'
 p7b.write_text('[]', encoding='utf-8')
 rc, out = quiet_main(['--config', str(p7b)])
-check('main: конфиг — не dict — rc=1',
-      rc == 1 and 'не dict' in out, out)
+check('main: конфиг — не объект — rc=1',
+      rc == 1 and 'не JSON-объект' in out, out)
+
+# 8. п122: JSONC — удаление хирургическое (комментарии сохранённых
+#    полей целы, комментарий удалённого поля — вместе с ним)
+p8 = TMP / 'cfg8.jsonc'
+p8.write_text('{\n  // токен бота\n  "token": "t8",\n'
+              '  "admins": ["42"] // список\n}\n', encoding='utf-8')
+rc, out = quiet_main(['--config', str(p8)])
+out8 = p8.read_text(encoding='utf-8')
+check('jsonc: хирургическое удаление — данные',
+      rc == 0 and jsonc.loads(out8) == {'admins': ['42']}, out8)
+check('jsonc: комментарий удалённого поля ушёл, соседний цел',
+      '// токен бота' not in out8 and '// список' in out8, out8)
+
+# 8b. несколько полей в одной строке — fallback полная перезапись
+p8b = TMP / 'cfg8b.jsonc'
+p8b.write_text('{"token": "t8b", "admins": ["1"]}', encoding='utf-8')
+rc, out = quiet_main(['--config', str(p8b)])
+out8b = p8b.read_text(encoding='utf-8')
+check('jsonc: shared-line — fallback (валидно, токен удалён)',
+      rc == 0 and json.loads(out8b) == {'admins': ['1']}, out8b)
 
 # Итог
 print()
