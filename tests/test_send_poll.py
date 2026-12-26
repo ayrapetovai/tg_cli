@@ -31,8 +31,9 @@ v2, не реализовано); результаты — через аккау
    с превью «вопрос + варианты», алиас-резолвинг вызова); chat по
    умолчанию — текущий чат хода (п68/п70); промпт админа ведёт к
    survey (когда опрос, когда кнопки, голоса не приходят — итоги
-   через survey_results); SENT_ORIGINS/BATCH_OPS — poll/send_poll/
-   poll_results.
+   через survey_results); закрытие опроса (п139): «закрой» =
+   сначала survey_results (итоги), потом delete, честная
+   семантика; SENT_ORIGINS/BATCH_OPS — poll/send_poll/poll_results.
 5. CLI: agent send-poll — парсинг (--options через «|», --public,
    --quiz/--correct, --period, --close, --reply-to, --silent),
    валидация до отправки, сокет-команда send_poll, квитанция.
@@ -478,6 +479,14 @@ check('промпт админа: survey — когда опрос, голоса
       'survey' in _ADMIN_TOOLS_TAIL
       and 'survey_results' in _ADMIN_TOOLS_TAIL
       and 'NOT delivered' in _ADMIN_TOOLS_TAIL)
+check('промпт админа: закрытие опроса (п139) — порядок «сначала '
+      'итоги, потом delete», честная семантика «закрыл с удалением», '
+      'запрет удалять до чтения',
+      'Closing polls' in _ADMIN_TOOLS_TAIL
+      and 'survey_results FIRST' in _ADMIN_TOOLS_TAIL
+      and 'delete the poll message with delete' in _ADMIN_TOOLS_TAIL
+      and 'closed by deletion' in _ADMIN_TOOLS_TAIL
+      and 'Never delete before reading' in _ADMIN_TOOLS_TAIL)
 
 # ---- 5. Гейт подтверждения (п95) + инъекция чата (п68/п70) ------------------
 
