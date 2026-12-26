@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Интеграционные тесты Config ↔ JSONC (п122, решения владельца
-2026-12-26): однократная миграция config.json → config.jsonc (Д1 —
-только путь по умолчанию, без кода обратной совместимости), чтение
+2026-12-26): прежнее имя config.json не читается (миграция
+выполнена, код удалён — обратной совместимости нет), чтение
 JSONC, хирургическая запись с сохранением комментариев (Д3),
 автокомментарий нового поля, «файл не тронут без изменений»,
 ремонт битого файла, CRLF/BOM, whitelist_add с комментариями.
@@ -59,48 +59,34 @@ def new_cfg(path=None):
 check('DEFAULT_PATH — config.jsonc',
       ORIG_DEFAULT.name == 'config.jsonc', ORIG_DEFAULT.name)
 
-# 1. Миграция: config.json есть, config.jsonc нет → переименование
+# 1. Прежнее имя config.json НЕ читается: миграция выполнена
+#    2026-12-26 на живой машине, код миграции удалён (обратной
+#    совместимости нет — решение владельца)
 d1 = TMP / 'm1'
 d1.mkdir()
+(d1 / 'config.jsonc').write_text('{"backend": "bot"}\n',
+                                 encoding='utf-8')
 (d1 / 'config.json').write_text('{"backend": "user"}\n',
                                 encoding='utf-8')
-dp = patched_default(d1)
+patched_default(d1)
 cfg = new_cfg(None)
-check('миграция: .jsonc создан', dp.is_file())
-check('миграция: .json переименован (не остался)',
-      not (d1 / 'config.json').exists())
-check('миграция: содержимое сохранено',
-      cfg.data['backend'] == 'user', cfg.data['backend'])
-check('миграция: файл — байт-в-байт старый',
-      dp.read_text(encoding='utf-8') == '{"backend": "user"}\n')
-
-# 2. Оба файла: .jsonc приоритетнее, .json не тронут
-d2 = TMP / 'm2'
-d2.mkdir()
-(d2 / 'config.jsonc').write_text('{"backend": "bot"}\n',
-                                 encoding='utf-8')
-(d2 / 'config.json').write_text('{"backend": "user"}\n',
-                                encoding='utf-8')
-patched_default(d2)
-cfg = new_cfg(None)
-check('оба файла: .jsonc приоритетнее', cfg.data['backend'] == 'bot')
-check('оба файла: .json не тронут',
-      (d2 / 'config.json').read_text(encoding='utf-8')
+check('легаси-имя: читается .jsonc', cfg.data['backend'] == 'bot',
+      cfg.data['backend'])
+check('легаси-имя: .json не читается и не тронут',
+      (d1 / 'config.json').read_text(encoding='utf-8')
       == '{"backend": "user"}\n')
+# только .json — тоже не читается (дефолты; .jsonc не создаётся)
+d1b = TMP / 'm1b'
+d1b.mkdir()
+(d1b / 'config.json').write_text('{"backend": "user"}\n',
+                                 encoding='utf-8')
+patched_default(d1b)
+cfg = new_cfg(None)
+check('легаси-имя: только .json — дефолты, .jsonc не создан',
+      cfg.data['backend'] == 'bot'
+      and not (d1b / 'config.jsonc').exists(), cfg.data['backend'])
 
-# 3. Кастомный путь: миграции нет (даже если рядом есть .json)
-d3 = TMP / 'm3'
-d3.mkdir()
-custom = d3 / 'config.json'
-custom.write_text('{"backend": "user"}', encoding='utf-8')
-patched_default(d3)
-cfg = new_cfg(custom)
-check('кастомный путь: .json не тронут', custom.is_file())
-check('кастомный путь: .jsonc не создан',
-      not (d3 / 'config.jsonc').exists())
-check('кастомный путь: данные прочитаны', cfg.data['backend'] == 'user')
-
-# 4. Чтение JSONC: комментарии терпятся, значения читаются
+# 2. Чтение JSONC: комментарии терпятся, значения читаются
 d4 = TMP / 'read'
 d4.mkdir()
 p4 = d4 / 'config.jsonc'
@@ -111,7 +97,7 @@ cfg = new_cfg(p4)
 check('чтение JSONC: значения', cfg.data['backend'] == 'user'
       and cfg.data['msg_colors'] is False)
 
-# 5. save: хирургия — комментарий сохранён, значение заменено.
+# 3. save: хирургия — комментарий сохранён, значение заменено.
 #    ВНИМАНИЕ: self.data всегда содержит полную схему (дефолты __init__)
 #    → отсутствующие в файле ключи добавляются с автокомментарием
 #    (прежнее поведение save(): json.dump полной схемы сохранено)
@@ -130,7 +116,7 @@ check('save: исходные члены на месте (запятая пос�
 check('save: достроенные ключи — с автокомментарием',
       '"agent_port": 8765' in out and 'добавлено' in out, out[:300])
 
-# 6. save: новое поле — автокомментарий «добавлено <дата>»
+# 2. save: новое поле — автокомментарий «добавлено <дата>»
 cfg.data['brand_new'] = 42
 cfg.save()
 out = p4.read_text(encoding='utf-8')
@@ -140,13 +126,13 @@ check('save: новое поле — данные валидны',
       jsonc.loads(out)['brand_new'] == 42, out)
 check('save: старые комментарии живы', '// бэкенд' in out, out)
 
-# 7. save без изменений — файл не тронут (байт-в-байт)
+# 3. save без изменений — файл не тронут (байт-в-байт)
 before = p4.read_bytes()
 cfg.save()
 check('save: без изменений — файл не тронут',
       p4.read_bytes() == before)
 
-# 8. save: битый файл — полная перезапись (ремонт)
+# 2. save: битый файл — полная перезапись (ремонт)
 d8 = TMP / 'broken'
 d8.mkdir()
 p8 = d8 / 'config.jsonc'
@@ -160,7 +146,7 @@ out8 = p8.read_text(encoding='utf-8')
 check('битый файл: save — ремонт (валидный JSON)',
       json.loads(out8)['backend'] == 'user', out8)
 
-# 9. save: файла нет — создание (json.dump, без комментариев)
+# 3. save: файла нет — создание (json.dump, без комментариев)
 d9 = TMP / 'fresh'
 d9.mkdir()
 p9 = d9 / 'config.jsonc'
@@ -169,7 +155,7 @@ cfg.save()
 check('нет файла: создан валидный JSON',
       json.loads(p9.read_text(encoding='utf-8'))['backend'] == 'bot')
 
-# 10. CRLF: сохранение переводов строк при правке
+# 2. CRLF: сохранение переводов строк при правке
 d10 = TMP / 'crlf'
 d10.mkdir()
 p10 = d10 / 'config.jsonc'
@@ -186,7 +172,7 @@ check('CRLF: правка — CRLF сохранён',
 check('CRLF: результат валиден',
       jsonc.loads(txt10)['backend'] == 'user')
 
-# 11. BOM: чтение терпимо
+# 3. BOM: чтение терпимо
 d11 = TMP / 'bom'
 d11.mkdir()
 p11 = d11 / 'config.jsonc'
@@ -194,7 +180,7 @@ p11.write_text('\ufeff{"backend": "user"}', encoding='utf-8')
 cfg = new_cfg(p11)
 check('BOM: чтение терпимо', cfg.data['backend'] == 'user')
 
-# 12. «несколько полей в строке»: чтение работает, save — полная
+# 2. «несколько полей в строке»: чтение работает, save — полная
 #     перезапись (fallback; корректность важнее комментариев)
 d12 = TMP / 'shared'
 d12.mkdir()
@@ -209,7 +195,7 @@ out12 = p12.read_text(encoding='utf-8')
 check('shared-line: save — fallback (валидный JSON, значение)',
       json.loads(out12)['backend'] == 'user', out12)
 
-# 13. whitelist_add: список заменён, комментарии сохранены
+# 3. whitelist_add: список заменён, комментарии сохранены
 d13 = TMP / 'wl'
 d13.mkdir()
 p13 = d13 / 'config.jsonc'
@@ -228,7 +214,7 @@ check('whitelist_add: данные валидны',
 ok2, _ = cfg.whitelist_add('42')
 check('whitelist_add: дубль — no-op', ok2 is False)
 
-# 14. вложенная секция harness: замена значения — комментарий внутри
+# 2. вложенная секция harness: замена значения — комментарий внутри
 #     секции сохранён
 d14 = TMP / 'harness'
 d14.mkdir()
@@ -245,7 +231,7 @@ check('harness: вложенная замена — данные',
 check('harness: комментарий внутри секции сохранён',
       '// включение харнеса' in out14 and '// белый' not in out14, out14)
 
-# 15. ключ вне схемы: load игнорирует, save вычищает (как и до п122)
+# 3. ключ вне схемы: load игнорирует, save вычищает (как и до п122)
 d15 = TMP / 'legacy'
 d15.mkdir()
 p15 = d15 / 'config.jsonc'
@@ -259,7 +245,7 @@ out15 = p15.read_text(encoding='utf-8')
 check('вне схемы: save вычистил ключ', 'files' not in jsonc.loads(out15),
       out15)
 
-# 16. удаление ключа из data — хирургия с комментариями
+# 2. удаление ключа из data — хирургия с комментариями
 d16 = TMP / 'del'
 d16.mkdir()
 p16 = d16 / 'config.jsonc'

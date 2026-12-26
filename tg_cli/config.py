@@ -8,10 +8,10 @@
 и /* */, п122, решение владельца 2026-12-26): комментарии сохраняются
 при программных изменениях (хирургическая запись, модуль jsonc),
 новое поле дополняется автокомментарием «добавлено <дата>»; путь
-можно переопределить --config (кастомный путь не мигрируется).
-Однократная миграция (Д1, без кода обратной совместимости): если
-config.jsonc нет, а config.json есть — переименование при первом
-обращении к пути по умолчанию; если есть оба — .json игнорируется.
+можно переопределить --config. Прежнее имя config.json больше не
+читается: однократная миграция (Д1) выполнена на машине владельца
+2026-12-26, код миграции удалён (прецедент п108: перенос завершён —
+обратной совместимости нет).
 Секреты (токен, api_id/api_hash/телефон, agent_auth, api_key
 харнеса, ключ websearch) хранятся ТОЛЬКО в keyring (п103 уровень 1 +
 п106, решение владельца 2026-12-24): в схеме конфига секретных
@@ -32,7 +32,8 @@ from . import jsonc, runtime_store, security
 from .secrets_store import FIELD_NAMES, SecretError, default_store
 
 # п122 (решение владельца 2026-12-26): конфиг — JSONC (комментарии);
-# прежнее имя config.json мигрируется однократно (см. docstring)
+# прежнее имя config.json не поддерживается (миграция выполнена
+# 2026-12-26, код удалён — см. docstring)
 DEFAULT_PATH = Path.home() / '.tg_cli' / 'config.jsonc'
 
 # Дефолты секции harness (HARNESS.md, «Конфиг»): ключи файла конфига
@@ -481,17 +482,6 @@ def mask_secret_line(text):
 class Config:
     def __init__(self, path=None, secrets=None):
         self.path = Path(path) if path else DEFAULT_PATH
-        # п122 Д1: однократная миграция config.json → config.jsonc
-        # (только путь по умолчанию; кастомный --config не трогаем;
-        # обратной совместимости нет: если .jsonc уже есть — .json
-        # игнорируется и не удаляется)
-        if self.path == DEFAULT_PATH and not self.path.exists():
-            legacy = DEFAULT_PATH.with_name('config.json')
-            if legacy.exists():
-                try:
-                    legacy.rename(self.path)
-                except OSError:
-                    pass    # не удалось — load() отработает по умолчанию
         # Хранилище секретов (п103 уровень 1, решение владельца
         # 2026-12-23): keyring по умолчанию (MemoryStore — хук
         # окружения TG_CLI_SECRETS_MEMORY); инъекция Config(secrets=…)

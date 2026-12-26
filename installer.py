@@ -674,11 +674,9 @@ def daemon_status(config_dir):
     другой исход — ответ демона, auth-отказ, таймаут, мусор — на
     порту что-то есть: считаем живым.
     """
-    # п122: config.jsonc; старый config.json — fallback для гейта
-    # (проверка живости демона по порту из конфига)
+    # п122: config.jsonc (прежнее имя config.json не поддерживается —
+    # миграция выполнена, код удалён)
     cfg_path = config_dir / 'config.jsonc'
-    if not cfg_path.is_file() and (config_dir / 'config.json').is_file():
-        cfg_path = config_dir / 'config.json'
     try:
         cfg = Config(str(cfg_path))
     except Exception as e:  # Config терпим к битому файлу, но на всякий
