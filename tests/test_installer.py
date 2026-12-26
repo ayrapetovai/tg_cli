@@ -88,6 +88,21 @@ _bad = [c for c in _comments
         if re.search(r'\bп\d+', c) or re.search(r'\d{4}-\d{2}-\d{2}', c)
         or re.search(r'\.(md|json|jsonc|jsonl|db|session)\b', c)]
 assert not _bad, f'комментарии шаблона со ссылками на задачи/даты/файлы: {_bad}'
+# У каждого ключа шаблона есть личный комментарий сверху
+# (решение владельца 2026-12-26: без «парных» комментариев на
+# первый ключ пары)
+_uncommented = []
+_tpl_lines = tpl_text.splitlines()
+for _i, _ln in enumerate(_tpl_lines):
+    if not re.match(r'^\s*"[^"]+"\s*:', _ln):
+        continue
+    _j = _i - 1
+    while _j >= 0 and not _tpl_lines[_j].strip():
+        _j -= 1
+    if _j < 0 or not _tpl_lines[_j].strip().startswith('//'):
+        _uncommented.append(_ln.strip())
+assert not _uncommented, \
+    f'ключи шаблона без комментария: {_uncommented}'
 ref = Config(str(TMP / 'ref_нет_такого.json')).data  # дефолты конфига
 assert set(tpl) == set(ref), f'расхождение полей: {set(tpl) ^ set(ref)}'
 assert set(tpl['harness']) == set(ref['harness']), \
