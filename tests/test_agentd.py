@@ -580,8 +580,11 @@ assert not any(m['message_id'] == 99 for m in r['messages']), r
 print('13m. служебные OK: пустая запись не попадает в inbox')
 
 # 14. interrupt: стоп-слово админа (решение владельца, 2026-12-17)
-# a) дефолтные стоп-слова (ключа в конфиге нет)
-assert config.agent_interrupt_words == ['/stop']  # п88: дубль удалён
+# a) стоп-слово — константа кода (agentd.STOP_COMMANDS — хранится как
+# имя команды, как у других); параметр конфига agent_interrupt_words
+# удалён (решение владельца 2026-12-26, п123)
+assert agentd.STOP_COMMANDS == frozenset({'/stop'})
+assert 'agent_interrupt_words' not in config.data
 
 # b) сообщение админа со стоп-словом: записано как обычно + флаг
 # в квитанции; флаг потребляется выдачей

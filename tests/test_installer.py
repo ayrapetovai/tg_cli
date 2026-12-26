@@ -120,7 +120,7 @@ for key in ('base_url', 'model'):
 assert tpl['agent_port'] == 8765
 assert tpl['log_max_mb'] == 5 and tpl['log_backups'] == 3
 assert tpl['harness']['enabled'] is False
-assert tpl['agent_interrupt_words'] == ['/stop']  # п88: дубль удалён
+assert 'agent_interrupt_words' not in tpl  # п123: параметр удалён — стоп-слово константа кода
 print('1. шаблон OK: все поля конфига, плейсхолдеры (base_url, model),'
       ' секретных полей нет (п106), дефолты сохранены')
 

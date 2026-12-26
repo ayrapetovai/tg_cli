@@ -310,8 +310,7 @@ def _mk4():
     d.sent_log = []
     d.queue = []
     d.cfg = SimpleNamespace(send_md=False,
-                            harness_steer=False,
-                            agent_interrupt_words=['/stop'])  # п88
+                            harness_steer=False)
     d.api = _Api4()
     d.harness = None
     return d

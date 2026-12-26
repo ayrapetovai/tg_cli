@@ -129,6 +129,15 @@ def detached():
     return consume_detached()
 
 
+# ---- стоп-слово (прерывание хода) ---------------------------------------------
+
+# Имя команды /stop — хранится как имена других команд (константа в
+# коде: harness.WIPE_COMMANDS, harness.START_COMMANDS), а не в
+# конфиге: параметр agent_interrupt_words удалён (решение владельца
+# 2026-12-26, п123). Потребитель — _check_interrupt.
+STOP_COMMANDS = frozenset({'/stop'})
+
+
 # ---- демон --------------------------------------------------------------------
 
 class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
@@ -1455,8 +1464,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         владельца 2026-12-21).
 
         Триггер: текст сообщения (новое или правка) начинается со
-        стоп-слова из конфига (agent_interrupt_words; регистр не
-        важен, пробелы отбрасываются). Сообщение записывается в
+        стоп-слова (STOP_COMMANDS — имя команды хранится в коде, как
+        у других; параметр конфига удалён решением владельца
+        2026-12-26). Регистр не важен, пробелы отбрасываются.
+        Сообщение записывается в
         inbox как обычно; флаг доезжает до агента квитанцией
         следующего poll/wait (поле interrupt) и там потребляется.
         Жёсткое прерывание (п50) — только если стоп-слово прилетело
@@ -1477,8 +1488,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         text = (d.get('text') or '').strip().lower()
         if not text:
             return
-        words = self.cfg.agent_interrupt_words
-        hit = next((w for w in words if text.startswith(w)), None)
+        hit = next((w for w in STOP_COMMANDS if text.startswith(w)), None)
         if hit is None:
             return
         info = {'word': hit, 'at': time.time(),

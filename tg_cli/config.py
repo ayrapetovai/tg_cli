@@ -522,15 +522,6 @@ class Config:
                                        # auth-токен — в keyring (п106:
                                        # генерится при первом запуске
                                        # agent serve)
-            'agent_interrupt_words': ['/stop'],  # п88 (владелец
-                                # 2026-12-21): русский дубль «/стоп»
-                                # удалён — одно имя команды
-                                       # слова остановки агент-сессии:
-                                       # сообщение админа (новое или правка),
-                                       # текст которого начинается с одного
-                                       # из них (регистр не важен) — поднимает
-                                       # флаг прерывания; пустой список —
-                                       # выключено
             'owner_id': None,           # владелец (п107 — одно значение;
                                         # п109 — имя owner_id): ID
                                         # пользователя (строка), ЧЬИ
@@ -860,25 +851,6 @@ class Config:
         if not self.agent_auth:
             self._secrets.set('agent_auth', secrets.token_hex(16))
         return self.agent_auth
-
-    # ---- прерывание агент-сессии ---------------------------------------------
-    @property
-    def agent_interrupt_words(self):
-        """Слова остановки агент-сессии: список строк в нижнем регистре.
-
-        Ключа нет — дефолт ['/stop'] (п88: русский дубль «/стоп»
-        удалён — владелец 2026-12-21); пустой список — выключено;
-        мусор (не список) — дефолт. Нормализация как у agent_allow.
-        """
-        v = self.data.get('agent_interrupt_words', ['/stop'])
-        if not isinstance(v, list):
-            return ['/stop']
-        out = []
-        for x in v:
-            s = str(x).strip().lower()
-            if s and s not in out:
-                out.append(s)
-        return out
 
     # ---- харнес (LLM-ассистент внутри демона, HARNESS.md) -------------------
     @property
