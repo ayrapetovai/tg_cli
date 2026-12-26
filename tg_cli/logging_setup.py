@@ -17,9 +17,13 @@
 без правок call-sites; семантические поля — через extra={'event':
 …, …} на call-site (formatter их кладёт верхним уровнем).
 
-Миграция (п121): старый journal.log переименовывается в
-journal.log.legacy один раз при старте новой версии (если
-journal.log.legacy ещё нет).
+Миграция (п121; уточнение владельца 2026-12-26): старый journal.log*
+конвертируется в JSONL и записывается в НАЧАЛО logs.jsonl — логи
+непрерывны (старые записи перед новыми, в одном файле). Ротации
+берутся в хронологическом порядке; если logs.jsonl уже существует
+(например, пустой — его создал CLI-вызов до демона), конвертированные
+записи ставятся ПЕРЕД его содержимым. Исходники удаляются после
+проверенной конвертации.
 
 Токен и содержимое конфига в лог никогда не пишутся: события несут
 только явные поля (ID, чат, результат). Маскировка секретов — msg,
@@ -38,7 +42,13 @@ from .config import mask_secret_line
 
 LOGGER_NAME = 'tg_cli'
 LOG_FILENAME = 'logs.jsonl'
-LEGACY_FILENAME = 'journal.log.legacy'
+
+# Старый формат записи: «2026-12-26 03:09:03,965 INFO текст»
+_LEGACY_RECORD_RE = re.compile(
+    r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3})\s+'
+    r'(DEBUG|INFO|WARNING|ERROR|CRITICAL)\s?(.*)$')
+_LEGACY_TS_FMT = '%Y-%m-%d %H:%M:%S,%f'
+_LEGACY_FILE_RE = re.compile(r'journal\.log(?:\.(\d+))?')
 
 # Стандартные атрибуты Record — не дублируем их в extra-ключи JSON
 _RESERVED = frozenset({
@@ -170,14 +180,102 @@ def get_logger():
 
 
 def _migrate_legacy(path):
-    """Один раз: старый journal.log → journal.log.legacy (п121).
-    Новый файл не существует, а старый есть — переименовываем;
-    legacy-имя занято — не трогаем (история останется)."""
+    """Конвертация старого журнала в JSONL (п121; уточнение владельца
+    2026-12-26 — логи непрерывны).
+
+    Старые journal.log* (ротации в хронологическом порядке: от самой
+    старой journal.log.N к journal.log) конвертируются в записи JSONL
+    и записываются в НАЧАЛО logs.jsonl — новая история продолжается
+    в том же файле. Если logs.jsonl уже существует (например, пустой —
+    его создал CLI-вызов до демона), конвертированные записи ставятся
+    ПЕРЕД его содержимым. Исходники удаляются только после проверки:
+    все строки результата — валидный JSON и число записей совпало.
+    Любая ошибка молчит: логирование не роняет клиент (исходники
+    останутся нетронутыми)."""
     try:
-        legacy = path.parent / 'journal.log'
-        if not path.exists() and legacy.exists():
-            target = path.parent / LEGACY_FILENAME
-            if not target.exists():
-                legacy.rename(target)
+        sources = []
+        for p in path.parent.iterdir():
+            if not p.is_file():
+                continue
+            m = _LEGACY_FILE_RE.fullmatch(p.name)
+            if m:
+                sources.append((int(m.group(1)) if m.group(1) else 0, p))
+        if not sources:
+            return
+        # .N: больше N — старее; journal.log (0) — самый свежий.
+        # Хронологический порядок: убывание N, затем journal.log
+        sources.sort(key=lambda t: t[0], reverse=True)
+        lines = []
+        for _, p in sources:
+            for ts_raw, level, msg in _parse_legacy_file(p):
+                lines.append(_legacy_json(ts_raw, level, msg))
+        if not lines:
+            return
+        existing = path.read_text(encoding='utf-8') if path.exists() else ''
+        if existing and not existing.endswith('\n'):
+            existing += '\n'    # обрезанная последняя строка — не склеим
+        content = '\n'.join(lines) + '\n' + existing
+        tmp = path.parent / (path.name + '.tmp')
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(content)
+        try:
+            n = 0
+            with open(tmp, encoding='utf-8') as f:
+                for l in f:
+                    json.loads(l)
+                    n += 1
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            return
+        if n != len(lines) + len(existing.splitlines()):
+            tmp.unlink(missing_ok=True)
+            return
+        tmp.replace(path)          # атомарная перезапись (Windows-safe)
+        for _, p in sources:
+            p.unlink()
     except Exception:
         pass
+
+
+def _parse_legacy_file(p):
+    """Старый журнал → список записей (ts_raw, level, msg).
+    Многострочные записи (превью команд/шаблоны): строки без
+    стартового паттерна дописываются к предыдущей записи через \\n.
+    Мусор до первой записи — отдельная запись с ts=None."""
+    recs = []
+    orphans = []
+    for line in p.read_text(encoding='utf-8',
+                            errors='replace').splitlines():
+        m = _LEGACY_RECORD_RE.match(line)
+        if m:
+            recs.append([m.group(1), m.group(2), m.group(3)])
+        elif recs:
+            recs[-1][2] += '\n' + line
+        else:
+            orphans.append(line)
+    if orphans:
+        recs.insert(0, [None, None, '\n'.join(orphans)])
+    return recs
+
+
+def _legacy_json(ts_raw, level, msg):
+    """Старая запись → строка JSONL (тот же формат, что и новые
+    записи; module/func/line у старых нет — ключей нет).
+    ts — ISO-8601 с таймзоной и мс; msg маскируется (журнал до п103
+    мог содержать несемаскированные секреты); key=value-поля —
+    в fields (как у новых записей)."""
+    ts = None
+    if ts_raw:
+        try:
+            ts = datetime.strptime(ts_raw, _LEGACY_TS_FMT).astimezone() \
+                .isoformat(timespec='milliseconds')
+        except ValueError:
+            ts = None
+    msg = mask_secret_line(msg)
+    data = {'ts': ts, 'level': level, 'msg': msg}
+    fields = {}
+    for m in _KV_RE.finditer(msg):
+        fields.setdefault(m.group(1), m.group(2))
+    if fields:
+        data['fields'] = fields
+    return json.dumps(data, ensure_ascii=False, default=str)

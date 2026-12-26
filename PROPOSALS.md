@@ -5227,24 +5227,30 @@ _SUMMARY_HEADINGS + _has_heading — точное вхождение строк�
 
 Тесты: tests/test_harness_compaction.py секция 20 (11 проверок).
 
-## п121. Журнал → JSONL logs.jsonl (2026-12-26; реализовано v1.48.255, закрыто)
+## п121. Журнал → JSONL logs.jsonl (2026-12-26; реализовано v1.48.255, уточнение v1.48.256, закрыто)
 
 Источник: вопрос владельца — проще ли парсить логи демона в JSONL;
 решение владельца (2026-12-26): человекочитаемость не в приоритете,
 полный переход на JSONL; имя файла logs.jsonl; полный инвентарь
-call-sites сразу (без фаз).
+call-sites сразу (без фаз). Уточнение владельца (2026-12-26):
+старый файл с логами оформить в JSONL и записать в новый файл —
+чтобы логи были непрерывными.
 
 Реализация: logging_setup.py — JsonLineFormatter (одна запись —
 одна строка JSON: ts ISO-8601 с таймзоной и мс, level, msg,
 module/func/line — call-site автоматом из record, fields —
 key=value-поля текста msg, extra верхним уровнем; многострочность
 экранирована; не-сериализуемое extra — str(); фолбэк plain-строкой);
-_SecretMaskFilter расширен на строковые значения extra; миграция
-journal.log → journal.log.legacy один раз; installer globs +
+_SecretMaskFilter расширен на строковые значения extra; миграция —
+конвертация старых journal.log* в JSONL и запись в НАЧАЛО
+logs.jsonl (ротации в хронологическом порядке, многострочные
+склеены, ts → ISO-8601, секреты маскируются; если logs.jsonl уже
+есть — записи ставятся ПЕРЕД его содержимым; исходники удаляются
+после проверки); installer globs +
 logs.jsonl*; упоминания journal.log в docstring/строках tg_cli —
 заменены. Полный инвентарь call-sites — механический (module/func/
 line + fields на КАЖДЫЙ сайт); семантические event — через extra
 (поддержан, добавляется по мере нужды).
 
-Тесты: tests/test_logging.py (15 проверок), test_rotation
+Тесты: tests/test_logging.py (26 проверок), test_rotation
 (logs.jsonl), test_secret_hygiene (extra-маскировка).
