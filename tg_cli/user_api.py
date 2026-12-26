@@ -1092,13 +1092,17 @@ class UserApi:
         Bot API не доставляет боту голоса (опросы односторонние); в
         dual-режиме результаты читает аккаунт владельца:
         get_messages → media.poll (Poll: question/answers/hash) →
-        GetPollResultsRequest(peer, msg_id, hash) → из Updates
-        достаётся обновлённое сообщение с results. Стек проверен по
-        Telethon 1.46.0. Возврат — словарь для LLM: question, options,
-        votes (счётчики по опциям), total_voters, closed,
-        public_voters, quiz, solution (викторина). Результаты ещё
-        недоступны (опрос не закрыт / статистика скрыта) — votes=None
-        и note.
+        GetPollResultsRequest(peer, msg_id, hash) → ответ — семейство
+        Updates (у Telethon Updates НЕ имеет вектора messages):
+        обновлённое сообщение приезжает в updates[].message
+        (UpdateNewMessage/UpdateEditMessage/...). Фолбэк: если в
+        ответе сообщения нет — повторный fetch (сервер мог прикрепить
+        results к сообщению после запроса); нет и там — отказ
+        с диагностикой формы ответа. Возврат — словарь для LLM:
+        question, options, votes (счётчики по опциям), total_voters,
+        closed, public_voters, quiz, solution (викторина). Результаты
+        ещё недоступны (опрос не закрыт / статистика скрыта) —
+        votes=None и note.
         """
         _, _, functions, _, _ = _telethon()
         entity = self._entity(chat_id)
@@ -1118,8 +1122,12 @@ class UserApi:
         req = functions.messages.GetPollResultsRequest(entity, mid,
                                                        poll.hash)
         resp = self._tl_call(lambda: self._client(req))
-        # GetPollResults возвращает Updates: обновлённое сообщение —
-        # в messages или в updates (UpdateMessage.message)
+        # Ответ — семейство Updates (Updates/UpdatesCombined/...):
+        # у Telethon Updates НЕ имеет вектора messages — обновлённое
+        # сообщение приезжает в updates[].message (UpdateNewMessage/
+        # UpdateEditMessage/UpdateNewChannelMessage/...; у
+        # UpdateShort* поля message нет — строка, отсеивается).
+        # Ветка messages — на всякий случай (иные формы ответа).
         target = None
         for m in (getattr(resp, 'messages', None) or []):
             if getattr(m, 'id', None) == mid:
@@ -1132,9 +1140,30 @@ class UserApi:
                     target = m
                     break
         if target is None:
+            # фолбэк: сервер мог прикрепить результаты к сообщению
+            # после запроса — повторный fetch (media.results)
+            msg2 = self._tl_call(lambda: self._client.get_messages(
+                entity, ids=mid))
+            m2media = (getattr(msg2, 'media', None)
+                       if msg2 is not None else None)
+            if (m2media is not None
+                    and getattr(m2media, 'results', None) is not None):
+                target = msg2
+        if target is None:
+            # отказ с диагностикой: что реально вернул Telegram
+            # (тип ответа + длины/состав векторов)
+            bits = [type(resp).__name__]
+            ups = getattr(resp, 'updates', None)
+            if ups is not None:
+                names = ', '.join(type(x).__name__ for x in ups[:5])
+                bits.append(f'updates={len(ups)}'
+                            + (f' [{names}]' if names else ''))
+            rmsg = getattr(resp, 'messages', None)
+            if rmsg is not None:
+                bits.append(f'messages={len(rmsg)}')
             raise UserApiError(
                 f'Telegram не вернул сообщение с результатами '
-                f'опроса #{mid}')
+                f'опроса #{mid} (ответ: {"; ".join(bits)})')
         tmedia = getattr(target, 'media', None)
         tresults = (getattr(tmedia, 'results', None)
                     if tmedia is not None else None)

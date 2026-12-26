@@ -6191,15 +6191,21 @@ MockApi + CLI + демон-ветка + тулза + тесты + доки) — 
 средняя, ~2 рабочие сессии. Без нового состояния/потоков/очередей:
 тулза on-demand, user-клиент в dual уже живёт.
 
-Реализация (v1.48.279):
+Реализация (v1.48.279; разбор ответа GetPollResults — фикс
+v1.48.280 по живому тесту):
 - api.py: `send_poll` (Bot API sendPoll; options — JSON-строка,
   транспорт call — urlencode; type/quiz/correct_option_id/
   open_period/close_date); MockApi — явное демо-покрытие;
 - user_api.py: `poll_results(chat_id, message_id)` — разбор
-  Updates (обе ветки: messages и updates[].message), голоса по
-  опциям (PollAnswerVoters.option — bytes, сопоставление по
-  опции), недоступные результаты — votes=None + note, викторина
-  — solution; MockUserApi — демо-данные;
+  ответа GetPollResults: семейство Updates НЕ имеет вектора
+  messages, сообщение с results приезжает в updates[].message
+  (UpdateNewMessage/...); фолбэк: в ответе сообщения нет —
+  повторный fetch (сервер мог прикрепить results после
+  запроса); нет и там — отказ с диагностикой формы ответа
+  (тип + состав векторов); голоса по опциям (PollAnswerVoters.
+  option — bytes, сопоставление по опции), недоступные
+  результаты — votes=None + note, викторина — solution;
+  MockUserApi — демо-данные;
 - демон: op_send_poll (жёсткая валидация лимитов Bot API, бот
   финален — account="user" ошибка, @username/+телефон — отказ;
   журнал origin=poll, media=poll) + op_poll_results (маршрутизация
@@ -6222,8 +6228,11 @@ MockApi + CLI + демон-ветка + тулза + тесты + доки) — 
   HARNESS.md (секция п138 + правки гейта/сводки),
   USER_ASISTANCE.md (решение 2026-12-26).
 
-Живая проверка (шаг 0): опрос от бота → результаты через аккаунт
+Живая проверка (шаг 0) 2026-12-26: отправка ботом подтверждена
+(опрос в группе, message_id 15123); чтение результатов — первая
+версия разбора искала сообщение в resp.messages (у Telethon
+Updates вектора messages нет) — фикс v1.48.280; повторный прогон
 — после рестарта демона владельцем (команда).
 
-Тесты: tests/test_send_poll.py (74 проверки).
+Тесты: tests/test_send_poll.py (75 проверок).
 Регрессия: 70/70 зелёные. PROPOSALS.md — запись п138.

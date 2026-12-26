@@ -16,11 +16,14 @@ v2, не реализовано); результаты — через аккау
    — бот не адресует; журнал исходящих origin=poll, media=poll.
    op_poll_results — аккаунт не подключён — честная ошибка; иначе
    passthrough user_api.poll_results.
-3. user_api.poll_results: разбор Updates (сообщение с results — в
-   messages или updates); голоса по опциям (PollAnswerVoters.option —
-   bytes, сопоставление по опции, не по порядку); результаты ещё
-   недоступны — votes=None + note; сообщение не опрос — ошибка;
-   викторина — solution.
+3. user_api.poll_results: разбор ответа GetPollResults — семейство
+   Updates НЕ имеет вектора messages, сообщение приезжает в
+   updates[].message (UpdateNewMessage/...); фолбэк: в ответе
+   сообщения нет — повторный fetch (сервер мог прикрепить results
+   после запроса); нет и там — отказ с диагностикой формы ответа.
+   Голоса по опциям (PollAnswerVoters.option — bytes, сопоставление
+   по опции, не по порядку); результаты ещё недоступны — votes=None
+   + note; сообщение не опрос — ошибка; викторина — solution.
 4. Харнес: тулы survey/survey_results (имя инструмента — решением
    владельца) в именах/алиасах (survey→send_poll,
    survey_results→poll_results)/схемах; survey — доставочный тул
@@ -280,14 +283,23 @@ for req in ({'message_id': 2}, {'chat': 1}):
 
 
 class FakeClient:
-    """get_messages + вызов запроса (client(request)) — синхронно."""
+    """get_messages + вызов запроса (client(request)) — синхронно.
 
-    def __init__(self, msg, resp):
+    msg2 — сообщение повторного fetch (фолбэк poll_results: если в
+    ответе GetPollResults сообщения нет, демон перечитывает
+    сообщение — сервер мог прикрепить results после запроса)."""
+
+    def __init__(self, msg, resp, msg2=None):
         self._msg = msg
+        self._msg2 = msg2
         self._resp = resp
         self.requests = []
+        self.gets = 0
 
     def get_messages(self, entity, ids=None):
+        self.gets += 1
+        if self._msg2 is not None and self.gets > 1:
+            return self._msg2
         return self._msg
 
     def __call__(self, req):
@@ -321,14 +333,19 @@ def poll_obj(hash=12345, question='Что выбираем?', answers=None,
 poll = poll_obj()
 msg_ns = SimpleNamespace(id=9, media=SimpleNamespace(poll=poll,
                                                      results=None))
+# семейство Updates (Updates/UpdatesCombined) НЕ имеет вектора
+# messages —
+# сообщение приезжает в updates[].message (UpdateNewMessage/
+# UpdateEditMessage/...; у Telethon нет отдельного UpdateMessage)
 resp_ns = SimpleNamespace(
-    messages=[SimpleNamespace(id=9, media=SimpleNamespace(poll=poll,
-        results=SimpleNamespace(
-            results=[SimpleNamespace(option=b'A', voters=3),
-                     SimpleNamespace(option='Б'.encode('utf-8'),
-                                     voters=2)],
-            total_voters=5, solution=None)))],
-    updates=[])
+    messages=[],
+    updates=[SimpleNamespace(
+        message=SimpleNamespace(id=9, media=SimpleNamespace(poll=poll,
+            results=SimpleNamespace(
+                results=[SimpleNamespace(option=b'A', voters=3),
+                         SimpleNamespace(option='Б'.encode('utf-8'),
+                                         voters=2)],
+                total_voters=5, solution=None))))])
 client = FakeClient(msg_ns, resp_ns)
 ua = make_ua(client)
 out = ua.poll_results(123, 9)
@@ -344,28 +361,42 @@ check('poll_results: GetPollResultsRequest(peer, msg_id, hash)',
       and client.requests[0].msg_id == 9
       and client.requests[0].poll_hash == 12345)
 
-# сообщение с results — во второй ветке Updates (updates[].message)
-resp_alt = SimpleNamespace(messages=[], updates=[SimpleNamespace(
-    message=SimpleNamespace(id=9, media=SimpleNamespace(poll=poll,
-        results=SimpleNamespace(
-            results=[SimpleNamespace(option=b'A', voters=4)],
-            total_voters=4, solution=None))))])
-ua = make_ua(FakeClient(msg_ns, resp_alt))
+# фолбэк: в ответе сообщения нет — сервер прикрепил results к
+# сообщению после запроса (повторный fetch: media.results)
+msg_res = SimpleNamespace(id=9, media=SimpleNamespace(poll=poll,
+    results=SimpleNamespace(
+        results=[SimpleNamespace(option=b'A', voters=4)],
+        total_voters=4, solution=None)))
+resp_empty = SimpleNamespace(messages=[], updates=[])
+client_fb = FakeClient(msg_ns, resp_empty, msg2=msg_res)
+ua = make_ua(client_fb)
 out = ua.poll_results(123, 9)
-check('poll_results: updates[].message — вторая ветка Updates',
-      out['votes'] == [4, 0] and out['total_voters'] == 4)
+check('poll_results: фолбэк — повторный fetch (results после запроса)',
+      client_fb.gets == 2 and out['votes'] == [4, 0]
+      and out['total_voters'] == 4)
 
-# результаты ещё недоступны
+# фолбэк не помог (в повторном fetch results нет) — отказ с
+# диагностикой формы ответа
+client_dg = FakeClient(msg_ns, resp_empty)
+try:
+    make_ua(client_dg).poll_results(123, 9)
+    check('poll_results: пустой ответ — отказ с диагностикой', False)
+except user_api.UserApiError as e:
+    check('poll_results: пустой ответ — отказ с диагностикой '
+          '(форма ответа)',
+          'не вернул сообщение' in str(e) and 'updates=0' in str(e))
+
+# результаты ещё недоступны: сообщение в ответе есть, results нет
 poll2 = poll_obj(hash=1, question='Q',
                  answers=[SimpleNamespace(text=SimpleNamespace(text='A'),
                                           option=b'A')])
 msg2 = SimpleNamespace(id=3, media=SimpleNamespace(poll=poll2,
                                                    results=None))
 resp2 = SimpleNamespace(
-    messages=[SimpleNamespace(id=3,
-                              media=SimpleNamespace(poll=poll2,
-                                                    results=None))],
-    updates=[])
+    messages=[],
+    updates=[SimpleNamespace(
+        message=SimpleNamespace(id=3, media=SimpleNamespace(poll=poll2,
+            results=None)))])
 out = make_ua(FakeClient(msg2, resp2)).poll_results(1, 3)
 check('poll_results: результаты недоступны — votes=None + note',
       out['votes'] is None and out['total_voters'] is None
@@ -393,11 +424,12 @@ pollq = poll_obj(hash=7, question='Столица?', quiz=True)
 msgq = SimpleNamespace(id=5, media=SimpleNamespace(poll=pollq,
                                                    results=None))
 respq = SimpleNamespace(
-    messages=[SimpleNamespace(id=5, media=SimpleNamespace(poll=pollq,
-        results=SimpleNamespace(
-            results=[SimpleNamespace(option=b'A', voters=1)],
-            total_voters=1, solution='Москва')))],
-    updates=[])
+    messages=[],
+    updates=[SimpleNamespace(
+        message=SimpleNamespace(id=5, media=SimpleNamespace(poll=pollq,
+            results=SimpleNamespace(
+                results=[SimpleNamespace(option=b'A', voters=1)],
+                total_voters=1, solution='Москва'))))])
 out = make_ua(FakeClient(msgq, respq)).poll_results(1, 5)
 check('poll_results: викторина — quiz + solution',
       out['quiz'] is True and out['solution'] == 'Москва')
