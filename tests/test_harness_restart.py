@@ -28,7 +28,10 @@ grace; стабы без poll() — стоп как раньше). п104′ — 
 продолжением (решение владельца 2026-12-25): аргумент continue,
 цель (ключ сессии хода) в ENV RESTART_CONT_ENV, инжект «продолжай
 работу» на старте нового демона (_inject_continuation), проводка
-_agent_serve, схема тула.
+_agent_serve, схема тула. п141 (решение владельца 2026-12-27):
+continue — ОБЯЗАТЕЛЬНЫЙ аргумент restart (схема required + отказ
+оп без него — глитч 2026-12-27: restart с {} потерял план
+молча); CLI agent restart передаёт continue=False явно.
 
 Запуск: python test_harness_restart.py (cwd не важен).
 """
@@ -165,7 +168,7 @@ real_spawn = agentd.spawn_detached
 d = make_daemon()
 agentd.spawn_detached = fake_spawn
 try:
-    resp = d.op_restart({})
+    resp = d.op_restart({'continue': False})
 finally:
     agentd.spawn_detached = real_spawn
 check('op_restart: квитанция restarting',
@@ -193,9 +196,32 @@ check('п46: квитанция содержит drain_sec',
 check('фича 2026-12-22: RESTART_REPORT_ENV = pid старого демона',
       spawn_env.get(agentd.RESTART_REPORT_ENV) == str(os.getpid()))
 
+# 4.1 п141 (решение владельца 2026-12-27): continue — ОБЯЗАТЕЛЬНЫЙ
+#      аргумент: вызов без него (глитч 2026-12-27: {} вместо
+#      continue:true — план потерялся молча) отклоняется с
+#      подсказкой, а не тихим перезапуском
+d41 = make_daemon()
+try:
+    d41.op_restart({})
+    check('п141: op_restart без continue — ошибка (не тихий рестарт)',
+          False)
+except CommandError as e:
+    msg41 = str(e)
+    check('п141: op_restart без continue — ошибка с подсказкой',
+          'обязателен' in msg41 and 'продолжай работу' in msg41)
+try:
+    d41.op_restart({'continue': None})
+    check('п141: continue=null — ошибка (тихий только явным false)',
+          False)
+except CommandError as e:
+    check('п141: continue=null — ошибка «логический аргумент»',
+          'логический' in str(e))
+check('п141: отказ без continue не трогает _restarting',
+      d41._restarting is False)
+
 # 5. Защита от повторного запуска (флаг _restarting)
 try:
-    d.op_restart({})
+    d.op_restart({'continue': False})
     check('op_restart: повтор — ошибка', False)
 except CommandError as e:
     check('op_restart: повтор — ошибка', 'уже выполняется' in str(e))
@@ -204,7 +230,7 @@ except CommandError as e:
 d._restarting = False    # после п.5 флаг занят — сбрасываем
 agentd.spawn_detached = boom_spawn
 try:
-    d.op_restart({})
+    d.op_restart({'continue': False})
     check('op_restart: spawn-ошибка — CommandError', False)
 except CommandError as e:
     check('op_restart: spawn-ошибка — CommandError',
@@ -215,7 +241,7 @@ check('op_restart: после ошибки spawn флаг сброшен',
       d._restarting is False)
 agentd.spawn_detached = fake_spawn
 try:
-    d.op_restart({})
+    d.op_restart({'continue': False})
     check('op_restart: после ошибки spawn повтор работает', True)
 finally:
     agentd.spawn_detached = real_spawn
@@ -265,7 +291,8 @@ except CommandError as e:
           'только аргумент continue' in str(e))
 agentd.spawn_detached = fake_spawn
 try:
-    r10 = d10.op_restart({'op': 'restart', 'auth': 'секрет'})
+    r10 = d10.op_restart({'op': 'restart', 'auth': 'секрет',
+                          'continue': False})
     check('op_restart: форма сокета (op/auth) — ок',
           r10.get('restarting') is True)
 finally:
@@ -278,12 +305,20 @@ names = {t['function']['name'] for t in agentd.HARNESS_TOOL_SCHEMAS}
 check('схема: restart есть в HARNESS_TOOL_SCHEMAS', 'restart' in names)
 
 # 12. Вызов инструмента моделью: _harness_tool('restart') -> оп
+#     (п141: continue обязателен — без него ошибка, не тихий рестарт)
 d12 = make_daemon()
 agentd.spawn_detached = fake_spawn
 try:
-    r = d12._harness_tool('restart', {})
-    check('_harness_tool: restart -> квитанция',
+    r = d12._harness_tool('restart', {'continue': False})
+    check('_harness_tool: restart continue=false -> квитанция',
           r.get('restarting') is True)
+    try:
+        d12._harness_tool('restart', {})
+        check('_harness_tool: restart без continue — ошибка (п141)',
+              False)
+    except CommandError as e:
+        check('_harness_tool: restart без continue — ошибка (п141)',
+              'обязателен' in str(e))
 finally:
     agentd.spawn_detached = real_spawn
 
@@ -351,7 +386,7 @@ d15._restarting = True
 d15._restart_deadline = time.time() + 60
 d15._harness_busy = True
 try:
-    d15.op_restart({})
+    d15.op_restart({'continue': False})
     check('п46: повтор при занятом ходе — ошибка', False)
 except CommandError as e:
     msg = str(e)
@@ -366,7 +401,7 @@ d15b._restart_deadline = time.time() + 5
 d15b._harness_q = queue.Queue()
 d15b._harness_q.put(('1', {'text': 'x'}))
 try:
-    d15b.op_restart({})
+    d15b.op_restart({'continue': False})
     check('п46: повтор при очереди — ошибка', False)
 except CommandError as e:
     check('п46: подсказка: очередь держит', 'очередь: 1' in str(e))
@@ -374,7 +409,7 @@ d15c = make_daemon()
 d15c._restarting = True
 d15c._restart_deadline = time.time() - 1    # потолок уже превышен
 try:
-    d15c.op_restart({})
+    d15c.op_restart({'continue': False})
     check('п46: повтор после потолка — ошибка', False)
 except CommandError as e:
     check('п46: подсказка: демон завершается', 'завершается' in str(e))
@@ -916,7 +951,7 @@ check('п105: стаб без poll — без падения, стоп как р
 d19._harness_busy = False
 agentd.spawn_detached = fake_spawn
 try:
-    r19 = d19.op_restart({})
+    r19 = d19.op_restart({'continue': False})
     check('п105: после отмены — повторный restart работает',
           r19.get('restarting') is True)
 finally:
@@ -1084,14 +1119,15 @@ check('п104′: _agent_serve передаёт флаг демону '
       FakeDaemonCls20.kw.get('restart_continue_chat') == '555')
 check('п104′: флаг потреблён из environ', consumed20 is True)
 
-# 20.8 Схема тула: continue — булев, не обязательный; вызов модели
-#      _harness_tool('restart', {'continue': True}) — цель из хода
+# 20.8 Схема тула: continue — булев и ОБЯЗАТЕЛЬНЫЙ (п141:
+#      required); вызов модели _harness_tool('restart',
+#      {'continue': True}) — цель из хода
 schema20 = next(t for t in agentd.HARNESS_TOOL_SCHEMAS
                 if t['function']['name'] == 'restart')
 params20 = schema20['function']['parameters']
-check('п104′: схема — continue булев, не обязательный',
+check('п104′+п141: схема — continue булев, ОБЯЗАТЕЛЬНЫЙ (required)',
       params20['properties'].get('continue', {}).get('type') == 'boolean'
-      and 'continue' not in params20.get('required', []))
+      and 'continue' in params20.get('required', []))
 d20h = make_daemon()
 d20h._harness_chat = '555'
 agentd.spawn_detached = fake_spawn
@@ -1101,6 +1137,34 @@ finally:
     agentd.spawn_detached = real_spawn
 check('п104′: _harness_tool restart continue=True — цель из хода',
       r20h.get('restarting') is True and r20h.get('continuation') == '555')
+
+# 21. п141: CLI agent restart передаёт continue=False явно
+#      (аргумент обязательный; CLI-рестарт тихий — отчёт о замене
+#      приходит как раньше)
+import io
+from contextlib import redirect_stdout
+
+real_client21 = agentd.client_call
+cap21 = {}
+
+
+def fake_client21(config, op, params=None, timeout=None):
+    cap21['op'] = op
+    cap21['params'] = params
+    return {'pid': 111, 'child_pid': 222, 'port': 333, 'drain_sec': 444}
+
+
+agentd.client_call = fake_client21
+try:
+    buf21 = io.StringIO()
+    with redirect_stdout(buf21):
+        commands_mod._agent_restart(SimpleNamespace(config=cfg), [], None)
+finally:
+    agentd.client_call = real_client21
+receipt21 = json.loads(buf21.getvalue())
+check('п141: CLI agent restart — continue=False явно',
+      cap21.get('params') == {'continue': False}
+      and receipt21.get('ok') is True and receipt21.get('pid') == 111)
 
 # Итог
 print()

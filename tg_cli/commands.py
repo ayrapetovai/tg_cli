@@ -2190,7 +2190,10 @@ def _agent_restart(ctx, args, ui):
         raise CommandError('у restart нет аргументов (см. help agent)')
     from . import agentd
     try:
-        resp = agentd.client_call(ctx.config, 'restart', timeout=10.0)
+        # п141: continue — обязательный аргумент и для CLI; CLI-
+        # рестарт тихий (отчёт о замене приходит как раньше)
+        resp = agentd.client_call(ctx.config, 'restart',
+                                  {'continue': False}, timeout=10.0)
     except agentd.SessionNotRunning:
         raise CommandError(
             'агент-сессия не запущена — запусти agent serve --detach'
@@ -3203,8 +3206,10 @@ def _agent_msg_op(ctx, op, args, ui):
           'сообщение; unpin <chat_id> <message_id|--all> — открепить; '
           'status/stop — состояние и остановка сессии; '
           'restart — перезапуск без гонки (квитанция сразу; демон '
-          'останавливается после текущего ответа, замена ждёт освобождения '
-          'порта и поднимается на том же порту; '
+          'останавливается после текущего ответа, замена ждёт '
+          'освобождения порта и поднимается на том же порту; CLI- '
+          'рестарт тихий — continue=true есть у тула restart '
+          'харнеса); '
           'backup <файл.zip>|restore <файл.zip> — резервная копия и '
           'восстановление данных демона (SQLite — консистентный '
           'снапшот без остановки демона; restore требует '
