@@ -39,6 +39,13 @@ install (решение владельца, п47 PROPOSALS.md):
      ID владельца спрашивают видимым prompt'ом (узнать:
      @userinfobot; Enter — пропуск) — из сессии взять нечего
      (бот-токен знает только бота).
+  В режимах с бот-бэкендом (bot/bot+user) после выбора режима —
+  предложение харнеса (п132, решение владельца 2026-12-26):
+  «Включить харнес? [Y/n]» (Enter — да); «да» — параметры
+  endpoint'а: base_url (Enter — дефолт кода: локальный endpoint),
+  модель (Enter — плейсхолдер шаблона остаётся: демон при
+  enabled=true попросит заполнить), размер контекста админа
+  (Enter — дефолт кода); записанное — в секцию harness конфига.
   Демон НЕ запускается автоматически (решение владельца): заполнив
   плейсхолдеры в конфиге (<LLM API URL>, <имя модели>), запусти
   вручную — python main.py agent serve --detach: белый список —
@@ -82,7 +89,8 @@ if str(REPO_DIR) not in sys.path:
 
 from tg_cli import __version__, agentd, jsonc, security  # noqa: E402
 from tg_cli.commands import CommandError  # noqa: E402
-from tg_cli.config import DEFAULT_PATH, Config, find_placeholders  # noqa: E402
+from tg_cli.config import (DEFAULT_PATH, HARNESS_DEFAULTS, Config,
+                           find_placeholders, harness_config_error)
 
 # п122: шаблон конфига — JSONC (комментарии по ключам)
 TEMPLATE_NAME = 'config.template.jsonc'
@@ -266,6 +274,73 @@ def _ask_mode():
         print('    Введи 1, 2 или 3 (Enter — bot)')
 
 
+def _offer_harness(cfg):
+    """Предложение харнеса в режимах с бот-бэкендом (п132, решение
+    владельца 2026-12-26): «Включить харнес? [Y/n]» (Enter — да);
+    «да» — параметры endpoint'а: base_url (Enter — дефолт кода:
+    локальный endpoint, аудит п73 — дефолт не уводит данные чатов на
+    внешний endpoint), модель (Enter — плейсхолдер шаблона остаётся:
+    демон при enabled=true попросит заполнить — решение владельца),
+    размер контекста админа, токенов (Enter — дефолт кода).
+    Записанное — в секцию harness конфига (хирургическая запись:
+    комментарии JSONC целы, п122). EOF/прерывание — аккуратный
+    пропуск (харнес не включён)."""
+    print()
+    print('  == Харнес (LLM-ассистент демона) ==')
+    print('  Харнес — LLM-ассистент внутри демона: ходы в чат, сессии,')
+    print('  инструменты. Endpoint — OpenAI-совместимый; ключ'
+          " endpoint'а — keyring (secrets set harness.api_key).")
+    try:
+        while True:
+            ans = input('  Включить харнес? [Y/n]: ').strip().lower()
+            if ans in ('', 'y', 'yes', 'д', 'да'):
+                break
+            if ans in ('n', 'no', 'н', 'нет'):
+                print('    пропущено: харнес выключен — секцию harness'
+                      ' заполни в конфиге при необходимости')
+                return
+            print('    Введи y или n (Enter — да)')
+        url = input(f'  base_url — OpenAI-совместимый endpoint'
+                    f' (Enter — {HARNESS_DEFAULTS["base_url"]}): ')
+        mdl = input('  model — имя модели (обязательно при enabled=true;'
+                    ' Enter — оставить плейсхолдер шаблона): ')
+        ctx = input(f'  размер контекста админа, токенов'
+                    f' (Enter — '
+                    f'{HARNESS_DEFAULTS["context_tokens_admin"]}): ')
+        while ctx.strip():
+            try:
+                if int(ctx.strip()) <= 0:
+                    raise ValueError
+                break
+            except ValueError:
+                print('    должно быть целым положительным числом —'
+                      ' введи ещё раз')
+                ctx = input('  размер контекста админа, токенов: ')
+        h = cfg.data.get('harness')
+        if not isinstance(h, dict):      # битая секция — новая
+            h = {}
+            cfg.data['harness'] = h
+        h['enabled'] = True
+        h['base_url'] = url.strip() or HARNESS_DEFAULTS['base_url']
+        if mdl.strip():
+            h['model'] = mdl.strip()
+        h['context_tokens_admin'] = (
+            int(ctx.strip()) if ctx.strip()
+            else HARNESS_DEFAULTS['context_tokens_admin'])
+        cfg.save()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        print('    ввод недоступен/прерван — харнес не включён;'
+              ' секцию harness заполни в конфиге позже')
+        return
+    print('    Харнес включён — секция harness в конфиге')
+    err = harness_config_error(cfg.data.get('harness'))
+    if err:
+        print(f'    [!!] {err}')
+        print('         демон не стартует с этой записью — заполни'
+              ' конфиг и перезапусти демона')
+
+
 def _setup_bot_token(cfg):
     """Шаг «токен бота»: скрытый ввод → keyring (set_token).
     Enter — пропуск. Возвращает True, если сохранён."""
@@ -329,7 +404,9 @@ def secrets_setup(cfg):
     """Интерактивная настройка секретов (решение владельца
     2026-12-23): 1) описание хранения; 2) режим (bot/user/bot+user);
     3) пошаговый ввод секретов → keyring. Каждый шаг пропускается
-    Enter; режим пишется в конфиг (backend, user_login_enabled)."""
+    Enter; режим пишется в конфиг (backend, user_login_enabled).
+    В режимах с бот-бэкендом после выбора режима — предложение
+    харнеса (_offer_harness, п132)."""
     print()
     print('  == Настройка секретов (п103 уровень 1) ==')
     print('  Как хранятся секреты:')
@@ -362,6 +439,8 @@ def secrets_setup(cfg):
     cfg.save()
     print(f'  Режим: {note}')
 
+    if mode in ('bot', 'both'):
+        _offer_harness(cfg)   # п132: предложение харнеса (бот-бэкенд)
     if mode == 'user':
         print('  Примечание: поллинг демона — Bot API, токен нужен'
               ' (пропуск — без демона, CLI только под аккаунтом)')
@@ -713,6 +792,14 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
                     print()
                     print('  [note] аутентификация прервана: login / '
                           'user login')
+    # п132: шаг харнеса мог заполнить плейсхолдеры секции harness —
+    # подсказка «далее» следует актуальному состоянию конфига
+    if cfg_path.is_file():
+        try:
+            found = find_placeholders(
+                jsonc.loads(cfg_path.read_text(encoding='utf-8-sig')))
+        except (OSError, ValueError):
+            pass
     print('  далее:')
     if found:
         print('    1. заполни плейсхолдеры в config.jsonc: '

@@ -289,9 +289,9 @@ def _run_setup(tty, inputs, gets, cfg_name, no_auth=False):
         sys.stdin = _FakeStdin(False)
 
 
-# Режим bot+user: полный ввод (токен, api_id, api_hash);
-# аутентификация не трогает (no_auth — проверяется в секции 2g)
-rc, out = _run_setup(True, ['3', '12345'],
+# Режим bot+user: харнес пропущен ('n'), полный ввод (токен, api_id,
+# api_hash); аутентификация не трогает (no_auth — проверяется в 2g)
+rc, out = _run_setup(True, ['3', 'n', '12345'],
                      ['token-123:abc', 'hash-32'], 'cfg_setup_both',
                      no_auth=True)
 assert rc == 0, out
@@ -308,8 +308,10 @@ assert saved['backend'] == 'bot' and saved['user_login_enabled'] is True, saved
 # п106: секретных полей в конфиге нет вовсе (значения — keyring)
 assert 'token' not in saved and 'user_api_hash' not in saved, saved
 
-# Режим bot, всё пропущено (Enter): токен не задан, user-клиент выкл
-rc, out = _run_setup(True, ['1'], [''], 'cfg_setup_bot_skip', no_auth=True)
+# Режим bot: харнес пропущен ('n'), токен пропущен (Enter): не задан,
+# user-клиент выкл
+rc, out = _run_setup(True, ['1', 'n'], [''], 'cfg_setup_bot_skip',
+                     no_auth=True)
 assert rc == 0, out
 assert 'пропущено: токен не задан' in out, out
 st2 = secrets_store.default_store()
@@ -416,9 +418,9 @@ def _run_auth_setup(inputs, gets, cfg_name, no_auth=False, eof=False):
         sys.stdin = _FakeStdin(False)
 
 
-# Режим bot, Enter (да): вызван login
+# Режим bot: харнес пропущен ('n'), auth Enter (да): вызван login
 del auth_calls[:]
-rc, out = _run_auth_setup(['1', ''], ['tok-bot'], 'cfg_auth_bot')
+rc, out = _run_auth_setup(['1', 'n', ''], ['tok-bot'], 'cfg_auth_bot')
 assert rc == 0, out
 assert auth_calls == [['login']], out
 assert 'Первичная аутентификация' in out and 'Провести' in out, out
@@ -432,31 +434,33 @@ assert rc == 0, out
 assert auth_calls == [], out
 assert 'пропущено: потом login / user login' in out, out
 
-# Режим bot+user, «yes»: сначала login, потом user login
+# Режим bot+user: харнес пропущен ('n'), auth «yes»: сначала login,
+# потом user login
 del auth_calls[:]
-rc, out = _run_auth_setup(['3', '888', 'yes'],
+rc, out = _run_auth_setup(['3', 'n', '888', 'yes'],
                           ['tok-both', 'hash-both'], 'cfg_auth_both')
 assert rc == 0, out
 assert auth_calls == [['login'], ['user', 'login']], out
 
-# Мусор на вопрос — повторный вопрос, затем «y»
+# Мусор на auth-вопрос — повторный вопрос, затем «y»
 del auth_calls[:]
-rc, out = _run_auth_setup(['1', 'мб', 'y'], [''], 'cfg_auth_retry')
+rc, out = _run_auth_setup(['1', 'n', 'мб', 'y'], [''],
+                          'cfg_auth_retry')
 assert rc == 0, out
 assert 'Введи y или n' in out, out
 assert auth_calls == [['login']], out
 
-# --no-auth: вопрос не задаётся, пометка пропуска
+# --no-auth: auth-вопрос не задаётся, пометка пропуска
 del auth_calls[:]
-rc, out = _run_auth_setup(['1'], ['tok-noauth'], 'cfg_auth_no',
+rc, out = _run_auth_setup(['1', 'n'], ['tok-noauth'], 'cfg_auth_no',
                           no_auth=True)
 assert rc == 0, out
 assert auth_calls == [], out
 assert '--no-auth' in out and 'Первичная аутентификация' not in out, out
 
-# EOF на вопрос (ввод недоступен): аккуратный пропуск, rc=0
+# EOF на auth-вопрос (ввод недоступен): аккуратный пропуск, rc=0
 del auth_calls[:]
-rc, out = _run_auth_setup(['1'], [''], 'cfg_auth_eof', eof=True)
+rc, out = _run_auth_setup(['1', 'n'], [''], 'cfg_auth_eof', eof=True)
 assert rc == 0, out
 assert auth_calls == [], out
 assert 'аутентификация пропущена' in out, out
@@ -637,9 +641,10 @@ def _run_bot_setup(inputs, gets, cfg_name, eof=False):
         sys.stdin = _FakeStdin(False)
 
 
-# bot-режим, auth «y», ID введён, «да»: login вызван, owner_id записан
+# bot-режим: харнес пропущен ('n'), auth «y», ID введён, «да»: login
+# вызван, owner_id записан
 del bot_calls[:]
-rc, out = _run_bot_setup(['1', 'y', '473734258', 'y'],
+rc, out = _run_bot_setup(['1', 'n', 'y', '473734258', 'y'],
                          ['tok-bot-1'], 'cfg_bot_owner_yes')
 assert rc == 0, out
 assert bot_calls == [['login']], out
@@ -650,9 +655,11 @@ saved = jsonc.loads((TMP / 'cfg_bot_owner_yes' / 'config.jsonc')
                     .read_text(encoding='utf-8'))
 assert saved['owner_id'] == '473734258', saved
 
-# bot-режим, ID пропущен (Enter): подсказка, owner_id не задан
+# bot-режим: харнес пропущен, ID пропущен (Enter): подсказка,
+# owner_id не задан
 del bot_calls[:]
-rc, out = _run_bot_setup(['1', 'y', ''], ['tok-bot-2'], 'cfg_bot_owner_skip')
+rc, out = _run_bot_setup(['1', 'n', 'y', ''], ['tok-bot-2'],
+                         'cfg_bot_owner_skip')
 assert rc == 0, out
 assert bot_calls == [['login']], out
 assert 'пропущено: owner_id не задан' in out, out
@@ -660,9 +667,10 @@ saved = jsonc.loads((TMP / 'cfg_bot_owner_skip' / 'config.jsonc')
                     .read_text(encoding='utf-8'))
 assert not saved.get('owner_id'), saved
 
-# bot-режим, не-число — повторный вопрос, затем число и «да»
+# bot-режим: харнес пропущен, ID не-число — повторный вопрос, затем
+# число и «да»
 del bot_calls[:]
-rc, out = _run_bot_setup(['1', 'y', 'abc', '473734258', 'y'],
+rc, out = _run_bot_setup(['1', 'n', 'y', 'abc', '473734258', 'y'],
                          ['tok-bot-3'], 'cfg_bot_owner_retry')
 assert rc == 0, out
 assert 'ID должен быть числом' in out, out
@@ -670,10 +678,10 @@ saved = jsonc.loads((TMP / 'cfg_bot_owner_retry' / 'config.jsonc')
                     .read_text(encoding='utf-8'))
 assert saved['owner_id'] == '473734258', saved
 
-# bot-режим, ID введён, «нет»: подсказка (где конфиг / как вручную),
-# owner_id не тронут
+# bot-режим: харнес пропущен, ID введён, «нет»: подсказка (где конфиг /
+# как вручную), owner_id не тронут
 del bot_calls[:]
-rc, out = _run_bot_setup(['1', 'y', '473734258', 'n'],
+rc, out = _run_bot_setup(['1', 'n', 'y', '473734258', 'n'],
                          ['tok-bot-4'], 'cfg_bot_owner_no')
 assert rc == 0, out
 assert 'Подсказка: конфиг' in out and '"owner_id"' in out, out
@@ -682,9 +690,10 @@ saved = jsonc.loads((TMP / 'cfg_bot_owner_no' / 'config.jsonc')
                     .read_text(encoding='utf-8'))
 assert not saved.get('owner_id'), saved
 
-# bot-режим, EOF на вводе ID: аккуратный пропуск, owner_id не тронут
+# bot-режим: харнес пропущен, EOF на вводе ID: аккуратный пропуск,
+# owner_id не тронут
 del bot_calls[:]
-rc, out = _run_bot_setup(['1', 'y'], ['tok-bot-5'],
+rc, out = _run_bot_setup(['1', 'n', 'y'], ['tok-bot-5'],
                          'cfg_bot_owner_eof', eof=True)
 assert rc == 0, out
 assert 'ID владельца не введён' in out, out
@@ -692,11 +701,12 @@ saved = jsonc.loads((TMP / 'cfg_bot_owner_eof' / 'config.jsonc')
                     .read_text(encoding='utf-8'))
 assert not saved.get('owner_id'), saved
 
-# bot-режим, ID с остатками вставки терминала (bracketed paste) —
-# очищается (sanitize_secret, п125), в owner_id попадает чистое число
+# bot-режим: харнес пропущен, ID с остатками вставки терминала
+# (bracketed paste) — очищается (sanitize_secret, п125), в owner_id
+# попадает чистое число
 del bot_calls[:]
 paste_id = '\x1b[200~473734258\x1b[201~'
-rc, out = _run_bot_setup(['1', 'y', paste_id, 'y'],
+rc, out = _run_bot_setup(['1', 'n', 'y', paste_id, 'y'],
                          ['tok-bot-6'], 'cfg_bot_owner_paste')
 assert rc == 0, out
 assert 'Твой ID: 473734258' in out, out
@@ -714,7 +724,7 @@ print('2i. п127 OK: ID владельца в bot-режиме — видимы�
 #     подсказка про owner_id; существующий конфиг с agent_allow
 #     (без owner_id) — подсказка без --allow
 del bot_calls[:]
-rc, out = _run_bot_setup(['1', 'y', '473734258', 'y'],
+rc, out = _run_bot_setup(['1', 'n', 'y', '473734258', 'y'],
                          ['tok-bot-7'], 'cfg_hint_owner')
 assert rc == 0, out
 line = next(ln for ln in out.splitlines()
@@ -722,7 +732,8 @@ line = next(ln for ln in out.splitlines()
 assert '--allow' not in line, out
 
 del bot_calls[:]
-rc, out = _run_bot_setup(['1', 'y', ''], ['tok-bot-8'], 'cfg_hint_skip')
+rc, out = _run_bot_setup(['1', 'n', 'y', ''], ['tok-bot-8'],
+                         'cfg_hint_skip')
 assert rc == 0, out
 line = next(ln for ln in out.splitlines()
             if 'agent serve --detach' in ln)
@@ -743,6 +754,112 @@ assert '--allow' not in line, out
 print('2j. п130 OK: подсказка «далее» — ID внесён/agent_allow — '
       'простая команда; ID пропущен — --allow ID + подсказка про '
       'owner_id')
+
+# 2k. п132: предложение харнеса в режимах с бот-бэкендом — «Включить
+#     харнес? [Y/n]» (Enter — да); «да» — base_url/model/контекст
+#     админа (Enter — дефолты кода; модель без ввода — плейсхолдер
+#     шаблона остаётся); запись в секцию harness (комментарии JSONC
+#     целы); «нет»/user-режим — без изменений; не-число/мусор —
+#     повторный вопрос; EOF — аккуратный пропуск. Подсказка «далее»
+#     следует актуальным плейсхолдерам (пересчёт после шага харнеса)
+
+
+def _harness_saved(cfg_name):
+    return jsonc.loads((TMP / cfg_name / 'config.jsonc')
+                       .read_text(encoding='utf-8'))
+
+
+# bot, «да» + параметры: запись в конфиг, комментарии целы,
+# подсказка «далее» — без плейсхолдеров (заполнены)
+rc, out = _run_setup(True, ['1', 'y', 'http://127.0.0.1:47831/v1',
+                            'qwen3-coder', '64000'],
+                     [''], 'cfg_harness_params', no_auth=True)
+assert rc == 0, out
+assert 'Харнес включён' in out, out
+saved = _harness_saved('cfg_harness_params')
+h = saved['harness']
+assert h['enabled'] is True and saved['backend'] == 'bot', saved
+assert h['base_url'] == 'http://127.0.0.1:47831/v1', h
+assert h['model'] == 'qwen3-coder', h
+assert h['context_tokens_admin'] == 64000, h
+text = (TMP / 'cfg_harness_params' / 'config.jsonc').read_text(
+    encoding='utf-8')
+assert '// окно контекста сессии админа' in text, 'комментарии целы'
+lines = [ln for ln in out.splitlines() if ln.startswith('    1.')]
+assert lines and 'токен бота' in lines[0], out       # плейсхолдеров нет
+assert 'заполни плейсхолдеры' not in out, out
+
+# bot, «да» + всё Enter: дефолты кода; модель — плейсхолдер остался;
+# пометка «демон не стартует»; подсказка — только harness.model
+rc, out = _run_setup(True, ['1', 'y', '', '', ''], [''],
+                     'cfg_harness_defaults', no_auth=True)
+assert rc == 0, out
+saved = _harness_saved('cfg_harness_defaults')
+h = saved['harness']
+assert h['enabled'] is True, h
+assert h['base_url'] == 'http://localhost/v1', h        # дефолт кода
+assert h['model'] == '<имя модели>', h                  # плейсхолдер
+assert h['context_tokens_admin'] == 32000, h            # дефолт кода
+assert 'демон не стартует' in out, out
+line = next(ln for ln in out.splitlines()
+            if ln.startswith('    1. заполни плейсхолдеры'))
+assert 'harness.model' in line and 'harness.base_url' not in line, out
+
+# bot, «нет»: конфиг не тронут (enabled false, плейсхолдер на месте)
+rc, out = _run_setup(True, ['1', 'n'], [''], 'cfg_harness_no',
+                     no_auth=True)
+assert rc == 0, out
+assert 'харнес выключен' in out, out
+saved = _harness_saved('cfg_harness_no')
+h = saved['harness']
+assert h['enabled'] is False and h['base_url'] == '<LLM API URL>', h
+
+# bot+user: предложение есть, параметры записаны; секреты в keyring
+rc, out = _run_setup(True, ['3', 'y', 'http://x/v1', 'm1', '8000',
+                            '12345'],
+                     ['tok-both-h', 'hash-both-h'], 'cfg_harness_both',
+                     no_auth=True)
+assert rc == 0, out
+saved = _harness_saved('cfg_harness_both')
+assert saved['backend'] == 'bot' and saved['user_login_enabled'] is True
+h = saved['harness']
+assert h['enabled'] is True and h['base_url'] == 'http://x/v1', h
+assert h['model'] == 'm1' and h['context_tokens_admin'] == 8000, h
+assert secrets_store.default_store().get('user_api_id') == '12345'
+
+# user-режим: предложения нет, конфиг не тронут
+rc, out = _run_setup(True, ['2', '777'], ['tok-u-h', ''],
+                     'cfg_harness_user', no_auth=True)
+assert rc == 0, out
+assert 'Включить харнес' not in out, out
+assert _harness_saved('cfg_harness_user')['harness']['enabled'] is False
+
+# контекст: не-число — повторный вопрос, затем число
+rc, out = _run_setup(True, ['1', 'y', '', '', 'abc', '1234'], [''],
+                     'cfg_harness_ctx_retry', no_auth=True)
+assert rc == 0, out
+assert 'целым положительным числом' in out, out
+assert _harness_saved('cfg_harness_ctx_retry')['harness'][
+    'context_tokens_admin'] == 1234
+
+# вопрос «включить»: мусор — повторный вопрос, затем «нет»
+rc, out = _run_setup(True, ['1', 'мб', 'n'], [''],
+                     'cfg_harness_yn_retry', no_auth=True)
+assert rc == 0, out
+assert 'Введи y или n' in out, out
+assert _harness_saved('cfg_harness_yn_retry')['harness']['enabled'] is False
+
+# EOF на вопросе харнеса: аккуратный пропуск, rc=0, enabled false
+rc, out = _run_bot_setup(['1'], ['tok-h-eof'], 'cfg_harness_eof',
+                         eof=True)
+assert rc == 0, out
+assert 'харнес не включён' in out, out
+assert _harness_saved('cfg_harness_eof')['harness']['enabled'] is False
+
+print('2k. п132 OK: харнес в bot/bot+user — параметры в секцию harness'
+      ' (комментарии целы), Enter — дефолты/плейсхолдер, «нет»/user —'
+      ' без изменений, повторы/EOF — аккуратны, подсказка — по'
+      ' актуальным плейсхолдерам')
 
 # 3. uninstall: живой демон — отказ (стабы: ответ и auth-отказ)
 u_dir = TMP / 'cfg_alive'
