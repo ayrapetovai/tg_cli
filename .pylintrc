@@ -1,0 +1,92 @@
+# .pylintrc — конфиг Pylint проекта tg-cli (п143, решение владельца
+# 2026-12-27).
+#
+# Область: ПРОДУКТОВЫЙ код — tg_cli/, installer.py, main.py. Тесты
+# (tests/) НЕ линтеры: они проверяются прогоном регрессии (run_all.py);
+# тестовые файлы намеренно трогают приватный API и используют паттерн
+# «самостоятельный скрипт» (sys.path.insert до импортов).
+#
+# Запуск (из корня репо; на Store Python скрипты не в PATH — через -m):
+#     python -m pylint tg_cli installer.py main.py
+#
+# Хук линта в тест-цикле: tests/hooks/before_lint.py — advisory по
+# умолчанию (сводка в выводе run_all.py, прогон не краснеет);
+# TG_CLI_LINT_GATE=1 — жёсткий гейт (любой message роняет прогон).
+
+[MESSAGES CONTROL]
+
+# Причины отключений (решение владельца 2026-12-27, п143) — по
+# категориям; первые десять — служебные дефолты Pylint 4.x:
+#  - import-outside-toplevel — ленивые импорты (защита от circular
+#    import, опциональные зависимости telethon/pyreadline3) by design;
+#  - broad-exception-caught — устойчивость демона («сбойный опрос не
+#    роняет сессию», backoff и повтор), честные пути ошибок by design;
+#  - cyclic-import — re-export-цепочки (agentd реэкспортирует
+#    agentd_spawn/agentd_ops) by design;
+#  - missing-function-docstring — докстринги сложившаяся практика
+#    публичного API; приватные хелперы и вложенные функции — без них;
+#    чистка отдельной задачей, после неё категорию вернуть;
+#  - unused-import — смесь re-export'ов и мёртвых импортов; та же
+#    чистка, после неё вернуть;
+#  - unused-argument — интерфейсно-совместимые сигнатуры (обработчики
+#    op_*, стабы, хуки) by design;
+#  - protected-access — подчёркивание внутри пакета значит «внутреннее»,
+#    а не «приватное между модулями» (commands -> api._api,
+#    jsonc._merge/_root, mcp._kill_tree, agentd_harness -> _resolve);
+#  - invalid-name — конвенции проекта: UPPER_CASE модульные константы,
+#    строчные с одиночным подчёркиванием — кэши (_detached_cached),
+#    константные классы (_JOB_*), MAX_* внутри функций;
+#  - too-few-public-methods — конфиг/дата-классы с 0-1 публичными
+#    методами легитимны.
+# Сохранено осознанно (реальный сигнал): no-member, raise-missing-from,
+# missing-final-newline, missing-class-docstring, line-too-long и все
+# ошибки/предупреждения по умолчанию.
+disable=raw-checker-failed,
+        bad-inline-option,
+        locally-disabled,
+        file-ignored,
+        suppressed-message,
+        useless-suppression,
+        deprecated-pragma,
+        use-symbolic-message-instead,
+        use-implicit-booleaness-not-comparison-to-string,
+        use-implicit-booleaness-not-comparison-to-zero,
+        import-outside-toplevel,
+        broad-exception-caught,
+        cyclic-import,
+        missing-function-docstring,
+        unused-import,
+        unused-argument,
+        protected-access,
+        invalid-name,
+        too-few-public-methods
+
+enable=
+
+[FORMAT]
+
+# Длина строк кода — до 119 (проза переносится ~72, длинные литералы
+# длиннее); порог 120:
+max-line-length=120
+
+# Ядро демона (agentd.py ~3800 строк) — порог по умолчанию Pylint:
+# долг виден намеренно (решение владельца 2026-12-27: текущие максимумы
+# НЕ замораживать — с ними нужно избавиться; разбивка модулей — задача
+# будущего):
+max-module-lines=1000
+
+[DESIGN]
+
+# Пороги — дефолты Pylint (решение владельца 2026-12-27, п143):
+# текущие максимумы сложности в коде НЕ замораживаем — долг должен
+# быть виден и устраняться (разбиение диспетчеров/ядра), а не
+# заглаживаться порогами. Значения продублированы явно (дефолты могут
+# меняться между версиями Pylint — конфиг фиксирует выбор).
+max-args=5
+max-positional-arguments=5
+max-branches=12
+max-locals=15
+max-statements=50
+max-returns=6
+max-attributes=7
+max-public-methods=20

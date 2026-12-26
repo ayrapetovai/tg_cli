@@ -8,3 +8,10 @@
 # регрессия не краснеет целиком (п77).
 # Установка: pip install -r requirements-dev.txt
 telethon
+#
+# pylint — линтер (п143, решение владельца 2026-12-27): запуск из
+# корня репо `python -m pylint tg_cli installer.py main.py` (конфиг
+# .pylintrc в корне; область — продуктовый код, тесты не линтерятся);
+# lint-хук тест-цикла — tests/hooks/before_lint.py (advisory по
+# умолчанию; TG_CLI_LINT_GATE=1 — жёсткий гейт).
+pylint
