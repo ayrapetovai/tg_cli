@@ -48,6 +48,12 @@ class OpsMixin:
     _POLL_ROW_MAX = 5
     _POLL_KB_CAP = 100      # записей реестра (старые вытесняются)
     _POLL_LABEL_RE = re.compile(r'^\d{1,2}$|^[A-Za-zА-Яа-яЁё]$')
+    # п138: лимиты Bot API sendPoll (нативный опрос)
+    _POLL_QUESTION_MAX = 300     # символ: вопрос опроса
+    _POLL_OPTIONS_MAX = 10       # штук: вариантов ответа
+    _POLL_OPTION_MAX = 100       # символ: один вариант
+    _POLL_PERIOD_MIN = 5         # секунд: open_period снизу
+    _POLL_PERIOD_MAX = 600       # секунд: open_period сверху
 
     def _poll_buttons(self, req):
         """Кнопки опроса send-тула → нормализованный список меток.
@@ -1128,6 +1134,145 @@ class OpsMixin:
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date'),
                 'account': account}
+
+    # ---- п138: нативные опросы (survey) --------------------------------------
+
+    def _poll_options(self, req):
+        """Варианты опроса — жёсткая валидация (п138): 2–10 непустых
+        строк, каждая ≤100 символов, без дублей (лимиты Bot API
+        sendPoll; дубли — почти всегда ошибка модели/CLI)."""
+        raw = req.get('options')
+        if not isinstance(raw, (list, tuple)):
+            raise CommandError(
+                f'send_poll: options — массив строк (2–10), получено '
+                f'{type(raw).__name__}')
+        opts = []
+        for item in raw:
+            if isinstance(item, bool):
+                raise CommandError('send_poll: вариант опроса — строка')
+            opt = str(item or '').strip()
+            if not opt:
+                raise CommandError('send_poll: вариант опроса — пустая '
+                                   'строка')
+            if len(opt) > self._POLL_OPTION_MAX:
+                raise CommandError(
+                    f'send_poll: вариант «{opt[:40]}…» слишком длинный '
+                    f'({len(opt)} симв.; лимит {self._POLL_OPTION_MAX})')
+            if opt in opts:
+                raise CommandError(f'send_poll: дубль варианта «{opt}»')
+            opts.append(opt)
+        if len(opts) < 2:
+            raise CommandError(
+                f'send_poll: нужно 2–10 вариантов (получено {len(opts)})')
+        if len(opts) > self._POLL_OPTIONS_MAX:
+            raise CommandError(
+                f'send_poll: не более {self._POLL_OPTIONS_MAX} вариантов '
+                f'(получено {len(opts)})')
+        return opts
+
+    def op_send_poll(self, req):
+        """Нативный опрос Telegram (п138): Bot API sendPoll — голосование
+        со встроенным подсчётом. Бот финален (прецедент п119-кнопок:
+        user-аккаунт голосов Bot API не получает; отправка опроса от
+        имени аккаунта — v2, не реализована). Голоса боту НЕ
+        доставляются — результаты читает аккаунт владельца
+        (op_poll_results). Квитанция: {chat_id, message_id, date,
+        account, options} — message_id нужен для survey_results.
+        """
+        account_pref = self._account_pref(req, 'send_poll')
+        if account_pref == 'user':
+            raise CommandError(
+                'send_poll: опросы — только от бота (отправка от имени '
+                'аккаунта владельца не реализована)')
+        chat = req['chat']
+        if self._user_peer(chat):
+            raise CommandError(
+                'send_poll: получатель @username/+телефон — так бот не '
+                'адресует; нужен id чата')
+        question = str(req.get('question') or '').strip()
+        if not question:
+            raise CommandError('send_poll: не указан вопрос опроса')
+        if len(question) > self._POLL_QUESTION_MAX:
+            raise CommandError(
+                f'send_poll: вопрос слишком длинный ({len(question)} '
+                f'симв.; лимит {self._POLL_QUESTION_MAX})')
+        options = self._poll_options(req)
+        quiz = bool(req.get('quiz'))
+        correct = req.get('correct_option')
+        if quiz:
+            if correct is None:
+                raise CommandError(
+                    'send_poll: quiz — нужен correct_option (индекс '
+                    'правильного варианта, 0-based)')
+            try:
+                correct = int(correct)
+            except (TypeError, ValueError):
+                raise CommandError(
+                    'send_poll: correct_option — целое число (индекс '
+                    'варианта, 0-based)') from None
+            if not 0 <= correct < len(options):
+                raise CommandError(
+                    f'send_poll: correct_option {correct} — индекс '
+                    f'вне диапазона вариантов (0..{len(options) - 1})')
+        elif correct is not None:
+            raise CommandError(
+                'send_poll: correct_option — только с quiz=true')
+        open_period = req.get('open_period')
+        if open_period is not None:
+            try:
+                open_period = int(open_period)
+            except (TypeError, ValueError):
+                raise CommandError(
+                    'send_poll: open_period — целое число секунд') from None
+            if not (self._POLL_PERIOD_MIN <= open_period
+                    <= self._POLL_PERIOD_MAX):
+                raise CommandError(
+                    f'send_poll: open_period {open_period} — лимит '
+                    f'{self._POLL_PERIOD_MIN}..'
+                    f'{self._POLL_PERIOD_MAX} секунд')
+        close_date = req.get('close_date')
+        if close_date is not None:
+            try:
+                close_date = int(close_date)
+            except (TypeError, ValueError):
+                raise CommandError(
+                    'send_poll: close_date — epoch-время (целое)') from None
+        reply_to = req.get('reply_to')
+        msg = self.api.send_poll(
+            chat, question, options,
+            is_anonymous=bool(req.get('is_anonymous', True)),
+            quiz=quiz, correct_option=correct,
+            open_period=open_period, close_date=close_date,
+            reply_to=reply_to, silent=bool(req.get('silent')))
+        self._mark_sent()
+        self._log_sent(chat, msg, f'[опрос] {question}', 'poll',
+                       reply_to, media='poll', account='bot')
+        return {'chat_id': chat,
+                'message_id': (msg or {}).get('message_id'),
+                'date': (msg or {}).get('date'),
+                'account': 'bot',
+                'options': len(options)}
+
+    def op_poll_results(self, req):
+        """Результаты опроса через аккаунт владельца (п138): Bot API
+        не доставляет боту голоса — читает MTProto-аккаунт (dual-режим;
+        user-клиент подключён). Чистый bot-режим — честная ошибка.
+        Квитанция — словарь user_api.poll_results: {question, options,
+        votes, total_voters, closed, public_voters, quiz, solution?}.
+        """
+        chat = req.get('chat')
+        if chat is None:
+            raise CommandError('poll_results: не указан chat')
+        mid = req.get('message_id')
+        if mid is None:
+            raise CommandError('poll_results: не указан message_id')
+        uapi = self._route_user_api()
+        if uapi is None:
+            raise CommandError(
+                'poll_results: результаты читает аккаунт владельца — '
+                'user-клиент не подключён (agent status → user_login); '
+                'Bot API голоса опросов боту не доставляет')
+        return uapi.poll_results(chat, mid)
 
     def op_edit(self, req):
         """Правка отправленного: текст — editMessageText; медиа-сообщение

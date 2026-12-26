@@ -2883,6 +2883,96 @@ def _agent_send_media(ctx, sub, args, ui):
             shutil.rmtree(tts_tmp, ignore_errors=True)
 
 
+def _agent_send_poll(ctx, args, ui):
+    """agent send-poll — нативный опрос Telegram (п138).
+
+    send-poll <chat> <вопрос...> --options "A|B|C" [--public]
+    [--quiz --correct N] [--period N] [--close TS] [--reply-to ID]
+    [--silent]. Варианты — через «|» (вариант с «|» в CLI не
+    поддерживается; тул survey харнеса принимает массив). Лимиты —
+    Bot API sendPoll: вопрос ≤300 симв., 2–10 опций по ≤100 симв.,
+    период 5–600 сек (демон валидирует заново). Отправляет демон
+    (сокет-команда send_poll; бот финален — от аккаунта владельца
+    не реализовано). Квитанция — JSON {"ok": true, "chat_id",
+    "message_id", "date", "options"}; message_id нужен для чтения
+    результатов (тул survey_results, оп poll_results).
+    """
+    args, silent = _pop_flag(args, ('--silent',))
+    args, public = _pop_flag(args, ('--public',))
+    args, quiz = _pop_flag(args, ('--quiz',))
+    args, reply_to = _pop_opt(args, '--reply-to')
+    args, opts_raw = _pop_opt(args, '--options')
+    args, correct = _pop_opt(args, '--correct')
+    args, period = _pop_opt(args, '--period')
+    args, close = _pop_opt(args, '--close')
+
+    if not opts_raw:
+        raise CommandError(
+            'send-poll: нужны --options "A|B|C" (2–10 вариантов, '
+            'разделитель — «|»)')
+    options = [o.strip() for o in str(opts_raw).split('|')]
+    if any(not o for o in options):
+        raise CommandError('send-poll: вариант — пустая строка')
+    if len(options) != len(set(options)):
+        raise CommandError('send-poll: дубль варианта')
+    if len(options) < 2 or len(options) > 10:
+        raise CommandError(
+            f'send-poll: нужно 2–10 вариантов '
+            f'(получено {len(options)})')
+    long_opt = next((o for o in options if len(o) > 100), None)
+    if long_opt is not None:
+        raise CommandError(
+            f'send-poll: вариант «{long_opt[:40]}…» слишком длинный '
+            '(лимит 100 символов)')
+
+    chat, rest = _chat_and_rest(ctx, args)
+    question = ' '.join(rest).strip()
+    if not question:
+        raise CommandError('send-poll: не указан вопрос опроса')
+    if len(question) > 300:
+        raise CommandError(
+            f'send-poll: вопрос слишком длинный ({len(question)} '
+            'симв.; лимит 300)')
+
+    correct_id = None
+    if quiz:
+        if correct is None:
+            raise CommandError(
+                'send-poll: --quiz требует --correct N (индекс '
+                'правильного варианта, 0-based)')
+        correct_id = _int_arg([correct], 0, '--correct')
+        if not 0 <= correct_id < len(options):
+            raise CommandError(
+                f'send-poll: --correct {correct_id} — индекс вне '
+                f'диапазона вариантов (0..{len(options) - 1})')
+    elif correct is not None:
+        raise CommandError('send-poll: --correct — только с --quiz')
+    period_n = _int_arg([period], 0, '--period') if period else None
+    if period_n is not None and not 5 <= period_n <= 600:
+        raise CommandError(
+            f'send-poll: --period {period_n} — лимит 5..600 секунд')
+    close_ts = _int_arg([close], 0, '--close') if close else None
+    reply_id = (_int_arg([reply_to], 0, '--reply-to')
+                if reply_to else None)
+
+    from . import agentd
+    resp = agentd.client_call(ctx.config, 'send_poll',
+                              {'chat': chat, 'question': question,
+                               'options': options,
+                               'is_anonymous': not public,
+                               'quiz': quiz,
+                               'correct_option': correct_id,
+                               'open_period': period_n,
+                               'close_date': close_ts,
+                               'reply_to': reply_id,
+                               'silent': silent},
+                              timeout=30.0)
+    _agent_out({'ok': True, 'chat_id': chat,
+                'message_id': resp.get('message_id'),
+                'date': resp.get('date'),
+                'options': resp.get('options', len(options))})
+
+
 def _agent_msg_op(ctx, op, args, ui):
     """agent edit|delete|react — операции над отправленным сообщением.
 
@@ -2935,7 +3025,7 @@ def _agent_msg_op(ctx, op, args, ui):
 
 
 @command('agent', 'agent <serve|poll|wait|ask|typing|skip|send|send-later|'
-          'send-photo|send-file|send-voice|send-sticker|edit|delete|'
+          'send-photo|send-file|send-voice|send-sticker|send-poll|edit|delete|'
           'react|chats|flag|strangers|allow-stranger|export|status|tail|'
           'forward|copy|download|search|batch|doctor|pin|unpin|'
           'stop|restart> [аргументы]',
@@ -2980,6 +3070,11 @@ def _agent_msg_op(ctx, op, args, ui):
          'send-photo|send-file|send-voice|send-sticker <chat> <источник> '
          '[подпись] [--reply-to ID] [--silent] — отправить медиа '
          '(send-voice: --tts «текст» — синтез речи вместо файла); '
+         'send-poll <chat> <вопрос...> --options "A|B|C" [--public] '
+         '[--quiz --correct N] [--period N] [--close TS] [--reply-to ID] '
+         '[--silent] — нативный опрос Telegram (голосование со '
+         'встроенным подсчётом; бот-режим; результаты — тул '
+         'survey_results / оп poll_results через аккаунт); '
          'edit|delete|react <chat> <message_id> [...] — операция над '
          'отправленным (текст/удалить/реакция; у edit — '
          'разметка [--md|--no-md], по умолчанию как у '
@@ -3070,6 +3165,8 @@ def cmd_agent(ctx, args, ui):
                 'agent skip | '
                 'agent send-photo|send-file|send-voice|send-sticker '
                 '<chat> <источник> [подпись] | '
+                'agent send-poll <chat> <вопрос...> '
+                '--options "A|B|C" [--public] [--quiz --correct N] | '
                 'agent edit|delete|react <chat> <message_id> [...] | '
                 'agent flag <author_id> [причина] | '
                 'agent strangers | '
@@ -3114,6 +3211,8 @@ def cmd_agent(ctx, args, ui):
             _agent_send_later(ctx, rest, ui)
         elif sub in ('send-photo', 'send-file', 'send-voice', 'send-sticker'):
             _agent_send_media(ctx, sub, rest, ui)
+        elif sub == 'send-poll':
+            _agent_send_poll(ctx, rest, ui)
         elif sub in ('edit', 'delete', 'react'):
             _agent_msg_op(ctx, sub, rest, ui)
         elif sub == 'chats':

@@ -101,6 +101,13 @@ def chat_to_dict(c):
     return d
 
 
+def _tl_text(obj):
+    """Telethon TypeTextWithEntities (или строка) → текст (п138)."""
+    if obj is None:
+        return ''
+    return str(getattr(obj, 'text', obj) or '')
+
+
 def _load_entity_names(session_path):
     """Кэш имён из файла сессии: marked peer id → имя.
 
@@ -1079,6 +1086,94 @@ class UserApi:
             raise UserApiError('В сообщении нет медиа для скачивания')
         return data
 
+    def poll_results(self, chat_id, message_id):
+        """Результаты опроса через аккаунт (MTProto GetPollResults) — п138.
+
+        Bot API не доставляет боту голоса (опросы односторонние); в
+        dual-режиме результаты читает аккаунт владельца:
+        get_messages → media.poll (Poll: question/answers/hash) →
+        GetPollResultsRequest(peer, msg_id, hash) → из Updates
+        достаётся обновлённое сообщение с results. Стек проверен по
+        Telethon 1.46.0. Возврат — словарь для LLM: question, options,
+        votes (счётчики по опциям), total_voters, closed,
+        public_voters, quiz, solution (викторина). Результаты ещё
+        недоступны (опрос не закрыт / статистика скрыта) — votes=None
+        и note.
+        """
+        _, _, functions, _, _ = _telethon()
+        entity = self._entity(chat_id)
+        try:
+            mid = int(message_id)
+        except (TypeError, ValueError):
+            raise UserApiError(
+                f'message_id — целое число: {message_id!r}') from None
+        msg = self._tl_call(lambda: self._client.get_messages(
+            entity, ids=mid))
+        if msg is None:
+            raise UserApiError(f'Сообщение {mid} не найдено')
+        media = getattr(msg, 'media', None)
+        poll = getattr(media, 'poll', None) if media is not None else None
+        if poll is None:
+            raise UserApiError(f'Сообщение {mid} — не опрос')
+        req = functions.messages.GetPollResultsRequest(entity, mid,
+                                                       poll.hash)
+        resp = self._tl_call(lambda: self._client(req))
+        # GetPollResults возвращает Updates: обновлённое сообщение —
+        # в messages или в updates (UpdateMessage.message)
+        target = None
+        for m in (getattr(resp, 'messages', None) or []):
+            if getattr(m, 'id', None) == mid:
+                target = m
+                break
+        if target is None:
+            for u in (getattr(resp, 'updates', None) or []):
+                m = getattr(u, 'message', None)
+                if m is not None and getattr(m, 'id', None) == mid:
+                    target = m
+                    break
+        if target is None:
+            raise UserApiError(
+                f'Telegram не вернул сообщение с результатами '
+                f'опроса #{mid}')
+        tmedia = getattr(target, 'media', None)
+        tresults = (getattr(tmedia, 'results', None)
+                    if tmedia is not None else None)
+        answers = list(getattr(poll, 'answers', None) or [])
+        out = {'question': _tl_text(getattr(poll, 'question', None)),
+               'options': [_tl_text(getattr(a, 'text', None))
+                           for a in answers],
+               'votes': None,
+               'total_voters': None,
+               'closed': bool(getattr(poll, 'closed', False)),
+               'public_voters': bool(getattr(poll, 'public_voters',
+                                              False)),
+               'quiz': bool(getattr(poll, 'quiz', False))}
+        if tresults is not None and getattr(tresults, 'results', None):
+            # PollAnswerVoters.option — bytes текста опции; сопоставление
+            # по опции (порядок Telegram не гарантируем)
+            by_option = {}
+            for v in tresults.results:
+                key = getattr(v, 'option', None)
+                if isinstance(key, str):
+                    key = key.encode('utf-8', 'replace')
+                by_option[bytes(key or b'')] = int(
+                    getattr(v, 'voters', 0) or 0)
+            votes = []
+            for a in answers:
+                key = getattr(a, 'option', None)
+                if isinstance(key, str):
+                    key = key.encode('utf-8', 'replace')
+                votes.append(by_option.get(bytes(key or b''), 0))
+            out['votes'] = votes
+            out['total_voters'] = getattr(tresults, 'total_voters', None)
+            solution = getattr(tresults, 'solution', None)
+            if solution:
+                out['solution'] = str(solution)
+        else:
+            out['note'] = ('Результаты ещё недоступны: опрос не закрыт '
+                           'или статистика скрыта (can_view_stats)')
+        return out
+
     def export_history(self, chat_id, limit=None):
         """Полная история чата (user-режим): Telethon iter_messages.
 
@@ -1376,6 +1471,14 @@ class MockUserApi:
         # демо-режим: байты без сети и диска (п58.1)
         return (f'DEMO-IMAGE: медиа сообщения {message_id} '
                 '(user-режим, демо).').encode('utf-8')
+
+    def poll_results(self, chat_id, message_id):
+        # демо-режим: результаты опроса без сети (п138)
+        return {'question': f'Демо-опрос #{message_id}',
+                'options': ['Вариант A', 'Вариант B', 'Вариант C'],
+                'votes': [5, 2, 1], 'total_voters': 8,
+                'closed': False, 'public_voters': False, 'quiz': False,
+                'note': 'Демо: результаты условные'}
 
     def export_history(self, chat_id, limit=None):
         now = int(time.time())

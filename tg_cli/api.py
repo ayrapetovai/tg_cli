@@ -233,6 +233,27 @@ class TelegramApi:
         return self._send_media('sendSticker', 'sticker', chat_id, sticker,
                                 None, reply_to, silent)
 
+    def send_poll(self, chat_id, question, options, is_anonymous=True,
+                  quiz=False, correct_option=None, open_period=None,
+                  close_date=None, reply_to=None, silent=False):
+        # Нативный опрос Telegram (п138): options — JSON-строка (транспорт
+        # call — urlencode, как reply_markup/allowed_updates); лимиты
+        # Bot API: вопрос ≤300, 2–10 опций по ≤100 символов, open_period
+        # 5–600 с (валидация — на вызывающем: демон op_send_poll, CLI)
+        params = {'chat_id': chat_id, 'question': question,
+                  'options': json.dumps(list(options), ensure_ascii=False),
+                  'is_anonymous': bool(is_anonymous),
+                  'type': 'quiz' if quiz else 'regular',
+                  'reply_to_message_id': reply_to,
+                  'disable_notification': bool(silent) or None}
+        if correct_option is not None:
+            params['correct_option_id'] = int(correct_option)
+        if open_period is not None:
+            params['open_period'] = int(open_period)
+        if close_date is not None:
+            params['close_date'] = int(close_date)
+        return self.call('sendPoll', **params)
+
     def _send_media(self, method, field, chat_id, source, caption,
                     reply_to=None, silent=False):
         """source: URL, file_id или локальный путь (тогда загружаем байты)."""
@@ -524,6 +545,25 @@ class MockApi(TelegramApi):
             if field != 'sticker':
                 out['caption'] = params.get('caption')
             return out
+
+        if method == 'sendPoll':
+            # п138: нативный опрос — эхо вопроса/опций (options приходит
+            # JSON-строкой — транспорт call)
+            self._message_id += 1
+            try:
+                opts = json.loads(params.get('options') or '[]')
+            except (TypeError, ValueError):
+                opts = []
+            cid = params.get('chat_id')
+            return {'message_id': self._message_id, 'date': int(time.time()),
+                    'chat': {'id': cid, 'type': 'private',
+                             'first_name': f'Чат {cid}'},
+                    'poll': {'question': params.get('question'),
+                             'options': [{'text': o, 'vote_count': 0}
+                                         for o in opts],
+                             'total_voter_count': 0,
+                             'is_anonymous': True,
+                             'type': params.get('type') or 'regular'}}
 
         if method == 'getUpdates':
             # Дренаж накопившихся апдейтов (начальные + автоответы)

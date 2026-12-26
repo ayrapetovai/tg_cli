@@ -31,6 +31,7 @@ _CHATHISTORY_MEDIA_LABELS = {
     'photo': 'фото', 'document': 'документ', 'video': 'видео',
     'video_note': 'видеосообщение', 'voice': 'голосовое сообщение',
     'audio': 'аудио', 'animation': 'анимация', 'sticker': 'стикер',
+    'poll': 'опрос',
 }
 
 # Значения фильтра media поиска истории (LLM-ревью 2026-12-20):

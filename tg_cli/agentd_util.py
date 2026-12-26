@@ -31,7 +31,7 @@ SENT_TEXT_CAP = 200
 # origin — путь отправки: значение записи журнала и фильтр op_sent
 # (неизвестный origin — ошибка с перечнем допустимых)
 SENT_ORIGINS = frozenset({'send', 'media', 'answer', 'schedule',
-                          'queue', 'edit', 'forward'})
+                          'queue', 'edit', 'forward', 'poll'})
 
 # Потолок диалогов аккаунта в туле chats (защита от тяжёлой выдачи:
 # модель просит список, а не всю историю аккаунта)
@@ -210,10 +210,10 @@ CONFIRM_PREVIEW_CHARS = 3000            # превью текста в увед�
 
 BATCH_OPS = frozenset({
     'status', 'tail', 'download', 'search', 'send', 'send_later',
-    'send_media', 'forward', 'skip', 'typing', 'edit', 'delete',
-    'react', 'flag', 'allow_stranger', 'strangers', 'chats',
-    'export_records', 'sent', 'pin', 'unpin', 'pinned', 'history',
-    'stats'})
+    'send_media', 'send_poll', 'poll_results', 'forward', 'skip',
+    'typing', 'edit', 'delete', 'react', 'flag', 'allow_stranger',
+    'strangers', 'chats', 'export_records', 'sent', 'pin', 'unpin',
+    'pinned', 'history', 'stats'})
 
 
 # Типы апдейтов, которые демон просит у Telegram явно: сообщения

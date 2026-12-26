@@ -161,6 +161,17 @@ _ADMIN_TOOLS_TAIL = (
     'owner\'s choice of option N (match the number against your '
     'options); a text reply arrives as a regular message — treat it '
     'as the answer too.\n'
+    '- Native polls (survey tool, п138): when the owner needs a '
+    'structured vote with built-in tallying (especially in groups), '
+    'use survey — question + options array (2-10 options, ≤100 '
+    'chars each; question ≤300; anonymous by default; quiz mode: '
+    'quiz=true + correct_option 0-based index). The bot sends the '
+    'poll; votes are NOT delivered to the bot — after the vote, '
+    'read the results with survey_results (chat + message_id from '
+    'the survey receipt; reads through the owner\'s account, '
+    'dual mode — in pure bot mode it honestly refuses). Prefer '
+    'buttons for a quick yes/no choice, survey for a real vote '
+    'with tally.\n'
     '- Files and shell: read (file or directory), write '
     '(create/overwrite), edit (exact string replacement), glob (find '
     'file paths), grep (search contents), shell (run commands), python '
@@ -558,6 +569,11 @@ def _tool_content(result):
 # Доставочное семейство (п84): тулы, которые кладут контент в чат —
 # через них модель отчитывается итогом (промпт доставки). «sent»
 # (список отправленных) и send_later (отложенная) — НЕ доставка.
+# survey (п138) — НЕ здесь: успешный survey гасил бы финальный текст
+# модели (sent=True — п84), а у опроса НЕТ подписи (Bot API sendPoll
+# не принимает caption) — комментарий модели к опросу терялся бы;
+# финал после опроса доставляет демон. В гейте подтверждения (п95) и
+# сводке (п118) survey участвует — см. agentd_harness/agentd_util.
 _DELIVERY_TOOLS = frozenset({'send', 'send_media', 'forward'})
 
 # Маркеры ошибок _run_tool: исключение исполнителя превращается в

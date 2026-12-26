@@ -40,7 +40,8 @@ _TURN_SUMMARY_SHELL = {'shell', shell_tool_name()}   # имя платформы
 # не считаются рабочей активностью: сводка описывает работу, доставка
 # — не работа (итог от тула остаётся как есть — решение владельца
 # 2026-12-25). Текст-наррация рядом с таким вызовом строкой остаётся.
-_TURN_SUMMARY_DELIVERY = frozenset({'send', 'send_media', 'forward'})
+_TURN_SUMMARY_DELIVERY = frozenset({'send', 'send_media', 'forward',
+                                    'survey'})
 _TURN_SUMMARY_CATEGORIES = (
     (('read', 'glob', 'grep', 'view_image'), 'изучаю файлы'),
     (('python',), 'выполняю код'),
@@ -180,9 +181,11 @@ class HarnessMixin:
         if op not in HARNESS_TOOL_NAMES:
             raise CommandError(f'инструмент модели недоступен: {op}')
         req = arguments if isinstance(arguments, dict) else {}
-        if op in ('send', 'pin', 'unpin', 'pinned') and 'chat' not in req:
+        if op in ('send', 'pin', 'unpin', 'pinned', 'survey',
+                  'survey_results') and 'chat' not in req:
             # п68/п70: нет chat — текущий чат хода (страховка: модель
-            # знает текущий чат из контекста и может не указывать id)
+            # знает текущий чат из контекста и может не указывать id;
+            # п138: survey/survey_results — тот же принцип)
             cur = getattr(self, '_harness_chat', None)
             if cur is None:
                 raise CommandError(f'{op}: нет chat и нет контекста '
@@ -232,11 +235,13 @@ class HarnessMixin:
                 fetch_max_chars=self.cfg.harness_webfetch_max_chars,
                 chat_id=getattr(self, '_harness_chat', None),
                 allow_private=self.cfg.harness_webfetch_allow_private)
-        if op in ('send', 'send_media', 'forward', 'send_later'):
+        if op in ('send', 'send_media', 'forward', 'send_later',
+                  'survey'):
             # п95: задача на подтверждение (решение владельца
             # 2026-12-22: все доставочные тулы — send/send_media/
             # forward/send_later; send_later подтверждается при
-            # постановке в очередь; op_* — прямой путь CLI)
+            # постановке в очередь; op_* — прямой путь CLI; п138:
+            # survey — доставочный (опрос уходит в чат))
             return self._harness_confirm_dispatch(op, req)
         if op == 'schedule':
             # п95: подтверждение — постановка задания (add; решение
@@ -267,12 +272,16 @@ class HarnessMixin:
         подтверждение нужно и send_media; постановка задания —
         решение владельца 2026-12-22): целевой чат и превью по тулу.
         send/send_later — текст; send_media — тип/файл/подпись;
-        forward — номер/источник (человекочитаемое имя, если
-        резолвится); schedule — инструкция + время. Чата нет — op
-        сам честно донесёт об ошибке (спрашивать нечего).
-        Освобождение (личка админа) — только доставочные тулы;
-        schedule add подтверждается всегда (решение владельца
-        2026-12-22)."""
+        survey (п138) — вопрос + варианты; forward — номер/источник
+        (человекочитаемое имя, если резолвится); schedule —
+        инструкция + время. Чата нет — op сам честно донесёт об
+        ошибке (спрашивать нечего). Освобождение (личка админа) —
+        только доставочные тулы; schedule add подтверждается всегда
+        (решение владельца 2026-12-22)."""
+        # имя тула ≠ имя оп (алиасы: edit_message→edit, п138:
+        # survey→send_poll, survey_results→poll_results) — вызов по
+        # оп-имени, уведомление — по имени тула (его знает владелец)
+        fn_op = HARNESS_TOOL_OP_ALIAS.get(op, op)
         if op in ('send', 'send_later'):
             chat = req.get('chat')
             section, preview = 'Текст', req.get('text') or ''
@@ -285,6 +294,16 @@ class HarnessMixin:
         elif op == 'send_media':
             chat = req.get('chat')
             section, preview = 'Медиа', self._media_preview(req)
+        elif op == 'survey':
+            # п138: опрос — вопрос + варианты (иначе владелец
+            # подтверждает вслепую, как с кнопками п119)
+            chat = req.get('chat')
+            section = 'Опрос'
+            preview = str(req.get('question') or '')
+            opts = req.get('options') or []
+            if opts:
+                preview += ('\nВарианты: '
+                            + ', '.join(str(o) for o in opts))
         elif op == 'schedule':
             act = str(req.get('action') or '').strip().lower()
             if act == 'add':
@@ -315,20 +334,20 @@ class HarnessMixin:
                        else 'Пересылка')
             preview = self._forward_preview(req)
         if chat is None:
-            return getattr(self, f'op_{op}')(req)
+            return getattr(self, f'op_{fn_op}')(req)
         if not self.cfg.harness_confirm:
-            return getattr(self, f'op_{op}')(req)
+            return getattr(self, f'op_{fn_op}')(req)
         if op != 'schedule' and self._confirm_exempt(chat):
             # освобождение — личка админа (доставочные тулы);
             # schedule НЕ освобождается: решение владельца
             # 2026-12-22 — вызов add сам всегда подтверждается
             # (задача — не ответ владельцу, а автономное действие
             # в будущем)
-            return getattr(self, f'op_{op}')(req)
+            return getattr(self, f'op_{fn_op}')(req)
         outcome = self._confirm_request(op, chat, preview,
                                         section=section)
         if outcome == 'ok':
-            return getattr(self, f'op_{op}')(req)
+            return getattr(self, f'op_{fn_op}')(req)
         if outcome == 'cancel':
             return 'Отменено владельцем'
         timeout = float(self.cfg.harness_confirm_timeout)

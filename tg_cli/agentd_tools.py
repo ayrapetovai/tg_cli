@@ -36,10 +36,14 @@ HARNESS_TOOL_NAMES = frozenset({
     'view_image', 'snapshots', 'revert', 'cd', 'webfetch',
     'websearch',
     # п113: шелл-тул платформы + совместимый алиас 'shell'
-    shell_tool_name(), 'shell'})
+    shell_tool_name(), 'shell',
+    # п138: нативные опросы (имя инструмента — решением владельца)
+    'survey', 'survey_results'})
 
-# Имя инструмента → имя оп демона (edit_message — это оп edit)
-HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit'}
+# Имя инструмента → имя оп демона (edit_message — это оп edit;
+# survey/survey_results — опросы п138)
+HARNESS_TOOL_OP_ALIAS = {'edit_message': 'edit', 'survey': 'send_poll',
+                         'survey_results': 'poll_results'}
 
 
 def _tool(name, desc, props, required=()):
@@ -155,6 +159,64 @@ HARNESS_TOOL_SCHEMAS = [
            'reply_to': {'type': 'integer'},
            'account': _account_prop()},
           ('kind', 'chat', 'source')),
+    # п138: нативные опросы (имя инструмента «survey» — решением
+    # владельца 2026-12-26; результаты — survey_results через аккаунт)
+    _tool('survey', 'Отправить нативный опрос Telegram (голосование со '
+           'встроенным подсчётом). Когда использовать: структурированное '
+           'голосование с подсчётом (особенно в группе) — в отличие от '
+           'кнопок send (быстрый выбор да/нет: клавиатура гаснет от '
+           'любого сообщения, счёт голосов кнопки не показывают). '
+           'Опрос отправляет БОТ; голоса боту НЕ доставляются — после '
+           'голосования прочитай итоги тулом survey_results (chat + '
+           'message_id из квитанции survey; читает аккаунт владельца, '
+           'dual-режим). Лимиты: 2–10 вариантов по ≤100 симв., вопрос '
+           '≤300 симв. Викторина: quiz=true + correct_option (индекс '
+           '0-based). Автозакрытие: open_period (5–600 сек) или '
+           'close_date (epoch).',
+          {'chat': {'type': 'integer',
+                    'description': 'id чата; если пропущен — текущий '
+                                   'чат хода'},
+           'question': {'type': 'string',
+                        'description': 'вопрос опроса (1–300 символов)'},
+           'options': {'type': 'array',
+                       'items': {'type': 'string'},
+                       'description': 'варианты ответа (2–10, каждый '
+                                      '1–100 символов, без дублей)'},
+           'is_anonymous': {'type': 'boolean',
+                            'description': 'анонимное голосование (по '
+                                           'умолчанию true): голоса не '
+                                           'видны другим'},
+           'quiz': {'type': 'boolean',
+                    'description': 'викторина (один правильный ответ)'},
+           'correct_option': {'type': 'integer',
+                              'description': 'индекс правильного '
+                                             'варианта (0-based) — '
+                                             'только с quiz=true'},
+           'open_period': {'type': 'integer',
+                           'description': 'секунд до автозакрытия '
+                                          '(5–600)'},
+           'close_date': {'type': 'integer',
+                          'description': 'время закрытия опроса '
+                                         '(epoch-секунды)'},
+           'reply_to': {'type': 'integer',
+                        'description': 'номер сообщения, на которое '
+                                       'отвечать (цитата)'}},
+          ('question', 'options')),
+    _tool('survey_results', 'Результаты нативного опроса (тул survey): '
+           'вопрос, варианты, счётчики голосов, всего проголосовавших, '
+           'статус закрытия. Читает аккаунт владельца (dual-режим) — '
+           'Bot API голоса боту не доставляет; в чистом bot-режиме '
+           'честная ошибка. Результаты могут быть ещё недоступны '
+           '(опрос не закрыт / статистика скрыта) — тогда вернётся '
+           'пояснение вместо счётчиков.',
+          {'chat': {'type': 'integer',
+                    'description': 'id чата с опросом; если пропущен — '
+                                   'текущий чат хода'},
+           'message_id': {'type': 'integer',
+                          'description': 'номер сообщения с опросом '
+                                         '(message_id из квитанции '
+                                         'survey)'}},
+          ('message_id',)),
     _tool('save_media', 'Сохранить картинку на диск: из текущего '
           'сообщения, из сообщения-цели ответа или по message_id '
           '(write — только текст)',
@@ -232,7 +294,7 @@ HARNESS_TOOL_SCHEMAS = [
           {'chat': {'type': 'integer'}}, ('chat',)),
     _tool('sent', 'Журнал исходящих: хвост отправленных сообщений — '
                   'диагностика доставки (дошло ли и каким путём: '
-                  'send/media/answer/schedule/queue/edit/forward)',
+                  'send/media/answer/schedule/queue/edit/forward/poll)',
           {'limit': {'type': 'integer',
                     'description': 'сколько последних записей '
                                    '(1..200, по умолчанию 50)'},
