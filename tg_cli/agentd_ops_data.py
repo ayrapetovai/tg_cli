@@ -1,0 +1,662 @@
+"""op_*-операции контента и аудита демона: медиа, опросы,
+правка, модерация, история, статистика (OpsDataMixin).
+
+Перенос дословно из agentd_ops.py (п152, C0302 — размер
+модуля); ре-экспорт через фасад agentd_ops.py."""
+import json
+import re
+import time
+
+from . import chathistory
+from .api import TelegramError
+from .commands import CommandError
+from .user_api import UserApiError
+from .agentd_util import (CHATS_DIALOGS_CAP, CONTACTS_CACHE_TTL,
+                          CONTACTS_LIMIT_CAP,
+                          CONTACTS_LIMIT_DEFAULT, SENT_ORIGINS,
+                          _looks_like_caption_error,
+                          _rank_contacts)
+
+
+
+class OpsDataMixin:
+    """op_*-операции контента и аудита: медиа, опросы, правка, модерация, история, статистика.
+
+    Перенос из OpsMixin (R0904 — п150)."""
+
+    def op_send_poll(self, req):
+        """Нативный опрос Telegram (п138; п140 — актуализация под Bot
+        API 10.5: options InputPollOption, correct_option_ids массив,
+        опции 1–12, open_period/close_date до 2628000 с, reply_parameters,
+        allows_multiple_answers/shuffle_options/hide_results_until_closes/
+        allows_revoting/explanation/description): Bot API sendPoll —
+        голосование со встроенным подсчётом. Бот финален (прецедент
+        п119-кнопок: user-аккаунт голосов Bot API не получает; отправка
+        опроса от имени аккаунта — v2, не реализована). Голоса боту НЕ
+        доставляются — результаты читает аккаунт владельца
+        (op_poll_results). Квитанция: {chat_id, message_id, date,
+        account, options} — message_id нужен для survey_results.
+        """
+        chat = self._poll_chat_target(req)
+        question = str(req.get('question') or '').strip()
+        if not question:
+            raise CommandError('send_poll: не указан вопрос опроса')
+        if len(question) > self._POLL_QUESTION_MAX:
+            raise CommandError(
+                f'send_poll: вопрос слишком длинный ({len(question)} '
+                f'симв.; лимит {self._POLL_QUESTION_MAX})')
+        options = self._poll_options(req)
+        quiz = bool(req.get('quiz'))
+        multiple_flag = bool(req.get('allows_multiple_answers'))
+        # п140 (Bot API 10.5): correct_option_ids — перенос дословный
+        # в _poll_correct_ids
+        correct_ids = self._poll_correct_ids(req, quiz, multiple_flag,
+                                             len(options))
+        # п140: open_period/close_date — перенос дословный в
+        # _poll_period
+        open_period, close_date = self._poll_period(req)
+        # п140: пояснение викторины (quiz) и описание опроса —
+        # перенос дословный в _poll_texts
+        explanation, description = self._poll_texts(req, quiz)
+        revote = req.get('allows_revoting')
+        reply_to = req.get('reply_to')
+        msg = self.api.send_poll(
+            chat, question, options,
+            is_anonymous=bool(req.get('is_anonymous', True)),
+            quiz=quiz, correct_option_ids=correct_ids,
+            open_period=open_period, close_date=close_date,
+            reply_to=reply_to, silent=bool(req.get('silent')),
+            multiple=multiple_flag,
+            shuffle=bool(req.get('shuffle_options')),
+            hide_results=bool(req.get('hide_results_until_closes')),
+            revote=None if revote is None else bool(revote),
+            explanation=explanation, description=description)
+        self._mark_sent()
+        self._log_sent(chat, msg, f'[опрос] {question}', 'poll',
+                       reply_to, media='poll', account='bot')
+        return {'chat_id': chat,
+                'message_id': (msg or {}).get('message_id'),
+                'date': (msg or {}).get('date'),
+                'account': 'bot',
+                'options': len(options)}
+
+    def op_poll_results(self, req):
+        """Результаты опроса через аккаунт владельца (п138): Bot API
+        не доставляет боту голоса — читает MTProto-аккаунт (dual-режим;
+        user-клиент подключён). Чистый bot-режим — честная ошибка.
+        Квитанция — словарь user_api.poll_results: {question, options,
+        votes, total_voters, closed, public_voters, quiz, solution?}.
+        """
+        chat = req.get('chat')
+        if chat is None:
+            raise CommandError('poll_results: не указан chat')
+        mid = req.get('message_id')
+        if mid is None:
+            raise CommandError('poll_results: не указан message_id')
+        uapi = self._route_user_api()
+        if uapi is None:
+            raise CommandError(
+                'poll_results: результаты читает аккаунт владельца — '
+                'user-клиент не подключён (agent status → user_login); '
+                'Bot API голоса опросов боту не доставляет')
+        return uapi.poll_results(chat, mid)
+
+    def op_edit(self, req):
+        """Правка отправленного: текст — editMessageText; медиа-сообщение
+        (фото/видео/документ с подписью) Telegram не даёт править как
+        текст («message can't be edited») — фолбэк на editMessageCaption
+        (править подпись). Прочие ошибки проходят наверх как есть.
+
+        Авто-маршрутизация (§5.2 rev): бот правит только свои сообщения;
+        400/403 (не его сообщение / нет прав) — фолбэк на аккаунт
+        владельца (правит свои в любом чате)."""
+        chat, mid = req['chat'], req['mid']
+        kwargs, need_md = self._md_kwargs(req.get('kwargs') or {})
+        text = self._md_text(req['text'], need_md)
+
+        def bot_call():
+            try:
+                return self.api.edit_message_text(chat, mid, text,
+                                                  **kwargs)
+            except TelegramError as e:
+                if not _looks_like_caption_error(e):
+                    raise
+                cap_kwargs = {k: v for k, v in kwargs.items()
+                              if k != 'reply_markup'}
+                return self.api.edit_message_caption(chat, mid, text,
+                                                     **cap_kwargs)
+
+        def user_call(u):
+            try:
+                return u.edit_message_text(chat, mid, text, **kwargs)
+            except UserApiError:
+                return u.edit_message_caption(chat, mid, text, **kwargs)
+
+        msg, account = self._bot_else_user('edit', bot_call, user_call,
+                                           chat=chat)
+        self._log_sent(chat, msg, req['text'], 'edit', account=account)
+        return {'chat_id': chat,
+                'message_id': (msg or {}).get('message_id', mid),
+                'date': (msg or {}).get('date'),
+                'account': account}
+
+    def op_delete(self, req):
+        chat, mid = req['chat'], req['mid']
+        # Авто-маршрутизация (§5.2 rev): нет прав бота (400/403 — чужое
+        # сообщение в группе без админки) — фолбэк на аккаунт владельца
+        _, account = self._bot_else_user(
+            'delete',
+            lambda: self.api.delete_message(chat, mid),
+            lambda u: u.delete_message(chat, mid),
+            chat=chat)
+        # Метка в истории чата (решение владельца 2026-12-19, пункт 5):
+        # удаление БОТОМ помечается deleted_at — запись ФИЗИЧЕСКИ не
+        # удаляется и остаётся в поиске с меткой «[удалено: время]».
+        # Bot API событий об удалениях чужих сообщений не передаёт
+        # (сверено с чейнджлогом) — хук покрывает удаления самого бота;
+        # внешние удаления в bot-режиме не обнаружимы (ограничение
+        # принято владельцем 2026-12-19). Харнес выключен — стора нет.
+        if self._chathistory is not None:
+            self._chathistory.mark_deleted(chat, mid)
+        return {'chat_id': chat, 'message_id': mid, 'account': account}
+
+    def op_react(self, req):
+        chat, mid, emoji = req['chat'], req['mid'], req['emoji']
+        # Авто-маршрутизация (§5.2 rev): 400/403 — фолбэк на аккаунт
+        _, account = self._bot_else_user(
+            'react',
+            lambda: self.api.set_message_reaction(chat, mid, emoji),
+            lambda u: u.set_message_reaction(chat, mid, emoji),
+            chat=chat)
+        # Аудит (запрос владельца 2026-12-22): до этого в logs.jsonl
+        # попадала только фолбэк-маршрутизация — успешная реакция
+        # ботом не оставляла следа (у send есть _log_sent). Строка —
+        # при КАЖДОЙ реакции, независимо от пути (бот/аккаунт)
+        self.log.info('react: чат=%s сообщение=%s эмодзи=%s '
+                      'аккаунт=%s', chat, mid, emoji, account)
+        return {'chat_id': chat, 'message_id': mid, 'reaction': emoji,
+                'account': account}
+
+    def op_flag(self, req):
+        """Регистрация попытки промпт-хака: счётчик + бан при превышении."""
+        author = str(req.get('author') or '').strip()
+        if not author:
+            raise CommandError('не указан автор')
+        if author == self.owner_id:
+            raise CommandError(f'{author} — владелец: флаг не ставится')
+        reason = req.get('reason')
+        self.log.info('промпт-хак: флаг author=%s причина=%r', author, reason)
+        thr = self.cfg.hack_ban_threshold
+        with self.lock:
+            self.hacks[author] = self.hacks.get(author, 0) + 1
+            if thr is not None and self.hacks[author] > thr \
+                    and author not in self.banned:
+                self.banned.add(author)
+                # Событие бана в общий лог: строка бана + хвост
+                # последних сообщений автора (обрезаны до 500 симв.)
+                self.log.warning('промпт-хак: бан author=%s порог=%s',
+                                 author, thr)
+                tail_limit = self.cfg.ban_log_messages
+                if tail_limit > 0:
+                    tail = [m for m in reversed(self.inbox)
+                            if str(m.get('author_id')) == author
+                            ][:tail_limit]
+                    for m in reversed(tail):
+                        text = str(m.get('text') or '')[:500]
+                        self.log.warning('бан хвост: author=%s mid=%s '
+                                         'текст=%r',
+                                         author, m.get('message_id'), text)
+            # Реестр (п108.2): счётчик и бан переживают рестарт
+            self._rt_save_hacks()
+        return {'flagged': author, 'reason': reason}
+
+    def op_allow_stranger(self, req):
+        author = str(req.get('author') or '').strip()
+        if not author:
+            raise CommandError('не указан автор')
+        with self.lock:
+            if author not in self.stranger_ok:
+                self.stranger_ok.add(author)
+                # Реестр (п108.2): разрешение переживает рестарт
+                self._rt_save_strangers()
+        self.log.info('незнакомец разрешён: author=%s', author)
+        return {'allowed': author}
+
+    def op_whitelist(self, req):
+        """Белый список на лету (PROPOSALS.md п19): add/del ID автора в
+        filt_allow памяти демона. Конфиг пишет клиент (agent
+        whitelist-add/del) — демон только память, перечитывания конфига
+        на лету нет (решение владельца 2026-12-18). Режим open:
+        список не используется — отказ."""
+        action = str(req.get('action') or '').strip().lower()
+        author = str(req.get('id') or '').strip()
+        if action not in ('add', 'del'):
+            raise CommandError('whitelist: action — add или del')
+        if not author:
+            raise CommandError('whitelist: не указан id')
+        if self.mode == 'open':
+            raise CommandError(
+                'whitelist: список не используется (режим open — '
+                'белый список не задан)')
+        with self.lock:
+            if action == 'add':
+                if author in self.filt_allow:
+                    return {'ok': True, 'action': 'add', 'id': author,
+                            'noop': True}
+                self.filt_allow.add(author)
+                added = True
+            else:
+                if author not in self.filt_allow:
+                    raise CommandError(f'whitelist: id {author} не в '
+                                       'списке')
+                self.filt_allow.discard(author)
+                added = False
+            snapshot = sorted(self.filt_allow)
+        self.log.info('белый список на лету: %s id=%s → %s',
+                      'добавлен' if added else 'удалён', author, snapshot)
+        return {'ok': True, 'action': action, 'id': author,
+                'allow': snapshot}
+
+    def op_strangers(self, req):
+        with self.lock:
+            return {'strangers': [{'author_id': a, 'name': e['name'],
+                                   'first_seen': e['first_seen']}
+                                  for a, e in self.strangers.items()],
+                    'allowed': sorted(self.stranger_ok)}
+
+    def op_chats(self, req):
+        """Чаты: бот-стор (inbox) + диалоги аккаунта владельца.
+
+        Dual-режим (§5.2 rev): chats — одна тулза на оба источника.
+        chats — чаты бот-потока (стор inbox: всего/непрочитанных);
+        dialogs — диалоги аккаунта владельца (UserApi.get_dialogs:
+        id/название/тип/непрочитанные), поле есть только при
+        подключённом user-клиенте. total_unread — по бот-потоку.
+        """
+        with self.lock:
+            lines = list(self.inbox)
+            read = min(self.cursor, len(lines))
+        by_chat = {}
+        for i, d in enumerate(lines):
+            cid = d.get('chat_id')
+            e = by_chat.setdefault(str(cid), {'chat_id': cid,
+                                              'title': d.get('chat') or '',
+                                              'total': 0, 'unread': 0})
+            e['total'] += 1
+            if not e['title'] and d.get('chat'):
+                e['title'] = d['chat']
+            if i >= read:
+                e['unread'] += 1
+        chats_list = sorted(by_chat.values(),
+                            key=lambda e: (-e['unread'], str(e['chat_id'])))
+        out = {'total_unread': sum(e['unread'] for e in chats_list),
+               'chats': chats_list}
+        uapi = self._route_user_api()
+        if uapi is not None:
+            try:
+                out['dialogs'] = uapi.get_dialogs(limit=CHATS_DIALOGS_CAP)
+            except Exception:
+                # аккаунт недоступен (сеть/FloodWait исчерпан) — бот-
+                # часть остаётся честной, dialogs опускаем
+                self.log.warning('chats: диалоги аккаунта не получены',
+                                 exc_info=True)
+        return out
+
+    def op_contacts(self, req):
+        """Адресная книга аккаунта владельца (срез «контакты»,
+        одобрение владельца 2026-12-20): UserApi.get_contacts (MTProto
+        contacts.GetContacts) — гибрид: кеш в демоне с TTL
+        (CONTACTS_CACHE_TTL) + fresh=true (живой вызов), поиск по
+        релевантности (_rank_contacts).
+
+        fresh=true или кеш протух — живой запрос к Telegram (кеш
+        обновляется); иначе — кеш (сеть не трогается). query — поиск
+        по релевантности. Только админ (персональные данные третьих
+        лиц — явный страж, как у cd/save_media). Аккаунт не
+        подключён — честная ошибка; сбой живого вызова — наверх
+        (устаревший кеш при ошибке не отдаём)."""
+        if not getattr(self, '_harness_is_admin', False):
+            raise CommandError('contacts доступен только '
+                               'администратору')
+        uapi = self._route_user_api()
+        if uapi is None:
+            raise CommandError(
+                'contacts: только аккаунт владельца; user-клиент не '
+                'подключён (agent status → user_login)')
+        fresh = bool(req.get('fresh'))
+        now = time.time()
+        cache = getattr(self, '_contacts_cache', None)
+        if (not fresh and cache is not None
+                and now - cache['at'] < CONTACTS_CACHE_TTL):
+            items = cache['items']
+            cached = True
+            age = now - cache['at']
+        else:
+            items = uapi.get_contacts()
+            self._contacts_cache = {'at': time.time(), 'items': items}
+            cached = False
+            age = 0.0
+        try:
+            limit = (int(req['limit']) if req.get('limit') is not None
+                     else CONTACTS_LIMIT_DEFAULT)
+        except (TypeError, ValueError):
+            raise CommandError(
+                'contacts: limit должен быть целым числом') from None
+        limit = max(1, min(limit, CONTACTS_LIMIT_CAP))
+        query = str(req.get('query') or '').strip()
+        out = {'total': len(items), 'cached': cached,
+               'cache_age_sec': int(age), 'limit': limit}
+        if query:
+            hits = _rank_contacts(items, query, limit)
+            out['query'] = query
+            out['matched'] = len(hits)
+            out['items'] = hits
+        else:
+            out['items'] = items[:limit]
+        return out
+
+    def op_export_records(self, req):
+        chat = str(req.get('chat'))
+        with self.lock:
+            recs = [d for d in self.inbox
+                    if str(d.get('chat_id')) == chat]
+        return {'records': recs}
+
+    def op_sent(self, req):
+        """Журнал исходящих (п43): хвост sent_log — что демон
+        отправлял в чаты (диагностика доставки).
+
+        limit — сколько последних записей (1..200, по умолчанию 50);
+        chat — фильтр по ID чата (сравнение через str — устойчиво к
+        batch/сокет-клиентам, как у op_wait); origin — фильтр по пути
+        отправки (SENT_ORIGINS; неизвестный — ошибка с перечнем).
+        Квитанция: {count, messages} — новые сверху. Журнал в ОЗУ:
+        стирается при рестарте демона.
+        """
+        try:
+            limit = int(req.get('limit') or 50)
+        except (TypeError, ValueError):
+            raise CommandError('sent: limit — целое число') from None
+        limit = max(1, min(limit, 200))
+        chat = req.get('chat')
+        origin = req.get('origin')
+        if origin is not None:
+            origin = str(origin)
+            if origin not in SENT_ORIGINS:
+                raise CommandError(
+                    f'sent: неизвестный origin: {origin!r} (допустимы: '
+                    + ', '.join(sorted(SENT_ORIGINS)) + ')')
+        with self.lock:
+            log = list(self.sent_log)
+        if chat is not None:
+            cs = str(chat)
+            log = [r for r in log if str(r.get('chat_id')) == cs]
+        if origin is not None:
+            log = [r for r in log if r.get('origin') == origin]
+        tail = log[-limit:]
+        return {'count': len(tail), 'messages': list(reversed(tail))}
+
+    def op_history(self, req):
+        """История чата (персистентный аудит chat_history.db) —
+        чтение для CLI (agent chat-history). В отличие от тула
+        chat_history (форматированная строка для LLM), квитанция —
+        структура: {count, total, messages} — новые сверху; total —
+        всего совпадений под фильтрами (диагностика: «count ==
+        limit» иначе неоднозначно). Поля записи: id (внутренний —
+        курсор before_id), date, chat_id, message_id, author,
+        author_id, out (исходящее ли — Telegram не отдаёт боту его
+        собственные сообщения, их пишет демон), origin (путь
+        отправки), deleted_at, text — ПОЛНЫЙ текст (аудит; кап
+        1000 — только выдача тула), фолбэк на транскрипт
+        голосовых. Фильтры (LLM-ревью 2026-12-20): reply_to — номер
+        сообщения, на который был ответ; media — тип медиа или
+        'any'; before_id — курсор пагинации (id < before_id);
+        regex — query как регулярное выражение (регистр не важен,
+        битый паттерн — CommandError; слишком сложный паттерн —
+        отказ до запуска матча → CommandError, ReDoS-страховка).
+        Харнес выключен — честная ошибка."""
+        if self._chathistory is None:
+            raise CommandError('история чата не запущена '
+                               '(harness.enabled=false)')
+        query = req.get('query')
+        query = str(query) if query is not None else None
+        author = req.get('author')
+        author = str(author) if author is not None else None
+        since = self._chathistory_arg_time(req, 'since', prefix='history')
+        until = self._chathistory_arg_time(req, 'until', prefix='history')
+        reply_to = self._chathistory_arg_int(req, 'reply_to',
+                                             prefix='history')
+        before_id = self._chathistory_arg_int(req, 'before_id',
+                                              prefix='history')
+        media = self._chathistory_arg_media(req, prefix='history')
+        regex = bool(req.get('regex'))
+        if regex and query:
+            try:
+                re.compile(query)
+            except re.error as e:
+                raise CommandError(
+                    f'history: regex — битый паттерн: {e}') from None
+        try:
+            limit = int(req.get('limit') or 50)
+        except (TypeError, ValueError):
+            raise CommandError(
+                'history: limit — целое число') from None
+        limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
+        try:
+            rows = self._chathistory.search(
+                query=query, chat=req.get('chat'), author=author,
+                since=since, until=until, limit=limit, reply_to=reply_to,
+                media=media, before_id=before_id, regex=regex)
+            total = self._chathistory.count(
+                query=query, chat=req.get('chat'), author=author,
+                since=since, until=until, reply_to=reply_to,
+                media=media, before_id=before_id, regex=regex)
+        except (chathistory.RegexTimeout,
+                chathistory.RegexTooComplex):
+            # ReDoS-страховка: модель/CLI видят отказ (тайм-аут или
+            # предрегуляную отсечку сложного паттерна), а не пустую
+            # выдачу (решение владельца 2026-12-20; сообщение —
+            # решение владельца 2026-12-21: достаточно тайм-аутного)
+            raise CommandError(
+                f'history: regex — тайм-аут '
+                f'({chathistory.REGEX_TIMEOUT_SEC:g} с): паттерн '
+                'слишком сложный — упрости его или сузь фильтры '
+                '(chat/since/until)') from None
+        messages = []
+        for date, cid, mid, auth, deleted_at, raw, rid in rows:
+            try:
+                rec = json.loads(raw)
+            except (ValueError, TypeError):
+                rec = {}
+            aid = rec.get('author_id')
+            messages.append({
+                # id — внутренний (курсор before_id для пагинации;
+                # решение 2026-12-20 — курсор по внутреннему id,
+                # message_id уникален только внутри чата)
+                'id': rid,
+                'date': date, 'chat_id': cid, 'message_id': mid,
+                'author': auth,
+                # ID строкой в обоих направлениях: входящие приходят
+                # строкой (_agent_msg), исходящие — число из getMe;
+                # диагностика сравнивает/фильтрует — типы равны
+                'author_id': str(aid) if aid is not None else None,
+                'out': bool(rec.get('out')),
+                'origin': rec.get('origin'),
+                'deleted_at': deleted_at,
+                'text': str(rec.get('text') or rec.get('transcript')
+                            or '')})
+        return {'count': len(messages), 'total': total,
+                'messages': messages}
+
+    def op_sessions(self, req):
+        """Сессии харнеса: у каких чатов есть диалог (число сообщений
+        истории). п101: в групповых чатах сессия на АВТОРА — ключ
+        «chat_id:author_id» разбирается на chat_id и author_id
+        (модель видит состав сессий группы). Харнес выключен —
+        честная ошибка."""
+        if self.harness is None:
+            raise CommandError('харнес не запущен (harness.enabled=false)')
+        sessions = self.harness.sessions.chats()
+        out = []
+        for cid, s in sorted(sessions.items(), key=lambda kv: str(kv[0])):
+            ks = str(cid)
+            if ':' in ks:
+                chat_k, author_k = ks.split(':', 1)
+            else:
+                chat_k, author_k = ks, None
+            entry = {'chat_id': chat_k, 'messages': len(s.history)}
+            if author_k is not None:
+                entry['author_id'] = author_k
+            out.append(entry)
+        return {'sessions': out}
+
+    def op_session_history(self, req):
+        """История сессии харнеса: чтение чужого диалога («админу все
+        сообщения и все истории»). limit — хвост истории (1..500, по
+        умолчанию 50). Ключ сессии — как в sessions: chat_id; в
+        групповых чатах (п101) — «chat_id:author_id»."""
+        if self.harness is None:
+            raise CommandError('харнес не запущен (harness.enabled=false)')
+        cid = req.get('chat')
+        if cid is None:
+            raise CommandError('session_history: нужен chat')
+        try:
+            limit = int(req.get('limit') or 50)
+        except (TypeError, ValueError):
+            limit = 50
+        limit = max(1, min(limit, 500))
+        sessions = self.harness.sessions.chats()
+        s = sessions.get(str(cid))
+        if s is None:
+            raise CommandError(f'сессии для чата {cid} нет')
+        hist = [dict(m) for m in s.history]
+        return {'chat': cid, 'count': len(hist), 'messages': hist[-limit:]}
+
+    def op_chat_history(self, req):
+        """Поиск по персистентной истории чата (chat_history.db).
+
+        HARNESS.md «Персистентная история чата» (решение владельца
+        2026-12-19). В отличие от export_records (inbox — ОЗУ, горячее
+        окно внешнего агента), история переживает рестарт демона
+        и /wipe. Тулз только админский (гейт harness.handle:
+        tools=None у неадмина), поэтому chat не указан — поиск по
+        всем чатам (аудит «админу все», как session_history).
+
+        Аргументы: query — подстрока в сообщениях (регистр не важен,
+        включая кириллицу); chat — фильтр по чату (id); author —
+        фильтр по автору: имя (регистр не важен) или ID (решение
+        владельца 2026-12-20); since/until —
+        unix-время (date >= since, date <= until); limit — потолок
+        выдачи (1..200, по умолчанию 50). Фильтры пагинации и
+        медиа (LLM-ревью 2026-12-20): reply_to — номер сообщения,
+        на который был ответ; media — тип медиа или 'any';
+        before_id — курсор: записи старше внутреннего id (в
+        выдаче упёрся в limit — футер с курсором следующей
+        страницы); regex — query как регулярное выражение (регистр
+        не важен; в выдаче помечается, какое поле сматчилось; битый
+        паттерн — CommandError; слишком сложный паттерн — отказ до
+        запуска матча → CommandError, ReDoS-страховка). Выдача —
+        построчно: дата, чат,
+        автор, message_id, текст (кап CHATHISTORY_TEXT_CAP
+        символов); удалённым сообщениям — метка «[удалено: время]»
+        (запись физически НЕ удалена); исходящим (ответы бота —
+        Telegram не отдаёт их в getUpdates, их пишет демон) —
+        «[исх.]» у автора. Явный chat и ноль записей (стор и live) —
+        подсказка CHATHISTORY_NO_MATCH_HINT: поиск без chat (по всем
+        чатам). Харнес выключен — честная ошибка."""
+        if self._chathistory is None:
+            raise CommandError('история чата не запущена '
+                               '(harness.enabled=false)')
+        query = req.get('query')
+        query = str(query) if query is not None else None
+        author = req.get('author')
+        author = str(author) if author is not None else None
+        since = self._chathistory_arg_time(req, 'since')
+        until = self._chathistory_arg_time(req, 'until')
+        reply_to = self._chathistory_arg_int(req, 'reply_to')
+        before_id = self._chathistory_arg_int(req, 'before_id')
+        media = self._chathistory_arg_media(req)
+        regex = bool(req.get('regex'))
+        if regex and query:
+            try:
+                re.compile(query)
+            except re.error as e:
+                raise CommandError(
+                    f'chat_history: regex — битый паттерн: {e}') from None
+        try:
+            limit = int(req.get('limit') or 50)
+        except (TypeError, ValueError):
+            raise CommandError(
+                'chat_history: limit — целое число') from None
+        limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
+        try:
+            rows = self._chathistory.search(
+                query=query, chat=req.get('chat'), author=author,
+                since=since, until=until, limit=limit, reply_to=reply_to,
+                media=media, before_id=before_id, regex=regex)
+        except (chathistory.RegexTimeout,
+                chathistory.RegexTooComplex):
+            # ReDoS-страховка: модель видит отказ (тайм-аут или
+            # предрегуляную отсечку сложного паттерна), а не пустую
+            # выдачу (решение владельца 2026-12-20; сообщение —
+            # решение владельца 2026-12-21: достаточно тайм-аутного)
+            raise CommandError(
+                f'chat_history: regex — тайм-аут '
+                f'({chathistory.REGEX_TIMEOUT_SEC:g} с): паттерн '
+                'слишком сложный — упрости его или сузь фильтры '
+                '(chat/since/until)') from None
+        # Live-ветка (§5.2 rev): явный чат без записей в сторе бота —
+        # выгрузка истории с аккаунта владельца. Воспроизводимы
+        # клиентски только базовые фильтры (query/author/since/
+        # until): пагинация (before_id), медиа и regex — концепции
+        # персистентного стора, при них live не подключаем.
+        # Условие вынесено в имя (п149): длинный BoolOp в тесте if —
+        # R0916; поведение идентично (and-короткое замыкание).
+        can_attach_live = (not rows and req.get('chat') is not None
+                           and not regex and before_id is None
+                           and reply_to is None and media is None)
+        if can_attach_live:
+            live = self._chat_history_live(req.get('chat'), query,
+                                           author, since, until, limit)
+            if live is not None:
+                return live
+        return self._format_chathistory(rows, query, req.get('chat'),
+                                        author, limit,
+                                        reply_to=reply_to, media=media,
+                                        before_id=before_id,
+                                        regex=query if regex else None)
+
+    def op_stats(self, req):
+        """Агрегаты истории чата (сокет-оп — CLI agent chat-stats):
+        GROUP BY автор/день + фильтры chat/since/until. Квитанция —
+        структура: {group_by, total_records, groups:[{key, count,
+        chars, words}]}. Харнес выключен — честная ошибка."""
+        if self._chathistory is None:
+            raise CommandError('история чата не запущена '
+                               '(harness.enabled=false)')
+        group_by, chat, since, until, limit = \
+            self._stats_args(req, 'stats')
+        groups = self._chathistory.stats(group_by=group_by, chat=chat,
+                                         since=since, until=until,
+                                         limit=limit)
+        total = self._chathistory.count(chat=chat, since=since,
+                                        until=until)
+        return {'group_by': group_by, 'total_records': total,
+                'groups': groups}
+
+    def op_chat_stats(self, req):
+        """Агрегаты истории чата (тулз chat_stats — для модели):
+        таблица построчно «ключ: N записей, X симв., Y слов» +
+        заголовок с группировкой и фильтрами. В отличие от
+        chat_history (список записей) — сводные данные. Харнес
+        выключен — честная ошибка."""
+        if self._chathistory is None:
+            raise CommandError('история чата не запущена '
+                               '(harness.enabled=false)')
+        group_by, chat, since, until, limit = \
+            self._stats_args(req, 'chat_stats')
+        groups = self._chathistory.stats(group_by=group_by, chat=chat,
+                                         since=since, until=until,
+                                         limit=limit)
+        return self._format_chathistory_stats(groups, group_by, chat,
+                                              since, until, limit)

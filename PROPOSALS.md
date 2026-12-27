@@ -7044,3 +7044,78 @@ R0913×31 (+R0917×31), R0911×11, R0902×9, C0302×8; R0915 закрыт.
 Статус: реализовано, закрыто (v1.48.294). Поведение идентично —
 перезапуск демона не срочный; применение в проде и пуш (вместе
 с п149, п150) — по команде владельца.
+
+## п152. C0302: разделение модулей-должников на подмодули (батч 1: installer, config, agentd_ops, user_api) (реализовано v1.48.295; батчи 2-3 — в ожидании ревью владельца)
+
+Цель (указание владельца 2026-12-27 «Возьми в работу рефакторинг
+по C0302 — размер модуля»): уменьшить 8 модулей-должников до ≤1000
+строк (max-module-lines=1000; порог не поднят — п143). Инвентарь:
+commands 4036, agentd 2562, agentd_ops 2234, harness 2096,
+agentd_harness 1897, user_api 1607, config 1427, installer 1121.
+
+Подход (конвенция репо — прецедент agentd_chathistory_fmt.py):
+разделить на связные подмодули; исходный файл становится фасадом-
+ре-экспортом — пути импорта потребителей и тестов не меняются.
+Тела перенесены дословно (порядок, комментарии, docstring);
+поведение идентично. DAG импортов без циклов (подмодули тянут
+только нижний слой). EOL сохранён пофайлово (все CRLF). Батчи по
+возрастанию сложности; батч 1 разрешён владельцем 2026-12-27
+(параллельно с ревью остальных модулей): installer → config →
+agentd_ops → user_api.
+
+Разрезка батча 1 (строк до → после):
+  * installer.py 1121→900 + installer_uninstall.py (252):
+    uninstall-кластер (do_uninstall, daemon_status,
+    collect_uninstall_targets, _purge_keyring_records,
+    _uninstall_*, _dir_size, _fmt_size,
+    RUNTIME_FILE_GLOBS/RUNTIME_DIRS/_PRUNE_WALK); installer.py
+    ре-экспортирует do_uninstall (использует main и
+    test_installer). Тесты патчат installer.agentd — сохранено:
+    оба файла ссылаются на тот же модуль tg_cli.agentd.
+  * config.py 1427→821 + config_mixins.py (628): HARNESS_DEFAULTS
+    (с комментарием), 3 harness-хелпера (_harness_enabled,
+    _harness_temperature_ok, _harness_reasoning_effort) и 3
+    harness-мантии (ConfigHarnessCore/Behavior/DataMixin — дробь
+    п150). config.py ре-экспортирует (тесты импортируют
+    HARNESS_DEFAULTS из config; Config наследует мантии). Мантиям
+    нужны лишь os/Path — цикла нет.
+  * agentd_ops.py 2234→16 (фасад) + agentd_ops_agent.py (702,
+    OpsAgentMixin), agentd_ops_data.py (662, OpsDataMixin),
+    agentd_ops_main.py (901, OpsMixin + базы). Счётчик предков
+    AgentDaemon не изменился (5) — нового R0901 нет.
+  * user_api.py 1607→976 + user_api_base.py (342: UserApiError,
+    ленивый _telethon, _LoopThread, конверторы словарей),
+    user_api_media.py (231: UserApiMediaMixin), user_api_mock.py
+    (116: MockUserApiCoreMixin/MockUserApiMediaMixin). UserApi,
+    UserApiMessagesMixin, MockUserApiMessagesMixin и MockUserApi
+    остались в user_api.py: тест test_user_chat_action (п55.1)
+    парсит этот файл (единственность send_chat_action — базы в том
+    же модуле) и патчит user_api._telethon (мить сообщений
+    разрешает его в globals user_api.py).
+
+Проверки: pylint-сравнение с HEAD по модулям: C0302×4 ушли
+(installer, config, agentd_ops, user_api); остаточный долг
+переехал дословно — по мультимножеству (код, функция):
+agentd_ops 12→12 (R0913×4/R0914×4/R0917×4), user_api 5→5
+(R0902×2/R0913/R0914/R0917; R0914 poll_results — в
+user_api_media.py), config R0911 сохранён. Новых находок нет.
+Полная регрессия 71/71 зелёная. Скан диффа: чист (единственный
+не-кириллический символ — существующий демо-эмодзи, перенесён
+дословно user_api.py → user_api_mock.py, счёт 1→1).
+
+Долг после п152 батч 1 (весь репозиторий): 118 сообщений —
+R0914×32, R0913×31 (+R0917×31), R0911×11, R0902×9, C0302×4
+(agentd 2562, agentd_harness 1897, commands 4036, harness 2096).
+
+Батчи 2-3 (план представлен владельцу 2026-12-27): батч 2 —
+harness (2096) и commands (4036, самая запутанная резка:
+побочный эффект регистрации @command — фасад обязан импортировать
+все доменные модули); батч 3 — agentd (2562) и agentd_harness
+(1897), R0901 — вариант B (решение владельца): слияние
+TicksMixin (6 приватных методов) в lifecycle-мить agentd.py,
+предки 5→4, запас слотов 3.
+
+Статус: батч 1 реализован (v1.48.295). Батчи 2-3 — после ревью
+владельцем остальных модулей. Поведение идентично — перезапуск
+демона не срочный; применение в проде и пуш — по команде
+владельца.

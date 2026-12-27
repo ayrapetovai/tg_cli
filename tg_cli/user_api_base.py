@@ -1,0 +1,342 @@
+"""User-API хелперы: ошибка, ленивый телеон, цикл событий,
+конверторы словарей.
+
+Перенос дословно из user_api.py (п152, C0302 — размер
+модуля); ре-экспорт через фасад user_api.py — пути импорта
+потребителей не меняются."""
+import asyncio
+import sqlite3
+import threading
+import time
+
+from .api import TelegramError
+
+
+class UserApiError(TelegramError):
+    """Ошибка user-режима (нет сессии, нет телеона, ошибка Telegram...)."""
+
+    def __init__(self, description):
+        super().__init__(description)
+
+
+def _telethon():
+    """Ленивый импорт Telethon с понятной ошибкой."""
+    try:
+        from telethon import TelegramClient, events, functions, types
+        from telethon import errors as tl_errors
+        return TelegramClient, events, functions, types, tl_errors
+    except ImportError:
+        raise UserApiError(
+            'Для user-режима нужен Telethon: pip install telethon') from None
+
+
+# ---- фоновый asyncio-цикл -----------------------------------------------------
+class _LoopThread:
+    """Daemon-поток с собственным event loop для Telethon."""
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name='tg-cli-loop')
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+        self._ready.set()
+        self.loop.run_forever()
+
+    def start(self):
+        self._thread.start()
+        self._ready.wait(5)
+
+    def submit(self, coro, timeout=None):
+        fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        return fut.result(timeout)
+
+    def stop(self):
+        try:
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self._thread.join(timeout=3)
+        except RuntimeError:
+            pass
+
+
+# ---- конвертеры Telethon → словари Bot API (для ui.render_*) -------------------
+def user_to_dict(u):
+    return {
+        'id': int(u.id),
+        'first_name': u.first_name or '',
+        'last_name': u.last_name or '',
+        'username': u.username or '',
+        'is_bot': bool(getattr(u, 'bot', False)),
+    }
+
+
+def chat_to_dict(c):
+    _, _, _, types, _ = _telethon()
+    d = {'id': int(c.id)}
+    if isinstance(c, types.User):
+        d.update(type='private', first_name=c.first_name or '',
+                 last_name=c.last_name or '', username=c.username or '')
+    elif isinstance(c, types.Channel):
+        d.update(type='supergroup' if c.megagroup else 'channel',
+                 title=c.title or '')
+        if c.username:
+            d['username'] = c.username
+    elif isinstance(c, types.Chat):
+        d.update(type='group', title=c.title or '')
+    else:  # ChatForbidden и прочее
+        d.update(type='unknown', title=getattr(c, 'title', None)
+                 or getattr(c, 'first_name', '') or '')
+    return d
+
+
+def _tl_text(obj):
+    """Telethon TypeTextWithEntities (или строка) → текст (п138)."""
+    if obj is None:
+        return ''
+    return str(getattr(obj, 'text', obj) or '')
+
+
+def _load_entity_names(session_path):
+    """Кэш имён из файла сессии: marked peer id → имя.
+
+    Telethon складывает полные сущности (имена пользователей, заголовки
+    чатов/каналов) в таблицу entities файла сессии — локальный источник
+    имён для «голых» апдейтов (в них массивов сущностей нет). Ключи —
+    marked-id Telethon (совпадают с chat_id/sender_id апдейтов:
+    пользователь — без знака, базовая группа — минус, канал — «-100»).
+    Чтение read-only (URI): файл держит клиент демона — snapshot-чтение
+    работает даже под write-lock; нет файла/заблокирован — пустой кэш
+    (имена подтянутся из событий, см. _remember_names).
+    """
+    path = str(session_path)
+    if not path.endswith('.session'):
+        path += '.session'  # конвенция SQLiteSession (EXTENSION)
+    try:
+        conn = sqlite3.connect(f'file:{path}?mode=ro', uri=True,
+                               timeout=2.0)
+        try:
+            rows = conn.execute(
+                'SELECT id, name FROM entities WHERE name IS NOT NULL'
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+    out = {}
+    for rid, name in rows:
+        try:
+            out[int(rid)] = name
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _bare_chat_dict(m, names=None):
+    """Минимальный чат-словарь для «голового» апдейта (event.chat=None).
+
+    Telethon наполняет словарь сущностей события только доп. массивами
+    (users/chats) контейнерных апдейтов; у голого пуша (личка —
+    UpdateShortMessage, установившееся соединение) массивов нет →
+    event.chat=None (документированное поведение). chat_id берём из
+    peer сообщения: marked-формат Telethon (пользователь — без знака,
+    базовая группа — минус, канал — «-100»-префикс); в стор пишем
+    сырой id (конвенция стора) и тип по знаку marked-id (канал vs
+    супергруппа — по флагу post: пост рассылки — channel). Имя чата —
+    из кэша `_entity_names` (ключ — marked chat_id; сессия/события):
+    личка — first_name, группа/канал — title; нет в кэше — без имени
+    (обратная совместимость: автор уйдёт author_id-строкой).
+    """
+    cid = getattr(m, 'chat_id', None)
+    if cid is None:
+        return None
+    try:
+        cid = int(cid)
+    except (TypeError, ValueError):
+        return None
+    name = (names or {}).get(cid)
+    if cid >= 0:
+        d = {'id': cid, 'type': 'private'}
+        if name:
+            d['first_name'] = name
+        return d
+    marked = -cid
+    if marked > 1000000000000:
+        ctype = 'channel' if getattr(m, 'post', False) else 'supergroup'
+        d = {'id': marked - 1000000000000, 'type': ctype}
+    else:
+        d = {'id': marked, 'type': 'group'}
+    if name:
+        d['title'] = name
+    return d
+
+
+def _fwd_peer_id(peer):
+    """Peer заголовка пересылки → marked id строкой (конвенция
+    демона: пользователь — без знака, канал — «-100»-префикс,
+    базовая группа — минус). Duck-typing: TL Peer-объекты несут
+    user_id/channel_id/chat_id."""
+    uid = getattr(peer, 'user_id', None)
+    if uid is not None:
+        return str(int(uid))
+    cid = getattr(peer, 'channel_id', None)
+    if cid is not None:
+        return str(-(int(cid) + 1000000000000))
+    chid = getattr(peer, 'chat_id', None)
+    if chid is not None:
+        return str(-int(chid))
+    return None
+
+
+# Поля messageFwdHeader для detail-лока (фикс извлечения 2026-12-22:
+# реальные поля — from_id/channel_post/saved_from_*; прежний код
+# resolve_forward читал message_id/peer — пустота для всех user-
+# пересылок, живой кейс 2026-12-22 msg 1769/1773/1778)
+_FWD_HEADER_FIELDS = ('from_id', 'from_name', 'channel_post',
+                      'post_author', 'saved_from_peer',
+                      'saved_from_msg_id', 'saved_from_id',
+                      'saved_from_name', 'saved_date', 'psa_type')
+_FWD_PEER_FIELDS = ('from_id', 'saved_from_peer', 'saved_from_id')
+
+
+def _fwd_header_result(orig):
+    """messageFwdHeader → карта источника пересылки.
+
+    detail — непустые поля заголовка (для лога: одна строка на
+    пересылку, пересылки редки). Маппинг best-effort:
+    - saved_from_peer + saved_from_msg_id — оригинал из Избранного:
+      чат-оригинал и номер в нём;
+    - иначе from_id-канал/база + channel_post — номер и чат
+      оригинала;
+    - from_id-пользователь без saved_from_* — чат user-пересылки
+      заголовок не несёт («Переслано от <имя>» — автор без чата):
+      поля None, честная пометка у вызывающего."""
+    detail = {}
+    for name in _FWD_HEADER_FIELDS:
+        v = getattr(orig, name, None)
+        if v is None:
+            continue
+        if name in _FWD_PEER_FIELDS:
+            detail[name] = f'{_fwd_peer_id(v)} ({type(v).__name__})'
+        else:
+            detail[name] = str(v)
+    chat_out = mid_out = None
+    sfp = getattr(orig, 'saved_from_peer', None)
+    sfm = getattr(orig, 'saved_from_msg_id', None)
+    if sfp is not None and sfm is not None:
+        chat_out = _fwd_peer_id(sfp)
+        mid_out = int(sfm)
+    else:
+        fi = getattr(orig, 'from_id', None)
+        cp = getattr(orig, 'channel_post', None)
+        if fi is not None and cp is not None \
+                and (getattr(fi, 'channel_id', None) is not None
+                     or getattr(fi, 'chat_id', None) is not None):
+            chat_out = _fwd_peer_id(fi)
+            mid_out = int(cp)
+    return {'chat_id': chat_out, 'message_id': mid_out,
+            'detail': detail}
+
+
+def _message_sender(m, d, names, types):
+    """Автор в записи d (перенос дословный из message_to_dict): User —
+    полный словарь; иначе — id (+ имя из кэша для «голых» апдейтов,
+    где автор == собеседник; нет в кэше — ID-строка)."""
+    try:
+        sender = getattr(m, 'sender', None)  # ленивое свойство: может пасть
+    except Exception:
+        sender = None
+    if isinstance(sender, types.User):
+        d['from'] = user_to_dict(sender)
+    elif sender is not None or getattr(m, 'sender_id', None) is not None:
+        sid = (getattr(sender, 'id', None) or getattr(m, 'sender_id', None))
+        if sid:
+            d['from'] = {'id': int(sid)}
+            if sender is None:
+                # «голый» апдейт: имя автора — из кэша (личка: автор ==
+                # собеседник); нет в кэше — ID-строка (как прежде)
+                fname = (names or {}).get(int(sid))
+                if fname:
+                    d['from']['first_name'] = fname
+
+
+def _message_media(m, d):
+    """Медиа в записи d (перенос дословный из message_to_dict):
+    photo/document — особый контент, geo→location; sticker/voice/
+    video_note/video/audio/animation/poll — пустой словарь по имени
+    атрибута. Порядок проверок сохранён. Возвращает медиа (None —
+    медиа нет)."""
+    if getattr(m, 'photo', None) is not None:
+        # В MTProto нет file_id в стиле Bot API (скачивание — filemsg по
+        # chat_id+message_id), поэтому file_id=None: реестр файлов для
+        # автодополнения user-режим не засоряет.
+        d['photo'] = [{'file_id': None}]
+        return 'photo'
+    if getattr(m, 'document', None) is not None:
+        f = getattr(m, 'file', None)
+        d['document'] = {'file_name': getattr(f, 'name', '') or ''}
+        return 'document'
+    for attr in ('sticker', 'voice', 'video_note', 'video', 'audio',
+                 'animation'):
+        if getattr(m, attr, None) is not None:
+            d[attr] = {}
+            return attr
+    if getattr(m, 'geo', None) is not None:
+        d['location'] = {}
+        return 'location'
+    if getattr(m, 'poll', None) is not None:
+        d['poll'] = {}
+        return 'poll'
+    return None
+
+
+def message_to_dict(m, chat=None, names=None):
+    """Telethon Message → словарь в стиле Bot API (для ui.render_update).
+
+    names — кэш имён (marked peer id → имя) для «голых» апдейтов:
+    имя подмешивается в чат-словарь и в fallback автора (см.
+    _bare_chat_dict); None — прежнее поведение (без имён).
+    """
+    _, _, _, types, _ = _telethon()
+    d = {'message_id': m.id}
+    # out=True — моё исходящее сообщение (Telethon шлёт NewMessage и на них);
+    # режим chatting фильтрует эхо по этому флагу
+    d['out'] = bool(getattr(m, 'out', False))
+    d['date'] = (int(m.date.timestamp()) if getattr(m, 'date', None)
+                 else int(time.time()))
+    # Ответ: в MTProto-событии есть только номер цитируемого сообщения
+    # (reply_to_msg_id); его текст требовал бы дополнительного запроса
+    # Telethon (get_reply_message) — не делаем, inbox получает хотя бы
+    # факт и номер ответа. У Bot API цитируемое сообщение приходит с
+    # текстом — фрагмент там разбирает _agent_msg.
+    rtid = getattr(m, 'reply_to_msg_id', None)
+    if rtid:
+        d['reply_to_message'] = {'message_id': int(rtid)}
+    if chat is not None:
+        d['chat'] = chat_to_dict(chat)
+    else:
+        # «Голый» апдейт (event.chat=None — см. _bare_chat_dict): без
+        # fallback лички молча терялись в зеркале — chat_id=None →
+        # record() пропускает запись (решение владельца 2026-12-20)
+        bare = _bare_chat_dict(m, names)
+        if bare is not None:
+            d['chat'] = bare
+    _message_sender(m, d, names, types)
+
+    text = m.message or ''
+    media = _message_media(m, d)
+
+    if media:
+        if text:
+            d['caption'] = text
+    elif text:
+        d['text'] = text
+    # Самоуничтожающийся таймер (ttl, Telethon Message.ttl_period):
+    # помечаем на источнике — chat_history такие сообщения не пишет
+    # (условия Telegram API 1.4, п73.2); для текущего хода сообщение
+    # остаётся видимым LLM (в памяти — не персист)
+    ttl = getattr(m, 'ttl_period', None)
+    if ttl:
+        d['ttl'] = int(ttl)
+    return d
