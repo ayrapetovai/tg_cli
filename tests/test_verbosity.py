@@ -43,7 +43,7 @@ from tg_cli.agentd_harness import (_TURN_SUMMARY_ARROW,
                                    _turn_summary_line)
 from tg_cli.api import TelegramError
 from tg_cli.config import Config
-from tg_cli.harness import Harness, LLMError
+from tg_cli.harness import Harness, LLMError, HandleHooks, HandleOpts, RunOpts
 from tg_cli.harness_proc import shell_tool_name
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -134,13 +134,12 @@ _TOOLS = [{'type': 'function',
                         'parameters': {}}}]
 
 seen = []
-h = Harness(FakeLLM([
-    _resp('изучаю файлы',
-          [{'id': '1', 'name': 'read', 'arguments': '{}'}]),
-    _resp('готово'),
-]), executor=lambda name, args: 'ok', tool_schemas=_TOOLS, max_iters=5)
-r = h.handle(10, 'посмотри', is_admin=True,
-             on_activity=lambda act: seen.append(act))
+h = Harness(FakeLLM([ _resp('изучаю файлы', [{'id': '1', 'name': 'read', 'arguments': '{}'}]), _resp('готово'), ]),
+            run=RunOpts(executor=lambda name, args: 'ok', tool_schemas=_TOOLS, max_iters=5))
+r = h.handle(10,
+             'посмотри',
+             opts=HandleOpts(is_admin=True),
+             hooks=HandleHooks(on_activity=lambda act: seen.append(act)))
 check('харнес: callback на итерацию с тулзами (текст + имена)',
       seen == [{'text': 'изучаю файлы', 'tools': ['read']}])
 check('харнес: ответ и счётчик итераций как обычно',
@@ -150,8 +149,10 @@ check('харнес: активность собрана как раньше (к
 
 seen2 = []
 h2 = Harness(FakeLLM([_resp('простой ответ')]))
-r2 = h2.handle(11, 'привет', is_admin=True,
-               on_activity=lambda a: seen2.append(a))
+r2 = h2.handle(11,
+               'привет',
+               opts=HandleOpts(is_admin=True),
+               hooks=HandleHooks(on_activity=lambda a: seen2.append(a)))
 check('харнес: тулзов не было — callback не вызван, активность пуста',
       seen2 == [] and r2['activity'] == [])
 
@@ -160,11 +161,9 @@ def _bad_hook(act):
     raise RuntimeError('сбой хука')
 
 
-h3 = Harness(FakeLLM([
-    _resp('ok', [{'id': '1', 'name': 'read', 'arguments': '{}'}]),
-    _resp('готово'),
-]), executor=lambda name, args: 'ok', tool_schemas=_TOOLS, max_iters=5)
-r3 = h3.handle(12, 'посмотри', is_admin=True, on_activity=_bad_hook)
+h3 = Harness(FakeLLM([ _resp('ok', [{'id': '1', 'name': 'read', 'arguments': '{}'}]), _resp('готово'), ]),
+             run=RunOpts(executor=lambda name, args: 'ok', tool_schemas=_TOOLS, max_iters=5))
+r3 = h3.handle(12, 'посмотри', opts=HandleOpts(is_admin=True), hooks=HandleHooks(on_activity=_bad_hook))
 check('харнес: провал callback хода не роняет (ответ цел)',
       r3['text'] == 'готово' and r3['iterations'] == 1)
 
@@ -400,7 +399,10 @@ class FakeHarness:
         self.got = 'unset'
 
     def handle(self, *a, **kw):
-        self.got = kw.get('on_activity', 'MISSING')
+        # п155: on_activity — в холдере hooks (HandleHooks); демон
+        # передаёт hooks всегда (on_activity может быть None)
+        hooks = kw.get('hooks')
+        self.got = hooks.on_activity if hooks is not None else 'MISSING'
         if self.exc is not None:
             raise self.exc
         if callable(self.got):

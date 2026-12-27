@@ -26,8 +26,8 @@ from .agentd_util import (AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
 from .api import TelegramError
 from .commands import CommandError, _agent_out
 from .config import harness_config_error, token_error
-from .harness import (Harness, LLMClient, SessionStore, TokenBudget,
-                      WebSearchBudget)
+from .harness import (CtxOpts, Harness, InstrOpts, LLMClient, RunOpts,
+                      SessionStore, TokenBudget, WebSearchBudget)
 from .logging_setup import get_logger as _get_log
 from .mcp import McpManager
 
@@ -117,39 +117,44 @@ class LifecycleMixin:
                 Path(session_file),
                 max_bytes=self.cfg.harness_session_max_mb * 1024 * 1024,
                 retention_days=self.cfg.harness_session_retention_days),
-            max_iters=self.cfg.harness_max_iters,
-            # Уровень усилия размышлений (п111): шлётся только
-            # ходами админа (решение владельца 2026-12-24)
-            reasoning_effort=self.cfg.harness_reasoning_effort,
-            prompts=self.cfg.harness_prompts,
-            # Инструкции AGENTS.md (2026-12-21, вариант А по образцу
-            # opencode): глобальный файл по умолчанию — AGENTS.md
-            # рядом с конфигом (нет файла — молча пропускается)
-            agents_md=self.cfg.harness_agents_md,
-            agents_md_global=(self.cfg.harness_agents_md_global or
-                              str(Path(self.cfg.path).parent
-                                  / 'AGENTS.md')),
-            agents_md_extra=self.cfg.harness_agents_md_extra,
-            workdir=self.cfg.harness_workdir,
-            budget=TokenBudget(self.cfg.harness_token_cap_per_day),
-            context_tokens_user=self.cfg.harness_context_tokens_user,
-            context_tokens_admin=self.cfg.harness_context_tokens_admin,
-            compact_keep=self.cfg.harness_compact_keep,
-            background=self.cfg.harness_compaction_background,
-            compact_buffer=self.cfg.harness_compact_buffer,
-            summary_client=_summary_client,
-            executor=self._harness_tool,
-            tool_schemas=self._core._tool_schemas,
-            # Счётчики токенов выживают рестарт (п92 → реестр:
-            # решение владельца 2026-12-25, файл harness.usage.json
-            # упразднён): meta harness_usage в runtime.db рядом с
-            # конфигом; запись — периодически (_counter_tick) +
-            # при выключении демона (shutdown)
-            usage_store=self.cfg.runtime,
-            # п50: чекпоинт жёсткого прерывания — событие
-            # chat-scoped (_check_interrupt ставит только при
-            # совпадении чата хода)
-            interrupt_check=self._harness_interrupted)
+            # Холдеры параметров (п155 R0917): ход (генерация +
+            # тулзы), бюджет/компактификация, инструкции
+            run=RunOpts(
+                max_iters=self.cfg.harness_max_iters,
+                # Уровень усилия размышлений (п111): шлётся только
+                # ходами админа (решение владельца 2026-12-24)
+                reasoning_effort=self.cfg.harness_reasoning_effort,
+                prompts=self.cfg.harness_prompts,
+                executor=self._harness_tool,
+                tool_schemas=self._core._tool_schemas,
+                # п50: чекпоинт жёсткого прерывания — событие
+                # chat-scoped (_check_interrupt ставит только при
+                # совпадении чата хода)
+                interrupt_check=self._harness_interrupted,
+                summary_client=_summary_client),
+            ctx=CtxOpts(
+                budget=TokenBudget(self.cfg.harness_token_cap_per_day),
+                context_tokens_user=self.cfg.harness_context_tokens_user,
+                context_tokens_admin=self.cfg.harness_context_tokens_admin,
+                compact_keep=self.cfg.harness_compact_keep,
+                background=self.cfg.harness_compaction_background,
+                compact_buffer=self.cfg.harness_compact_buffer,
+                # Счётчики токенов выживают рестарт (п92 → реестр:
+                # решение владельца 2026-12-25, файл harness.usage.json
+                # упразднён): meta harness_usage в runtime.db рядом с
+                # конфигом; запись — периодически (_counter_tick) +
+                # при выключении демона (shutdown)
+                usage_store=self.cfg.runtime),
+            instr=InstrOpts(
+                # Инструкции AGENTS.md (2026-12-21, вариант А по образцу
+                # opencode): глобальный файл по умолчанию — AGENTS.md
+                # рядом с конфигом (нет файла — молча пропускается)
+                agents_md=self.cfg.harness_agents_md,
+                agents_md_global=(self.cfg.harness_agents_md_global or
+                                  str(Path(self.cfg.path).parent
+                                      / 'AGENTS.md')),
+                agents_md_extra=self.cfg.harness_agents_md_extra,
+                workdir=self.cfg.harness_workdir))
         # MCP (HARNESS.md «MCP: план поддержки», фазы 3-4):
         # настроенные локальные stdio-серверы; старт
         # асинхронный (потоки-супервайзеры; ход ждёт новые

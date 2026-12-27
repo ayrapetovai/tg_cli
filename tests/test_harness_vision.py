@@ -53,7 +53,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 from tg_cli import agentd, agentd_harness, harness_tools
 from tg_cli.api import API_BASE, MockApi, TelegramApi, TelegramError
 from tg_cli.config import Config
-from tg_cli.harness import SYSTEM_PROMPT_ADMIN, Harness, SessionStore
+from tg_cli.harness import SYSTEM_PROMPT_ADMIN, Harness, SessionStore, HandleOpts, RunOpts
 from tg_cli.user_api import MockUserApi
 from tg_cli import secrets_store  # noqa: E402
 
@@ -123,7 +123,7 @@ IMG = {'name': 'pic.png', 'mime': 'image/png',
 # 1. Картинки подставляются частями запроса: текст + image_url
 llm = FakeLLM([text_resp('синий')])
 h = Harness(llm)
-r = h.handle(1, 'какого цвета?', images=[IMG])
+r = h.handle(1, 'какого цвета?', opts=HandleOpts(images=[IMG]))
 content = llm.calls[0]['messages'][1]['content']
 check('ядро: контент пользователя — список частей',
       isinstance(content, list) and len(content) == 2)
@@ -142,8 +142,8 @@ check('ядро: история — текст (без base64)',
 # 3. Раунд инструментов: картинка видна снова (API stateless)
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'look', 'arguments': {}}]),
                text_resp('да, синий')])
-h = Harness(llm, executor=lambda n, a: 'ок', max_iters=5)
-h.handle(2, 'посмотри', images=[IMG])
+h = Harness(llm, run=RunOpts(executor=lambda n, a: 'ок', max_iters=5))
+h.handle(2, 'посмотри', opts=HandleOpts(images=[IMG]))
 c2 = llm.calls[1]['messages'][1]['content']
 check('ядро: второй вызов снова видит картинку',
       isinstance(c2, list) and any(
@@ -161,7 +161,7 @@ db = TMP / 'vision.session'
 store = SessionStore(path=str(db))
 llm = FakeLLM([text_resp('ок')])
 h = Harness(llm, sessions=store)
-h.handle(4, 'смотри', images=[IMG])
+h.handle(4, 'смотри', opts=HandleOpts(images=[IMG]))
 conn = sqlite3.connect(str(db))
 raw = conn.execute('SELECT history FROM sessions').fetchone()[0]
 conn.close()
@@ -793,9 +793,7 @@ check('view_image: диспетч через execute',
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'view_image',
                            'arguments': {'path': 'pic.png'}}]),
                text_resp('вижу, там кот')])
-h = Harness(llm,
-            executor=lambda n, a: harness_tools.execute(n, a, str(wd_vi)),
-            max_iters=5)
+h = Harness(llm, run=RunOpts(executor=lambda n, a: harness_tools.execute(n, a, str(wd_vi)), max_iters=5))
 r = h.handle(30, 'посмотри фото')
 check('view_image ядро: ответ дошёл', r['text'] == 'вижу, там кот')
 c2 = llm.calls[1]['messages']
@@ -821,9 +819,7 @@ llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'view_image',
                tool_resp([{'id': 'c3', 'name': 'glob',
                            'arguments': {'pattern': '*'}}]),
                text_resp('вижу обе')])
-h = Harness(llm,
-            executor=lambda n, a: harness_tools.execute(n, a, str(wd_vi)),
-            max_iters=5)
+h = Harness(llm, run=RunOpts(executor=lambda n, a: harness_tools.execute(n, a, str(wd_vi)), max_iters=5))
 h.handle(31, 'посмотри две')
 check('view_image: несколько картинок — обе в частях',
       sum(1 for p in llm.calls[1]['messages'][-1]['content']
@@ -837,9 +833,7 @@ check('view_image: картинка видна и на следующем рау
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'view_image',
                            'arguments': {'path': 'notes.txt'}}]),
                text_resp('это не картинка')])
-h = Harness(llm,
-            executor=lambda n, a: harness_tools.execute(n, a, str(wd_vi)),
-            max_iters=5)
+h = Harness(llm, run=RunOpts(executor=lambda n, a: harness_tools.execute(n, a, str(wd_vi)), max_iters=5))
 h.handle(32, 'посмотри')
 hist = h.sessions.get(32).history
 check('view_image ошибка: строка модели',

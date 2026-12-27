@@ -813,14 +813,12 @@ class _Harness18:
         self.delay18 = delay
         self.answer18 = answer
 
-    def handle(self, chat_id, text, is_admin=False, author_id=None,
-               images=None, chat_title=None,   # п58: картинки; п68:
-               session_key=None,               # контекст чата; п101:
-               steer_drain=None,               # ключ сессии;
-               steer_restore=None,             # steering 2026-12-20
-               on_activity=None):              # п118.1: живая сводка
-        # (ask — только текст, без заголовка); колбэки демона —
-        # фейк их не использует
+    def handle(self, chat_id, text, opts=None, hooks=None):
+        # п155: хвост — холдеры HandleOpts/HandleHooks (реальная
+        # сигнатура handle); фейк использует только is_admin/
+        # author_id, колбэки демона — не использует
+        is_admin = opts.is_admin if opts is not None else False
+        author_id = opts.author_id if opts is not None else None
         self.calls18.append((chat_id, text, is_admin, author_id))
         if self.delay18:
             time.sleep(self.delay18)
@@ -1609,7 +1607,7 @@ print('25. Steering OK: маршрутизация (текст — inbox, мед
 # 26. Steering end-to-end: настоящий _harness_answer + Harness (секция
 #      25 — уровень механизмов; здесь полный путь демона: inbox →
 #      граница шага → история → LLM; LLMError → restore → остаток)
-from tg_cli.harness import Harness as H26, LLMError as LE26
+from tg_cli.harness import Harness as H26, LLMError as LE26, RunOpts
 
 
 class _Client26:
@@ -1680,7 +1678,7 @@ llm26a = _Client26([{'text': None,
                      'usage': {}},
                     {'text': 'учёл', 'tool_calls': [], 'usage': {}}],
                    on_call=_hook26a)
-d26a = _mk26(H26(llm26a, max_iters=5))
+d26a = _mk26(H26(llm26a, run=RunOpts(max_iters=5)))
 d26a._harness_turn('100', {'message_id': 54, 'text': 'основное',
                            'admin': True, 'author_id': '42'})
 assert len(llm26a.calls26) == 2, llm26a.calls26
@@ -1709,7 +1707,7 @@ llm26b = _Client26([{'text': None,
                      'usage': {}}],
                    on_call=lambda n: _inject26(d26b, '100', inj26)
                    if n == 1 else None)
-d26b = _mk26(H26(llm26b, max_iters=5))
+d26b = _mk26(H26(llm26b, run=RunOpts(max_iters=5)))
 d26b._harness_turn('100', {'message_id': 54, 'text': 'основное',
                            'admin': True, 'author_id': '42'})
 assert len(llm26b.calls26) == 3, llm26b.calls26
@@ -1721,7 +1719,7 @@ assert 'остаток обработан' in sent26b[-1], sent26b
 # пустой restore (LLMError до первой границы — box пуст) не плодит
 # мусора: демон с пустым steer-прогоном
 llm26c = _Client26([LE26('провайдер лёг')])
-d26c = _mk26(H26(llm26c, max_iters=5))
+d26c = _mk26(H26(llm26c, run=RunOpts(max_iters=5)))
 d26c._harness_turn('100', {'message_id': 56, 'text': 'основное',
                            'admin': True, 'author_id': '42'})
 assert d26c._turn._harness_steer == {}, 'пустой restore не создал deque'
@@ -2260,7 +2258,7 @@ llm31 = _Client26([{'text': None,
                    {'text': 'учёл', 'tool_calls': [], 'usage': {}}],
                   on_call=lambda n: _inject26(d31e2e, '100', inj31)
                   if n == 1 else None)
-d31e2e = _mk26(H26(llm31, max_iters=5))
+d31e2e = _mk26(H26(llm31, run=RunOpts(max_iters=5)))
 d31e2e._inbox.inbox = [base31, inj31]
 d31e2e._inbox.cursor = 0
 d31e2e._harness_turn('100', base31)
@@ -2290,7 +2288,7 @@ llm31d = _Client26([{'text': None,
                     {'text': 'остаток обработан', 'tool_calls': [],
                      'usage': {}}],
                    on_call=_hook31d)
-d31err = _mk26(H26(llm31d, max_iters=5))
+d31err = _mk26(H26(llm31d, run=RunOpts(max_iters=5)))
 d31err._inbox.inbox = [base31d, inj31d]
 d31err._inbox.cursor = 0
 d31err._harness_turn('100', base31d)
@@ -2298,8 +2296,7 @@ assert cursors31 == [0, 0, 1], cursors31
 assert d31err._inbox.cursor == 2, d31err._inbox.cursor   # остаток потреблён — помечен
 
 # д. аномальный крах хода: курсор не движется (бэклог остаётся видимым)
-d31crash = _mk26(H26(_Client26([{'text': 'x', 'tool_calls': [],
-                                 'usage': {}}]), max_iters=5))
+d31crash = _mk26(H26(_Client26([{'text': 'x', 'tool_calls': [], 'usage': {}}]), run=RunOpts(max_iters=5)))
 rec31crash = {'message_id': 60, 'text': 'крах', 'admin': True}
 d31crash._inbox.inbox = [rec31crash]
 d31crash._inbox.cursor = 0
@@ -2322,8 +2319,7 @@ assert d31crash._inbox.cursor == 0, d31crash._inbox.cursor
 r31f1 = {'message_id': 70, 'text': 'а'}
 r31f2 = {'message_id': 71, 'text': 'б'}
 r31f3 = {'message_id': 72, 'text': 'в'}
-d31merge = _mk26(H26(_Client26([{'text': 'ок', 'tool_calls': [],
-                                 'usage': {}}]), max_iters=5))
+d31merge = _mk26(H26(_Client26([{'text': 'ок', 'tool_calls': [], 'usage': {}}]), run=RunOpts(max_iters=5)))
 d31merge._inbox.inbox = [r31f1, r31f2, r31f3]
 d31merge._inbox.cursor = 0
 d31merge._harness_answer = lambda cid, d, steer_out=None: None
@@ -2483,7 +2479,7 @@ class _Client32:
 
 
 llm32 = _Client32(['ок', 'принял', 'стираю'])
-d32g = _mk26(H26(llm32, max_iters=5))
+d32g = _mk26(H26(llm32, run=RunOpts(max_iters=5)))
 d32g._harness_turn('-100', {'message_id': 10, 'text': 'привет всем',
                             'chat_type': 'group', 'author_id': '777',
                             'author': 'Саша', 'admin': False,
@@ -2542,13 +2538,13 @@ assert set(d32g._core.harness.sessions.chats()) == {'-100:42'}, \
 #      ghost-ключ чата; демон ставит ключ в ходе (после е — ход
 #      члена: '-100:777')
 assert d32g._turn_ctx._harness_session_key == '-100:777', d32g._turn_ctx._harness_session_key
-d32s = _mk26(H26(_Client32(['ок']), max_iters=5))
+d32s = _mk26(H26(_Client32(['ок']), run=RunOpts(max_iters=5)))
 d32s._turn_ctx._harness_chat = '-100'
 d32s._turn_ctx._harness_session_key = '-100:42'
 assert d32s._harness_session() is d32s._core.harness.sessions.get('-100:42')
 assert d32s._harness_session() is not d32s._core.harness.sessions.get('-100')
 # личный чат (ключа нет — getattr-страховка фикстур): chat_id
-d32s2 = _mk26(H26(_Client32(['ок']), max_iters=5))
+d32s2 = _mk26(H26(_Client32(['ок']), run=RunOpts(max_iters=5)))
 d32s2._turn_ctx._harness_chat = '100'
 assert d32s2._harness_session() is d32s2._core.harness.sessions.get('100')
 print('32. п101 OK: автор в маркере группы; steer-гейт по автору '
@@ -2597,8 +2593,7 @@ assert agentd.AgentDaemon._steerable(_rec33) is False
 assert agentd.AgentDaemon._steerable({'text': 'привет'}) is True
 # c. реакция не сливается в окне объединения (п64) — всегда отдельный
 #    ход (решение владельца 2026-12-25)
-d33m = _mk26(H26(_Client26([{'text': 'ок', 'tool_calls': [],
-                             'usage': {}}]), max_iters=5))
+d33m = _mk26(H26(_Client26([{'text': 'ок', 'tool_calls': [], 'usage': {}}]), run=RunOpts(max_iters=5)))
 d33m._ui._merge_window = 0.2
 _msg33 = {'type': 'message', 'message_id': 43, 'text': 'привет',
           'author_id': '42', 'admin': True}
@@ -2621,7 +2616,7 @@ assert _nd33 is _rec33, _nd33
 # d. реакция — полноценный ход: модель видит строку (ветка пустого
 #    текста в _harness_answer её больше не съедает)
 llm33 = _Client26([{'text': 'принял', 'tool_calls': [], 'usage': {}}])
-d33 = _mk26(H26(llm33, max_iters=5))
+d33 = _mk26(H26(llm33, run=RunOpts(max_iters=5)))
 d33._harness_turn('100', {'type': 'reaction', 'message_id': 42,
                           'author': 'Артем', 'author_id': '42',
                           'reaction': '🫡', 'text': '', 'admin': True})

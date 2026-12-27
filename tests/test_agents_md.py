@@ -38,9 +38,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tg_cli import harness as harness_mod
 from tg_cli.config import HARNESS_DEFAULTS, Config
-from tg_cli.harness import (AGENTS_MD_MAX_BYTES, AGENTS_MD_NAME, Harness,
-                            SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER,
-                            collect_instructions)
+from tg_cli.harness import (AGENTS_MD_MAX_BYTES, AGENTS_MD_NAME, Harness, SYSTEM_PROMPT_ADMIN,
+                            SYSTEM_PROMPT_USER, collect_instructions, HandleOpts, InstrOpts)
 
 FAILED = []
 TOTAL = 0
@@ -273,8 +272,8 @@ f_wd = write_file(os.path.join(wd, AGENTS_MD_NAME), 'правила воркди
 f_glob = write_file(TMP / 'harness_g' / AGENTS_MD_NAME, 'глобальное правило')
 
 llm = FakeLLM([text_resp('ок')])
-h = Harness(llm, agents_md_global=f_glob, workdir=wd)
-h.handle(1, 'привет', is_admin=True)
+h = Harness(llm, instr=InstrOpts(agents_md_global=f_glob, workdir=wd))
+h.handle(1, 'привет', opts=HandleOpts(is_admin=True))
 sys_msg = llm.calls[0]['messages'][0]['content']
 check('админ-ход: блок инструкций в системном промпте',
       'Instructions from: %s' % f_wd in sys_msg)
@@ -287,14 +286,14 @@ check('админ-ход: блок до рантайм-контекста чат
       sys_msg.index('Instructions from:') < sys_msg.index('# Current chat'))
 
 llm = FakeLLM([text_resp('ок')])
-h_user = Harness(llm, agents_md_global=f_glob, workdir=wd)
+h_user = Harness(llm, instr=InstrOpts(agents_md_global=f_glob, workdir=wd))
 h_user.handle(2, 'привет')   # не-админ
 check('user-ход: промпт без инжекта (SYSTEM_PROMPT_USER дословно)',
       llm.calls[0]['messages'][0]['content'] == SYSTEM_PROMPT_USER)
 
 llm = FakeLLM([text_resp('ок')])
-h2 = Harness(llm, agents_md=False, agents_md_global=f_glob, workdir=wd)
-h2.handle(3, 'привет', is_admin=True)
+h2 = Harness(llm, instr=InstrOpts(agents_md=False, agents_md_global=f_glob, workdir=wd))
+h2.handle(3, 'привет', opts=HandleOpts(is_admin=True))
 check('agents_md=False: инжекта нет',
       'Instructions from:' not in
       llm.calls[0]['messages'][0]['content'])
@@ -303,9 +302,9 @@ check('agents_md=False: инжекта нет',
 other = str(TMP / 'harness_other')
 f_other = write_file(os.path.join(other, AGENTS_MD_NAME), 'правила другой сессии')
 llm = FakeLLM([text_resp('ок')])
-h3 = Harness(llm, workdir=wd)
+h3 = Harness(llm, instr=InstrOpts(workdir=wd))
 h3.sessions.get(4).workdir = other
-h3.handle(4, 'привет', is_admin=True)
+h3.handle(4, 'привет', opts=HandleOpts(is_admin=True))
 sys_msg = llm.calls[0]['messages'][0]['content']
 check('Session.workdir: приоритет над дефолтом harness.workdir',
       ('Instructions from: %s' % f_other in sys_msg)
@@ -318,11 +317,11 @@ empty_wd = str(TMP / 'ctx_empty')
 os.makedirs(empty_wd, exist_ok=True)
 big = write_file(TMP / 'ctx_big' / AGENTS_MD_NAME, 'x' * 5000)
 llm_a = FakeLLM([text_resp('ок')])
-h_a = Harness(llm_a, agents_md_global=big, workdir=empty_wd)
-h_a.handle(11, 'привет', is_admin=True)
+h_a = Harness(llm_a, instr=InstrOpts(agents_md_global=big, workdir=empty_wd))
+h_a.handle(11, 'привет', opts=HandleOpts(is_admin=True))
 llm_b = FakeLLM([text_resp('ок')])
-h_b = Harness(llm_b, workdir=empty_wd)
-h_b.handle(11, 'привет', is_admin=True)
+h_b = Harness(llm_b, instr=InstrOpts(workdir=empty_wd))
+h_b.handle(11, 'привет', opts=HandleOpts(is_admin=True))
 u_a = h_a.context_usage(11)
 u_b = h_b.context_usage(11)
 check('context_usage: оценка не ищет AGENTS.md (не зависит от инструкций)',

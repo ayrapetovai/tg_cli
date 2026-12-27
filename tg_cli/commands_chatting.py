@@ -128,17 +128,29 @@ def _buf_entry(ui, u, m):
             'who': who, 'file': (fid, name) if fid else None}
 
 
-def _inchat_fetch(ctx, chat, args, ui, entry, src):
+class FetchSource:
+    """Источник скачивания медиа (п155 R0917): entry — запись
+    буфера/реестра ('file' — (file_id, имя) или None, 'mid' — id
+    сообщения), src — метка источника для сообщения об успехе.
+    Группировка хвоста _inchat_fetch."""
+
+    def __init__(self, entry, src):
+        self.entry = entry
+        self.src = src
+
+
+def _inchat_fetch(ctx, chat, args, ui, source):
     """Скачать медиа из записи буфера/реестра в папку (args[0] или Downloads).
 
-    Запись: 'file' — (file_id, имя) или None, 'mid' — id сообщения. Файл,
-    уже лежащий в папке назначения, повторно не скачивается. user-режим —
+    Источник — FetchSource (п155 R0917): запись 'file' — (file_id, имя)
+    или None, 'mid' — id сообщения. Файл, уже лежащий в папке
+    назначения, повторно не скачивается. user-режим —
     download_message(chat, mid); bot — getFile + download_file по file_id.
     """
     dest = args[0] if args else str(default_download_dir())
     api = ctx.api
-    fid, name = entry['file']
-    mid = entry.get('mid')
+    fid, name = source.entry['file']
+    mid = source.entry.get('mid')
     if hasattr(api, 'download_message'):        # user-режим (MTProto)
         if mid is None:
             raise CommandError(
@@ -155,7 +167,7 @@ def _inchat_fetch(ctx, chat, args, ui, entry, src):
             ui.warn(f'Файл {real_name} уже в папке {dest} — не качаю')
             return
         path, info = api.download_file(fid, dest)
-    ui.success(f'Скачано ({src}): {path} '
+    ui.success(f'Скачано ({source.src}): {path} '
                f'({info.get("file_size", "?")} байт)')
 
 
@@ -174,10 +186,12 @@ def _inchat_download(ctx, chat, args, ui, buf):
                 '(они копятся из updates/watch/chatting — список: files)')
         fid, hint = next(reversed(files.items()))
         _inchat_fetch(ctx, chat, args, ui,
-                      {'mid': None, 'file': (fid, None), 'kind': None},
-                      f'реестр файлов ({hint})')
+                      FetchSource({'mid': None, 'file': (fid, None),
+                                   'kind': None},
+                                  f'реестр файлов ({hint})'))
         return
-    _inchat_fetch(ctx, chat, args, ui, entry, 'история сессии')
+    _inchat_fetch(ctx, chat, args, ui,
+                  FetchSource(entry, 'история сессии'))
 
 
 def _inchat_photo(ctx, chat, args, ui, buf):
@@ -188,7 +202,8 @@ def _inchat_photo(ctx, chat, args, ui, buf):
         raise CommandError(
             'Нет фото в истории этой сессии. Знакомые файлы (в т.ч. фото) '
             '— команда files; конкретный — file <file_id> [папка]')
-    _inchat_fetch(ctx, chat, args, ui, entry, 'история сессии, фото')
+    _inchat_fetch(ctx, chat, args, ui,
+                  FetchSource(entry, 'история сессии, фото'))
 
 
 def _inchat_history(buf, args, ui):

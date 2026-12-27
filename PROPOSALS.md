@@ -7690,3 +7690,55 @@ op_history 26/15 — зафиксирован в батче 2, interaction 16/15
 lifecycle 18/15, ops_main 19/15). Долг: 76 → 62 (R0913×15,
 R0917×15, R0914×32). Тесты: полная регрессия 71/71. Версия
 1.48.305→1.48.306.
+
+## п155 (батч 5). R0917: too-many-positional-arguments — группировка аргументов в объекты (Harness-семья + CLI-хвосты) (реализовано v1.48.307)
+
+Батч 5 (Harness-семья + CLI-хвосты):
+- Harness.__init__: хвост (18 параметров) → 3 холдера
+  (harness_state.py): RunOpts (генерация + тулзы: summary_client/
+  reasoning_effort/max_iters/prompts/executor/tool_schemas/
+  interrupt_check — 7 полей, dataclass), CtxOpts (бюджет +
+  компактификация: budget/usage_store/context_tokens_user/admin/
+  compact_keep/compact_buffer/background — 7, dataclass), InstrOpts
+  (agents_md/agents_md_global/agents_md_extra/workdir — 4);
+  client/sessions — прямые параметры (самые частые).
+  __init__(client, sessions=None, run=None, ctx=None, instr=None) —
+  5 аргументов (было 20). Холдеры в harness_state.py (harness_core
+  940/1000 строк — C0302); реэкспорт фасада harness.py.
+- handle: хвост → HandleOpts (is_admin/author_id/images/chat_title/
+  session_key — 5) + HandleHooks (steer_drain/steer_restore/
+  on_activity — 3): handle(chat_id, text, opts=None, hooks=None) —
+  4 позиционных (было 10). Вызывающий: agentd_harness_turn.
+- _loop: хвост → LoopOpts (img_msg/images/chat_key/steer_drain/
+  effort/on_activity — 6, dataclass): _loop(session, sys_text,
+  tools, usage, loop=None) — 5 (было 10); единственный вызывающий —
+  handle.
+- maybe_compact: хвост → CompactOpts (tools/force/chat_key/images/
+  tool_imgs — 5): maybe_compact(session, sys_text='', opts=None) —
+  3 (было 7); вызывающие: handle ×2, _loop ×3.
+- CLI-хвосты: FetchSource (entry/src — 2): _inchat_fetch(ctx, chat,
+  args, ui, source) — 5 позиционных (было 6), вызывающие —
+  commands_chatting ×3; MediaCmdSpec (method/key/ok_label/usage —
+  4): _send_media_cmd(ctx, args, ui, spec) — 4 (было 7),
+  вызывающие — cmd_photo/cmd_doc.
+- R0917: 6 → 0 (harness_core ×4, commands_chatting, commands_send);
+  R0913 тех же шести функций закрыт побочно. Холдеры >5 полей —
+  dataclass (генерируемый __init__ не считается R0913/R0917 —
+  прецедент батча 3).
+
+Тесты: white-box — скрипт-конвертер (176 вызовов в 14 файлах:
+хвостовые kwargs Harness/handle/maybe_compact → холдеры,
+client/sessions/sys_text — прямые; BOM/EOL сохранены); фейки:
+_Harness18.handle (test_agentd — сигнатура opts/hooks, is_admin/
+author_id из HandleOpts), FakeHarness.handle (test_verbosity —
+on_activity из hooks); TypeError-тест на context_tokens
+(test_harness_compaction) оставлен как есть (новый сигнатурный
+параметр тоже не принимает).
+
+Проверки: pylint по изменённым — новых предупреждений нет; R0914
+handle/_loop мельче, но всё ещё >15: 30/15 → 24/15, 26/15 →
+21/15 (R0914 — вне скоупа п155, отдельный проход); __init__
+21/15 — закрыт (5 аргументов); C0302 agentd_harness_turn закрыт
+(вызов handle и импорт сжаты — модуль снова 1000/1000). Долг:
+62 → 49 (R0913×9, R0917×9, R0914×31). Тесты: полная регрессия
+71/71. Версия 1.48.306→1.48.307.

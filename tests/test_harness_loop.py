@@ -17,8 +17,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tg_cli.harness import (Harness, LLMError, SessionStore,
-                            SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER)
+from tg_cli.harness import (Harness, LLMError, SessionStore, SYSTEM_PROMPT_ADMIN,
+                            SYSTEM_PROMPT_USER, HandleHooks, HandleOpts, RunOpts)
 
 FAILED = []
 TOTAL = 0
@@ -108,8 +108,8 @@ llm = FakeLLM([tool_resp(calls),
                                     'completion_tokens': 2,
                                     'total_tokens': 7})])
 schemas = [{'type': 'function', 'function': {'name': 'echo'}}]
-h = Harness(llm, executor=executor, max_iters=5, tool_schemas=schemas)
-r = h.handle(7, 'сделай', is_admin=True)
+h = Harness(llm, run=RunOpts(executor=executor, max_iters=5, tool_schemas=schemas))
+r = h.handle(7, 'сделай', opts=HandleOpts(is_admin=True))
 check('цикл с инструментом: итоговый текст', r['text'] == 'готово')
 check('цикл с инструментом: executor вызван один раз',
       executed == [('echo', {'text': 'раз'})])
@@ -131,8 +131,8 @@ check('цикл с инструментом: usage накоплен',
 
 # 4. Лимит итераций: честный ответ, не тишина
 llm = FakeLLM([tool_resp([{'id': 'x', 'name': 'loop', 'arguments': {}}])])
-h = Harness(llm, executor=executor, max_iters=3)
-r = h.handle(9, 'зациклись', is_admin=True)
+h = Harness(llm, run=RunOpts(executor=executor, max_iters=3))
+r = h.handle(9, 'зациклись', opts=HandleOpts(is_admin=True))
 check('лимит: честный ответ в чат', 'Лимит итераций' in r['text'])
 check('лимит: ровно 3 раунда', r['iterations'] == 3)
 check('лимит: executor дёргался 3 раза',
@@ -147,8 +147,8 @@ check('лимит: вызов без результата в историю не
 # за 3 итерации до лимита, модель видит её ровно один раз, из истории
 # удаляется до возврата (живёт только внутри хода)
 llm = FakeLLM([tool_resp([{'id': 'w', 'name': 'wraptool', 'arguments': {}}])])
-h = Harness(llm, executor=executor, max_iters=5)
-r = h.handle(91, 'почти лимит', is_admin=True)
+h = Harness(llm, run=RunOpts(executor=executor, max_iters=5))
+r = h.handle(91, 'почти лимит', opts=HandleOpts(is_admin=True))
 check('доводка: сообщение лимита как обычно', 'Лимит итераций' in r['text'])
 check('доводка: видна в контексте третьего вызова (wrap_at = 5-3 = 2)',
       any((m.get('content') or '').startswith('[harness]')
@@ -170,8 +170,8 @@ check('доводка: из истории сессии удалена',
 # 4c. Доводка при обычном завершении (успели до лимита) — историю чистит
 llm = FakeLLM([tool_resp([{'id': 'w', 'name': 'wraptool', 'arguments': {}}]),
                text_resp('готово')])
-h = Harness(llm, executor=executor, max_iters=5)
-r = h.handle(92, 'успел вовремя', is_admin=True)
+h = Harness(llm, run=RunOpts(executor=executor, max_iters=5))
+r = h.handle(92, 'успел вовремя', opts=HandleOpts(is_admin=True))
 check('доводка: обычное завершение — ответ цел', r['text'] == 'готово')
 check('доводка: после обычного завершения история чистая',
       not any((m.get('content') or '').startswith('[harness]')
@@ -179,8 +179,8 @@ check('доводка: после обычного завершения исто
 
 # 4d. Малый лимит: guard wrap_at=1, остаток 1
 llm = FakeLLM([tool_resp([{'id': 'w', 'name': 'wraptool', 'arguments': {}}])])
-h = Harness(llm, executor=executor, max_iters=2)
-r = h.handle(93, 'малый лимит', is_admin=True)
+h = Harness(llm, run=RunOpts(executor=executor, max_iters=2))
+r = h.handle(93, 'малый лимит', opts=HandleOpts(is_admin=True))
 check('доводка: max_iters=2 — остаток 1 во втором вызове',
       any('[harness] 1 tool rounds left' in (m.get('content') or '')
           for m in llm.calls[1]['messages']))
@@ -194,8 +194,8 @@ def bad_executor(name, arguments):
 
 llm = FakeLLM([tool_resp([{'id': 'b', 'name': 'f', 'arguments': {}}]),
                text_resp('спасибо, всё')])
-h = Harness(llm, executor=bad_executor, max_iters=5)
-r = h.handle(3, 'тест', is_admin=True)
+h = Harness(llm, run=RunOpts(executor=bad_executor, max_iters=5))
+r = h.handle(3, 'тест', opts=HandleOpts(is_admin=True))
 check('ошибка инструмента: цикл жив, ответ дошёл', r['text'] == 'спасибо, всё')
 check('ошибка инструмента: модель видела текст ошибки',
       'Ошибка инструмента' in str(h.sessions.get(3).history))
@@ -203,9 +203,9 @@ check('ошибка инструмента: модель видела текст
 # 6. LLMError: проброс + откат сессии
 llm = FakeLLM([tool_resp([{'id': 'c', 'name': 'f', 'arguments': {}}]),
                LLMError('провайдер лёг')])
-h = Harness(llm, executor=executor, max_iters=5)
+h = Harness(llm, run=RunOpts(executor=executor, max_iters=5))
 try:
-    h.handle(5, 'падение', is_admin=True)
+    h.handle(5, 'падение', opts=HandleOpts(is_admin=True))
     check('LLMError: проброшен наверх', False)
 except LLMError:
     check('LLMError: проброшен наверх', True)
@@ -218,8 +218,8 @@ llm = FakeLLM([tool_resp([{'id': 'c', 'name': 'f', 'arguments': {}}],
                           'total_tokens': 15, 'cached_tokens': 8}),
                text_resp('fin', {'prompt_tokens': 3, 'completion_tokens': 2,
                                  'total_tokens': 5, 'cached_tokens': 2})])
-h = Harness(llm, executor=executor, max_iters=5)
-r = h.handle(6, 'sum', is_admin=True)
+h = Harness(llm, run=RunOpts(executor=executor, max_iters=5))
+r = h.handle(6, 'sum', opts=HandleOpts(is_admin=True))
 check('usage: сумма по раундам',
       r['usage'] == {'prompt_tokens': 13, 'completion_tokens': 7,
                      'total_tokens': 20, 'cached_tokens': 10})
@@ -228,7 +228,7 @@ check('usage: сумма по раундам',
 # п68: к промпту добавляется блок текущего чата — проверка startswith
 llm = FakeLLM([text_resp('да')])
 h = Harness(llm)
-h.handle(8, 'привет', is_admin=True)
+h.handle(8, 'привет', opts=HandleOpts(is_admin=True))
 check('роль админа: системный промпт админской версии',
       llm.calls[0]['messages'][0]['content'].startswith(SYSTEM_PROMPT_ADMIN))
 
@@ -254,12 +254,12 @@ steer_script10 = [[], ['сообщение во время хода — одно
                        'сообщение во время хода — два']]
 llm = FakeLLM([tool_resp([{'id': 'c', 'name': 'f', 'arguments': {}}]),
                text_resp('готово')])
-h = Harness(llm, executor=executor, max_iters=5)
+h = Harness(llm, run=RunOpts(executor=executor, max_iters=5))
 restored10 = []
-r = h.handle(77, 'старт', is_admin=True,
-             steer_drain=lambda: (steer_script10.pop(0)
-                                  if steer_script10 else []),
-             steer_restore=lambda: restored10.append(1))
+r = h.handle(77,
+             'старт',
+             opts=HandleOpts(is_admin=True),
+             hooks=HandleHooks(steer_drain=lambda: (steer_script10.pop(0) if steer_script10 else []), steer_restore=lambda: restored10.append(1)))
 check('steering: ответ дошёл', r['text'] == 'готово')
 check('steering: второй вызов LLM видит steer-сообщения',
       'сообщение во время хода — одно' in str(llm.calls[1]['messages'])
@@ -277,12 +277,12 @@ check('steering: лишних вызовов нет (inbox потреблён)',
 # steer_restore вернул его в inbox (следующий ход повторит; иначе
 # потерялось бы для модели: из очереди оно уже извлечено)
 llm = FakeLLM([LLMError('провайдер лёг')])
-h = Harness(llm, max_iters=5)
+h = Harness(llm, run=RunOpts(max_iters=5))
 restored10 = []
 try:
-    h.handle(78, 'основное',
-             steer_drain=lambda: ['steer во время хода'],
-             steer_restore=lambda: restored10.append('steer во время хода'))
+    h.handle(78,
+             'основное',
+             hooks=HandleHooks(steer_drain=lambda: ['steer во время хода'], steer_restore=lambda: restored10.append('steer во время хода')))
     check('steering: LLMError — проброшен', False)
 except LLMError:
     check('steering: LLMError — проброшен', True)
@@ -295,8 +295,8 @@ check('steering: LLMError — сессия откатана',
 #     (параметр только для админа — решение владельца 2026-12-24);
 #     конфиг не задан — не шлётся никому
 llm = FakeLLM([text_resp('а'), text_resp('б')])
-h = Harness(llm, reasoning_effort='high')
-h.handle(91, 'вопрос админа', is_admin=True)
+h = Harness(llm, run=RunOpts(reasoning_effort='high'))
+h.handle(91, 'вопрос админа', opts=HandleOpts(is_admin=True))
 h.handle(92, 'вопрос пользователя')
 check('п111: ход админа — effort дошёл до вызова',
       llm.calls[0].get('effort') == 'high')
@@ -304,7 +304,7 @@ check('п111: не-админ ход — effort не передан',
       llm.calls[1].get('effort') is None)
 llm = FakeLLM([text_resp('а')])
 h = Harness(llm)
-h.handle(93, 'вопрос админа', is_admin=True)
+h.handle(93, 'вопрос админа', opts=HandleOpts(is_admin=True))
 check('п111: конфиг не задан — effort не передан даже админу',
       llm.calls[0].get('effort') is None)
 

@@ -52,6 +52,7 @@ from tg_cli import agentd, security
 from tg_cli.agentd_interaction import SentExtra
 from tg_cli.chathistory import ChatHistoryStore, SearchExtra, SearchFilter
 from tg_cli.config import Config
+from tg_cli.harness import HandleOpts
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -302,7 +303,7 @@ check('рестарт: история цела (новый демон допис
       len(rs) == 3 and [r[2] for r in rs] == [1, 2, 3])
 sess = d2b._core.harness.sessions.get(CHAT)
 sess.history.append({'role': 'user', 'content': 'ручное сообщение'})
-res = d2b._core.harness.handle(CHAT, '/wipe', is_admin=True)
+res = d2b._core.harness.handle(CHAT, '/wipe', opts=HandleOpts(is_admin=True))
 check('/wipe: сессия стёрта (реальный путь Harness.handle)',
       res.get('iterations') == 0
       and CHAT not in d2b._core.harness.sessions.chats())

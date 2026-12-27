@@ -44,40 +44,58 @@ def cmd_reply(ctx, args, ui):
     ui.success(f'Ответ отправлен: message_id={msg.get("message_id")}')
 
 
-def _send_media_cmd(ctx, args, ui, method, key, ok_label, usage):
+class MediaCmdSpec:
+    """Спецификация команды отправки медиа (п155 R0917): method —
+    метод API (send_photo/send_document), key — ключ реестра для
+    file_id, ok_label — начало сообщения об успехе, usage — строка
+    использования для ошибки. Группировка хвоста _send_media_cmd."""
+
+    def __init__(self, method, key, ok_label, usage):
+        self.method = method
+        self.key = key
+        self.ok_label = ok_label
+        self.usage = usage
+
+
+def _send_media_cmd(ctx, args, ui, spec):
     """Общий корпус команд отправки медиа (photo/doc).
 
     Аргументы: <chat_id> <источник> [подпись...]; отправка через метод
-    API `method`; при успехе file_id запоминается в реестр (ключ `key`).
-    `ok_label` — начало сообщения об успехе, `usage` — строка для ошибки.
-    Вывод и поведение — как у исходных cmd_photo/cmd_doc.
+    API `spec.method`; при успехе file_id запоминается в реестр (ключ
+    `spec.key`). `spec.ok_label` — начало сообщения об успехе,
+    `spec.usage` — строка для ошибки. Вывод и поведение — как у
+    исходных cmd_photo/cmd_doc.
     """
     if len(args) < 2:
-        raise CommandError(f'Использование: {usage}')
+        raise CommandError(f'Использование: {spec.usage}')
     chat, source = args[0], args[1]
     caption = ' '.join(args[2:]) or None
-    msg = getattr(ctx.api, method)(chat, source, caption)
-    ui.success(f'{ok_label}: message_id={msg.get("message_id")}'
+    msg = getattr(ctx.api, spec.method)(chat, source, caption)
+    ui.success(f'{spec.ok_label}: message_id={msg.get("message_id")}'
                + (f' (загружен файл: {source})'
                   if os.path.exists(source) else ''))
-    if msg.get(key):
+    if msg.get(spec.key):
         _remember_files(ctx, [{'message': msg}])
 
 
 @command('photo', 'photo <chat_id> <url|file_id|путь> [подпись...]',
          'Отправить фото (URL, file_id или локальный файл)')
 def cmd_photo(ctx, args, ui):
-    _send_media_cmd(ctx, args, ui, 'send_photo', 'photo', 'Фото отправлено',
-                    'photo <chat_id> <url|file_id|путь> [подпись...]')
+    _send_media_cmd(ctx, args, ui,
+                    MediaCmdSpec('send_photo', 'photo', 'Фото отправлено',
+                                 'photo <chat_id> <url|file_id|путь> '
+                                 '[подпись...]'))
 
 
 @command('doc', 'doc <chat_id> <путь|url|file_id> [подпись...]',
          'Отправить документ (локальный файл загружается multipart)',
          aliases=('document', 'upload'))
 def cmd_doc(ctx, args, ui):
-    _send_media_cmd(ctx, args, ui, 'send_document', 'document',
-                    'Документ отправлен',
-                    'doc <chat_id> <путь|url|file_id> [подпись...]')
+    _send_media_cmd(ctx, args, ui,
+                    MediaCmdSpec('send_document', 'document',
+                                 'Документ отправлен',
+                                 'doc <chat_id> <путь|url|file_id> '
+                                 '[подпись...]'))
 
 
 @command('forward', 'forward <откуда_chat_id> <куда_chat_id> <message_id>',

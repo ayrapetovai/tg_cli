@@ -25,7 +25,9 @@ from .harness_logic import (BG_JOIN_TIMEOUT, BUDGET_TEXT, CHECKPOINT_FORMAT,
                             _tool_failed, _turn_msgs, collect_instructions,
                             system_prompt)
 from .harness_session import SessionStore
-from .harness_state import (_HarnessCompaction, _HarnessInstructions,
+from .harness_state import (CompactOpts, CtxOpts, HandleHooks, HandleOpts,
+                            InstrOpts, LoopOpts, RunOpts,
+                            _HarnessCompaction, _HarnessInstructions,
                             _HarnessLLM, _HarnessTools, _HarnessUsage)
 from .logging_setup import get_logger
 
@@ -44,17 +46,19 @@ class Harness:
     неотвеченные сообщения откатываются.
     """
 
-    def __init__(self, client, sessions=None, executor=None,
-                 max_iters=25, prompts=None, tool_schemas=None,
-                 budget=None, context_tokens_user=16000,
-                 context_tokens_admin=32000, compact_keep=8000,
-                 background=True, compact_buffer=None, summary_client=None,
-                 interrupt_check=None, agents_md=True,
-                 agents_md_global=None, agents_md_extra=None, workdir=None,
-                 usage_store=None, reasoning_effort=None):
+    def __init__(self, client, sessions=None, run=None, ctx=None,
+                 instr=None):
+        # Холдеры параметров (п155 R0917): хвост сгруппирован в
+        # объекты — RunOpts (генерация + тулзы), CtxOpts (бюджет +
+        # компактификация), InstrOpts (инструкции); client/sessions —
+        # прямые параметры (самые частые). Дефолты — дословно из
+        # старой сигнатуры.
+        run = run or RunOpts()
+        ctx = ctx or CtxOpts()
+        instr = instr or InstrOpts()
         # Холдеры атрибутов (п154 R0902): 22 атрибута сгруппированы
         # в 5 классов состояния (≤7 полей каждый); sessions — прямой
-        # (самый часто адресуемый). Сигнатура конструктора не меняется.
+        # (самый часто адресуемый).
         # LLM-клиенты и параметры генерации: client (LLMClient или
         # FakeLLM), summary_client (фаза 5 — второй клиент тем же
         # endpoint; None — клиент сессии), reasoning_effort (п111/п112:
@@ -62,30 +66,33 @@ class Harness:
         # роли), max_iters (максимум раундов тулзов — защита от
         # зациклившегося tool-call), prompts (override системных
         # промптов).
-        self._llm = _HarnessLLM(client, summary_client, reasoning_effort,
-                                max_iters, prompts)
+        self._llm = _HarnessLLM(client, run.summary_client,
+                                run.reasoning_effort, run.max_iters,
+                                run.prompts)
         # Тулзы: executor fn(name, arguments) -> результат, схемы
         # (фаза 8), чекпоинт жёсткого прерывания (п50: колбэк демона —
         # True, если /stop админа прилетел из чата АКТИВНОГО хода;
         # None — выключено).
-        self._tools = _HarnessTools(executor, tool_schemas, interrupt_check)
+        self._tools = _HarnessTools(run.executor, run.tool_schemas,
+                                    run.interrupt_check)
         # Окна контекста по ролям хода (п98: user/admin) и
         # компактификация (фаза 4: background — held-саммари на
         # chat_key, ОЗУ; рестарт — теряется; _bg — там же).
         self._compaction = _HarnessCompaction(
-            context_tokens_user, context_tokens_admin, compact_keep,
-            compact_buffer, background)
+            ctx.context_tokens_user, ctx.context_tokens_admin,
+            ctx.compact_keep, ctx.compact_buffer, ctx.background)
         # Учёт токенов: дневной потолок (TokenBudget или None),
         # служебный расход (суммаризация — в потолок пользователя НЕ
         # входит, п71: сплит нетто/кэш), реестр (п92 → runtime.db;
         # None — чистая память (тесты)).
-        self._usage = _HarnessUsage(budget, usage_store)
+        self._usage = _HarnessUsage(ctx.budget, ctx.usage_store)
         # Инструкции AGENTS.md (2026-12-21, вариант А) и рабочая
         # директория (приоритет — Session.workdir, инструмент cd).
         self._instructions = _HarnessInstructions(
-            agents_md, agents_md_global, agents_md_extra, workdir)
+            instr.agents_md, instr.agents_md_global,
+            instr.agents_md_extra, instr.workdir)
         self.sessions = sessions if sessions is not None else SessionStore()
-        if usage_store:
+        if ctx.usage_store:
             self._load_usage()
 
     def _load_usage(self):
@@ -186,9 +193,7 @@ class Harness:
             self._usage.budget.add(bkey, usage['total_tokens'],
                             usage['cached_tokens'])
 
-    def handle(self, chat_id, text, is_admin=False, author_id=None,
-               images=None, chat_title=None, session_key=None,
-               steer_drain=None, steer_restore=None, on_activity=None):
+    def handle(self, chat_id, text, opts=None, hooks=None):
         """Обработать одно сообщение до конца. Возврат:
         {'text': ответ, 'iterations': раундов, 'usage': {токены},
          'limited': попалась на потолок или нет, 'sent': доставочный
@@ -249,7 +254,14 @@ class Harness:
         добавляются в историю как user-сообщения, следующий вызов
         LLM их видит. При LLMError с откатом истории steer_restore()
         возвращает внедрённые сообщения в inbox демона (следующий
-        ход повторит)."""
+        ход повторит).
+
+        Хвосты — холдеры (п155 R0917): opts — HandleOpts
+        (is_admin/author_id/images/chat_title/session_key), hooks —
+        HandleHooks (steer_drain/steer_restore/on_activity);
+        None — дефолты (обычный ход)."""
+        opts = opts or HandleOpts()
+        hooks = hooks or HandleHooks()
         cmd = text.strip()
         # метка «[сообщение #N]» в тексте (agentd, решение владельца
         # 2026-12-20): команды ловим по сырому тексту — срезаем ведущую
@@ -259,14 +271,17 @@ class Harness:
             cmd = cmd.split('] ', 1)[1].strip()
         # п101: ключ сессии (группы — «chat_id:author_id» от демона;
         # иначе — chat_id)
-        skey = session_key if session_key is not None else chat_id
+        skey = (opts.session_key if opts.session_key is not None
+                else chat_id)
         if cmd in WIPE_COMMANDS:
             # system: текст сгенерирован демоном (модель не вызывалась
             # и не отправит его через send) — п66: доставка всегда
-            return self._wipe_answer(chat_id, skey,
-                                     session_key is not None and not is_admin)
-        bkey = str(author_id if author_id is not None else chat_id)
-        if (self._usage.budget is not None and not is_admin
+            return self._wipe_answer(
+                chat_id, skey,
+                opts.session_key is not None and not opts.is_admin)
+        bkey = str(opts.author_id if opts.author_id is not None
+                   else chat_id)
+        if (self._usage.budget is not None and not opts.is_admin
                 and not self._usage.budget.allowed(bkey)):
             # system: то же — квитанция потолка достижима только
             # через демона (п66: доставка всегда)
@@ -290,14 +305,15 @@ class Harness:
         session = self.sessions.get(skey)
         history = session.history
         mark = len(history)
-        role = 'admin' if is_admin else 'user'
+        role = 'admin' if opts.is_admin else 'user'
         session.role = role      # роль хода — для context_usage (status)
         # Уровень усилия размышлений (п111): только ходы админа
         # (параметр только для админа — решение владельца
         # 2026-12-24); None — провайдеру не передаём
-        effort = self._llm.reasoning_effort if is_admin else None
+        effort = (self._llm.reasoning_effort if opts.is_admin
+                  else None)
         sys_text = system_prompt(role, self._llm.prompts)
-        if is_admin:
+        if opts.is_admin:
             # Инструкции AGENTS.md (2026-12-21): после системного промпта
             # и до рантайм-контекста чата — как у opencode (agent system →
             # instructions). User-роль — без инструментов, не инжектим
@@ -307,9 +323,10 @@ class Harness:
             # п68: контекст текущего чата — модель знает, в какой чат
             # отправлять ответ (инцидент 2026-12-19: ответ из групповой
             # сессии ушёл в личку). User-роль — без инструментов, не нужен
-            sys_text = _chat_context(sys_text, chat_id, chat_title)
+            sys_text = _chat_context(sys_text, chat_id, opts.chat_title)
         tools = None
-        if is_admin and self._tools.executor and self._tools.tool_schemas:
+        if (opts.is_admin and self._tools.executor
+                and self._tools.tool_schemas):
             tools = self._tools.tool_schemas
         user_msg = {'role': 'user', 'content': text}
         history.append(user_msg)
@@ -319,22 +336,24 @@ class Harness:
             try:
                 answer, iterations, sent, activity = self._loop(
                     session, sys_text, tools, usage,
-                    img_msg=user_msg if images else None,
-                    images=images, chat_key=skey,
-                    steer_drain=steer_drain, effort=effort,
-                    on_activity=on_activity)
+                    loop=LoopOpts(img_msg=user_msg if opts.images else None,
+                                  images=opts.images, chat_key=skey,
+                                  steer_drain=hooks.steer_drain,
+                                  effort=effort,
+                                  on_activity=hooks.on_activity))
             except LLMError as e:
                 # неотвеченное — откат (согласованность); если компактификация
                 # за ход подменила историю — mark устарел, чекпоинт не трогаем
-                self._rollback_turn(session, mark, steer_restore)
+                self._rollback_turn(session, mark, hooks.steer_restore)
                 # Вторая линия защиты после переполнения (основное
                 # восстановление — ретрай в _loop): компактифицируем
                 # историю, чтобы следующий ход не падал снова
                 # (инцидент 2026-12-18: петля падений тяжёлых ходов)
                 if _is_context_overflow(e):
-                    self.maybe_compact(session, sys_text=sys_text,
-                                       tools=tools, force=True,
-                                       chat_key=skey)
+                    self.maybe_compact(
+                        session, sys_text=sys_text,
+                        opts=CompactOpts(tools=tools, force=True,
+                                         chat_key=skey))
                 # Расход до сбоя реальный — в потолок засчитываем
                 # (решение владельца 2026-12-23, п55.2: как у
                 # TurnInterrupted — токены успешных итераций
@@ -346,7 +365,7 @@ class Harness:
                 # истории — как у LLMError (mark устарел при
                 # компактификации — чекпоинт не трогаем);
                 # steer-сообщения — обратно в inbox демона
-                self._rollback_turn(session, mark, steer_restore)
+                self._rollback_turn(session, mark, hooks.steer_restore)
                 # Токены до прерывания потрачены — в потолок засчитать
                 self._budget_add(bkey, usage)
                 # system: квитанция сгенерирована демоном (п66:
@@ -356,8 +375,9 @@ class Harness:
                         'usage': usage, 'limited': False, 'sent': False,
                         'interrupted': True, 'system': True}
             self._budget_add(bkey, usage)
-            self.maybe_compact(session, sys_text=sys_text, tools=tools,
-                               chat_key=skey)
+            self.maybe_compact(session, sys_text=sys_text,
+                               opts=CompactOpts(tools=tools,
+                                                chat_key=skey))
             # Фоновая компактификация (фаза 4): контекст близко к потолку
             # — саммари пишется заранее, на потолке подменится без вызова
             self._bg_start(session, skey, sys_text=sys_text, tools=tools)
@@ -417,9 +437,10 @@ class Harness:
                     del session.history[i]
                     break
 
-    def _loop(self, session, sys_text, tools, usage, img_msg=None,
-              images=None, chat_key=None, steer_drain=None, effort=None,
-              on_activity=None):
+    def _loop(self, session, sys_text, tools, usage, loop=None):
+        # Хвост — холдер (п155 R0917): картинки хода, ключ сессии,
+        # steering, усилие, живая сводка
+        loop = loop or LoopOpts()
         iterations = 0
         wrap_at = max(1, self._llm.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
@@ -442,20 +463,22 @@ class Harness:
                 # Steering (HARNESS.md «Steering: сообщения во время
                 # хода — в LLM», opencode step boundary): дренаж —
                 # в _drain_steering (перенос дословный)
-                self._drain_steering(session, steer_drain)
+                self._drain_steering(session, loop.steer_drain)
                 # авто-триггер (opencode): перед каждой отправкой — бюджет
                 # запроса ЦЕЛИКОМ; дорос — компактификация до отправки
                 # (инцидент 2026-12-18: длинный ход переполнял окно
                 # посреди хода — проверка была только между ходами;
                 # картинки хода п58/п62 — в оценке запроса)
-                self.maybe_compact(session, sys_text=sys_text, tools=tools,
-                                   chat_key=chat_key, images=images,
-                                   tool_imgs=tool_imgs)
-                msgs = _turn_msgs(session.history, sys_text, img_msg,
-                                  images, tool_imgs)
+                self.maybe_compact(
+                    session, sys_text=sys_text,
+                    opts=CompactOpts(tools=tools, chat_key=loop.chat_key,
+                                     images=loop.images,
+                                     tool_imgs=tool_imgs))
+                msgs = _turn_msgs(session.history, sys_text, loop.img_msg,
+                                  loop.images, tool_imgs)
                 try:
                     resp = self._complete_checked(msgs, tools, iterations,
-                                                  effort)
+                                                  loop.effort)
                 except LLMError as e:
                     if not _is_context_overflow(e):
                         raise
@@ -463,14 +486,17 @@ class Harness:
                     # компактифицировали — ПОВТОРИЛИ запрос один раз;
                     # второй отказ — честная ошибка. Инцидент 2026-12-18
                     # был петлёй падений; ретрай разрывает её внутри хода.
-                    self.maybe_compact(session, sys_text=sys_text,
-                                       tools=tools, force=True,
-                                       chat_key=chat_key, images=images,
-                                       tool_imgs=tool_imgs)
-                    msgs = _turn_msgs(session.history, sys_text, img_msg,
-                                      images, tool_imgs)
+                    self.maybe_compact(
+                        session, sys_text=sys_text,
+                        opts=CompactOpts(tools=tools, force=True,
+                                         chat_key=loop.chat_key,
+                                         images=loop.images,
+                                         tool_imgs=tool_imgs))
+                    msgs = _turn_msgs(session.history, sys_text,
+                                      loop.img_msg, loop.images,
+                                      tool_imgs)
                     resp = self._complete_checked(msgs, tools, iterations,
-                                                  effort)
+                                                  loop.effort)
                 _sum_usage(usage, resp.get('usage'))
                 calls = resp.get('tool_calls') or []
                 if not calls:
@@ -497,7 +523,7 @@ class Harness:
                 activity.append(act)
                 # п118.1: живая сводка — callback на границе итерации
                 # (ДО исполнения тулзов) — в _notify_activity
-                self._notify_activity(on_activity, act)
+                self._notify_activity(loop.on_activity, act)
                 sent = False   # п84: счётчик сбрасывается на раунд
                 for call in calls:
                     # Жёсткое прерывание (п50): перед исполнением
@@ -532,10 +558,12 @@ class Harness:
                     # Компактификация историю подменит — следующий
                     # вызов LLM соберётся из новой (_turn_msgs);
                     # tool_imgs живут в цикле — картинки не теряются.
-                    self.maybe_compact(session, sys_text=sys_text,
-                                       tools=tools, chat_key=chat_key,
-                                       images=images,
-                                       tool_imgs=tool_imgs)
+                    self.maybe_compact(
+                        session, sys_text=sys_text,
+                        opts=CompactOpts(tools=tools,
+                                         chat_key=loop.chat_key,
+                                         images=loop.images,
+                                         tool_imgs=tool_imgs))
                 if iterations == wrap_at:
                     # доводка: остаток виден модели заранее (один раз)
                     wrap_note = WRAP_UP_NOTE.format(
@@ -674,8 +702,7 @@ class Harness:
         return {'est': est, 'ceiling': ceil,
                 'pct': round(est * 100.0 / ceil, 1)}
 
-    def maybe_compact(self, session, sys_text='', tools=None, force=False,
-                      chat_key=None, images=None, tool_imgs=None):
+    def maybe_compact(self, session, sys_text='', opts=None):
         """Проверка бюджета контекста: оценка запроса целиком; достигнут
         потолок (окно минус буфер) — компактификация; при любом сбое —
         фолбэк-обрезка (сессия должна выжить). force — обязательная
@@ -692,12 +719,17 @@ class Harness:
 
         images/tool_imgs — картинки хода (п58/п62): в историю не
         попадают, но присутствуют в каждом вызове модели — оценка
-        запроса ЦЕЛИКОМ их учитывает (иначе триггер недосчитывает)."""
-        est = self._est_request(sys_text, tools, session.history,
-                                images=images, tool_imgs=tool_imgs)
-        if not force and est < self._ceiling(session.role):
+        запроса ЦЕЛИКОМ их учитывает (иначе триггер недосчитывает).
+
+        Хвост — холдер (п155 R0917): opts — CompactOpts (tools/
+        force/chat_key/images/tool_imgs); None — дефолты."""
+        opts = opts or CompactOpts()
+        est = self._est_request(sys_text, opts.tools, session.history,
+                                images=opts.images,
+                                tool_imgs=opts.tool_imgs)
+        if not opts.force and est < self._ceiling(session.role):
             return False
-        if self._bg_swap(session, chat_key):
+        if self._bg_swap(session, opts.chat_key):
             return True
         ok = False
         try:

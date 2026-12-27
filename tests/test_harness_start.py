@@ -31,8 +31,8 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd
 from tg_cli.config import Config
-from tg_cli.harness import (BUDGET_TEXT, Harness, LLMError, SessionStore,
-                            START_COMMANDS, START_PROMPT, TokenBudget)
+from tg_cli.harness import (BUDGET_TEXT, Harness, LLMError, SessionStore, START_COMMANDS,
+                            START_PROMPT, TokenBudget, CtxOpts, HandleOpts)
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -123,13 +123,13 @@ check('п89: метка «[сообщение #42] /start» — перехват
 # 5. Бюджет: гейт ДО перехвата (вызов реальный)
 budget = TokenBudget(10)
 llm4 = FakeLLM(resp_text('ок', 15))
-h4 = Harness(llm4, sessions=SessionStore(), budget=budget)
-h4.handle(8, 'первое', author_id='u1')          # 15 токенов — потолок
-r = h4.handle(8, '/start', author_id='u1')
+h4 = Harness(llm4, sessions=SessionStore(), ctx=CtxOpts(budget=budget))
+h4.handle(8, 'первое', opts=HandleOpts(author_id='u1'))          # 15 токенов — потолок
+r = h4.handle(8, '/start', opts=HandleOpts(author_id='u1'))
 check('п89: потолок: пользователь — квитанция потолка (гейт раньше)',
       r['text'] == BUDGET_TEXT and r['limited'])
 check('п89: потолок: модель не вызывалась', llm4.calls == 1)
-r = h4.handle(8, '/start', is_admin=True)
+r = h4.handle(8, '/start', opts=HandleOpts(is_admin=True))
 check('п89: админ: /start работает (потолок не действует)',
       r['text'] == 'ок' and llm4.calls == 2)
 check('п89: расход /start админа учтён (наблюдаемость)',
@@ -145,7 +145,7 @@ class BoomLLM:
 
 h5 = Harness(BoomLLM(), sessions=SessionStore())
 try:
-    h5.handle(9, '/start', is_admin=True)
+    h5.handle(9, '/start', opts=HandleOpts(is_admin=True))
     check('п89: LLMError — наружу', False)
 except LLMError:
     check('п89: LLMError — наружу', True)

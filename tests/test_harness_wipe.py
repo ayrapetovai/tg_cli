@@ -29,8 +29,8 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd
 from tg_cli.config import Config
-from tg_cli.harness import (BUDGET_TEXT, Harness, SessionStore, TokenBudget,
-                            WIPE_TEXT_DONE, WIPE_TEXT_EMPTY)
+from tg_cli.harness import (BUDGET_TEXT, Harness, SessionStore, TokenBudget, WIPE_TEXT_DONE,
+                            WIPE_TEXT_EMPTY, CtxOpts, HandleOpts)
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -134,20 +134,20 @@ check('строгое совпадение: регистр важен («/WIPE»
 day = FakeDay()
 budget = TokenBudget(10, day_fn=day)
 llm3 = FakeLLM(resp_text('ок', 15))
-h3 = Harness(llm3, sessions=SessionStore(), budget=budget)
-h3.handle(10, 'первое', author_id='u1')          # 15 токенов — потолок
-r = h3.handle(10, '/wipe', author_id='u1')
+h3 = Harness(llm3, sessions=SessionStore(), ctx=CtxOpts(budget=budget))
+h3.handle(10, 'первое', opts=HandleOpts(author_id='u1'))          # 15 токенов — потолок
+r = h3.handle(10, '/wipe', opts=HandleOpts(author_id='u1'))
 check('потолок: стирание работает под потолком',
       r['text'] == WIPE_TEXT_DONE.format(n=2) and not r['limited'])
-r = h3.handle(10, 'обычное', author_id='u1')
+r = h3.handle(10, 'обычное', opts=HandleOpts(author_id='u1'))
 check('потолок: после стирания потолок продолжает действовать',
       r['text'] == BUDGET_TEXT and r['limited'])
 
 # 6. Роли: доступно и админу, и пользователю
 llm4 = FakeLLM(resp_text('ок', 5))
 h4 = Harness(llm4, sessions=SessionStore())
-h4.handle(11, 'сообщение', is_admin=True)
-r = h4.handle(11, '/wipe', is_admin=True)
+h4.handle(11, 'сообщение', opts=HandleOpts(is_admin=True))
+r = h4.handle(11, '/wipe', opts=HandleOpts(is_admin=True))
 check('админ: стирание доступно', r['text'] == WIPE_TEXT_DONE.format(n=2))
 r = h4.handle(11, '/wipe')
 check('пользователь: стирание доступно', r['text'] == WIPE_TEXT_EMPTY)

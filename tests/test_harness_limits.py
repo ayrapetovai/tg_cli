@@ -31,7 +31,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd
 from tg_cli.config import Config
-from tg_cli.harness import BUDGET_TEXT, Harness, LLMError, TokenBudget
+from tg_cli.harness import BUDGET_TEXT, Harness, LLMError, TokenBudget, CtxOpts, HandleOpts
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -84,11 +84,11 @@ class FakeDay:
 day = FakeDay()
 budget = TokenBudget(10, day_fn=day)
 llm = FakeLLM(resp_text('ок', 15))
-h = Harness(llm, budget=budget)
-r1 = h.handle(1, 'первое', author_id='author-1')
+h = Harness(llm, ctx=CtxOpts(budget=budget))
+r1 = h.handle(1, 'первое', opts=HandleOpts(author_id='author-1'))
 check('до потолка: ответ обычный', r1['text'] == 'ок' and not r1['limited'])
 check('счётчик: расход учтён', budget.spent('author-1') == 15)
-r2 = h.handle(1, 'второе', author_id='author-1')
+r2 = h.handle(1, 'второе', opts=HandleOpts(author_id='author-1'))
 check('потолок: честный ответ', r2['text'] == BUDGET_TEXT
       and r2['limited'] and r2['iterations'] == 0)
 check('потолок: модель второй раз не вызывалась', llm.calls == 1)
@@ -98,17 +98,17 @@ check('потолок: история сессии не засорена',
 # 4. Потолок 0 — не ограничен
 budget0 = TokenBudget(0, day_fn=day)
 llm = FakeLLM(resp_text('ок', 10 ** 6))
-h = Harness(llm, budget=budget0)
-r = h.handle(2, 'много', author_id='x')
+h = Harness(llm, ctx=CtxOpts(budget=budget0))
+r = h.handle(2, 'много', opts=HandleOpts(author_id='x'))
 check('потолок 0: не ограничен', r['text'] == 'ок' and not r['limited'])
 
 # 5. Изоляция пользователей
 day2 = FakeDay()
 budget = TokenBudget(10, day_fn=day2)
 llm = FakeLLM(resp_text('ок', 15))
-h = Harness(llm, budget=budget)
-h.handle(3, 'от первого', author_id='a')
-r = h.handle(3, 'от второго', author_id='b')
+h = Harness(llm, ctx=CtxOpts(budget=budget))
+h.handle(3, 'от первого', opts=HandleOpts(author_id='a'))
+r = h.handle(3, 'от второго', opts=HandleOpts(author_id='b'))
 check('изоляция: второй пользователь не задет',
       r['text'] == 'ок' and not r['limited'])
 check('изоляция: счётчики раздельные',
@@ -119,14 +119,14 @@ check('изоляция: счётчики раздельные',
 day3 = FakeDay()
 budget = TokenBudget(10, day_fn=day3)
 llm_adm = FakeLLM(resp_text('ок', 15))
-h = Harness(llm_adm, budget=budget)
-h.handle(6, 'первое', is_admin=True, author_id='boss')
-r = h.handle(6, 'второе', is_admin=True, author_id='boss')
+h = Harness(llm_adm, ctx=CtxOpts(budget=budget))
+h.handle(6, 'первое', opts=HandleOpts(is_admin=True, author_id='boss'))
+r = h.handle(6, 'второе', opts=HandleOpts(is_admin=True, author_id='boss'))
 check('админ: потолок не действует (даже сверх)',
       r['text'] == 'ок' and not r['limited'])
 check('админ: модель вызвана дважды', llm_adm.calls == 2)
 check('админ: расход всё равно учитается', budget.spent('boss') == 30)
-r2 = h.handle(6, 'третье', author_id='boss')
+r2 = h.handle(6, 'третье', opts=HandleOpts(author_id='boss'))
 check('не-админ: потолок действует', r2['text'] == BUDGET_TEXT
       and r2['limited'])
 
@@ -134,9 +134,9 @@ check('не-админ: потолок действует', r2['text'] == BUDGET
 day.day = '2026-12-19'
 check('смена даты: счётчик сброшен', budget.spent('author-1') == 0)
 llm2 = FakeLLM(resp_text('снова ок', 5))
-h2 = Harness(llm2, budget=TokenBudget(10, day_fn=day))
+h2 = Harness(llm2, ctx=CtxOpts(budget=TokenBudget(10, day_fn=day)))
 h2._usage.budget.add('author-1', 9)
-r = h2.handle(4, 'новый день', author_id='author-1')
+r = h2.handle(4, 'новый день', opts=HandleOpts(author_id='author-1'))
 check('смена даты: вызов снова разрешён', r['text'] == 'снова ок')
 
 # 7. Мусор и отрицательные в счётчик
@@ -148,7 +148,7 @@ check('счётчик: мусор и отрицательные — ноль', b
 
 # 8. Ключ по умолчанию — chat_id (нет author_id)
 b = TokenBudget(100, day_fn=FakeDay())
-h = Harness(FakeLLM(resp_text('ок', 7)), budget=b)
+h = Harness(FakeLLM(resp_text('ок', 7)), ctx=CtxOpts(budget=b))
 h.handle(55, 'без автора')
 check('ключ без author_id — chat_id', b.spent('55') == 7)
 
@@ -245,18 +245,18 @@ budget = TokenBudget(10, day_fn=day4)
 llm4 = FakeLLM({'text': 'ок', 'tool_calls': [],
                 'usage': {'prompt_tokens': 13, 'completion_tokens': 2,
                           'total_tokens': 15, 'cached_tokens': 10}})
-h4 = Harness(llm4, budget=budget)
-r = h4.handle(70, 'кэш', author_id='c1')
+h4 = Harness(llm4, ctx=CtxOpts(budget=budget))
+r = h4.handle(70, 'кэш', opts=HandleOpts(author_id='c1'))
 check('нетто-потолок: кэш в расход не входит (15−10=5)',
       budget.spent('c1') == 5)
 check('нетто-потолок: кэш учтён отдельно', budget.cached_today() == 10)
 check('нетто-потолок: total_today — нетто', budget.total_today() == 5)
-r = h4.handle(70, 'второе', author_id='c1')
+r = h4.handle(70, 'второе', opts=HandleOpts(author_id='c1'))
 check('нетто-потолок: второй вызов — место под потолком ещё есть',
       not r['limited'])
 check('нетто-потолок: ровно 10 — потолок достигнут',
       budget.spent('c1') == 10)
-r = h4.handle(70, 'третье', author_id='c1')
+r = h4.handle(70, 'третье', opts=HandleOpts(author_id='c1'))
 check('нетто-потолок: третий вызов — потолок',
       r['limited'] and r['text'] == BUDGET_TEXT)
 
@@ -305,9 +305,9 @@ class FailingLLM:
 day6 = FakeDay()
 budget = TokenBudget(100, day_fn=day6)
 llm6 = FailingLLM()
-h6 = Harness(llm6, budget=budget)
+h6 = Harness(llm6, ctx=CtxOpts(budget=budget))
 try:
-    h6.handle(80, 'упавший ход', author_id='fail1')
+    h6.handle(80, 'упавший ход', opts=HandleOpts(author_id='fail1'))
     check('п55.2: LLMError проброшен наверх', False)
 except LLMError:
     check('п55.2: LLMError проброшен наверх', True)

@@ -30,8 +30,8 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd, harness_tools
-from tg_cli.harness import (Harness, LLMClient, LLMError, TurnInterrupted,
-                            LLMAbort, TokenBudget)
+from tg_cli.harness import (Harness, LLMClient, LLMError, TurnInterrupted, LLMAbort, TokenBudget,
+                            CtxOpts, HandleHooks, HandleOpts, RunOpts)
 
 FAILED = []
 TOTAL = 0
@@ -83,8 +83,7 @@ class FakeLLM:
 
 # 1a. Граница: /stop прилетел до первого complete — прерывание,
 # квитанция, откат истории (user-сообщение снято)
-h = Harness(FakeLLM([text_resp('не должно быть')]),
-            interrupt_check=lambda: True)
+h = Harness(FakeLLM([text_resp('не должно быть')]), run=RunOpts(interrupt_check=lambda: True))
 r = h.handle('100', 'сделай')
 check('граница: квитанция interrupted', r.get('interrupted') is True)
 check('граница: system (доставка всегда)', r.get('system') is True)
@@ -106,9 +105,10 @@ llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'shell', 'arguments': {}}],
               if n == 1 else None)
 executed = []
 budget = TokenBudget(1000)
-h = Harness(llm, executor=lambda n, a: executed.append(n),
-            interrupt_check=lambda: stop1b['v'], budget=budget)
-r = h.handle('100', 'сделай', is_admin=True)
+h = Harness(llm,
+            run=RunOpts(executor=lambda n, a: executed.append(n), interrupt_check=lambda: stop1b['v']),
+            ctx=CtxOpts(budget=budget))
+r = h.handle('100', 'сделай', opts=HandleOpts(is_admin=True))
 check('тул: квитанция interrupted', r.get('interrupted') is True)
 check('тул: имя инструмента в квитанции', 'shell' in r['text'])
 check('тул: итерация 1', r['iterations'] == 1)
@@ -118,7 +118,7 @@ check('тул: расход до прерывания в потолке', budget
 
 # 1c. Фаза llm: исключение от транспорта — штамп итераций проставлен
 llm = FakeLLM([TurnInterrupted('llm')])
-h = Harness(llm, interrupt_check=lambda: False)
+h = Harness(llm, run=RunOpts(interrupt_check=lambda: False))
 r = h.handle('100', 'сделай')
 check('llm-фаза: квитанция interrupted', r.get('interrupted') is True)
 check('llm-фаза: текст ⏹ + вызов модели',
@@ -133,11 +133,10 @@ stop1d = {'v': False}
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'f', 'arguments': {}}])],
               on_call=lambda n: stop1d.__setitem__('v', True)
               if n == 1 else None)
-h = Harness(llm, executor=lambda n, a: 'ok',
-            interrupt_check=lambda: stop1d['v'])
-r = h.handle('100', 'сделай',
-             steer_drain=lambda: ['вот это учти'],
-             steer_restore=lambda: restore.append(1))
+h = Harness(llm, run=RunOpts(executor=lambda n, a: 'ok', interrupt_check=lambda: stop1d['v']))
+r = h.handle('100',
+             'сделай',
+             hooks=HandleHooks(steer_drain=lambda: ['вот это учти'], steer_restore=lambda: restore.append(1)))
 check('steer: restore вызван при прерывании', restore == [1])
 check('steer: история откачена (steer-сообщение снято)',
       h.sessions.get('100').history == [])
@@ -412,8 +411,7 @@ def on_call4e(n):
 
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'f', 'arguments': {}}]),
                text_resp('не должно дойти')], on_call=on_call4e)
-d._core.harness = Harness(llm, executor=lambda n, a: 'ok',
-                    interrupt_check=d._harness_interrupted)
+d._core.harness = Harness(llm, run=RunOpts(executor=lambda n, a: 'ok', interrupt_check=d._harness_interrupted))
 d._harness_turn('100', {'message_id': 6, 'text': 'сделай', 'admin': True,
                         'author_id': '42', 'ask_slot': slot})
 sent4e = [t for _, t in d.api.sent]
@@ -436,7 +434,7 @@ ab6.fire()
 d._turn._harness_abort = ab6
 d._turn._harness_stop.set()
 llm = FakeLLM([text_resp('ок')])
-d._core.harness = Harness(llm, interrupt_check=d._harness_interrupted)
+d._core.harness = Harness(llm, run=RunOpts(interrupt_check=d._harness_interrupted))
 d._harness_turn('100', {'message_id': 8, 'text': 'свежий', 'admin': True,
                         'author_id': '42'})
 check('сброс: протухшее событие очищено — ход прошёл до конца',

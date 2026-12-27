@@ -20,7 +20,7 @@ from .agentd_util import (HARNESS_ERROR_TEXT, HARNESS_MERGE_HARD_CAP,
                           _agent_image_info, _chat_not_found,
                           _msg_plural)
 from .api import TelegramError
-from .harness import (LLMError, TurnInterrupted, interrupt_text)
+from .harness import (HandleHooks, HandleOpts, LLMError, TurnInterrupted, interrupt_text)
 
 
 class HarnessTurnMixin:
@@ -845,14 +845,14 @@ class HarnessTurnMixin:
                            if self._turn_ctx._harness_is_admin
                            and verb == 'verbose' else None)
             r = self._core.harness.handle(
-                cid, text, is_admin=bool(d.get('admin')),
-                author_id=d.get('author_id'),
-                images=images or None,
-                chat_title=d.get('chat'),
-                session_key=self._turn_ctx._harness_session_key,
-                steer_drain=_steer_drain,
-                steer_restore=_steer_restore,
-                on_activity=on_activity)
+                cid, text,
+                opts=HandleOpts(is_admin=bool(d.get('admin')),
+                                author_id=d.get('author_id'),
+                                images=images or None, chat_title=d.get('chat'),
+                                session_key=self._turn_ctx._harness_session_key),
+                hooks=HandleHooks(steer_drain=_steer_drain,
+                                  steer_restore=_steer_restore,
+                                  on_activity=on_activity))
             answer = r.get('text') or ''
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)

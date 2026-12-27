@@ -51,7 +51,7 @@ from tg_cli import agentd
 from tg_cli.api import TelegramError
 from tg_cli.commands import CommandError
 from tg_cli.config import Config
-from tg_cli.harness import Harness, _tool_cancelled
+from tg_cli.harness import Harness, _tool_cancelled, HandleOpts, RunOpts
 from tg_cli.scheduler import ScheduleOpts
 from tg_cli import secrets_store  # noqa: E402
 
@@ -403,16 +403,15 @@ def tool_resp(calls):
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'send',
                            'arguments': {}}]),
                text_resp('не стал отправлять — отменено')])
-h = Harness(llm, executor=lambda n, a: 'Отменено владельцем')
-r = h.handle('100', 'отправь', is_admin=True)
+h = Harness(llm, run=RunOpts(executor=lambda n, a: 'Отменено владельцем'))
+r = h.handle('100', 'отправь', opts=HandleOpts(is_admin=True))
 check('п84: отмена — sent False (финал доставит демон)',
       r.get('sent') is False)
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'send',
                            'arguments': {}}]),
                text_resp('отправлено')])
-h = Harness(llm, executor=lambda n, a: {'chat_id': '123',
-                                        'message_id': 1})
-r = h.handle('100', 'отправь', is_admin=True)
+h = Harness(llm, run=RunOpts(executor=lambda n, a: {'chat_id': '123', 'message_id': 1}))
+r = h.handle('100', 'отправь', opts=HandleOpts(is_admin=True))
 check('п84: успех-квитанция — sent True', r.get('sent') is True)
 
 # 17. send_media: гейт — уведомление (Медиа: тип/файл/подпись),

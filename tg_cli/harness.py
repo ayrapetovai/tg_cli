@@ -58,6 +58,8 @@ from .logging_setup import get_logger
 # ре-экспорт: пути импорта потребителей (agentd.py,
 # agentd_harness.py, тесты) не меняются.
 from .harness_core import Harness
+from .harness_state import (CompactOpts, CtxOpts, HandleHooks, HandleOpts,
+                            InstrOpts, LoopOpts, RunOpts)
 from .harness_logic import (AGENTS_MD_MAX_BYTES, AGENTS_MD_NAME,
                             BG_JOIN_TIMEOUT, BUDGET_TEXT, CHECKPOINT_FORMAT,
                             CHECKPOINT_MARK, NUDGE, PRECOMPUTED_TAIL_SHARE,

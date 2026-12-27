@@ -36,7 +36,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd
 from tg_cli.config import Config
-from tg_cli.harness import Harness, SessionStore
+from tg_cli.harness import Harness, SessionStore, HandleOpts, RunOpts
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -215,20 +215,19 @@ check('end-to-end: в системном промпте контекст чат�
 
 # 5. Контекст текущего чата (fix получателя)
 h = Harness(client=FakeLLM(), sessions=SessionStore())
-h.handle(GROUP, 'вопрос', is_admin=True, chat_title='Пушистые животики')
+h.handle(GROUP, 'вопрос', opts=HandleOpts(is_admin=True, chat_title='Пушистые животики'))
 sys_c = h._llm.client.calls[-1][0]['content']
 check('контекст: админ видит id и заголовок чата',
       'id -100' in sys_c and 'Пушистые животики' in sys_c)
 check('контекст: инструкция про send без chat',
       'send' in sys_c and 'optional' in sys_c)
 h2 = Harness(client=FakeLLM(), sessions=SessionStore())
-h2.handle('100', 'вопрос', is_admin=False)
+h2.handle('100', 'вопрос', opts=HandleOpts(is_admin=False))
 sys_u = h2._llm.client.calls[-1][0]['content']
 check('контекст: user-роль — без блока чата',
       '# Current chat' not in sys_u)
-h3 = Harness(client=FakeLLM(), sessions=SessionStore(),
-             prompts={'admin': 'OVERRIDE-ПРОМПТ'})
-h3.handle('100', 'вопрос', is_admin=True, chat_title='Личка')
+h3 = Harness(client=FakeLLM(), sessions=SessionStore(), run=RunOpts(prompts={'admin': 'OVERRIDE-ПРОМПТ'}))
+h3.handle('100', 'вопрос', opts=HandleOpts(is_admin=True, chat_title='Личка'))
 sys_o = h3._llm.client.calls[-1][0]['content']
 check('контекст: override не затирает блок чата',
       sys_o.startswith('OVERRIDE-ПРОМПТ') and 'id 100' in sys_o)

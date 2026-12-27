@@ -33,7 +33,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd
 from tg_cli.config import Config
-from tg_cli.harness import Harness, TokenBudget
+from tg_cli.harness import Harness, TokenBudget, CtxOpts, HandleOpts
 from tg_cli.runtime_store import RuntimeErrorStore
 from tg_cli import secrets_store  # noqa: E402
 
@@ -111,18 +111,16 @@ check('п92: restore — мусор пропущен, отрицательные
 dir1 = TMP / 'h1'
 dir1.mkdir()
 st1 = RuntimeErrorStore(dir1 / 'runtime.db')
-h = Harness(FakeLLM(resp_text('ок', 15)),
-            budget=TokenBudget(100, day_fn=day), usage_store=st1)
-h.handle(1, 'первое', author_id='u1')
+h = Harness(FakeLLM(resp_text('ок', 15)), ctx=CtxOpts(budget=TokenBudget(100, day_fn=day), usage_store=st1))
+h.handle(1, 'первое', opts=HandleOpts(author_id='u1'))
 check('п92: до сохранения — реестр пуст', st1.get_usage() == {})
 h.persist_usage()
 data = st1.get_usage()
 check('п92: сохранение — пользователь записан',
       data['users']['u1'] == {'used': 15, 'cached': 0})
-h2 = Harness(FakeLLM(resp_text('ок', 15)),
-             budget=TokenBudget(100, day_fn=day), usage_store=st1)
+h2 = Harness(FakeLLM(resp_text('ок', 15)), ctx=CtxOpts(budget=TokenBudget(100, day_fn=day), usage_store=st1))
 check('п92: рестарт — расход восстановлен', h2._usage.budget.spent('u1') == 15)
-h2.handle(1, 'второе', author_id='u1')
+h2.handle(1, 'второе', opts=HandleOpts(author_id='u1'))
 check('п92: рестарт — новый расход прибавлен к восстановленному',
       h2._usage.budget.spent('u1') == 30)
 
@@ -135,8 +133,7 @@ data = st1.get_usage()
 check('п92: служебные — записаны в реестр',
       data['service'] == {'prompt_tokens': 100, 'completion_tokens': 23,
                           'total_tokens': 123, 'cached_tokens': 50})
-h3 = Harness(FakeLLM(resp_text('ок', 0)),
-             budget=TokenBudget(100, day_fn=day), usage_store=st1)
+h3 = Harness(FakeLLM(resp_text('ок', 0)), ctx=CtxOpts(budget=TokenBudget(100, day_fn=day), usage_store=st1))
 check('п92: рестарт — служебный расход восстановлен',
       h3._usage.service_usage['total_tokens'] == 123
       and h3._usage.service_usage['cached_tokens'] == 50)
@@ -155,8 +152,7 @@ try:
     conn.commit()
 finally:
     conn.close()
-h4 = Harness(FakeLLM(resp_text('ок', 0)),
-             budget=TokenBudget(100, day_fn=day), usage_store=st2)
+h4 = Harness(FakeLLM(resp_text('ок', 0)), ctx=CtxOpts(budget=TokenBudget(100, day_fn=day), usage_store=st2))
 check('п92: битый снимок — чистый старт без падения',
       h4._usage.budget.spent('u1') == 0 and h4._usage.service_usage['total_tokens'] == 0)
 h4.persist_usage()
@@ -166,15 +162,14 @@ check('п92: битый снимок — перезаписан валидным
           'service': {'prompt_tokens': 0, 'completion_tokens': 0,
                       'total_tokens': 0, 'cached_tokens': 0}})
 st3 = RuntimeErrorStore(dir2 / 'absent.db')
-h5 = Harness(FakeLLM(resp_text('ок', 0)),
-             budget=TokenBudget(100, day_fn=day), usage_store=st3)
+h5 = Harness(FakeLLM(resp_text('ок', 0)), ctx=CtxOpts(budget=TokenBudget(100, day_fn=day), usage_store=st3))
 check('п92: отсутствующий снимок — чистый старт',
       h5._usage.budget.spent('u1') == 0
       and not (dir2 / 'absent.db').exists())
 
 # 5. usage_store None — чистая память (прежние тесты не задеты)
-h6 = Harness(FakeLLM(resp_text('ок', 9)), budget=TokenBudget(100, day_fn=day))
-h6.handle(9, 'без хранилища', author_id='u9')
+h6 = Harness(FakeLLM(resp_text('ок', 9)), ctx=CtxOpts(budget=TokenBudget(100, day_fn=day)))
+h6.handle(9, 'без хранилища', opts=HandleOpts(author_id='u9'))
 h6.persist_usage()
 check('п92: usage_store None — persist no-op', h6._usage.budget.spent('u9') == 9)
 
