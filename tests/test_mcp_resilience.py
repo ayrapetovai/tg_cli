@@ -357,7 +357,7 @@ log.setLevel(old_level)
 mgr.stop_all()   # идемпотентность
 time.sleep(0.7)  # опрос живости (0.5 с) + backoff — не восстать ли
 check('дренаж: сервер и супервайзеры остановлены',
-      alive_before and not client.alive and not mgr._threads
+      alive_before and not client.alive and not mgr._conc.threads
       and mgr.tool_count == 0
       and mgr.status().get('fake', {}).get('status') == 'stopped')
 check('дренаж: в логе запись «остановлен» (одна на сервер)',

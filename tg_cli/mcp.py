@@ -84,6 +84,36 @@ class McpError(Exception):
     соединения."""
 
 
+class _McpSpec:
+    """Конфиг MCP-сервера клиента; name и _lock — пряыми (п154 R0902)."""
+
+    def __init__(self, command, env, cwd, call_timeout, on_tools_changed):
+        self.command = command
+        self.env = env
+        self.cwd = cwd
+        self.call_timeout = call_timeout
+        self.on_tools_changed = on_tools_changed
+
+
+class _McpConn:
+    """Соединение/процесс клиента (п154 R0902)."""
+
+    def __init__(self):
+        self.proc = None
+        self.dead = False
+        self.closed = False
+
+
+class _McpIO:
+    """Тулы и очередь запросов клиента (п154 R0902)."""
+
+    def __init__(self):
+        self.tools_lock = threading.Lock()   # сериализация tools/list
+        self.next_id = 0
+        self.pending = {}      # id запроса → Queue для ответа
+        self.tools = []        # тулы последнего tools/list
+
+
 class McpClient:
     """Один процесс MCP-сервера: stdio + JSON-RPC. Потокобезопасен:
     вызовы из цикла харнеса и обновление списка по list_changed
@@ -93,19 +123,14 @@ class McpClient:
     def __init__(self, name, command, env=None, cwd=None,
                  call_timeout=60.0, on_tools_changed=None):
         self.name = str(name)
-        self.command = [str(c) for c in command]
-        self.env = dict(env or {})
-        self.cwd = cwd
-        self.call_timeout = float(call_timeout or 0)
-        self._on_tools_changed = on_tools_changed
-        self._proc = None
-        self._dead = False
-        self._closed = False
+        # Группировка атрибутов (п154 R0902): конфиг → _spec, соединение
+        # → _conn, тулы/очередь → _io; name и _lock — пряыми.
+        self._spec = _McpSpec([str(c) for c in command], dict(env or {}),
+                              cwd, float(call_timeout or 0),
+                              on_tools_changed)
         self._lock = threading.Lock()
-        self._tools_lock = threading.Lock()   # сериализация tools/list
-        self._next_id = 0
-        self._pending = {}      # id запроса → Queue для ответа
-        self._tools = []        # тулы последнего tools/list
+        self._conn = _McpConn()
+        self._io = _McpIO()
 
     # ---- жизненный цикл ------------------------------------------------
 
@@ -114,10 +139,10 @@ class McpClient:
         запуска (сервер не стартовал/умер на handshake): процесс
         добит, состояние чистое."""
         with self._lock:
-            if self._proc is not None:
+            if self._conn.proc is not None:
                 raise McpError(f'mcp {self.name}: уже запущен')
         env = dict(os.environ)
-        env.update(self.env)
+        env.update(self._spec.env)
         kwargs = {}
         if sys.platform != 'win32':
             # группа процессов — killpg при добивании (паттерн shell)
@@ -127,18 +152,18 @@ class McpClient:
         # harness_tools._NO_WINDOW; на POSIX 0 — no-op)
         kwargs['creationflags'] = harness_tools._NO_WINDOW
         try:
-            # сервер-процесс живёт в self._proc (убивается при close) —
+            # сервер-процесс живёт в self._conn.proc (убивается при close) —
             # «with» закрыл бы цикл жизни раньше
-            self._proc = subprocess.Popen(  # pylint: disable=consider-using-with
-                self.command, cwd=self.cwd, env=env,
+            self._conn.proc = subprocess.Popen(  # pylint: disable=consider-using-with
+                self._spec.command, cwd=self._spec.cwd, env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, **kwargs)
         except OSError as e:
             raise McpError(
                 f'mcp {self.name}: не удалось запустить сервер: {e}') from e
-        self._dead = False
-        self._closed = False
-        proc = self._proc
+        self._conn.dead = False
+        self._conn.closed = False
+        proc = self._conn.proc
         for target, label in ((self._read_stdout, 'out'),
                               (self._read_stderr, 'err')):
             t = threading.Thread(target=target, args=(proc,),
@@ -154,11 +179,11 @@ class McpClient:
     def stop(self):
         """Остановить сервер: EOF на stdin → terminate → добивание
         дерева (паттерн shell). Идемпотентна."""
-        self._closed = True
-        proc = self._proc
+        self._conn.closed = True
+        proc = self._conn.proc
         if proc is None:
             return
-        self._proc = None
+        self._conn.proc = None
         try:
             if proc.stdin and not proc.stdin.closed:
                 proc.stdin.close()   # EOF: сервер обычно уходит сам
@@ -180,14 +205,14 @@ class McpClient:
     @property
     def alive(self):
         """Сервер жив (процесс запущен и не мёртв, соединение цела)."""
-        return (not self._dead and self._proc is not None
-                and self._proc.poll() is None)
+        return (not self._conn.dead and self._conn.proc is not None
+                and self._conn.proc.poll() is None)
 
     @property
     def tools(self):
         """Тулы последнего tools/list (список dict: name/description/
         inputSchema — как отдал сервер)."""
-        return list(self._tools)
+        return list(self._io.tools)
 
     # ---- публичный вызов --------------------------------------------------
 
@@ -196,7 +221,7 @@ class McpClient:
         Результат — dict от сервера (isError/content интерпретирует
         вызывающая сторона — фаза 3); McpError — ошибка соединения/
         таймаут/JSON-RPC error."""
-        timeout = self.call_timeout if self.call_timeout > 0 else None
+        timeout = self._spec.call_timeout if self._spec.call_timeout > 0 else None
         params = {'name': str(name), 'arguments': arguments or {}}
         return self._request('tools/call', params, timeout=timeout)
 
@@ -221,11 +246,11 @@ class McpClient:
 
     def _list_tools(self):
         """tools/list с пагинацией (nextCursor — решение плана):
-        результат — в self._tools. Под локом: старт и обновление по
+        результат — в self._io.tools. Под локом: старт и обновление по
         list_changed могут идти параллельно — без сериализации
         ответы переплутываются и последним записывается устаревший
         список (гонка поймана полным прогоном тестов)."""
-        with self._tools_lock:
+        with self._io.tools_lock:
             tools = []
             cursor = None
             while True:
@@ -241,7 +266,7 @@ class McpClient:
                 cursor = result.get('nextCursor')
                 if not cursor:
                     break
-            self._tools = tools
+            self._io.tools = tools
 
     def _refresh_tools(self):
         """tools/list_changed: перезапрос списка (отдельный поток —
@@ -255,9 +280,9 @@ class McpClient:
             get_logger().warning('mcp %s: обновление списка тулов не '
                                  'удалось: %s', self.name, e)
             return
-        if self._on_tools_changed is not None:
+        if self._spec.on_tools_changed is not None:
             try:
-                self._on_tools_changed(self)
+                self._spec.on_tools_changed(self)
             except Exception as e:   # callback — чужой код, не роняем поток
                 get_logger().warning('mcp %s: сбой callback обновления '
                                      'схем: %s', self.name, e)
@@ -267,7 +292,7 @@ class McpClient:
     def _send(self, msg):
         """Запись сообщения в stdin процесса (посрочно UTF-8, \\n —
         разграничение). Обрыв — состояние «соединение потеряно»."""
-        proc = self._proc
+        proc = self._conn.proc
         if proc is None or proc.stdin is None or proc.stdin.closed:
             raise McpError(f'mcp {self.name}: соединение потеряно')
         try:
@@ -289,12 +314,12 @@ class McpClient:
         """Запрос с id: ожидание ответа до timeout сек (None — без
         потолка). McpError — JSON-RPC error/таймаут/потеря связи."""
         with self._lock:
-            if self._dead:
+            if self._conn.dead:
                 raise McpError(f'mcp {self.name}: соединение потеряно')
-            self._next_id += 1
-            rid = self._next_id
+            self._io.next_id += 1
+            rid = self._io.next_id
             q = queue.Queue()
-            self._pending[rid] = q
+            self._io.pending[rid] = q
         msg = {'jsonrpc': '2.0', 'id': rid, 'method': method}
         if params is not None:
             msg['params'] = params
@@ -302,13 +327,13 @@ class McpClient:
             self._send(msg)
         except McpError:
             with self._lock:
-                self._pending.pop(rid, None)
+                self._io.pending.pop(rid, None)
             raise
         try:
             resp = q.get(timeout=timeout)
         except queue.Empty:
             with self._lock:
-                self._pending.pop(rid, None)
+                self._io.pending.pop(rid, None)
             raise McpError(f'mcp {self.name}: {method} не ответил за '
                            f'{timeout:g} с') from None
         if resp is None:
@@ -350,7 +375,7 @@ class McpClient:
                                 self.name, line)
                     continue
                 with self._lock:
-                    q = self._pending.pop(rid, None)
+                    q = self._io.pending.pop(rid, None)
                 if q is not None:
                     q.put(msg)
                 # ответа-ожидания нет: поздний/чужой — в лог
@@ -380,14 +405,14 @@ class McpClient:
     def _on_dead(self, proc):
         """Соединение потеряно: пометить мёртвыми и завалить всех
         ожидающих (штатная остановка — не пугаем никого)."""
-        if self._closed:
+        if self._conn.closed:
             return
         with self._lock:
-            if self._dead:
+            if self._conn.dead:
                 return
-            self._dead = True
-            pendings = list(self._pending.values())
-            self._pending.clear()
+            self._conn.dead = True
+            pendings = list(self._io.pending.values())
+            self._io.pending.clear()
         for q in pendings:
             q.put(None)
         get_logger().warning('mcp %s: соединение потеряно '
@@ -443,6 +468,39 @@ def result_text(result):
     return '\n'.join(texts), nontext
 
 
+class _McpCfg:
+    """Контекст/конфиг MCP-менеджера; _log — прямым (п154 R0902)."""
+
+    def __init__(self, call_timeout, workdir, base, sink, started_at):
+        self.call_timeout = call_timeout
+        self.workdir = workdir
+        self.base = base                  # встроенные схемы (копия)
+        self.sink = sink                  # список демона (тот же объект)
+        self.started_at = started_at      # окно grace хода
+
+
+class _McpReg:
+    """Реестр серверов/клиентов + отложенные тулы и лок (п154 R0902)."""
+
+    def __init__(self, servers, retained_path):
+        self.servers = servers
+        self.retained_path = retained_path   # файл отложенных тулов
+        self.retained = {}     # сервер → тулы последнего удачного списка
+        self.clients = {}      # сервер → McpClient (живые соединения)
+        self.states = {}       # сервер → состояние для status/grace
+        self.registry = {}     # имя модели → (сервер, клиент|None, тул)
+        self.lock = threading.Lock()   # _clients/_states/_retained
+
+
+class _McpConc:
+    """Потоки/синхронизация жизненного цикла (п154 R0902)."""
+
+    def __init__(self):
+        self.sync_lock = threading.Lock()    # сериализация _sync
+        self.stop = threading.Event()
+        self.threads = {}      # сервер → поток-супервайзер
+
+
 class McpManager:
     """MCP-серверы харнеса (HARNESS.md «MCP: план поддержки»,
     фазы 3-4): клиенты настроенных серверов, схемы тулов в формате
@@ -469,22 +527,15 @@ class McpManager:
 
     def __init__(self, servers, call_timeout=60.0, workdir=None,
                  base_schemas=None, sink=None, retained_path=None):
-        self._servers = {str(k): dict(v or {})
-                         for k, v in (servers or {}).items()}
-        self._call_timeout = float(call_timeout or 0)
-        self._workdir = workdir
-        self._base = list(base_schemas or [])   # встроенные схемы (копия)
-        self._sink = sink                       # список демона (тот же объект)
-        self._retained_path = retained_path     # файл отложенных тулов
-        self._retained = {}     # сервер → тулы последнего удачного списка
-        self._clients = {}      # сервер → McpClient (живые соединения)
-        self._states = {}       # сервер → состояние для status/grace
-        self._registry = {}     # имя модели → (сервер, клиент|None, тул)
-        self._state_lock = threading.Lock()   # _clients/_states/_retained
-        self._sync_lock = threading.Lock()    # сериализация _sync
-        self._stop = threading.Event()
-        self._threads = {}      # сервер → поток-супервайзер
-        self._started_at = time.time()         # окно grace хода
+        # Группировка атрибутов (п154 R0902): конфиг → _cfg, реестр/
+        # отложенные тулы → _reg, потоки/синхронизация → _conc; _log —
+        # прямым (горячий). Значения и комментарии — дословно в холдерах.
+        self._cfg = _McpCfg(float(call_timeout or 0), workdir,
+                            list(base_schemas or []), sink, time.time())
+        self._reg = _McpReg({str(k): dict(v or {})
+                             for k, v in (servers or {}).items()},
+                            retained_path)
+        self._conc = _McpConc()
         self._log = get_logger()
         self._load_retained()
         # схемы из отложенных тулов — сразу (даже до первого старта)
@@ -498,16 +549,16 @@ class McpManager:
         первый ход ждёт новые серверы grace'ом wait_grace).
         disabled — пропуск; отказ — backoff-повторы супервайзера,
         остальные серверы стартуют независимо."""
-        for name in sorted(self._servers):
-            if self._servers[name].get('disabled'):
+        for name in sorted(self._reg.servers):
+            if self._reg.servers[name].get('disabled'):
                 self._log.info('mcp %s: disabled — не запускаем', name)
                 continue
-            with self._state_lock:
-                self._states[name] = {'status': 'connecting', 'tools': 0,
+            with self._reg.lock:
+                self._reg.states[name] = {'status': 'connecting', 'tools': 0,
                                       'attempts': 0, 'error': None}
             t = threading.Thread(target=self._supervise, args=(name,),
                                  daemon=True, name=f'mcp-{name}-sup')
-            self._threads[name] = t
+            self._conc.threads[name] = t
             t.start()
         self._sync()
 
@@ -515,16 +566,16 @@ class McpManager:
         """Остановить всех MCP-дочек (стоп/рестарт демона — иначе
         сироты при дренаже; паттерн — как у shell-инструмента).
         Супервайзеры гасятся ПЕРВЫМИ: убитый сервер не восстёт."""
-        self._stop.set()
-        for t in self._threads.values():
+        self._conc.stop.set()
+        for t in self._conc.threads.values():
             # супервайзер может висеть на handshake (до 10 с) —
             # даём ему дойти до проверки _stop и добить своего ребёнка
             t.join(timeout=HANDSHAKE_TIMEOUT + STOP_GRACE)
-        self._threads.clear()
-        with self._state_lock:
-            clients = list(self._clients.values())
-            self._clients.clear()
-            for st in self._states.values():
+        self._conc.threads.clear()
+        with self._reg.lock:
+            clients = list(self._reg.clients.values())
+            self._reg.clients.clear()
+            for st in self._reg.states.values():
                 st['status'] = 'stopped'
         for client in clients:
             client.stop()
@@ -540,18 +591,18 @@ class McpManager:
         (суммарно, не на каждый сервер). На backoff-повторах и
         серверах с отложенными схемами не ждём — медленный сервер не
         блокирует сессию (число — opencode STARTUP_GRACE_MS)."""
-        deadline = self._started_at + GRACE
-        while not self._stop.is_set():
+        deadline = self._cfg.started_at + GRACE
+        while not self._conc.stop.is_set():
             remain = deadline - time.time()
             if remain <= 0:
                 return
-            with self._state_lock:
+            with self._reg.lock:
                 pending = any(st.get('status') == 'connecting'
                               and st.get('attempts', 0) <= 1
-                              for st in self._states.values())
+                              for st in self._reg.states.values())
             if not pending:
                 return
-            self._stop.wait(min(remain, 0.05))
+            self._conc.stop.wait(min(remain, 0.05))
 
     def _supervise(self, name):
         """Жизненный цикл сервера (поток): холодные попытки (до
@@ -563,10 +614,10 @@ class McpManager:
         cold_failures = 0     # холодные провалы подряд (ни разу жив)
         lost_failures = 0     # потери связи после подключения
         attempt_no = 0
-        while not self._stop.is_set():
-            client = self._clients.get(name)
+        while not self._conc.stop.is_set():
+            client = self._reg.clients.get(name)
             if client is not None and client.alive:
-                if self._stop.wait(POLL):
+                if self._conc.stop.wait(POLL):
                     break
                 continue
             # сервера нет (или он мёртв) — (ре)подключение
@@ -582,11 +633,11 @@ class McpManager:
                                       cold_failures, lost_failures)
             if delay is None:
                 break
-            if delay > 0 and self._stop.wait(delay):
+            if delay > 0 and self._conc.stop.wait(delay):
                 break
             # попытка: spawn + handshake + tools/list
             attempt_no += 1
-            srv = self._servers[name]
+            srv = self._reg.servers[name]
             self._set_state(name,
                             status=('reconnecting' if ever_connected
                                     else 'connecting'),
@@ -594,7 +645,7 @@ class McpManager:
             client = McpClient(name, srv.get('command') or [],
                                env=srv.get('env'),
                                cwd=self._resolve_cwd(srv.get('cwd')),
-                               call_timeout=self._call_timeout,
+                               call_timeout=self._cfg.call_timeout,
                                on_tools_changed=self._on_tools_changed)
             try:
                 client.start()
@@ -613,12 +664,12 @@ class McpManager:
                     status=('reconnecting' if ever_connected
                             else 'failed'))
                 continue
-            if self._stop.is_set():
+            if self._conc.stop.is_set():
                 client.stop()
                 break
             # успех: связь установлена, отложенные тулзы свежи
-            with self._state_lock:
-                self._clients[name] = client
+            with self._reg.lock:
+                self._reg.clients[name] = client
             ever_connected = True
             cold_failures = 0
             lost_failures = 0
@@ -634,8 +685,8 @@ class McpManager:
         reconnecting, лог, синхронизация схем. Счётчик провалов связи
         увеличивает вызывающий. Перенос дословный из _supervise."""
         client.stop()
-        with self._state_lock:
-            self._clients.pop(name, None)
+        with self._reg.lock:
+            self._reg.clients.pop(name, None)
         self._set_state(name, status='reconnecting')
         self._log.warning('mcp %s: связь потеряна — переподключаемся',
                           name)
@@ -662,8 +713,8 @@ class McpManager:
 
     def _set_state(self, name, **fields):
         """Обновить состояние сервера (под локом)."""
-        with self._state_lock:
-            st = self._states.setdefault(name, {})
+        with self._reg.lock:
+            st = self._reg.states.setdefault(name, {})
             st.update(fields)
 
     def status(self):
@@ -671,13 +722,13 @@ class McpManager:
         {status, tools}}; status: connected/connecting/failed/
         reconnecting/stopped; tools — тулов в реестре (живые или
         отложенные)."""
-        with self._state_lock:
+        with self._reg.lock:
             counts = {}
-            for server, _client, _tool in self._registry.values():
+            for server, _client, _tool in self._reg.registry.values():
                 counts[server] = counts.get(server, 0) + 1
             return {name: {'status': st.get('status', 'connecting'),
                            'tools': counts.get(name, 0)}
-                    for name, st in sorted(self._states.items())}
+                    for name, st in sorted(self._reg.states.items())}
 
     def _on_tools_changed(self, client):
         """Уведомление клиента о tools/list_changed: обновить
@@ -695,9 +746,9 @@ class McpManager:
         каталог демона)."""
         if not cwd:
             return None
-        if os.path.isabs(cwd) or not self._workdir:
+        if os.path.isabs(cwd) or not self._cfg.workdir:
             return cwd
-        return os.path.join(self._workdir, cwd)
+        return os.path.join(self._cfg.workdir, cwd)
 
     # ---- схемы и реестр ---------------------------------------------------
 
@@ -708,13 +759,13 @@ class McpManager:
         порядок (серверы отсортированы, тулы — в порядке tools/list);
         коллизия имён (санитизация сливает разных серверов) —
         предупреждение в лог, тул пропускается (первый выиграл)."""
-        with self._state_lock:
-            clients = dict(self._clients)
-            retained = dict(self._retained)
+        with self._reg.lock:
+            clients = dict(self._reg.clients)
+            retained = dict(self._reg.retained)
         schemas = []
         registry = {}
-        for name in sorted(self._servers):
-            if self._servers[name].get('disabled'):
+        for name in sorted(self._reg.servers):
+            if self._reg.servers[name].get('disabled'):
                 continue    # отключённый сервер: схемы из отложенных
                 # тулзов не воскрешаем (семантика disabled — как в фазе 3)
             client = clients.get(name)
@@ -752,30 +803,30 @@ class McpManager:
         (in-place: харнес держит тот же список). Под локом:
         супервайзеры синхронизируются параллельно — реестр и sink
         должны обновиться согласованно."""
-        with self._sync_lock:
+        with self._conc.sync_lock:
             schemas, registry = self._build()
-            self._registry = registry
-            if self._sink is not None:
-                self._sink[:] = self._base + schemas
+            self._reg.registry = registry
+            if self._cfg.sink is not None:
+                self._cfg.sink[:] = self._cfg.base + schemas
 
     @property
     def tool_count(self):
         """Число тулов в реестре (для диагностики/тестов)."""
-        return len(self._registry)
+        return len(self._reg.registry)
 
     @property
     def failed(self):
         """Серверы с отказом запуска (капитуляция или провал попытки;
         диагностика/статус)."""
-        with self._state_lock:
-            return [name for name, st in sorted(self._states.items())
+        with self._reg.lock:
+            return [name for name, st in sorted(self._reg.states.items())
                     if st.get('status') == 'failed']
 
     def resolve(self, full_name):
         """Диспетчер: имя модели → (сервер, клиент|None, тул-имя на
         сервере); None — такого тула нет. Клиент None — тул из
         отложенных (сервер не подключён)."""
-        return self._registry.get(full_name)
+        return self._reg.registry.get(full_name)
 
     # ---- отложенные тулзы (retained, фаза 4) ----------------------------------
 
@@ -792,9 +843,9 @@ class McpManager:
         плоским json.dumps — комментариев в нём не было) и переносится
         на новый путь. Сбой миграции — предупреждение в лог, чтение
         со старого файла (кэш не теряем)."""
-        if not self._retained_path:
+        if not self._reg.retained_path:
             return
-        path = Path(self._retained_path)
+        path = Path(self._reg.retained_path)
         src = path
         legacy = path.with_name(LEGACY_RETAINED_NAME)
         if not path.exists() and legacy.is_file():
@@ -841,7 +892,7 @@ class McpManager:
                      and t['name'].strip()]
             if tools:
                 out[str(name)] = tools
-        self._retained = out
+        self._reg.retained = out
 
     def _save_retained(self, name, tools):
         """Сохранить удачный tools/list сервера (отложенные тулзы:
@@ -857,12 +908,12 @@ class McpManager:
         выживают — образец Config.save, п122); нет файла/мусор/
         несколько полей в одной строке — полная перезапись
         json.dumps (indent 2)."""
-        if not self._retained_path:
+        if not self._reg.retained_path:
             return
-        with self._state_lock:
-            self._retained[str(name)] = tools
+        with self._reg.lock:
+            self._reg.retained[str(name)] = tools
             try:
-                path = Path(self._retained_path)
+                path = Path(self._reg.retained_path)
                 data = {}
                 raw = None
                 if path.is_file():
@@ -901,7 +952,7 @@ class McpManager:
         не-текст — отметка о неподдержке); isError/потеря связи/
         таймаут — CommandError: харнес превратит в строку для модели,
         цикл хода не падает."""
-        entry = self._registry.get(full_name)
+        entry = self._reg.registry.get(full_name)
         if entry is None:
             raise CommandError(f'неизвестный инструмент: {full_name}')
         server, client, tool_name = entry

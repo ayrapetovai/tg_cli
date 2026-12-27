@@ -7378,3 +7378,45 @@ test_user_login на сигнатуре _USER_SUBS; исправлено лям�
 
 Поведение идентично — перезапуск демона не срочный; применение
 в проде и пуш — по команде владельца.
+
+## п154 (батч 1). R0902: too-many-instance-attributes — группировка в классы состояния McpClient/McpManager (реализовано v1.48.300; батчи 2-3 — в работе)
+
+Решение владельца 2026-12-27: взят в работу долг R0902 (11 целей:
+_Member, McpClient, McpManager, MockApi, MockUserApi, UserApi,
+Harness + демон-семья). Скоуп разрешён полностью (Tier 1+2+3);
+разрешена правка тестов (white-box-тесты, трогающие internals, —
+обновить пути доступа, семантику и assertions сохранить); выполнение
+батчами по возрастанию риска.
+
+Батч 1 (MCP): grep по всему репо подтвердил — internals извне не
+трогают (демон обращается к менеджеру только через публичный API),
+внутри mcp.py — только self-ссылки; в тестах одна ссылка.
+- McpClient (14 атрибутов → 4): name и _lock остаются прямыми
+  (горячие); холдеры _McpSpec (command/env/cwd/call_timeout/
+  on_tools_changed — 5 полей), _McpConn (proc/dead/closed — 3),
+  _McpIO (tools_lock/next_id/pending/tools — 4). 36 переименований
+  ссылок.
+- McpManager (16 атрибутов → 4): _log остаётся прямым (горячий);
+  холдеры _McpCfg (call_timeout/workdir/base/sink/started_at — 5),
+  _McpReg (servers/retained_path/retained/clients/states/registry/lock
+  — 7), _McpConc (sync_lock/stop/threads — 3). 57 переименований
+  ссылок.
+- Холдеры ≤7 полей — порог R0902 (иначе группировка «переедет» на
+  них; прецедент — классы состояния п151). Начальные значения и
+  комментарии перенесены дословно.
+
+Тесты: test_mcp_resilience.py (mgr._threads → mgr._conc.threads).
+
+Проверки: pylint mcp.py — R0902 ×2 → 0, новых предупреждений нет
+(R0913/R0917 в обоих __init__ — прежний долг, сигнатуры не
+менялись; C0302: вставка холдеров довела модуль до 1003/1000 —
+docstring'и холдеров и комментарии __init__ сжаты, 1003 → 993).
+Долг: 106 → 104 (R0914×33, R0913×31 + R0917×31, R0902×9). Тесты:
+полная регрессия 71/71. Версия 1.48.299→1.48.300.
+
+Батчи 2-3 (план разрешён владельцем): батч 2 — _Member (jsonc),
+MockApi (api), MockUserApi и UserApi (user_api) + white-box-тесты
+(api._queue/_client/_entity_names/_runner; object.__new__(UserApi) +
+прямые записи в test_service_events); батч 3 — Harness + демон-семья
+(~80 общих атрибутов, перекрёстные присваивания в 5 миксинах;
+AST-анализ всех ссылок до правок).
