@@ -99,6 +99,15 @@ def _shell_spawn():
     return spawn
 
 
+def _shell_argv(command):
+    """argv для Popen: шелл платформы + команда одним аргументом
+    (п113: без промежуточного парсинга — класс бага с экранированными
+    кавычками, диагностика 2026-12-24). Перенос дословный из
+    shell_run (п156 R0914)."""
+    exe, flags, cmd_prefix = _shell_spawn()
+    return [exe, *flags, cmd_prefix + command]
+
+
 def prime_shell():
     """Выбор шелла на старте демона (п114): один раз на процесс
     разрешает шелл платформы (Windows — pwsh при наличии, иначе
@@ -519,13 +528,12 @@ def shell_run(arguments, workdir, chat_id=None):
     job = _new_kill_job()
     proc = None
     try:
-        # п113: argv-запуск шелла платформы — команда уходит шеллу
-        # одним аргументом, без промежуточного парсинга (класс бага с
-        # экранированными кавычками — диагностика 2026-12-24)
-        exe, flags, cmd_prefix = _shell_spawn()
+        # п113: argv-запуск шелла платформы — _shell_argv (перенос
+        # дословный: команда уходит шеллу одним аргументом, без
+        # промежуточного парсинга)
         # ручной жизненный цикл: communicate+таймаут, kill-tree, job,
         # finally — «with» закрыл бы процесс преждевременно
-        proc = subprocess.Popen([exe, *flags, cmd_prefix + command],  # pylint: disable=consider-using-with
+        proc = subprocess.Popen(_shell_argv(command),  # pylint: disable=consider-using-with
                                 cwd=cwd, env=env,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT,
@@ -600,6 +608,18 @@ def _python_code_bytes(arguments):
     return code, code_bytes
 
 
+def _code_preview(code):
+    """Первые CODE_PREVIEW_CHARS символов кода для аудита (однострочное
+    представление, «…» при усечении). Перенос дословный из python_run
+    (п156 R0914)."""
+    flat = (code.replace('\r\n', '\n').replace('\r', '\n')
+                .replace('\n', '\\n'))
+    preview = flat[:CODE_PREVIEW_CHARS]
+    if len(flat) > CODE_PREVIEW_CHARS:
+        preview += '…'
+    return preview
+
+
 def python_run(arguments, workdir, chat_id=None):
     """python: прямое исполнение Python-кода без файла на диске (п74,
     тикет из чата с ботом, 2026-12-21): код передаётся интерпретатору
@@ -624,30 +644,25 @@ def python_run(arguments, workdir, chat_id=None):
     if arguments.get('workdir') not in (None, ''):
         cwd = _resolve(arguments.get('workdir'), workdir)
     timeout = _parse_shell_timeout(arguments)
-    # п44 (как у shell): _run_env; -X utf8 в аргументах спавна — дубль
-    # на всякий случай (изолированный режим не включаем: cwd в
-    # sys.path нужен — импорт локальных модулей)
-    env = _run_env(chat_id)
-    log = get_logger()
     sha = hashlib.sha256(code_bytes).hexdigest()[:12]
-    flat = (code.replace('\r\n', '\n').replace('\r', '\n')
-                .replace('\n', '\\n'))
-    start_preview = flat[:CODE_PREVIEW_CHARS]
-    if len(flat) > CODE_PREVIEW_CHARS:
-        start_preview += '…'
     # Старт — до исполнения: висящий скрипт иначе невидим в
-    # диагностике (как у shell, инцидент 2026-12-18)
-    log.info('harness python: старт чат=%s код=%d симв. sha256=%s '
-             'начало=%s cwd=%s таймаут=%gs',
-             chat_id, len(code), sha, start_preview, cwd, timeout)
+    # диагностике (как у shell, инцидент 2026-12-18); превью кода —
+    # _code_preview (перенос дословный)
+    get_logger().info('harness python: старт чат=%s код=%d симв. sha256=%s '
+                      'начало=%s cwd=%s таймаут=%gs',
+                      chat_id, len(code), sha, _code_preview(code),
+                      cwd, timeout)
     # Убийство дерева по таймауту — два слоя как у shell: taskkill /T
     # /F (основной) + job object (дополнительный)
     job = _new_kill_job()
     proc = None
     try:
-        # ручной жизненный цикл (см. shell): «with» сломал бы таймаут/kill
+        # ручной жизненный цикл (см. shell): «with» сломал бы таймаут/kill;
+        # п44 (как у shell): _run_env; -X utf8 в аргументах спавна —
+        # дубль на всякий случай (изолированный режим не включаем:
+        # cwd в sys.path нужен — импорт локальных модулей)
         proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-B', '-'],  # pylint: disable=consider-using-with
-                                cwd=cwd, env=env,
+                                cwd=cwd, env=_run_env(chat_id),
                                 stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT,
@@ -668,11 +683,12 @@ def python_run(arguments, workdir, chat_id=None):
                 out = proc.communicate(timeout=SHELL_KILL_GRACE)[0]
             except subprocess.TimeoutExpired:
                 out = b''
-                log.warning('harness python: чат=%s: вывод после убийства '
-                            'не собран (трубку держит осиротевший '
-                            'процесс)', chat_id)
-            log.warning('harness python: чат=%s таймаут %gs sha256=%s',
-                        chat_id, timeout, sha)
+                get_logger().warning(
+                    'harness python: чат=%s: вывод после убийства '
+                    'не собран (трубку держит осиротевший '
+                    'процесс)', chat_id)
+            get_logger().warning('harness python: чат=%s таймаут %gs sha256=%s',
+                                 chat_id, timeout, sha)
             raise ToolError(f'код не завершился за {timeout:g} с; '
                             'процесс остановлен') from None
     except OSError as e:
@@ -683,7 +699,8 @@ def python_run(arguments, workdir, chat_id=None):
         if job is not None:
             _close_job(job)
     text, rc, full_path = _run_result(proc, out)
-    log.info('harness python: чат=%s sha256=%s (%d симв.) cwd=%s rc=%s%s',
-             chat_id, sha, len(code), cwd, rc,
-             f' вывод→{full_path}' if full_path else '')
+    get_logger().info(
+        'harness python: чат=%s sha256=%s (%d симв.) cwd=%s rc=%s%s',
+        chat_id, sha, len(code), cwd, rc,
+        f' вывод→{full_path}' if full_path else '')
     return text

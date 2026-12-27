@@ -293,6 +293,31 @@ def _cached_tokens(usage):
     return _usage_int(usage.get('cached_tokens'))
 
 
+def _normalize_calls(msg):
+    """tool_calls сообщения → нормализованный список (id/name/
+    arguments; кривой JSON аргументов — оставляем строкой). Перенос
+    дословный из _normalize (п156 R0914)."""
+    tool_calls = []
+    raw_calls = msg.get('tool_calls')
+    if not isinstance(raw_calls, list):
+        return tool_calls
+    for tc in raw_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get('function') or {}
+        args = fn.get('arguments')
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                pass           # кривой JSON — оставляем строкой
+        tool_calls.append({'id': tc.get('id'),
+                           'name': fn.get('name'),
+                           'arguments': args
+                           if args is not None else {}})
+    return tool_calls
+
+
 class ClientOpts:
     """Опции вызова LLMClient (п155 R0917): timeout — HTTP-таймаут
     вызова, transport — транспорт url/payload/timeout -> разобранный
@@ -427,23 +452,8 @@ class LLMClient:
                            if isinstance(p, dict))
         if not isinstance(text, str) or not text.strip():
             text = None
-        tool_calls = []
-        raw_calls = msg.get('tool_calls')
-        if isinstance(raw_calls, list):
-            for tc in raw_calls:
-                if not isinstance(tc, dict):
-                    continue
-                fn = tc.get('function') or {}
-                args = fn.get('arguments')
-                if isinstance(args, str):
-                    try:
-                        args = json.loads(args)
-                    except ValueError:
-                        pass           # кривой JSON — оставляем строкой
-                tool_calls.append({'id': tc.get('id'),
-                                   'name': fn.get('name'),
-                                   'arguments': args
-                                   if args is not None else {}})
+        # tool_calls — _normalize_calls (перенос дословный)
+        tool_calls = _normalize_calls(msg)
         usage = resp.get('usage') or {}
         prompt = _usage_int(usage.get('prompt_tokens'))
         completion = _usage_int(usage.get('completion_tokens'))

@@ -345,6 +345,16 @@ def _apply_edit_variants(content, old, new, replace_all):
     return content.replace(old_v, new_v, 1), 1
 
 
+def _edit_write(abs_path, updated):
+    """Запись отредактированного файла (перенос дословный из
+    edit_file, п156 R0914)."""
+    try:
+        with open(abs_path, 'w', encoding='utf-8', newline='') as f:
+            f.write(updated)
+    except OSError as e:
+        raise ToolError(f'не удалось записать файл: {e}') from e
+
+
 def edit_file(arguments, workdir, store=None, diff_context=None,
               diff_enabled=True):
     """edit: точная замена строки (семантика opencode edit): без
@@ -363,26 +373,24 @@ def edit_file(arguments, workdir, store=None, diff_context=None,
         raise ToolError('oldString: не должен быть пустым')
     if old == new:
         raise ToolError('newString должна отличаться от oldString')
-    replace_all = bool(arguments.get('replaceAll'))
     if not os.path.exists(abs_path):
         raise ToolError(f'File not found: {path}')
     content = _read_text(abs_path)
-    updated, n = _apply_edit_variants(content, old, new, replace_all)
+    updated, n = _apply_edit_variants(
+        content, old, new, bool(arguments.get('replaceAll')))
     snap_id = None
     if store is not None:
         snap_id = store.snapshot(abs_path)
-    try:
-        with open(abs_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(updated)
-    except OSError as e:
-        raise ToolError(f'не удалось записать файл: {e}') from e
-    tail = f' ({n} replacements)' if n > 1 else ''
+    _edit_write(abs_path, updated)
+    result = f'Edited: {abs_path}'
+    result += f' ({n} replacements)' if n > 1 else ''
     if snap_id:
-        tail += f' (snapshot {snap_id})'
-    result = f'Edited: {abs_path}{tail}'
+        result += f' (snapshot {snap_id})'
     if diff_enabled:
-        ctx = EDIT_DIFF_CONTEXT if diff_context is None else diff_context
-        diff = _edit_diff(content, updated, context=ctx)
+        diff = _edit_diff(content, updated,
+                          context=(EDIT_DIFF_CONTEXT
+                                   if diff_context is None
+                                   else diff_context))
         if diff:
             result += '\n\n' + diff
     return result
@@ -523,13 +531,12 @@ def _grep_collect(rx, root, base, include, limit):
     только при успехе (бинарный/нечитаемый файл пропускается ЦЕЛИКОМ).
     Возвращает (matches, truncated)."""
     deadline = time.monotonic() + SEARCH_TIMEOUT
-    if os.path.isfile(root):
-        candidates = [root]
-    else:
-        candidates = _walk_files(root, False, deadline)
     matches = []
     truncated = False
-    for abs_path in candidates:
+    # один файл или обход дерева с дедлайном (п156 R0914: candidates —
+    # инлайн, одноиспользуемая)
+    for abs_path in ([root] if os.path.isfile(root)
+                     else _walk_files(root, False, deadline)):
         if time.monotonic() > deadline:
             raise ToolError(
                 f'поиск превысил таймаут {SEARCH_TIMEOUT:g} с: дерево '

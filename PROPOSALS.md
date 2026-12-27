@@ -7841,3 +7841,41 @@ harness_tools 20/15 + 16/15, agentd_lifecycle 18/15). Долг:
 сохранены. Полная регрессия 71/71. Pylint по изменённым файлам —
 10.00/10, новых предупреждений нет. Долг: 31 → 22 (R0914×22).
 Версия 1.48.308→1.48.309.
+
+## п156 (батч R2). R0914: too-many-locals — хелперы семейства
+## harness (реализовано v1.48.310)
+
+Остаток 9 целей R0914 (harness-семейство). Метод как в R1: дословный
+перенос в хелперы, группировка в держатели, инлайн одноиспользуемых
+локальных; порядок валидации ошибок сохранён.
+
+- harness_core.py: handle 24→8: диспетчер; ранние квитанции (/wipe,
+  потолок бюджета, /start) → _early_receipt; основной ход
+  (сессия→_loop→квитанция, откаты/бюджет/персист) → _turn_main
+  (15); контекст админ-хода (AGENTS.md + чат) → _admin_context (6);
+  bkey — общий _budget_key (harness_logic). _loop 21→13: схемы
+  тулзов — LoopOpts.tools (держатель п155 R0917; поле добавлено —
+  R0902: полей ≤7, sys_text остался аргументом); активность + живая
+  сводка → _note_activity (вместо _notify_activity); view_image —
+  _tool_result_content (harness_logic); msgs/wrap_at — инлайн.
+- harness_llm.py: _normalize 16→≤15: разбор tool_calls →
+  _normalize_calls.
+- harness_logic.py: _shrink_transcript 18→≤15: разбиение на обмены →
+  _transcript_exchanges; size → _transcript_size; выбор уровней →
+  _transcript_pick.
+- harness_proc.py: shell_run 18→15: argv Popen → _shell_argv (обёртка
+  _shell_spawn — прямые обращения тестов к нему сохранены);
+  python_run 19→15: превью аудита → _code_preview; env/log — инлайн.
+- harness_tools.py: edit_file 20→15: запись файла → _edit_write;
+  tail/ctx/replaceAll — инлайн; _grep_collect 16→15: candidates —
+  инлайн.
+- harness_web.py: _open_with_chain_fix 17→15: opener/timeout —
+  инлайн.
+
+Тесты: white-box не потребовался — сигнатуры прямых обращений
+сохранены (handle — тесты демона; shell_run/python_run —
+test_no_window; _shrink_transcript — test_harness_compaction;
+_open_with_chain_fix — test_harness_web). Целевые 14 файлов —
+зелёные. Полная регрессия 71/71. Pylint по изменённым файлам —
+10.00/10, новых предупреждений нет. Долг: 22 → 13 (R0914×13:
+R3×8 agentd, R4×5). Версия 1.48.309→1.48.310.

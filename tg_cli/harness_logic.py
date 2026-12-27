@@ -48,6 +48,14 @@ def build_messages(history, system_text):
     return [{'role': 'system', 'content': system_text}] + list(history)
 
 
+def _budget_key(chat_id, opts):
+    """Ключ дневного счётчика токенов: author_id или chat_id (п156
+    R0914: выражение из handle — два места: _early_receipt/_turn_main;
+    чистое вычисление, порядок относительно проверок не важно)."""
+    return str(opts.author_id if opts.author_id is not None
+               else chat_id)
+
+
 def _chat_context(sys_text, chat_id, chat_title=None):
     """Текущий чат хода (п68, инцидент 2026-12-19: ответ из групповой
     сессии ушёл в личку — модель не знала, в каком чате работает).
@@ -293,6 +301,18 @@ def _tool_content(result):
     if isinstance(result, str):
         return result
     return json.dumps(result, ensure_ascii=False)
+
+
+def _tool_result_content(result, tool_imgs):
+    """Текст tool-сообщения в историю; п62 view_image: картинка —
+    в tool_imgs (видна на следующих раундах), в историю — текстовая
+    метка результата. Перенос дословный из _loop (п156 R0914)."""
+    if isinstance(result, dict) and isinstance(result.get('image'), dict):
+        tool_imgs.append(result['image'])
+        return str(result.get('text')
+                   or ('Изображение показано: '
+                       f'{result["image"].get("name")}'))
+    return _tool_content(result)
 
 
 # Доставочное семейство (п84): тулы, которые кладут контент в чат —
@@ -745,14 +765,9 @@ def _render_level(m, level):
     return content
 
 
-def _shrink_transcript(msgs, room):
-    """Транскрипт истории для запроса суммаризации, когда она не влезает
-    целиком и без хвоста (opencode flattenAndDropOldest): обмены
-    (сообщение user + ответы до следующего user) сжимаются уровнями
-    (_TRANSCRIPT_LEVELS), старые первыми — детали теряются из самой
-    старой истории; самый свежий обмен сжимается, но НЕ выбрасывается.
-    Возврат: одно user-сообщение (пометка о пропущенных обменах +
-    транскрипт) или None — в `room` не влезает и так (вызов обрезает)."""
+def _transcript_exchanges(msgs):
+    """Обмены (сообщение user + ответы до следующего user) — перенос
+    дословный из _shrink_transcript."""
     exchanges = []
     cur = None
     for m in msgs:
@@ -761,6 +776,42 @@ def _shrink_transcript(msgs, room):
             exchanges.append(cur)
         else:
             cur.append(m)
+    return exchanges
+
+
+def _transcript_size(text):
+    """Токены отрендеренного обмена (+1) — перенос дословный из
+    _shrink_transcript (вложенная size)."""
+    return _est_tokens(text) + 1 if text else 0
+
+
+def _transcript_pick(renders, levels, budget):
+    """Выбор уровней сжатия: старые обмены — первыми, самый свежий
+    сжимается но НЕ выбрасывается; levels правится на месте. Возврат
+    итогового total. Перенос дословный из _shrink_transcript."""
+    total = sum(_transcript_size(r[0]) for r in renders)
+    newest = len(renders) - 1
+    for lv in range(1, _TRANSCRIPT_LEVELS):
+        for i, r in enumerate(renders):
+            if total <= budget:
+                break
+            if i == newest and not r[lv]:
+                continue      # самый свежий — сжать, но не выбросить
+            total += (_transcript_size(r[lv])
+                      - _transcript_size(r[levels[i]]))
+            levels[i] = lv
+    return total
+
+
+def _shrink_transcript(msgs, room):
+    """Транскрипт истории для запроса суммаризации, когда она не влезает
+    целиком и без хвоста (opencode flattenAndDropOldest): обмены
+    (сообщение user + ответы до следующего user) сжимаются уровнями
+    (_TRANSCRIPT_LEVELS), старые первыми — детали теряются из самой
+    старой истории; самый свежий обмен сжимается, но НЕ выбрасывается.
+    Возврат: одно user-сообщение (пометка о пропущенных обменах +
+    транскрипт) или None — в `room` не влезает и так (вызов обрезает)."""
+    exchanges = _transcript_exchanges(msgs)
     if not exchanges:
         return None
     renders = [[
@@ -775,25 +826,14 @@ def _shrink_transcript(msgs, room):
     if not renders:
         return None
 
-    def size(text):
-        return _est_tokens(text) + 1 if text else 0
-
     # Место под самую длинную возможную пометку — до выбора содержимого
     note_max = _est_tokens(f'[{len(renders)} older exchanges omitted]') + 1
     budget = room - note_max
     if budget <= 0:
         return None
     levels = [0] * len(renders)
-    total = sum(size(r[0]) for r in renders)
-    newest = len(renders) - 1
-    for lv in range(1, _TRANSCRIPT_LEVELS):
-        for i, r in enumerate(renders):
-            if total <= budget:
-                break
-            if i == newest and not r[lv]:
-                continue      # самый свежий — сжать, но не выбросить
-            total += size(r[lv]) - size(r[levels[i]])
-            levels[i] = lv
+    # выбор уровней сжатия — _transcript_pick (перенос дословный)
+    total = _transcript_pick(renders, levels, budget)
     if total > budget:
         return None
     omitted = sum(1 for i, lv in enumerate(levels) if not renders[i][lv])

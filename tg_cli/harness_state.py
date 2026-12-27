@@ -178,7 +178,9 @@ class LoopOpts:
     картинки хода (п58/п62), chat_key — ключ сессии для
     held-саммари (фаза 4), steer_drain — дренаж steering,
     effort — усилие размышлений (п111), on_activity — живая
-    сводка (п118.1)."""
+    сводка (п118.1). п156 R0914: tools — схемы тулзов
+    (параметр итераций; вынесен из сигнатуры _loop; sys_text
+    остался аргументом — R0902: полей ≤7)."""
 
     img_msg: object = None
     images: object = None
@@ -186,6 +188,7 @@ class LoopOpts:
     steer_drain: object = None
     effort: object = None
     on_activity: object = None
+    tools: object = None
 
 
 class CompactOpts:

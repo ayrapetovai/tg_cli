@@ -217,7 +217,6 @@ def _open_with_chain_fix(url, allow_private=False):
     (п51) — до п51 attempt 1 ходил через urlopen глобальным
     opener'ом и редиректы не проверялись вовсе. Бросает
     ToolError/HTTP-ошибки как раньше."""
-    timeout = WEB_FETCH_TIMEOUT
     context = None
     handler = _RedirectRecorder(allow_private=allow_private)
     fixed = set()
@@ -229,8 +228,9 @@ def _open_with_chain_fix(url, allow_private=False):
         if context is not None:
             handlers.append(urllib.request.HTTPSHandler(context=context))
         try:
-            opener = urllib.request.build_opener(*handlers)
-            with opener.open(req, timeout=timeout) as resp:
+            # п156 R0914: opener/timeout — инлайн (одноиспользуемые)
+            with urllib.request.build_opener(*handlers).open(
+                    req, timeout=WEB_FETCH_TIMEOUT) as resp:
                 return (resp.headers.get('Content-Type') or '',
                         resp.read(WEB_FETCH_MAX_BYTES + 1))
         except urllib.error.HTTPError as e:

@@ -17,13 +17,14 @@ from .harness_logic import (BG_JOIN_TIMEOUT, BUDGET_TEXT, CHECKPOINT_FORMAT,
                             START_COMMANDS, START_PROMPT,
                             SUMMARY_FRAME_PRIMARY, SUMMARY_FRAME_UPDATE,
                             WIPE_COMMANDS, WIPE_TEXT_DONE, WIPE_TEXT_EMPTY,
-                            WRAP_UP_NOTE, _DELIVERY_TOOLS, _chat_context,
+                            WRAP_UP_NOTE, _DELIVERY_TOOLS, _budget_key,
+                            _chat_context,
                             _est_image_tokens, _est_msg_tokens, _est_msgs,
                             _est_tokens, _has_heading, _is_context_overflow,
                             _render_history, _shrink_transcript, _sum_usage,
                             _summary_prompt, _tool_cancelled, _tool_content,
-                            _tool_failed, _turn_msgs, collect_instructions,
-                            system_prompt)
+                            _tool_failed, _tool_result_content, _turn_msgs,
+                            collect_instructions, system_prompt)
 from .harness_session import SessionStore
 from .harness_state import (CompactOpts, CtxOpts, HandleHooks, HandleOpts,
                             InstrOpts, LoopOpts, RunOpts,
@@ -273,14 +274,23 @@ class Harness:
         # иначе — chat_id)
         skey = (opts.session_key if opts.session_key is not None
                 else chat_id)
+        # Ранние квитанции (/wipe, бюджет-потолок, /start) и основной
+        # ход — в хелперах (п156 R0914; порядок проверок — дословно)
+        early = self._early_receipt(cmd, chat_id, skey, opts)
+        if early is not None:
+            return early
+        return self._turn_main(chat_id, text, skey, opts, hooks)
+
+    def _early_receipt(self, cmd, chat_id, skey, opts):
+        """Ранние квитанции хода: /wipe, бюджет-потолок, /start —
+        перенос дословный из handle (п156 R0914). None — обычный ход."""
         if cmd in WIPE_COMMANDS:
             # system: текст сгенерирован демоном (модель не вызывалась
             # и не отправит его через send) — п66: доставка всегда
             return self._wipe_answer(
                 chat_id, skey,
                 opts.session_key is not None and not opts.is_admin)
-        bkey = str(opts.author_id if opts.author_id is not None
-                   else chat_id)
+        bkey = _budget_key(chat_id, opts)
         if (self._usage.budget is not None and not opts.is_admin
                 and not self._usage.budget.allowed(bkey)):
             # system: то же — квитанция потолка достижима только
@@ -302,45 +312,46 @@ class Harness:
             self._budget_add(bkey, usage)
             return {'text': resp.get('text') or '', 'iterations': 0,
                     'usage': usage, 'limited': False, 'sent': False}
+        return None
+
+    def _turn_main(self, chat_id, text, skey, opts, hooks):
+        """Основной ход: сессия → _loop → квитанция; откаты/бюджет/
+        персист — перенос дословный из handle (п156 R0914)."""
+        bkey = _budget_key(chat_id, opts)
         session = self.sessions.get(skey)
-        history = session.history
-        mark = len(history)
-        role = 'admin' if opts.is_admin else 'user'
-        session.role = role      # роль хода — для context_usage (status)
-        # Уровень усилия размышлений (п111): только ходы админа
-        # (параметр только для админа — решение владельца
-        # 2026-12-24); None — провайдеру не передаём
-        effort = (self._llm.reasoning_effort if opts.is_admin
-                  else None)
-        sys_text = system_prompt(role, self._llm.prompts)
+        mark = len(session.history)
+        # Роль хода — для context_usage (status); system_prompt
+        # читает её же (один источник, п156 R0914: без отдельной
+        # переменной)
+        session.role = 'admin' if opts.is_admin else 'user'
+        sys_text = system_prompt(session.role, self._llm.prompts)
         if opts.is_admin:
-            # Инструкции AGENTS.md (2026-12-21): после системного промпта
-            # и до рантайм-контекста чата — как у opencode (agent system →
-            # instructions). User-роль — без инструментов, не инжектим
-            instr = self._agents_md_text(session)
-            if instr:
-                sys_text += '\n\n' + instr
-            # п68: контекст текущего чата — модель знает, в какой чат
-            # отправлять ответ (инцидент 2026-12-19: ответ из групповой
-            # сессии ушёл в личку). User-роль — без инструментов, не нужен
-            sys_text = _chat_context(sys_text, chat_id, opts.chat_title)
+            # контекст админ-хода — _admin_context (перенос дословный)
+            sys_text = self._admin_context(session, chat_id,
+                                           opts.chat_title, sys_text)
         tools = None
         if (opts.is_admin and self._tools.executor
                 and self._tools.tool_schemas):
             tools = self._tools.tool_schemas
         user_msg = {'role': 'user', 'content': text}
-        history.append(user_msg)
+        session.history.append(user_msg)
         usage = {'prompt_tokens': 0, 'completion_tokens': 0,
                  'total_tokens': 0, 'cached_tokens': 0}
         try:
             try:
-                answer, iterations, sent, activity = self._loop(
-                    session, sys_text, tools, usage,
-                    loop=LoopOpts(img_msg=user_msg if opts.images else None,
-                                  images=opts.images, chat_key=skey,
-                                  steer_drain=hooks.steer_drain,
-                                  effort=effort,
-                                  on_activity=hooks.on_activity))
+                # Уровень усилия размышлений (п111): только ходы
+                # админа (параметр только для админа — решение
+                # владельца 2026-12-24); None — провайдеру не передаём
+                res = self._loop(session, sys_text, usage,
+                                 loop=LoopOpts(
+                                     tools=tools,
+                                     img_msg=(user_msg if opts.images
+                                              else None),
+                                     images=opts.images, chat_key=skey,
+                                     steer_drain=hooks.steer_drain,
+                                     effort=(self._llm.reasoning_effort
+                                             if opts.is_admin else None),
+                                     on_activity=hooks.on_activity))
             except LLMError as e:
                 # неотвеченное — откат (согласованность); если компактификация
                 # за ход подменила историю — mark устарел, чекпоинт не трогаем
@@ -381,18 +392,32 @@ class Harness:
             # Фоновая компактификация (фаза 4): контекст близко к потолку
             # — саммари пишется заранее, на потолке подменится без вызова
             self._bg_start(session, skey, sys_text=sys_text, tools=tools)
-            return {'text': answer, 'iterations': iterations,
-                    'usage': usage, 'limited': False, 'sent': sent,
+            return {'text': res['text'], 'iterations': res['iterations'],
+                    'usage': usage, 'limited': False, 'sent': res['sent'],
                     # п118: активность итераций с тулзами (сводка
                     # verbose): [{'text': текст модели рядом с
                     # вызовами или None, 'tools': [имена]}]; пустой
                     # список — тулзов не было
-                    'activity': activity}
+                    'activity': res['activity']}
         finally:
             # Сохранение покрывает все исходы: успех (включая
             # компактификацию — история к этому моменту переписана)
             # и откат при LLMError
             self.sessions.persist(skey, session)
+
+    def _admin_context(self, session, chat_id, chat_title, sys_text):
+        """Контекст админ-хода: инструкции AGENTS.md + контекст чата —
+        перенос дословный из handle."""
+        # Инструкции AGENTS.md (2026-12-21): после системного промпта
+        # и до рантайм-контекста чата — как у opencode (agent system →
+        # instructions). User-роль — без инструментов, не инжектим
+        instr = self._agents_md_text(session)
+        if instr:
+            sys_text += '\n\n' + instr
+        # п68: контекст текущего чата — модель знает, в какой чат
+        # отправлять ответ (инцидент 2026-12-19: ответ из групповой
+        # сессии ушёл в личку). User-роль — без инструментов, не нужен
+        return _chat_context(sys_text, chat_id, chat_title)
 
     def _check_interrupt(self, kind, iterations, tool=None):
         """Жёсткое прерывание (п50): /stop админа из чата активного
@@ -413,11 +438,16 @@ class Harness:
                 session.history.append({'role': 'user',
                                         'content': t})
 
-    def _notify_activity(self, on_activity, act):
-        """п118.1: живая сводка — callback на границе итерации (ДО
+    def _note_activity(self, activity, on_activity, resp, calls):
+        """п118/п118.1: итерация с тулзами — в активность хода
+        (сводка verbose): текст модели рядом с вызовами + имена
+        тулзов; живая сводка — callback на границе итерации (ДО
         исполнения тулзов): демон ведёт сообщение-сводку в чате.
         Провал callback хода не роняет (сводка — косметика).
-        Перенос дословный из _loop."""
+        Перенос дословный из _loop (п156 R0914)."""
+        act = {'text': resp.get('text'),
+               'tools': [c.get('name') for c in calls]}
+        activity.append(act)
         if on_activity is not None:
             try:
                 on_activity(act)
@@ -437,21 +467,19 @@ class Harness:
                     del session.history[i]
                     break
 
-    def _loop(self, session, sys_text, tools, usage, loop=None):
-        # Хвост — холдер (п155 R0917): картинки хода, ключ сессии,
-        # steering, усилие, живая сводка
+    def _loop(self, session, sys_text, usage, loop=None):
+        # Хвост — холдер (п155 R0917; п156 R0914 — схемы тулзов):
+        # картинки хода, ключ сессии, steering, усилие, живая сводка
         loop = loop or LoopOpts()
         iterations = 0
-        wrap_at = max(1, self._llm.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
         tool_imgs = []   # п62: картинки view_image — видимы в ходу
         sent = False     # п84: доставочный вызов в последнем раунде
         # п118/п118.1: активность итераций с тулзами — для сводки
         # хода (verbose, agentd_harness._live_summary_hook, callback
         # on_activity): текст модели рядом с вызовами + имена тулзов.
-        # При ошибке/
-        # прерывании ход откачен — активность не нужна (возврат
-        # только на успешном пути)
+        # При ошибке/прерывании ход откачен — активность не нужна
+        # (возврат только на успешном пути)
         activity = []
         try:
             while True:
@@ -471,14 +499,15 @@ class Harness:
                 # картинки хода п58/п62 — в оценке запроса)
                 self.maybe_compact(
                     session, sys_text=sys_text,
-                    opts=CompactOpts(tools=tools, chat_key=loop.chat_key,
+                    opts=CompactOpts(tools=loop.tools,
+                                     chat_key=loop.chat_key,
                                      images=loop.images,
                                      tool_imgs=tool_imgs))
-                msgs = _turn_msgs(session.history, sys_text, loop.img_msg,
-                                  loop.images, tool_imgs)
                 try:
-                    resp = self._complete_checked(msgs, tools, iterations,
-                                                  loop.effort)
+                    resp = self._complete_checked(
+                        _turn_msgs(session.history, sys_text,
+                                   loop.img_msg, loop.images, tool_imgs),
+                        loop.tools, iterations, loop.effort)
                 except LLMError as e:
                     if not _is_context_overflow(e):
                         raise
@@ -488,42 +517,42 @@ class Harness:
                     # был петлёй падений; ретрай разрывает её внутри хода.
                     self.maybe_compact(
                         session, sys_text=sys_text,
-                        opts=CompactOpts(tools=tools, force=True,
+                        opts=CompactOpts(tools=loop.tools, force=True,
                                          chat_key=loop.chat_key,
                                          images=loop.images,
                                          tool_imgs=tool_imgs))
-                    msgs = _turn_msgs(session.history, sys_text,
-                                      loop.img_msg, loop.images,
-                                      tool_imgs)
-                    resp = self._complete_checked(msgs, tools, iterations,
-                                                  loop.effort)
+                    resp = self._complete_checked(
+                        _turn_msgs(session.history, sys_text,
+                                   loop.img_msg, loop.images, tool_imgs),
+                        loop.tools, iterations, loop.effort)
                 _sum_usage(usage, resp.get('usage'))
                 calls = resp.get('tool_calls') or []
                 if not calls:
-                    answer = resp.get('text') or ''
-                    session.history.append({'role': 'assistant',
-                                            'content': answer})
-                    return answer, iterations, sent, activity
+                    session.history.append(
+                        {'role': 'assistant',
+                         'content': resp.get('text') or ''})
+                    return {'text': resp.get('text') or '',
+                            'iterations': iterations, 'sent': sent,
+                            'activity': activity}
                 if iterations >= self._llm.max_iters:
                     # лимит: сообщение ассистента с tool_calls не клаём
                     # (иначе в истории висит вызов без результата)
-                    return (f'Лимит итераций инструментов исчерпан '
-                            f'({self._llm.max_iters}): вопрос остался без ответа.'
-                            ), iterations, sent, activity
+                    return {'text': f'Лимит итераций инструментов '
+                                    f'исчерпан ({self._llm.max_iters}): '
+                                    'вопрос остался без ответа.',
+                            'iterations': iterations, 'sent': sent,
+                            'activity': activity}
                 iterations += 1
                 session.history.append({'role': 'assistant',
                                         'content': resp.get('text'),
                                         'tool_calls': calls})
-                # п118: итерация с тулзами — в активность хода (для
-                # сводки verbose): текст модели рядом с вызовами
-                # (наррация — данные уже есть, доп. вызов LLM не
-                # нужен) + имена тулзов
-                act = {'text': resp.get('text'),
-                       'tools': [c.get('name') for c in calls]}
-                activity.append(act)
-                # п118.1: живая сводка — callback на границе итерации
-                # (ДО исполнения тулзов) — в _notify_activity
-                self._notify_activity(loop.on_activity, act)
+                # п118/п118.1: итерация с тулзами — в активность хода
+                # (сводка verbose: текст модели рядом с вызовами +
+                # имена тулзов; наррация — данные уже есть, доп.
+                # вызов LLM не нужен) + живой callback на границе
+                # итерации (ДО исполнения тулзов) — в _note_activity
+                # (перенос дословный)
+                self._note_activity(activity, loop.on_activity, resp, calls)
                 sent = False   # п84: счётчик сбрасывается на раунд
                 for call in calls:
                     # Жёсткое прерывание (п50): перед исполнением
@@ -536,20 +565,15 @@ class Harness:
                             and not _tool_failed(result)
                             and not _tool_cancelled(result)):
                         sent = True   # п84: итог ушёл в чат этим тулом
-                    if isinstance(result, dict) and isinstance(
-                            result.get('image'), dict):
-                        # п62 view_image: картинка — в ход (видна на
-                        # следующих раундах), в историю — текстовая
-                        # метка результата
-                        tool_imgs.append(result['image'])
-                        content = str(result.get('text')
-                                      or ('Изображение показано: '
-                                          f'{result["image"].get("name")}'))
-                    else:
-                        content = _tool_content(result)
-                    session.history.append({'role': 'tool',
-                                            'tool_call_id': call.get('id'),
-                                            'content': content})
+                    # п62 view_image: картинка — в ход (видна на
+                    # следующих раундах), в историю — текстовая метка
+                    # результата — _tool_result_content (перенос
+                    # дословный)
+                    session.history.append(
+                        {'role': 'tool',
+                         'tool_call_id': call.get('id'),
+                         'content': _tool_result_content(result,
+                                                         tool_imgs)})
                     # Проверка бюджета после КАЖДОГО tool-результата
                     # (не только на границе итерации): N тулов за раунд
                     # растят историю быстрее одного сообщения — длинный
@@ -560,12 +584,13 @@ class Harness:
                     # tool_imgs живут в цикле — картинки не теряются.
                     self.maybe_compact(
                         session, sys_text=sys_text,
-                        opts=CompactOpts(tools=tools,
+                        opts=CompactOpts(tools=loop.tools,
                                          chat_key=loop.chat_key,
                                          images=loop.images,
                                          tool_imgs=tool_imgs))
-                if iterations == wrap_at:
-                    # доводка: остаток виден модели заранее (один раз)
+                if iterations == max(1, self._llm.max_iters - 3):
+                    # доводка: остаток виден модели заранее (один раз);
+                    # порог — за 3 итерации до лимита
                     wrap_note = WRAP_UP_NOTE.format(
                         n=self._llm.max_iters - iterations)
                     session.history.append({'role': 'user',
