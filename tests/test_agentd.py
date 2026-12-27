@@ -2789,10 +2789,17 @@ class _Hist36:
         self.records36.append(d)
 
 
-class _Proc36:
+class _Proc36(agentd.AgentDaemon):
     """Минимальный демон секции 36 (чистая память): атрибуты для
     _process_updates (ветка voice) + вызов воркера
-    _voice_transcript_loop отсоединённо."""
+    _voice_transcript_loop отсоединённо. Наследование от
+    AgentDaemon — паттерн «голого демона» (кастомный __init__ без
+    super-вызова, как AgentDaemon.__new__): хелперы конвейера
+    (_log_service_event/_update_filtered/_index_media/
+    _consume_commands/_poll_kbd_drop/_record_inbox/_harness_offer/
+    _voice_* — вынесены из _process_updates и
+    _voice_transcript_loop) резолвятся по наследованию;
+    переопределения стаба приоритетны."""
 
     def __init__(self):
         self.log = _log36.getLogger('test36')

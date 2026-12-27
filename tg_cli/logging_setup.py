@@ -179,6 +179,32 @@ def get_logger():
     return logging.getLogger(LOGGER_NAME)
 
 
+def _collect_legacy_sources(path):
+    """Журналы journal.log* каталога path.parent → список (N, путь);
+    N — номер ротации (journal.log = 0). Хронологический порядок:
+    убывание N (самый старый первым). Перенос из _migrate_legacy."""
+    sources = []
+    for p in path.parent.iterdir():
+        if not p.is_file():
+            continue
+        m = _LEGACY_FILE_RE.fullmatch(p.name)
+        if m:
+            sources.append((int(m.group(1)) if m.group(1) else 0, p))
+    # .N: больше N — старее; journal.log (0) — самый свежий.
+    # Хронологический порядок: убывание N, затем journal.log
+    sources.sort(key=lambda t: t[0], reverse=True)
+    return sources
+
+
+def _legacy_jsonl_lines(sources):
+    """Строки JSONL из старых журналов (перенос из _migrate_legacy)."""
+    lines = []
+    for _, p in sources:
+        for ts_raw, level, msg in _parse_legacy_file(p):
+            lines.append(_legacy_json(ts_raw, level, msg))
+    return lines
+
+
 def _migrate_legacy(path):
     """Конвертация старого журнала в JSONL (п121; уточнение владельца
     2026-12-26 — логи непрерывны).
@@ -193,22 +219,10 @@ def _migrate_legacy(path):
     Любая ошибка молчит: логирование не роняет клиент (исходники
     останутся нетронутыми)."""
     try:
-        sources = []
-        for p in path.parent.iterdir():
-            if not p.is_file():
-                continue
-            m = _LEGACY_FILE_RE.fullmatch(p.name)
-            if m:
-                sources.append((int(m.group(1)) if m.group(1) else 0, p))
+        sources = _collect_legacy_sources(path)
         if not sources:
             return
-        # .N: больше N — старее; journal.log (0) — самый свежий.
-        # Хронологический порядок: убывание N, затем journal.log
-        sources.sort(key=lambda t: t[0], reverse=True)
-        lines = []
-        for _, p in sources:
-            for ts_raw, level, msg in _parse_legacy_file(p):
-                lines.append(_legacy_json(ts_raw, level, msg))
+        lines = _legacy_jsonl_lines(sources)
         if not lines:
             return
         existing = path.read_text(encoding='utf-8') if path.exists() else ''

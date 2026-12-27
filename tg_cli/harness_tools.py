@@ -312,30 +312,11 @@ def _edit_diff(before, after, context=EDIT_DIFF_CONTEXT):
     return '\n'.join(diff)
 
 
-def edit_file(arguments, workdir, store=None, diff_context=None,
-              diff_enabled=True):
-    """edit: точная замена строки (семантика opencode edit): без
-    replaceAll требуется уникальность совпадения; для CRLF-файла
-    oldString/newString пробуются как есть и с адаптированными
-    переводами строк. store — хранилище снимков (п35): прежняя
-    версия фиксируется до правки. diff_context/diff_enabled —
-    параметры diff в результате (п33; конфиг harness.edit_diff*)."""
-    path = arguments.get('path')
-    abs_path = _resolve(path, workdir)
-    old = arguments.get('oldString')
-    new = arguments.get('newString')
-    if not isinstance(old, str) or not isinstance(new, str):
-        raise ToolError('oldString/newString: ожидается строка')
-    if not old:
-        raise ToolError('oldString: не должен быть пустым')
-    if old == new:
-        raise ToolError('newString должна отличаться от oldString')
-    replace_all = bool(arguments.get('replaceAll'))
-    if not os.path.exists(abs_path):
-        raise ToolError(f'File not found: {path}')
-    content = _read_text(abs_path)
-    # Сначала точное совпадение; если файл CRLF — вариант с
-    # адаптированными переводами строк (opencode учитывает CRLF)
+def _apply_edit_variants(content, old, new, replace_all):
+    """Подстановка oldString→newString в content с учётом CRLF-варианта
+    (перенос дословный из edit_file): сначала точное совпадение, для
+    CRLF-файла — вариант с адаптированными переводами строк;
+    возвращает (updated, n)."""
     variants = [(old, new)]
     if '\r\n' in content:
 
@@ -360,11 +341,33 @@ def edit_file(arguments, workdir, store=None, diff_context=None,
         raise ToolError(f'oldString найден {count} раз(а): требуется '
                         'ровно одно совпадение (или replaceAll=true)')
     if replace_all:
-        updated = content.replace(old_v, new_v)
-        n = count
-    else:
-        updated = content.replace(old_v, new_v, 1)
-        n = 1
+        return content.replace(old_v, new_v), count
+    return content.replace(old_v, new_v, 1), 1
+
+
+def edit_file(arguments, workdir, store=None, diff_context=None,
+              diff_enabled=True):
+    """edit: точная замена строки (семантика opencode edit): без
+    replaceAll требуется уникальность совпадения; для CRLF-файла
+    oldString/newString пробуются как есть и с адаптированными
+    переводами строк. store — хранилище снимков (п35): прежняя
+    версия фиксируется до правки. diff_context/diff_enabled —
+    параметры diff в результате (п33; конфиг harness.edit_diff*)."""
+    path = arguments.get('path')
+    abs_path = _resolve(path, workdir)
+    old = arguments.get('oldString')
+    new = arguments.get('newString')
+    if not isinstance(old, str) or not isinstance(new, str):
+        raise ToolError('oldString/newString: ожидается строка')
+    if not old:
+        raise ToolError('oldString: не должен быть пустым')
+    if old == new:
+        raise ToolError('newString должна отличаться от oldString')
+    replace_all = bool(arguments.get('replaceAll'))
+    if not os.path.exists(abs_path):
+        raise ToolError(f'File not found: {path}')
+    content = _read_text(abs_path)
+    updated, n = _apply_edit_variants(content, old, new, replace_all)
     snap_id = None
     if store is not None:
         snap_id = store.snapshot(abs_path)
@@ -513,6 +516,46 @@ def _iter_text_lines(abs_path):
         raise ToolError(f'не удалось прочитать файл: {e}') from e
 
 
+def _grep_collect(rx, root, base, include, limit):
+    """Обход файлов со сбором совпадений grep (перенос дословный из
+    grep_files): ранний отсев по include, ленивое построчное чтение,
+    дедлайн на каждый файл; совпадения файла буферизуются и фиксируются
+    только при успехе (бинарный/нечитаемый файл пропускается ЦЕЛИКОМ).
+    Возвращает (matches, truncated)."""
+    deadline = time.monotonic() + SEARCH_TIMEOUT
+    if os.path.isfile(root):
+        candidates = [root]
+    else:
+        candidates = _walk_files(root, False, deadline)
+    matches = []
+    truncated = False
+    for abs_path in candidates:
+        if time.monotonic() > deadline:
+            raise ToolError(
+                f'поиск превысил таймаут {SEARCH_TIMEOUT:g} с: дерево '
+                f'каталогов слишком большое — сузь path или шаблон')
+        name = abs_path.rsplit(os.sep, 1)[-1]
+        if include and not fnmatch.fnmatch(name, include):
+            continue
+        rel = _rel_path(abs_path, base)
+        file_matches = []
+        try:
+            for i, line in _iter_text_lines(abs_path):
+                m = rx.search(line)
+                if m:
+                    file_matches.append(
+                        f'{rel}:{i}:{_line_window(line, m.start())}')
+                    if len(matches) + len(file_matches) > limit:
+                        truncated = True
+                        break
+        except ToolError:
+            continue          # бинарный/нечитаемый — файл пропускается
+        if truncated:
+            break
+        matches.extend(file_matches)
+    return matches, truncated
+
+
 def grep_files(arguments, workdir):
     """grep: поиск по содержимому файлов (семантика opencode grep):
     регулярное выражение или литерал; результат — строки
@@ -546,37 +589,7 @@ def grep_files(arguments, workdir):
     if arguments.get('limit') is not None:
         limit = _pos_int(arguments.get('limit'), 'limit')
     base = os.path.realpath(str(workdir or os.getcwd()))
-    deadline = time.monotonic() + SEARCH_TIMEOUT
-    if os.path.isfile(root):
-        candidates = [root]
-    else:
-        candidates = _walk_files(root, False, deadline)
-    matches = []
-    truncated = False
-    for abs_path in candidates:
-        if time.monotonic() > deadline:
-            raise ToolError(
-                f'поиск превысил таймаут {SEARCH_TIMEOUT:g} с: дерево '
-                f'каталогов слишком большое — сузь path или шаблон')
-        name = abs_path.rsplit(os.sep, 1)[-1]
-        if include and not fnmatch.fnmatch(name, include):
-            continue
-        rel = _rel_path(abs_path, base)
-        file_matches = []
-        try:
-            for i, line in _iter_text_lines(abs_path):
-                m = rx.search(line)
-                if m:
-                    file_matches.append(
-                        f'{rel}:{i}:{_line_window(line, m.start())}')
-                    if len(matches) + len(file_matches) > limit:
-                        truncated = True
-                        break
-        except ToolError:
-            continue          # бинарный/нечитаемый — файл пропускается
-        if truncated:
-            break
-        matches.extend(file_matches)
+    matches, truncated = _grep_collect(rx, root, base, include, limit)
     if not matches:
         return '(no matches)'
     matches = matches[:limit]

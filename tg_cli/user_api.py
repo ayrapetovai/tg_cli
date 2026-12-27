@@ -249,6 +249,58 @@ def _fwd_header_result(orig):
             'detail': detail}
 
 
+def _message_sender(m, d, names, types):
+    """Автор в записи d (перенос дословный из message_to_dict): User —
+    полный словарь; иначе — id (+ имя из кэша для «голых» апдейтов,
+    где автор == собеседник; нет в кэше — ID-строка)."""
+    try:
+        sender = getattr(m, 'sender', None)  # ленивое свойство: может пасть
+    except Exception:
+        sender = None
+    if isinstance(sender, types.User):
+        d['from'] = user_to_dict(sender)
+    elif sender is not None or getattr(m, 'sender_id', None) is not None:
+        sid = (getattr(sender, 'id', None) or getattr(m, 'sender_id', None))
+        if sid:
+            d['from'] = {'id': int(sid)}
+            if sender is None:
+                # «голый» апдейт: имя автора — из кэша (личка: автор ==
+                # собеседник); нет в кэше — ID-строка (как прежде)
+                fname = (names or {}).get(int(sid))
+                if fname:
+                    d['from']['first_name'] = fname
+
+
+def _message_media(m, d):
+    """Медиа в записи d (перенос дословный из message_to_dict):
+    photo/document — особый контент, geo→location; sticker/voice/
+    video_note/video/audio/animation/poll — пустой словарь по имени
+    атрибута. Порядок проверок сохранён. Возвращает медиа (None —
+    медиа нет)."""
+    if getattr(m, 'photo', None) is not None:
+        # В MTProto нет file_id в стиле Bot API (скачивание — filemsg по
+        # chat_id+message_id), поэтому file_id=None: реестр файлов для
+        # автодополнения user-режим не засоряет.
+        d['photo'] = [{'file_id': None}]
+        return 'photo'
+    if getattr(m, 'document', None) is not None:
+        f = getattr(m, 'file', None)
+        d['document'] = {'file_name': getattr(f, 'name', '') or ''}
+        return 'document'
+    for attr in ('sticker', 'voice', 'video_note', 'video', 'audio',
+                 'animation'):
+        if getattr(m, attr, None) is not None:
+            d[attr] = {}
+            return attr
+    if getattr(m, 'geo', None) is not None:
+        d['location'] = {}
+        return 'location'
+    if getattr(m, 'poll', None) is not None:
+        d['poll'] = {}
+        return 'poll'
+    return None
+
+
 def message_to_dict(m, chat=None, names=None):
     """Telethon Message → словарь в стиле Bot API (для ui.render_update).
 
@@ -280,51 +332,10 @@ def message_to_dict(m, chat=None, names=None):
         bare = _bare_chat_dict(m, names)
         if bare is not None:
             d['chat'] = bare
-    try:
-        sender = getattr(m, 'sender', None)  # ленивое свойство: может пасть
-    except Exception:
-        sender = None
-    if isinstance(sender, types.User):
-        d['from'] = user_to_dict(sender)
-    elif sender is not None or getattr(m, 'sender_id', None) is not None:
-        sid = (getattr(sender, 'id', None) or getattr(m, 'sender_id', None))
-        if sid:
-            d['from'] = {'id': int(sid)}
-            if sender is None:
-                # «голый» апдейт: имя автора — из кэша (личка: автор ==
-                # собеседник); нет в кэше — ID-строка (как прежде)
-                fname = (names or {}).get(int(sid))
-                if fname:
-                    d['from']['first_name'] = fname
+    _message_sender(m, d, names, types)
 
     text = m.message or ''
-    media = None
-    if getattr(m, 'photo', None) is not None:
-        media = 'photo'
-        # В MTProto нет file_id в стиле Bot API (скачивание — filemsg по
-        # chat_id+message_id), поэтому file_id=None: реестр файлов для
-        # автодополнения user-режим не засоряет.
-        d['photo'] = [{'file_id': None}]
-    elif getattr(m, 'document', None) is not None:
-        media = 'document'
-        f = getattr(m, 'file', None)
-        d['document'] = {'file_name': getattr(f, 'name', '') or ''}
-    elif getattr(m, 'sticker', None) is not None:
-        media, d['sticker'] = 'sticker', {}
-    elif getattr(m, 'voice', None) is not None:
-        media, d['voice'] = 'voice', {}
-    elif getattr(m, 'video_note', None) is not None:
-        media, d['video_note'] = 'video_note', {}
-    elif getattr(m, 'video', None) is not None:
-        media, d['video'] = 'video', {}
-    elif getattr(m, 'audio', None) is not None:
-        media, d['audio'] = 'audio', {}
-    elif getattr(m, 'animation', None) is not None:
-        media, d['animation'] = 'animation', {}
-    elif getattr(m, 'geo', None) is not None:
-        media, d['location'] = 'location', {}
-    elif getattr(m, 'poll', None) is not None:
-        media, d['poll'] = 'poll', {}
+    media = _message_media(m, d)
 
     if media:
         if text:
@@ -678,6 +689,30 @@ class UserApi:
             pass  # обработчик не должен ронять соединение
 
     # --- логин -----------------------------------------------------------------
+    def _login_2fa(self, prompt_password, tl_errors):
+        """2FA: облачный пароль (перенос дословный из login, ветка
+        SessionPasswordNeededError): промпт → sign_in(password=...).
+        Ошибки — UserApiError."""
+        if prompt_password is None:
+            raise UserApiError(
+                'Включена двухэтапная аутентификация '
+                '(облачный пароль)') from None
+        password = prompt_password() or ''
+        if not password:
+            raise UserApiError('Облачный пароль не введён') from None
+        try:
+            # v1.48.117 (инцидент 2026-12-20): второй вызов —
+            # ТОЛЬКО пароль. sign_in Telethon: ветка `elif code:`
+            # игнорирует password — при code+password повторно
+            # уходил SignInRequest с уже израсходованным кодом,
+            # сервер отвечал SESSION_PASSWORD_NEEDED, и верный
+            # пароль трактовался как «неверный». Документированный
+            # flow: вызов с одним password → CheckPasswordRequest.
+            self.run(self._client.sign_in(password=password))
+        except (tl_errors.SessionPasswordNeededError,
+                tl_errors.PasswordHashInvalidError):
+            raise UserApiError('Неверный облачный пароль') from None
+
     def login(self, phone, prompt_code, prompt_password=None):
         """Интерактивный вход: телефон → код → (пароль 2FA).
 
@@ -705,25 +740,7 @@ class UserApi:
                     phone=phone, code=code,
                     phone_code_hash=sent.phone_code_hash))
             except tl_errors.SessionPasswordNeededError:
-                if prompt_password is None:
-                    raise UserApiError(
-                        'Включена двухэтапная аутентификация '
-                        '(облачный пароль)') from None
-                password = prompt_password() or ''
-                if not password:
-                    raise UserApiError('Облачный пароль не введён') from None
-                try:
-                    # v1.48.117 (инцидент 2026-12-20): второй вызов —
-                    # ТОЛЬКО пароль. sign_in Telethon: ветка `elif code:`
-                    # игнорирует password — при code+password повторно
-                    # уходил SignInRequest с уже израсходованным кодом,
-                    # сервер отвечал SESSION_PASSWORD_NEEDED, и верный
-                    # пароль трактовался как «неверный». Документированный
-                    # flow: вызов с одним password → CheckPasswordRequest.
-                    self.run(self._client.sign_in(password=password))
-                except (tl_errors.SessionPasswordNeededError,
-                        tl_errors.PasswordHashInvalidError):
-                    raise UserApiError('Неверный облачный пароль') from None
+                self._login_2fa(prompt_password, tl_errors)
             except (tl_errors.PhoneCodeInvalidError,
                     tl_errors.PhoneCodeExpiredError):
                 raise UserApiError('Неверный или просроченный код') from None
@@ -1086,6 +1103,70 @@ class UserApi:
             raise UserApiError('В сообщении нет медиа для скачивания')
         return data
 
+    def _poll_find_target(self, resp, mid, entity):
+        """Сообщение с результатами опроса в ответе (перенос дословный
+        из poll_results). Ответ — семейство Updates
+        (Updates/UpdatesCombined/...): у Telethon Updates НЕ имеет
+        вектора messages — обновлённое сообщение приезжает в
+        updates[].message (UpdateNewMessage/UpdateEditMessage/
+        UpdateNewChannelMessage/...; у UpdateShort* поля message нет —
+        строка, отсеивается). Ветка messages — на всякий случай (иные
+        формы ответа). Фолбэк: сервер мог прикрепить результаты к
+        сообщению после запроса — повторный fetch (media.results).
+        None — не найдено."""
+        target = None
+        for m in (getattr(resp, 'messages', None) or []):
+            if getattr(m, 'id', None) == mid:
+                target = m
+                break
+        if target is None:
+            for u in (getattr(resp, 'updates', None) or []):
+                m = getattr(u, 'message', None)
+                if m is not None and getattr(m, 'id', None) == mid:
+                    target = m
+                    break
+        if target is None:
+            # фолбэк: сервер мог прикрепить результаты к сообщению
+            # после запроса — повторный fetch (media.results)
+            msg2 = self._tl_call(lambda: self._client.get_messages(
+                entity, ids=mid))
+            m2media = (getattr(msg2, 'media', None)
+                       if msg2 is not None else None)
+            if (m2media is not None
+                    and getattr(m2media, 'results', None) is not None):
+                target = msg2
+        return target
+
+    def _poll_fill_results(self, out, answers, tresults):
+        """Счётчики голосов опроса в out (перенос дословный из
+        poll_results): PollAnswerVoters.option — bytes текста опции;
+        сопоставление по опции (порядок Telegram не гарантируем).
+        Результаты ещё недоступны — note в out."""
+        if tresults is not None and getattr(tresults, 'results', None):
+            # PollAnswerVoters.option — bytes текста опции; сопоставление
+            # по опции (порядок Telegram не гарантируем)
+            by_option = {}
+            for v in tresults.results:
+                key = getattr(v, 'option', None)
+                if isinstance(key, str):
+                    key = key.encode('utf-8', 'replace')
+                by_option[bytes(key or b'')] = int(
+                    getattr(v, 'voters', 0) or 0)
+            votes = []
+            for a in answers:
+                key = getattr(a, 'option', None)
+                if isinstance(key, str):
+                    key = key.encode('utf-8', 'replace')
+                votes.append(by_option.get(bytes(key or b''), 0))
+            out['votes'] = votes
+            out['total_voters'] = getattr(tresults, 'total_voters', None)
+            solution = getattr(tresults, 'solution', None)
+            if solution:
+                out['solution'] = str(solution)
+        else:
+            out['note'] = ('Результаты ещё недоступны: опрос не закрыт '
+                           'или статистика скрыта (can_view_stats)')
+
     def poll_results(self, chat_id, message_id):
         """Результаты опроса через аккаунт (MTProto GetPollResults) — п138.
 
@@ -1122,33 +1203,7 @@ class UserApi:
         req = functions.messages.GetPollResultsRequest(entity, mid,
                                                        poll.hash)
         resp = self._tl_call(lambda: self._client(req))
-        # Ответ — семейство Updates (Updates/UpdatesCombined/...):
-        # у Telethon Updates НЕ имеет вектора messages — обновлённое
-        # сообщение приезжает в updates[].message (UpdateNewMessage/
-        # UpdateEditMessage/UpdateNewChannelMessage/...; у
-        # UpdateShort* поля message нет — строка, отсеивается).
-        # Ветка messages — на всякий случай (иные формы ответа).
-        target = None
-        for m in (getattr(resp, 'messages', None) or []):
-            if getattr(m, 'id', None) == mid:
-                target = m
-                break
-        if target is None:
-            for u in (getattr(resp, 'updates', None) or []):
-                m = getattr(u, 'message', None)
-                if m is not None and getattr(m, 'id', None) == mid:
-                    target = m
-                    break
-        if target is None:
-            # фолбэк: сервер мог прикрепить результаты к сообщению
-            # после запроса — повторный fetch (media.results)
-            msg2 = self._tl_call(lambda: self._client.get_messages(
-                entity, ids=mid))
-            m2media = (getattr(msg2, 'media', None)
-                       if msg2 is not None else None)
-            if (m2media is not None
-                    and getattr(m2media, 'results', None) is not None):
-                target = msg2
+        target = self._poll_find_target(resp, mid, entity)
         if target is None:
             # отказ с диагностикой: что реально вернул Telegram
             # (тип ответа + длины/состав векторов)
@@ -1177,30 +1232,7 @@ class UserApi:
                'public_voters': bool(getattr(poll, 'public_voters',
                                               False)),
                'quiz': bool(getattr(poll, 'quiz', False))}
-        if tresults is not None and getattr(tresults, 'results', None):
-            # PollAnswerVoters.option — bytes текста опции; сопоставление
-            # по опции (порядок Telegram не гарантируем)
-            by_option = {}
-            for v in tresults.results:
-                key = getattr(v, 'option', None)
-                if isinstance(key, str):
-                    key = key.encode('utf-8', 'replace')
-                by_option[bytes(key or b'')] = int(
-                    getattr(v, 'voters', 0) or 0)
-            votes = []
-            for a in answers:
-                key = getattr(a, 'option', None)
-                if isinstance(key, str):
-                    key = key.encode('utf-8', 'replace')
-                votes.append(by_option.get(bytes(key or b''), 0))
-            out['votes'] = votes
-            out['total_voters'] = getattr(tresults, 'total_voters', None)
-            solution = getattr(tresults, 'solution', None)
-            if solution:
-                out['solution'] = str(solution)
-        else:
-            out['note'] = ('Результаты ещё недоступны: опрос не закрыт '
-                           'или статистика скрыта (can_view_stats)')
+        self._poll_fill_results(out, answers, tresults)
         return out
 
     def export_history(self, chat_id, limit=None):

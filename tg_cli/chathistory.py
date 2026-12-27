@@ -175,6 +175,49 @@ def _node_list(x):
         return None
 
 
+def _scan_repeat_node(av, in_repeat):
+    """Узел квантора (MAX_REPEAT/MIN_REPEAT): квантор внутри квантора —
+    RegexTooComplex; тело — в рекурсию (перенос дословный из
+    _scan_complexity)."""
+    if in_repeat:
+        raise RegexTooComplex(
+            'regex: слишком сложный паттерн — квантор внутри '
+            'квантора')
+    body = av[2] if isinstance(av, tuple) and len(av) > 2 else None
+    nl = _node_list(body)
+    if nl is not None:
+        _scan_complexity(nl, True)
+
+
+def _scan_branch_node(av, in_repeat):
+    """Узел BRANCH: пересекающиеся альтернативы под квантором —
+    RegexTooComplex; ветки — в рекурсию (перенос из _scan_complexity)."""
+    branches = (av[1]
+                if isinstance(av, tuple) and len(av) > 1
+                else None)
+    bl = _node_list(branches)
+    if in_repeat and _branches_overlap(bl):
+        raise RegexTooComplex(
+            'regex: слишком сложный паттерн — пересекающиеся '
+            'альтернативы под квантором')
+    if bl is not None:
+        for branch in bl:
+            nl = _node_list(branch)
+            if nl is not None:
+                _scan_complexity(nl, in_repeat)
+
+
+def _scan_tuple_node(av, in_repeat):
+    """Узел-подпаттерн (SUBPATTERN/ASSERT): тело — последний
+    итерируемый элемент в av (элементы метаданных — не узлы: числа
+    enum/int); рекурсия (перенос из _scan_complexity)."""
+    for el in reversed(av):
+        nl = _node_list(el)
+        if nl is not None:
+            _scan_complexity(nl, in_repeat)
+            break
+
+
 def _scan_complexity(items, in_repeat):
     """Обход дерева разбора: вложенные кванторы и пересекающиеся
     альтернативы под квантором. Структура узлов (re._parser 3.12):
@@ -186,37 +229,11 @@ def _scan_complexity(items, in_repeat):
         op = it[0]
         av = it[1] if len(it) > 1 else None
         if op in (_re_constants.MAX_REPEAT, _re_constants.MIN_REPEAT):  # pylint: disable=no-member
-            if in_repeat:
-                raise RegexTooComplex(
-                    'regex: слишком сложный паттерн — квантор внутри '
-                    'квантора')
-            body = av[2] if isinstance(av, tuple) and len(av) > 2 else None
-            nl = _node_list(body)
-            if nl is not None:
-                _scan_complexity(nl, True)
+            _scan_repeat_node(av, in_repeat)
         elif op == _re_constants.BRANCH:  # pylint: disable=no-member
-            branches = (av[1]
-                        if isinstance(av, tuple) and len(av) > 1
-                        else None)
-            bl = _node_list(branches)
-            if in_repeat and _branches_overlap(bl):
-                raise RegexTooComplex(
-                    'regex: слишком сложный паттерн — пересекающиеся '
-                    'альтернативы под квантором')
-            if bl is not None:
-                for branch in bl:
-                    nl = _node_list(branch)
-                    if nl is not None:
-                        _scan_complexity(nl, in_repeat)
+            _scan_branch_node(av, in_repeat)
         elif isinstance(av, tuple):
-            # подпаттерн (SUBPATTERN/ASSERT): тело — последний
-            # итерируемый элемент в av (элементы метаданных — не
-            # узлы: числа enum/ int)
-            for el in reversed(av):
-                nl = _node_list(el)
-                if nl is not None:
-                    _scan_complexity(nl, in_repeat)
-                    break
+            _scan_tuple_node(av, in_repeat)
         else:
             nl = _node_list(av)   # IN и подобные — последовательность
             if nl is not None:
@@ -315,6 +332,19 @@ def _reply_to_col(d):
     Колонка — решение владельца 2026-12-20 (миграция из record
     JSON); в самой записи поле остаётся как было (полный аудит)."""
     return to_int((d or {}).get('reply_to'))
+
+
+def _append_cast_filter(where, args, value, clause, cast):
+    """Фильтр с безопасным приведением типа: value is None или мусор
+    (TypeError/ValueError) — тихий игнор (ясный отказ — на
+    вызывающем). Общий для _search_where и stats (перенос дословный)."""
+    if value is None:
+        return
+    try:
+        where.append(clause)
+        args.append(cast(value))
+    except (TypeError, ValueError):
+        pass
 
 
 class ChatHistoryStore(CleanupMixin):
@@ -484,24 +514,9 @@ class ChatHistoryStore(CleanupMixin):
             v = str(author).strip()
             where.append('(nolower(author) = nolower(?) OR author_id = ?)')
             args.extend([v, v])
-        if since is not None:
-            try:
-                where.append('date >= ?')
-                args.append(float(since))
-            except (TypeError, ValueError):
-                pass
-        if until is not None:
-            try:
-                where.append('date <= ?')
-                args.append(float(until))
-            except (TypeError, ValueError):
-                pass
-        if reply_to is not None:
-            try:
-                where.append('reply_to = ?')
-                args.append(int(reply_to))
-            except (TypeError, ValueError):
-                pass
+        _append_cast_filter(where, args, since, 'date >= ?', float)
+        _append_cast_filter(where, args, until, 'date <= ?', float)
+        _append_cast_filter(where, args, reply_to, 'reply_to = ?', int)
         if media is not None and str(media) != '':
             mv = str(media)
             if mv == 'any':
@@ -509,12 +524,7 @@ class ChatHistoryStore(CleanupMixin):
             else:
                 where.append("json_extract(record, '$.media') = ?")
                 args.append(mv)
-        if before_id is not None:
-            try:
-                where.append('id < ?')
-                args.append(int(before_id))
-            except (TypeError, ValueError):
-                pass
+        _append_cast_filter(where, args, before_id, 'id < ?', int)
         return where, args
 
     def search(self, query=None, chat=None, author=None, since=None,
@@ -648,18 +658,8 @@ class ChatHistoryStore(CleanupMixin):
         if chat is not None and str(chat) != '':
             where.append('chat_id = ?')
             args.append(str(chat))
-        if since is not None:
-            try:
-                where.append('date >= ?')
-                args.append(float(since))
-            except (TypeError, ValueError):
-                pass
-        if until is not None:
-            try:
-                where.append('date <= ?')
-                args.append(float(until))
-            except (TypeError, ValueError):
-                pass
+        _append_cast_filter(where, args, since, 'date >= ?', float)
+        _append_cast_filter(where, args, until, 'date <= ?', float)
         # Текст: text, иначе транскрипт голосовых (NULLIF — пустая
         # строка → NULL, иначе COALESCE не дошёл бы до транскрипта);
         # reply_text НЕ считаем (это цитата чужого сообщения)

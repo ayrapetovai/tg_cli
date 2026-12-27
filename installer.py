@@ -646,40 +646,46 @@ def load_template(repo_dir):
     return raw
 
 
-def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
-    """Установка. Возвращает код возврата (0 — успех)."""
-    print(f'Установщик tg-cli v{__version__}: install')
-    ok, detail = check_python()
-    print(f'  [{"ok" if ok else "FAIL"}] Python: {detail}')
-    if not ok:
-        return 1
+def _install_keyring_check(dry_run):
+    """Проверка keyring: установлен — ok; отсутствует — ставлю
+    обязательные зависимости (решение владельца 2026-12-23: сценарий
+    обновления без отдельного шага pip). Перенос дословный из
+    do_install. Возвращает код возврата (0/1)."""
     ok, detail = check_keyring()
     if ok:
         print(f'  [ok] keyring (хранилище секретов ОС): {detail}')
-    elif dry_run:
+        return 0
+    if dry_run:
         print('  [dry-run] keyring не установлен — реальная установка'
               ' поставила бы зависимости (pip install -r '
               'requirements.txt)')
-    else:
-        # Обязательная зависимость отсутствует — установщик ставит
-        # сам (решение владельца 2026-12-23: сценарий обновления без
-        # отдельного шага pip)
-        print('  [!!] keyring не установлен — ставлю обязательные'
-              ' зависимости: pip install -r requirements.txt')
-        dep_ok, dep_detail = install_dependencies()
-        if not dep_ok:
-            print(f'  [FAIL] зависимости не установлены: {dep_detail}')
-            print('  [FAIL] установка отклонена: keyring — обязательная'
-                  ' зависимость (п103 уровень 1). Вручную:'
-                  ' pip install keyring')
-            return 1
-        ok, detail = check_keyring()
-        if not ok:
-            print('  [FAIL] установка отклонена: keyring не обнаружен и'
-                  ' после установки зависимостей. Вручную:'
-                  ' pip install keyring')
-            return 1
-        print(f'  [ok] keyring (хранилище секретов ОС): {detail}')
+        return 0
+    # Обязательная зависимость отсутствует — установщик ставит
+    # сам (решение владельца 2026-12-23: сценарий обновления без
+    # отдельного шага pip)
+    print('  [!!] keyring не установлен — ставлю обязательные'
+          ' зависимости: pip install -r requirements.txt')
+    dep_ok, dep_detail = install_dependencies()
+    if not dep_ok:
+        print(f'  [FAIL] зависимости не установлены: {dep_detail}')
+        print('  [FAIL] установка отклонена: keyring — обязательная'
+              ' зависимость (п103 уровень 1). Вручную:'
+              ' pip install keyring')
+        return 1
+    ok, detail = check_keyring()
+    if not ok:
+        print('  [FAIL] установка отклонена: keyring не обнаружен и'
+              ' после установки зависимостей. Вручную:'
+              ' pip install keyring')
+        return 1
+    print(f'  [ok] keyring (хранилище секретов ОС): {detail}')
+    return 0
+
+
+def _install_repo_check(repo_dir):
+    """Полнота репозитория + опциональные компоненты + валидация
+    шаблона (JSONC — п122). Перенос дословный из do_install.
+    Возвращает код возврата (0/1)."""
     missing = check_repo(repo_dir)
     if missing:
         print(f'  [FAIL] репозиторий неполон: {", ".join(missing)}')
@@ -694,6 +700,14 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
     except (OSError, ValueError) as e:
         print(f'  [FAIL] шаблон конфига: {e}')
         return 1
+    return 0
+
+
+def _install_create_config(config_dir, repo_dir, dry_run):
+    """Конфиг: есть — НЕ перезаписан; dry-run — отчёт; иначе создание
+    из шаблона (п122: копируется КАК ЕСТЬ — комментарии JSONC
+    сохраняются). Перенос дословный из do_install. Возврат
+    (cfg_path, fresh, rc) — rc=1 при неудаче."""
     # п122 (решение Д1): конфиг — config.jsonc (JSONC)
     cfg_path = config_dir / 'config.jsonc'
     fresh = False
@@ -717,11 +731,16 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
             security.harden_file(cfg_path)
         except OSError as e:
             print(f'  [FAIL] не удалось создать конфиг: {e}')
-            return 1
+            return cfg_path, False, 1
         print(f'  [ok] конфиг создан из шаблона: {cfg_path}')
         fresh = True
-    # Плейсхолдеры в конфиге (п72): что заполнить перед запуском —
-    # проверяем и свеже скопированный, и уже существующий конфиг
+    return cfg_path, fresh, 0
+
+
+def _install_placeholders(cfg_path):
+    """Плейсхолдеры в конфиге (п72): что заполнить перед запуском —
+    проверяем свеже скопированный и уже существующий конфиг. Перенос
+    дословный из do_install. Возврат списка плейсхолдеров."""
     found = []
     if cfg_path.is_file():
         try:
@@ -733,29 +752,40 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
         if found:
             print(f'  [!!] плейсхолдеры в конфиге: {", ".join(found)}'
                   ' — заполни перед запуском')
+    return found
+
+
+def _install_store_probe(config_dir, dry_run):
+    """Права (best-effort отчёт) + функциональная проба хранилища
+    секретов (п103 уровень 1, запрос владельца 2026-12-23): пакета
+    keyring мало — на машине может не работать служба хранилища ОС.
+    Dry-run — пропуск (без изменений). Перенос дословный из
+    do_install. Возвращает код возврата (0/1)."""
     # Права: best-effort отчёт (полноценный аудит — на старте клиента)
     if config_dir.is_dir():
         for prob in security.check_permissions(config_dir):
             print(f'  [!!] права: {prob}')
-    # Функциональная проба хранилища секретов (п103 уровень 1, запрос
-    # владельца 2026-12-23): пакета keyring мало — на машине может не
-    # работать служба хранилища ОС. Dry-run — пропуск (без изменений).
     if dry_run:
         print('  [dry-run] проба keyring пропущена (без изменений)')
-    else:
-        ok, detail = check_keyring_store()
-        print(f'  [{"ok" if ok else "FAIL"}] keyring (проба хранилища): '
-              f'{detail}')
-        if not ok:
-            print('  [FAIL] установка не завершена: без рабочего'
-                  ' хранилища секретов демон не стартует (п103\n'
-                  '         уровень 1). Конфиг оставлен — после'
-                  ' исправления keyring запусти install повторно.')
-            return 1
-    # Интерактивная настройка секретов (решение владельца
-    # 2026-12-23): при свежей установке из терминала — описание
-    # хранения, режим (bot/user/bot+user), пошаговый ввод в keyring;
-    # без терминала или при существующем конфиге — пропуск
+        return 0
+    ok, detail = check_keyring_store()
+    print(f'  [{"ok" if ok else "FAIL"}] keyring (проба хранилища): '
+          f'{detail}')
+    if not ok:
+        print('  [FAIL] установка не завершена: без рабочего'
+              ' хранилища секретов демон не стартует (п103\n'
+              '         уровень 1). Конфиг оставлен — после'
+              ' исправления keyring запусти install повторно.')
+        return 1
+    return 0
+
+
+def _install_secrets_setup(cfg_path, fresh, dry_run, no_auth):
+    """Интерактивная настройка секретов (решение владельца
+    2026-12-23): при свежей установке из терминала — описание
+    хранения, режим (bot/user/bot+user), пошаговый ввод в keyring;
+    без терминала или при существующем конфиге — пропуск. Перенос
+    дословный из do_install."""
     if dry_run:
         print('  [dry-run] настройка секретов пропущена (без изменений)')
     elif not fresh:
@@ -790,6 +820,14 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
                     print()
                     print('  [note] аутентификация прервана: login / '
                           'user login')
+
+
+def _install_next_steps(cfg_path, found):
+    """Подсказки «далее»: плейсхолдеры (п132 — шаг харнеса мог
+    заполнить их заново), запуск демона, белый список (п130/п142:
+    только конфиг — owner_id достаточно для запуска демона;
+    п142: флаги --allow/--open удалены). Перенос дословный из
+    do_install."""
     # п132: шаг харнеса мог заполнить плейсхолдеры секции harness —
     # подсказка «далее» следует актуальному состоянию конфига
     if cfg_path.is_file():
@@ -809,10 +847,7 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
               ' хранится в keyring); harness: секция в config.jsonc'
               ' (base_url, model) при enabled: true, ключ endpoint\'а —'
               ' secrets set harness.api_key')
-    # п130/п142: подсказка — белый список только конфиг (п126:
-    # owner_id достаточно для запуска демона — белый список —
-    # владелец; п142: флаги --allow/--open удалены): задан
-    # (owner_id / agent_allow) — простая команда; не задан —
+    # задан (owner_id / agent_allow) — простая команда; не задан —
     # подсказка вписать owner_id
     try:
         cfg = Config(str(cfg_path))
@@ -825,6 +860,32 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
         print('    2. запусти демона: python main.py agent serve --detach'
               ' — белый список не задан: впиши owner_id (или'
               ' agent_allow) в config.jsonc')
+
+
+def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
+    """Установка. Возвращает код возврата (0 — успех)."""
+    print(f'Установщик tg-cli v{__version__}: install')
+    ok, detail = check_python()
+    print(f'  [{"ok" if ok else "FAIL"}] Python: {detail}')
+    if not ok:
+        return 1
+    # Шаги — в хелперах (перенос дословный); rc — код возврата шага
+    rc = _install_keyring_check(dry_run)
+    if rc:
+        return rc
+    rc = _install_repo_check(repo_dir)
+    if rc:
+        return rc
+    cfg_path, fresh, rc = _install_create_config(config_dir, repo_dir,
+                                                 dry_run)
+    if rc:
+        return rc
+    found = _install_placeholders(cfg_path)
+    rc = _install_store_probe(config_dir, dry_run)
+    if rc:
+        return rc
+    _install_secrets_setup(cfg_path, fresh, dry_run, no_auth)
+    _install_next_steps(cfg_path, found)
     return 0
 
 
@@ -866,13 +927,10 @@ def _dir_size(path):
     return total
 
 
-def collect_uninstall_targets(config_dir, repo_dir):
-    """Что удалить: [(путь, размер_байт, 'file'|'dir')].
-
-    Каталог конфига: runtime-файлы (glob'ы) + каталоги file_snapshots/
-    и models/. Репозиторий: __pycache__ (скрытые каталоги и venv не
-    трогаем). Файлы под контролем версий не затрагиваются.
-    """
+def _uninstall_config_targets(config_dir):
+    """Runtime-цели каталога конфига (перенос дословный из
+    collect_uninstall_targets): runtime-файлы (glob'ы) + каталоги
+    file_snapshots/ и models/."""
     targets = []
     if config_dir.is_dir():
         for pat in RUNTIME_FILE_GLOBS:
@@ -887,6 +945,13 @@ def collect_uninstall_targets(config_dir, repo_dir):
             d = config_dir / name
             if d.is_dir():
                 targets.append((d, _dir_size(d), 'dir'))
+    return targets
+
+
+def _uninstall_repo_targets(repo_dir):
+    """__pycache__-цели репозитория (перенос дословный из
+    collect_uninstall_targets): скрытые каталоги и venv не трогаем."""
+    targets = []
     if repo_dir.is_dir():
         for root, dirs, _files in os.walk(repo_dir):
             keep = []
@@ -899,6 +964,19 @@ def collect_uninstall_targets(config_dir, repo_dir):
                 else:
                     keep.append(d)
             dirs[:] = keep
+    return targets
+
+
+def collect_uninstall_targets(config_dir, repo_dir):
+    """Что удалить: [(путь, размер_байт, 'file'|'dir')].
+
+    Каталог конфига: runtime-файлы (glob'ы) + каталоги file_snapshots/
+    и models/. Репозиторий: __pycache__ (скрытые каталоги и venv не
+    трогаем). Файлы под контролем версий не затрагиваются.
+    """
+    targets = []
+    targets.extend(_uninstall_config_targets(config_dir))
+    targets.extend(_uninstall_repo_targets(repo_dir))
     return targets
 
 
@@ -916,6 +994,32 @@ def _purge_keyring_records():
         print(f'  [!!] keyring не вычищен: {e}')
     except Exception as e:
         print(f'  [!!] keyring не вычищен: {e}')
+
+
+def _uninstall_delete(targets):
+    """Удаление целей-файлов/каталогов (перенос дословный из
+    do_uninstall): каталог — rmtree, файл — unlink. Возвращает список
+    строк ошибок (best-effort: ошибки не прерывают обход)."""
+    errors = []
+    for p, _size, kind in targets:
+        try:
+            if kind == 'dir':
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+        except OSError as e:
+            errors.append(f'{p}: {e}')
+    return errors
+
+
+def _uninstall_confirmed():
+    """Интерактивное подтверждение удаления (перенос дословный из
+    do_uninstall): y/yes/д/да — True; прочее/EOF — False."""
+    try:
+        ans = input('  удалить? [y/N] ').strip().lower()
+    except EOFError:
+        ans = ''
+    return ans in ('y', 'yes', 'д', 'да')
 
 
 def do_uninstall(config_dir, repo_dir=REPO_DIR, yes=False, dry_run=False):
@@ -951,23 +1055,10 @@ def do_uninstall(config_dir, repo_dir=REPO_DIR, yes=False, dry_run=False):
     if dry_run:
         print('  [dry-run] ничего не удалено')
         return 0
-    if not yes:
-        try:
-            ans = input('  удалить? [y/N] ').strip().lower()
-        except EOFError:
-            ans = ''
-        if ans not in ('y', 'yes', 'д', 'да'):
-            print('  отменено — ничего не удалено')
-            return 0
-    errors = []
-    for p, _size, kind in targets:
-        try:
-            if kind == 'dir':
-                shutil.rmtree(p)
-            else:
-                p.unlink()
-        except OSError as e:
-            errors.append(f'{p}: {e}')
+    if not yes and not _uninstall_confirmed():
+        print('  отменено — ничего не удалено')
+        return 0
+    errors = _uninstall_delete(targets)
     for msg in errors:
         print(f'  [FAIL] не удалось удалить: {msg}')
     # п103 уровень 1 (решение владельца 2026-12-23): purge записей

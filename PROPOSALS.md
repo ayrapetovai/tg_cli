@@ -6709,3 +6709,63 @@ too-many-lines — отложен по решению п143). Нетто −112 
 
 Статус: реализовано, закрыто (v1.48.288). Будущий pass (решение
 владельца п143): разбивка too-many-* (диспетчеры/ядро).
+
+## п146. Устранение too-many-branches (R0912 ×50): эквивалентный рефакторинг — хелперы/диспетчеры (2026-12-27; реализовано v1.48.289, закрыто)
+
+Цель (указание владельца 2026-12-27 «Исправь too-many-branches»;
+«продолжай, после устранения каждого замечания прогоняй тесты»):
+устранить все 50 находок Pylint too-many-branches (R0912)
+эквивалентным рефакторингом — БЕЗ suppress, поведение идентично.
+Пороги не поднимались (решение п143 в силе); остальные too-many-*
+категории не тронуты (снижение числа от разбивки монстр-функций
+допустимо).
+
+Тактика: (1) вынос связных блоков в именованные хелперы (docstring
+«перенос дословный из X»); (2) диспетчеры для длинных if/elif-цепочек
+(cmd_agent — таблица _AGENT_SUBS + _agent_dispatch; субкоманды
+cmd_user, agent schedule, chatting-REPL); (3) guard clauses; (4)
+слияние однотипных веток (парсеры --since/--until, --reply-to/--
+before-id — ключами dict; EOFError/KeyboardInterrupt в вводе
+chatting — одним except); (5) перенос условий в comprehension-
+фильтры (_format_chathistory). Вложенные def для closure-heavy
+методов (chatting: receiver/drain/send_text; members-отчёт).
+
+Закрыто (число веток по своему счёту Pylint, было → стало):
+- agentd ×5: _process_updates 35→10 (7 хелперов),
+  _voice_transcript_loop 18→3, run 16→11, __init__ 15→7,
+  _user_drain_once 15→4;
+- commands ×9: cmd_user 44→7, cmd_agent 36→2 (таблица),
+  _agent_history 26→11, _agent_send_poll 24→1, _agent_schedule 24→4,
+  _agent_serve 18→7, _agent_chat_stats 18→8, _agent_send_media 17→4,
+  _members_report 13→6;
+- commands_chatting ×1: cmd_chatting 38→10 (6 хелперов + вложенный
+  send_text);
+- installer ×3: do_install 39→5 (7 хелперов _install_*), uninstall
+  869/921 — хелперы _uninstall_*;
+- agentd_ops ×4 (op_send_poll 29→5, op_schedule 18→6, op_status
+  16→11, _format_chathistory 19→11), agentd_harness ×4,
+  agentd_updates ×2, harness_proc ×2, user_api ×3, harness_tools ×2,
+  chathistory ×3, api, agentd_util, voice, logging_setup, repl,
+  backup, jsonc, harness_llm, config, editor (дым-доказательство:
+  детерминированные сценарии + SHA256 отчёта) — остальные находки.
+
+Стабы тестов, вызывающие методы демона отсоединённо, расширены
+наследованием от реального класса (test_agentd._Proc36,
+test_voice_receipt._Daemon) — устоявшийся паттерн после разбивки
+_process_updates/_voice_transcript_loop.
+
+Проверка на файл: pylint до/после + stash-сравнение (долг не вырос:
+commands.py R0914 12→9, commands_chatting R0914 38→26 / R0915
+172→101, installer.py — нуль complexity-предупреждений, 10.00/10) +
+полная регрессия. Дословность транскрипции дополнительно сверена
+сравнением строковых констант через AST (docstring'и исключены):
+installer — 63/63 точно; commands(_chatting) — расхождения только
+известные слияния парсеров (need-параметры) и ключи dict.
+
+Итог: R0912 50 → 0 (полный pylint, область tg_cli/ + installer.py +
+main.py); долг сложности 227 → 139 (остаток — R0902/R0904/R0911/
+R0913/R0914/R0915/R0916/R0917/C0302 — отложен по решению п143).
+Регрессия 70/70 зелёная. Версия поднята до 1.48.289.
+
+Статус: реализовано, закрыто (v1.48.289). Демон работает на
+закоммиченном v1.48.288 — перезапуск/пуш по команде владельца.

@@ -407,6 +407,48 @@ class Document:
         return self.nl.join(lines)
 
     # ---- правки ----------------------------------------------------------------
+    def _apply_adds(self, obj, survivors, adds):
+        """Вставка полей в конец объекта (перенос дословный из
+        _apply_object_ops): запятая/отступ/позиция вставки — по
+        выжившим членам либо пустому объекту; текст — chunks через nl.
+        """
+        if survivors:
+            last = survivors[-1]
+            indent = last.indent
+            # вставка: перед строкой «}» (pretty) либо перед самой
+            # «}» на строке последнего члена ({"a": 1})
+            pos = min(last.region_end, obj.close_idx)
+            if last.comma_end is None:
+                # после последнего выжившего нужна запятая
+                self._edits.append((last.value_end, last.value_end,
+                                    ','))
+        else:
+            open_line = self._p.line_of(obj.open_idx)
+            indent = (self._p.s[self._p.line_starts[open_line]
+                                :obj.open_idx] + '  ')
+            pos = obj.close_idx
+        chunks = []
+        for k, v, comment in adds:
+            chunk = ''
+            if comment:
+                chunk += indent + '// ' + comment + self.nl
+            chunk += (indent + json.dumps(k, ensure_ascii=False)
+                      + ': ' + self._serialize(v, indent))
+            chunks.append(chunk)
+            obj.data[k] = v
+        body = (',' + self.nl).join(chunks)
+        if survivors:
+            # предыдущая строка уже завершена переводом — без
+            # ведущего nl; хвостовой nl отделяет «}»-строку
+            text = body + self.nl
+        else:
+            # пустой объект: «}» — с новой строки (отступ «{»)
+            open_line = self._p.line_of(obj.open_idx)
+            text = (self.nl + body + self.nl
+                    + self._p.s[self._p.line_starts[open_line]
+                                :obj.open_idx])
+        self._edits.append((pos, pos, text))
+
     def _apply_object_ops(self, obj, ops):
         """Применить операции объекта за один проход (с знанием итогового
         состава: запятые, пустой объект, удаление с комментариями).
@@ -437,43 +479,7 @@ class Document:
                                 self._serialize(v, m.indent)))
             obj.data[k] = v
         if adds:
-            if survivors:
-                last = survivors[-1]
-                indent = last.indent
-                # вставка: перед строкой «}» (pretty) либо перед самой
-                # «}» на строке последнего члена ({"a": 1})
-                pos = min(last.region_end, obj.close_idx)
-                if last.comma_end is None:
-                    # после последнего выжившего нужна запятая
-                    self._edits.append((last.value_end, last.value_end,
-                                        ','))
-            else:
-                open_line = self._p.line_of(obj.open_idx)
-                indent = (self._p.s[self._p.line_starts[open_line]
-                                    :obj.open_idx] + '  ')
-                pos = obj.close_idx
-            chunks = []
-            for k, v, comment in adds:
-                chunk = ''
-                if comment:
-                    chunk += indent + '// ' + comment + self.nl
-                chunk += (indent + json.dumps(k, ensure_ascii=False)
-                          + ': ' + self._serialize(v, indent))
-                chunks.append(chunk)
-            body = (',' + self.nl).join(chunks)
-            if survivors:
-                # предыдущая строка уже завершена переводом — без
-                # ведущего nl; хвостовой nl отделяет «}»-строку
-                text = body + self.nl
-            else:
-                # пустой объект: «}» — с новой строки (отступ «{»)
-                open_line = self._p.line_of(obj.open_idx)
-                text = (self.nl + body + self.nl
-                        + self._p.s[self._p.line_starts[open_line]
-                                    :obj.open_idx])
-            self._edits.append((pos, pos, text))
-            for k, v, _c in adds:
-                obj.data[k] = v
+            self._apply_adds(obj, survivors, adds)
         elif survivors and dels:
             # удаления без добавлений: последний выживший не должен
             # получить trailing-comma

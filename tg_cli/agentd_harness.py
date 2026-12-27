@@ -153,6 +153,87 @@ class HarnessMixin:
             return session.workdir
         return self.cfg.harness_workdir
 
+    def _tool_mcp(self, name, op, arguments):
+        """MCP-инструмент (HARNESS.md «MCP: план поддержки», фаза 3):
+        имена тулов серверов динамические — в статический белый
+        список не попадут никогда; диспетчеризация — по реестру
+        менеджера. Только админ (страж как у cd). Перенос дословный
+        из _harness_tool."""
+        mgr = getattr(self, '_mcp', None)
+        if mgr is None:
+            raise CommandError(f'неизвестный инструмент: {name}')
+        if not getattr(self, '_harness_is_admin', False):
+            raise CommandError(
+                'MCP-инструменты доступны только администратору')
+        return mgr.call(op, arguments,
+                        chat_id=getattr(self, '_harness_chat', None))
+
+    def _default_chat(self, op, req):
+        """п68/п70/п138: нет chat — текущий чат хода (страховка:
+        модель знает текущий чат из контекста и может не указывать
+        id; survey/survey_results — тот же принцип). Перенос
+        дословный из _harness_tool. Возврат req (возможно, копия с
+        chat)."""
+        if op in ('send', 'pin', 'unpin', 'pinned', 'survey',
+                  'survey_results') and 'chat' not in req:
+            cur = getattr(self, '_harness_chat', None)
+            if cur is None:
+                raise CommandError(f'{op}: нет chat и нет контекста '
+                                   'текущего чата')
+            req = dict(req)
+            req['chat'] = cur
+        return req
+
+    def _tool_files(self, op, arguments, req):
+        """Файлово-оболочечный инструмент (модуль harness_tools) —
+        перенос дословный из _harness_tool. cd — только админ (п56),
+        смена живёт в сессии (п56.2)."""
+        if op == 'cd':
+            # п56: смена рабочей директории — только админ
+            # (решение владельца 2026-12-18). Админ-ход
+            # гарантирован: неадмин получает промпт без
+            # инструментов (harness.handle), но проверяем явно.
+            # п56.2: смена живёт в сессии — сессии изолированы
+            # (один чат = одна сессия).
+            if not getattr(self, '_harness_is_admin', False):
+                raise CommandError(
+                    'cd доступен только администратору')
+            session = self._harness_session()
+            new_wd = harness_tools.cd_workdir(
+                req, self._harness_cwd(),
+                chat_id=getattr(self, '_harness_chat', None))
+            if session is not None:
+                session.workdir = json.loads(new_wd)['workdir']
+            return new_wd
+        return harness_tools.execute(
+            op, arguments, self._harness_cwd(),
+            chat_id=getattr(self, '_harness_chat', None),
+            read_line_limit=self.cfg.harness_read_line_limit,
+            store=self.snapshots,
+            diff_context=self.cfg.harness_edit_diff_context,
+            diff_enabled=self.cfg.harness_edit_diff)
+
+    def _tool_web(self, op, arguments):
+        """Веб-инструмент (webfetch/websearch, п48) — перенос
+        дословный из _harness_tool. websearch — под дневным
+        потолком (_web_search_budget)."""
+        if op == 'websearch':
+            if not self._web_search_budget.allowed():
+                raise CommandError(
+                    'дневной потолок websearch исчерпан '
+                    f'({self._web_search_budget.used_today()}/'
+                    f'{self._web_search_budget.cap}) — сообщи '
+                    'владельцу')
+            # Попытка учитывается сразу (включая упавшие —
+            # наблюдаемость, как расход токенов у админа)
+            self._web_search_budget.add()
+        return harness_tools.web_execute(
+            op, arguments,
+            provider=self.cfg.harness_websearch_provider,
+            api_key=self.cfg.harness_websearch_api_key,
+            fetch_max_chars=self.cfg.harness_webfetch_max_chars,
+            chat_id=getattr(self, '_harness_chat', None),
+            allow_private=self.cfg.harness_webfetch_allow_private)
 
     def _harness_tool(self, name, arguments):
         """Вызов инструмента моделью: имя → op демона, MCP-тул
@@ -169,77 +250,23 @@ class HarnessMixin:
         его в строку для модели, цикл не падает."""
         op = str(name or '').strip()
         if op.startswith(MCP_TOOL_PREFIX):
-            # MCP (HARNESS.md «MCP: план поддержки», фаза 3): имена
-            # тулов серверов динамические — в статический белый
-            # список ниже не попадут никогда; диспетчеризация — по
-            # реестру менеджера. Только админ (страж как у cd).
-            mgr = getattr(self, '_mcp', None)
-            if mgr is None:
-                raise CommandError(f'неизвестный инструмент: {name}')
-            if not getattr(self, '_harness_is_admin', False):
-                raise CommandError(
-                    'MCP-инструменты доступны только администратору')
-            return mgr.call(op, arguments,
-                            chat_id=getattr(self, '_harness_chat', None))
+            # MCP (HARNESS.md «MCP: план поддержки», фаза 3):
+            # диспетчеризация — по реестру менеджера (перенос
+            # дословный в _tool_mcp)
+            return self._tool_mcp(name, op, arguments)
         if not op or not all(c.isalnum() or c == '_' for c in op):
             raise CommandError(f'неизвестный инструмент: {name!r}')
         if op not in HARNESS_TOOL_NAMES:
             raise CommandError(f'инструмент модели недоступен: {op}')
         req = arguments if isinstance(arguments, dict) else {}
-        if op in ('send', 'pin', 'unpin', 'pinned', 'survey',
-                  'survey_results') and 'chat' not in req:
-            # п68/п70: нет chat — текущий чат хода (страховка: модель
-            # знает текущий чат из контекста и может не указывать id;
-            # п138: survey/survey_results — тот же принцип)
-            cur = getattr(self, '_harness_chat', None)
-            if cur is None:
-                raise CommandError(f'{op}: нет chat и нет контекста '
-                                   'текущего чата')
-            req = dict(req)
-            req['chat'] = cur
+        # п68/п70/п138: нет chat — текущий чат хода
+        req = self._default_chat(op, req)
         if op in harness_tools.TOOL_NAMES:
-            if op == 'cd':
-                # п56: смена рабочей директории — только админ
-                # (решение владельца 2026-12-18). Админ-ход
-                # гарантирован: неадмин получает промпт без
-                # инструментов (harness.handle), но проверяем явно.
-                # п56.2: смена живёт в сессии — сессии изолированы
-                # (один чат = одна сессия).
-                if not getattr(self, '_harness_is_admin', False):
-                    raise CommandError(
-                        'cd доступен только администратору')
-                session = self._harness_session()
-                new_wd = harness_tools.cd_workdir(
-                    req, self._harness_cwd(),
-                    chat_id=getattr(self, '_harness_chat', None))
-                if session is not None:
-                    session.workdir = json.loads(new_wd)['workdir']
-                return new_wd
-            return harness_tools.execute(
-                op, arguments, self._harness_cwd(),
-                chat_id=getattr(self, '_harness_chat', None),
-                read_line_limit=self.cfg.harness_read_line_limit,
-                store=self.snapshots,
-                diff_context=self.cfg.harness_edit_diff_context,
-                diff_enabled=self.cfg.harness_edit_diff)
+            # файлово-оболочечный инструмент (вкл. cd) — _tool_files
+            return self._tool_files(op, arguments, req)
         if op in harness_tools.WEB_TOOL_NAMES:
-            if op == 'websearch':
-                if not self._web_search_budget.allowed():
-                    raise CommandError(
-                        'дневной потолок websearch исчерпан '
-                        f'({self._web_search_budget.used_today()}/'
-                        f'{self._web_search_budget.cap}) — сообщи '
-                        'владельцу')
-                # Попытка учитывается сразу (включая упавшие —
-                # наблюдаемость, как расход токенов у админа)
-                self._web_search_budget.add()
-            return harness_tools.web_execute(
-                op, arguments,
-                provider=self.cfg.harness_websearch_provider,
-                api_key=self.cfg.harness_websearch_api_key,
-                fetch_max_chars=self.cfg.harness_webfetch_max_chars,
-                chat_id=getattr(self, '_harness_chat', None),
-                allow_private=self.cfg.harness_webfetch_allow_private)
+            # веб-инструмент (websearch — под дневным потолком)
+            return self._tool_web(op, arguments)
         if op in ('send', 'send_media', 'forward', 'send_later',
                   'survey'):
             # п95: задача на подтверждение (решение владельца
@@ -271,22 +298,13 @@ class HarnessMixin:
         op_send напрямую (без подтверждения)."""
         return self._harness_confirm_dispatch('send', req)
 
-    def _harness_confirm_dispatch(self, op, req):
-        """Гейт доставочных тулов и постановки задания (п95, решение
-        владельца 2026-12-22 — после живого теста отправки фото:
-        подтверждение нужно и send_media; постановка задания —
-        решение владельца 2026-12-22): целевой чат и превью по тулу.
-        send/send_later — текст; send_media — тип/файл/подпись;
-        survey (п138) — вопрос + варианты; forward — номер/источник
-        (человекочитаемое имя, если резолвится); schedule —
-        инструкция + время. Чата нет — op сам честно донесёт об
-        ошибке (спрашивать нечего). Освобождение (личка админа) —
-        только доставочные тулы; schedule add подтверждается всегда
-        (решение владельца 2026-12-22)."""
-        # имя тула ≠ имя оп (алиасы: edit_message→edit, п138:
-        # survey→send_poll, survey_results→poll_results) — вызов по
-        # оп-имени, уведомление — по имени тула (его знает владелец)
-        fn_op = HARNESS_TOOL_OP_ALIAS.get(op, op)
+    def _confirm_preview(self, op, req):
+        """(chat, section, preview) по тулу — перенос дословный из
+        _harness_confirm_dispatch (цепочка if/elif по op): целевой
+        чат и превью по тулу. send/send_later — текст; send_media —
+        тип/файл/подпись; survey (п138) — вопрос + варианты;
+        forward — номер/источник (человекочитаемое имя, если
+        резолвится); schedule — инструкция + время."""
         if op in ('send', 'send_later'):
             chat = req.get('chat')
             section, preview = 'Текст', req.get('text') or ''
@@ -338,6 +356,25 @@ class HarnessMixin:
                        if str(req.get('mode') or 'forward') == 'copy'
                        else 'Пересылка')
             preview = self._forward_preview(req)
+        return chat, section, preview
+
+    def _harness_confirm_dispatch(self, op, req):
+        """Гейт доставочных тулов и постановки задания (п95, решение
+        владельца 2026-12-22 — после живого теста отправки фото:
+        подтверждение нужно и send_media; постановка задания —
+        решение владельца 2026-12-22): целевой чат и превью по тулу.
+        send/send_later — текст; send_media — тип/файл/подпись;
+        survey (п138) — вопрос + варианты; forward — номер/источник
+        (человекочитаемое имя, если резолвится); schedule —
+        инструкция + время. Чата нет — op сам честно донесёт об
+        ошибке (спрашивать нечего). Освобождение (личка админа) —
+        только доставочные тулы; schedule add подтверждается всегда
+        (решение владельца 2026-12-22)."""
+        # имя тула ≠ имя оп (алиасы: edit_message→edit, п138:
+        # survey→send_poll, survey_results→poll_results) — вызов по
+        # оп-имени, уведомление — по имени тула (его знает владелец)
+        fn_op = HARNESS_TOOL_OP_ALIAS.get(op, op)
+        chat, section, preview = self._confirm_preview(op, req)
         if chat is None:
             return getattr(self, f'op_{fn_op}')(req)
         if not self.cfg.harness_confirm:
@@ -525,6 +562,67 @@ class HarnessMixin:
             parts.append(f'Стало: {self._schedule_when_str(req)}')
         return '\n'.join(parts)
 
+    def _save_media_by_id(self, cid, mid_req):
+        """Источник 1: конкретное сообщение по message_id (п58.3) —
+        перенос дословный из _harness_save_media. Возврат (data, src).
+        """
+        d = self._harness_inbox_record(cid, mid_req)
+        if d is None:
+            raise CommandError(f'сообщение {mid_req} не найдено в '
+                               'inbox — проверь номер (инструмент '
+                               'export_records)')
+        if _agent_image_info(d) is None:
+            raise CommandError(f'сообщение {mid_req} — не картинка, '
+                               'сохранять нечего')
+        data = self._harness_fetch_image_bytes(d)
+        src = f'сообщение {mid_req}'
+        return data, src
+
+    def _save_media_current(self, req):
+        """Источник 2: картинка текущего хода (п58.2) — перенос
+        дословный из _harness_save_media. Возврат (data, src)."""
+        media = self._harness_media
+        name = str(req.get('name') or '').strip()
+        if name:
+            picked = [m for m in media if m['name'] == name]
+            if not picked:
+                raise CommandError(f'нет изображения «{name}» — '
+                                   'доступны: '
+                                   + ', '.join(m['name'] for m in media))
+        elif len(media) > 1:
+            raise CommandError('в сообщении несколько изображений — '
+                               'укажи name: '
+                               + ', '.join(m['name'] for m in media))
+        else:
+            picked = media[:1]
+        data = picked[0]['data']
+        src = f'текущее сообщение ({picked[0]["name"]})'
+        return data, src
+
+    def _save_media_reply(self, cid):
+        """Источник 3: ответ на картинку (п58.3): байты предыдущего
+        хода не живём — докачиваем цель ответа из inbox по file_id.
+        Перенос дословный из _harness_save_media. Возврат (data,
+        src)."""
+        cur = getattr(self, '_harness_msg', None) or {}
+        rt = cur.get('reply_to')
+        if rt is None:
+            raise CommandError('нет изображения для сохранения: в '
+                               'текущем сообщении картинки нет, '
+                               'ответа на картинку нет — передай '
+                               'message_id (инструмент '
+                               'export_records)')
+        d = self._harness_inbox_record(cid, rt)
+        if d is None:
+            raise CommandError(f'ответ на #{rt}: сообщение не '
+                               'найдено в inbox — сохранять нечего')
+        if _agent_image_info(d) is None:
+            raise CommandError(f'ответ на #{rt}: в том сообщении '
+                               'нет картинки — сохранять нечего')
+        data = self._harness_fetch_image_bytes(d)
+        src = f'ответ на #{rt}'
+        return data, src
+
     def _harness_save_media(self, req):
         """save_media (п58.2/п58.3): картинка → файл на диске.
         Инциденты владельца 2026-12-19: №1 (п58.2) — модель видела
@@ -559,54 +657,14 @@ class HarnessMixin:
         mid_req = req.get('message_id')
         if mid_req is not None:
             # 1) конкретное сообщение (п58.3)
-            d = self._harness_inbox_record(cid, mid_req)
-            if d is None:
-                raise CommandError(f'сообщение {mid_req} не найдено в '
-                                   'inbox — проверь номер (инструмент '
-                                   'export_records)')
-            if _agent_image_info(d) is None:
-                raise CommandError(f'сообщение {mid_req} — не картинка, '
-                                   'сохранять нечего')
-            data = self._harness_fetch_image_bytes(d)
-            src = f'сообщение {mid_req}'
+            data, src = self._save_media_by_id(cid, mid_req)
         elif getattr(self, '_harness_media', None):
             # 2) картинка текущего хода (п58.2)
-            media = self._harness_media
-            name = str(req.get('name') or '').strip()
-            if name:
-                picked = [m for m in media if m['name'] == name]
-                if not picked:
-                    raise CommandError(f'нет изображения «{name}» — '
-                                       'доступны: '
-                                       + ', '.join(m['name'] for m in media))
-            elif len(media) > 1:
-                raise CommandError('в сообщении несколько изображений — '
-                                   'укажи name: '
-                                   + ', '.join(m['name'] for m in media))
-            else:
-                picked = media[:1]
-            data = picked[0]['data']
-            src = f'текущее сообщение ({picked[0]["name"]})'
+            data, src = self._save_media_current(req)
         else:
             # 3) ответ на картинку (п58.3): байты предыдущего хода не
             # живём — докачиваем цель ответа из inbox по file_id
-            cur = getattr(self, '_harness_msg', None) or {}
-            rt = cur.get('reply_to')
-            if rt is None:
-                raise CommandError('нет изображения для сохранения: в '
-                                   'текущем сообщении картинки нет, '
-                                   'ответа на картинку нет — передай '
-                                   'message_id (инструмент '
-                                   'export_records)')
-            d = self._harness_inbox_record(cid, rt)
-            if d is None:
-                raise CommandError(f'ответ на #{rt}: сообщение не '
-                                   'найдено в inbox — сохранять нечего')
-            if _agent_image_info(d) is None:
-                raise CommandError(f'ответ на #{rt}: в том сообщении '
-                                   'нет картинки — сохранять нечего')
-            data = self._harness_fetch_image_bytes(d)
-            src = f'ответ на #{rt}'
+            data, src = self._save_media_reply(cid)
         abs_path = harness_tools._resolve(req.get('path'),
                                           self._harness_cwd())
         existed = os.path.exists(abs_path)
@@ -1337,6 +1395,53 @@ class HarnessMixin:
         name = d.get('file_name')
         return f'[{label}: {name}]' if name else f'[{label}]'
 
+    def _input_text_batch(self, srcs):
+        """Слитный ход п64 (sources): текст каждого сообщения — своей
+        строкой в порядке прихода; для пачки > 1 — заголовок «[пачка:
+        ...]» (решение владельца 2026-12-22: демон сам связывает
+        склеенные сообщения; выбор модели через agent ask — ссылки
+        вперёд/назад дублировали бы порядок прихода и засоряли
+        строки; заголовок даёт факт пачки + установку «одно
+        непрерывное сообщение» для ссылок вида «это/то сообщение»).
+        Перенос дословный из _harness_input_text."""
+        lines = [p for p in (self._harness_input_text(s)
+                             for s in srcs) if p]
+        if not lines:
+            return ''          # пачка без текста (всё медиа) — пусто
+        if len(srcs) > 1:
+            n = len(srcs)
+            ids = ', '.join(f'#{s["message_id"]}'
+                            for s in srcs
+                            if s.get('message_id') is not None)
+            seg = f'{n} {_msg_plural(n)} пришли слитно'
+            if ids:
+                seg += f', порядок: {ids}'
+            head = (f'[пачка: {seg} — воспринимай как одно '
+                    'непрерывное сообщение]')
+            return '\n'.join([head] + lines)
+        return '\n'.join(lines)
+
+    def _reaction_text(self, d):
+        """п110 (решение владельца 2026-12-25): реакция — строка для
+        модели (кто на какое сообщение какую реакцию поставил);
+        перенос дословный из _harness_input_text."""
+        mid = d.get('message_id')
+        who = d.get('author')
+        aid = d.get('author_id')
+        if who and aid:
+            who_s = f'«{who}» ({aid})'
+        elif who:
+            who_s = f'«{who}»'
+        elif aid:
+            who_s = str(aid)
+        else:
+            who_s = '?'
+        head = f'[сообщение #{mid}: ' if mid is not None else '['
+        emo = (d.get('reaction') or '').strip()
+        if emo:
+            return f'{head}реакция от {who_s} — {emo}]'
+        return f'{head}{who_s} убрал реакцию]'
+
     def _harness_input_text(self, d):
         """Текст сообщения для харнеса: расшифровка голосового, иначе
         текст; метка номера сообщения «[сообщение #N]» (решение
@@ -1364,42 +1469,13 @@ class HarnessMixin:
         в п64, не идут в steer); системный промпт не меняется."""
         srcs = d.get('sources')
         if srcs:
-            lines = [p for p in (self._harness_input_text(s)
-                                 for s in srcs) if p]
-            if not lines:
-                return ''          # пачка без текста (всё медиа) — пусто
-            if len(srcs) > 1:
-                n = len(srcs)
-                ids = ', '.join(f'#{s["message_id"]}'
-                                for s in srcs
-                                if s.get('message_id') is not None)
-                seg = f'{n} {_msg_plural(n)} пришли слитно'
-                if ids:
-                    seg += f', порядок: {ids}'
-                head = (f'[пачка: {seg} — воспринимай как одно '
-                        'непрерывное сообщение]')
-                return '\n'.join([head] + lines)
-            return '\n'.join(lines)
+            # слитный ход п64 — _input_text_batch (перенос дословный)
+            return self._input_text_batch(srcs)
         # п110 (решение владельца 2026-12-25): реакция — строка для
-        # модели (кто на какое сообщение какую реакцию поставил);
+        # модели — _reaction_text (перенос дословный);
         # _harness_answer больше не съедает её пустым текстом
         if d.get('type') == 'reaction':
-            mid = d.get('message_id')
-            who = d.get('author')
-            aid = d.get('author_id')
-            if who and aid:
-                who_s = f'«{who}» ({aid})'
-            elif who:
-                who_s = f'«{who}»'
-            elif aid:
-                who_s = str(aid)
-            else:
-                who_s = '?'
-            head = f'[сообщение #{mid}: ' if mid is not None else '['
-            emo = (d.get('reaction') or '').strip()
-            if emo:
-                return f'{head}реакция от {who_s} — {emo}]'
-            return f'{head}{who_s} убрал реакцию]'
+            return self._reaction_text(d)
         # п119 (решение владельца 2026-12-25): нажатие опросной
         # кнопки — строка для модели (номер варианта + сообщение-
         # контекст); клавиатуру демон гасит на приёме

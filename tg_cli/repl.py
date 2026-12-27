@@ -174,6 +174,34 @@ def _read_line_msvcrt(prompt, config):
                                     history=_HISTORY)
 
 # ---- REPL ------------------------------------------------------------------------------
+def _setup_msvcrt_history(ctx):
+    """История msvcrt-редактора из реестра runtime.db (перенос из
+    run_repl): store — best effort; при наличии — загрузка в список
+    _HISTORY и автосохранение при выходе (atexit)."""
+    try:
+        store = ctx.config.runtime
+    except Exception:
+        store = None
+    if store is not None:
+        _load_history_into_list(store)
+        atexit.register(_save_history_list, store)
+
+
+def _mask_readline_history(readline, line):
+    """Секретная строка — замаскировать в истории readline (п103
+    уровень 0, п. г): переприсвоение последней записи; нет API —
+    best effort (строка останется). Перенос из run_repl."""
+    masked = mask_secret_line(line)
+    if masked == line:
+        return
+    try:
+        idx = readline.get_current_history_length() - 1
+        if idx >= 0:
+            readline.set_history_item(idx, masked)
+    except Exception:
+        pass
+
+
 def run_repl(ctx, ui):
     ui.print(BANNER.format(version=__version__), Colors.CYAN, Colors.BOLD)
     mode = 'демо (офлайн)' if ctx.demo else 'боевой'
@@ -193,13 +221,7 @@ def run_repl(ctx, ui):
     use_msvcrt = (readline is None and os.name == 'nt'
                   and sys.stdin.isatty() and sys.stdout.isatty())
     if use_msvcrt:
-        try:
-            store = ctx.config.runtime
-        except Exception:
-            store = None
-        if store is not None:
-            _load_history_into_list(store)
-            atexit.register(_save_history_list, store)
+        _setup_msvcrt_history(ctx)
 
     while True:
         prompt = 'tg(demo)> ' if ctx.demo else 'tg> '
@@ -214,16 +236,8 @@ def run_repl(ctx, ui):
             continue
         if readline is not None:
             # Секретная строка — замаскировать в истории readline
-            # (п103 уровень 0, п. г): переприсвоение последней
-            # записи; нет API — best effort (строка останется)
-            masked = mask_secret_line(line)
-            if masked != line:
-                try:
-                    idx = readline.get_current_history_length() - 1
-                    if idx >= 0:
-                        readline.set_history_item(idx, masked)
-                except Exception:
-                    pass
+            # (детали — в _mask_readline_history)
+            _mask_readline_history(readline, line)
         line = line.strip()
         if not line or line.startswith('#'):
             continue

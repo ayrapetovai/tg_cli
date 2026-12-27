@@ -340,6 +340,67 @@ def _harness_reasoning_effort(v):
     return v if v in ('low', 'medium', 'high', 'max', 'xhigh') else None
 
 
+def _harness_mcp_error(mcp):
+    """Валидация структуры harness.mcp (перенос дословный из
+    harness_config_error): mcp — dict; имя сервера непустое; disabled —
+    bool; сервер с disabled=true не проверяется (command/env/cwd —
+    делегировано _harness_mcp_server_fields_error). Строка — причина
+    отказа старта; None — ошибок нет."""
+    if not isinstance(mcp, dict):
+        return ('enabled=true, но harness.mcp не dict '
+                '(map имя сервера → конфиг)')
+    for name, srv in mcp.items():
+        if not str(name or '').strip():
+            return ('enabled=true, но в harness.mcp сервер с '
+                    'пустым именем')
+        if not isinstance(srv, dict):
+            return (f'enabled=true, но harness.mcp.{name} не dict '
+                    '(конфиг сервера)')
+        if srv.get('disabled') is not None and not isinstance(
+                srv.get('disabled'), bool):
+            return (f'enabled=true, но harness.mcp.{name}.disabled '
+                    'не bool')
+        if srv.get('disabled') is True:
+            continue
+        err = _harness_mcp_server_fields_error(name, srv)
+        if err:
+            return err
+    return None
+
+
+def _harness_mcp_server_fields_error(name, srv):
+    """Поля command/env/cwd одного mcp-сервера (перенос дословный из
+    harness_config_error): command — непустой массив строк; env — map
+    строк; cwd — строка. Неизвестные ключи сервера — предупреждение в
+    журнал (старт не блокируем). Строка — причина отказа старта;
+    None — ошибок нет."""
+    cmd = srv.get('command')
+    if not (isinstance(cmd, list) and cmd
+            and all(isinstance(c, str) and c.strip()
+                    for c in cmd)):
+        return (f'enabled=true, но harness.mcp.{name}.command '
+                'не непустой массив строк')
+    env = srv.get('env')
+    if env is not None and not (
+            isinstance(env, dict)
+            and all(isinstance(k, str) and isinstance(v, str)
+                    for k, v in env.items())):
+        return (f'enabled=true, но harness.mcp.{name}.env не '
+                'map строк')
+    cwd = srv.get('cwd')
+    if cwd is not None and not isinstance(cwd, str):
+        return (f'enabled=true, но harness.mcp.{name}.cwd не '
+                'строка')
+    unknown_srv = set(srv.keys()) - {'command', 'env', 'cwd',
+                                     'disabled'}
+    if unknown_srv:
+        from .logging_setup import get_logger
+        get_logger().warning(
+            'harness: неизвестные ключи в mcp-сервере %s: %s',
+            name, ', '.join(sorted(unknown_srv)))
+    return None
+
+
 def harness_config_error(harness_section):
     """Валидация секции harness (HARNESS.md «Конфиг»): None — ошибок нет;
     строка — причина отказа стартовать.
@@ -405,46 +466,9 @@ def harness_config_error(harness_section):
     # стартует — ломать старт из-за него нельзя).
     mcp = harness_section.get('mcp')
     if mcp is not None:
-        if not isinstance(mcp, dict):
-            return ('enabled=true, но harness.mcp не dict '
-                    '(map имя сервера → конфиг)')
-        for name, srv in mcp.items():
-            if not str(name or '').strip():
-                return ('enabled=true, но в harness.mcp сервер с '
-                        'пустым именем')
-            if not isinstance(srv, dict):
-                return (f'enabled=true, но harness.mcp.{name} не dict '
-                        '(конфиг сервера)')
-            if srv.get('disabled') is not None and not isinstance(
-                    srv.get('disabled'), bool):
-                return (f'enabled=true, но harness.mcp.{name}.disabled '
-                        'не bool')
-            if srv.get('disabled') is True:
-                continue
-            cmd = srv.get('command')
-            if not (isinstance(cmd, list) and cmd
-                    and all(isinstance(c, str) and c.strip()
-                            for c in cmd)):
-                return (f'enabled=true, но harness.mcp.{name}.command '
-                        'не непустой массив строк')
-            env = srv.get('env')
-            if env is not None and not (
-                    isinstance(env, dict)
-                    and all(isinstance(k, str) and isinstance(v, str)
-                            for k, v in env.items())):
-                return (f'enabled=true, но harness.mcp.{name}.env не '
-                        'map строк')
-            cwd = srv.get('cwd')
-            if cwd is not None and not isinstance(cwd, str):
-                return (f'enabled=true, но harness.mcp.{name}.cwd не '
-                        'строка')
-            unknown_srv = set(srv.keys()) - {'command', 'env', 'cwd',
-                                             'disabled'}
-            if unknown_srv:
-                from .logging_setup import get_logger
-                get_logger().warning(
-                    'harness: неизвестные ключи в mcp-сервере %s: %s',
-                    name, ', '.join(sorted(unknown_srv)))
+        err = _harness_mcp_error(mcp)
+        if err:
+            return err
     return None
 
 

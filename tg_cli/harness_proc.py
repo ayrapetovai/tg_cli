@@ -444,6 +444,22 @@ def kill_live_procs():
     return killed
 
 
+def _parse_shell_timeout(arguments):
+    """timeout из arguments (перенос дословный из shell_run/python_run):
+    дефолт SHELL_DEFAULT_TIMEOUT, потолок SHELL_MAX_TIMEOUT;
+    не-число/не-положительное — ToolError."""
+    timeout = float(SHELL_DEFAULT_TIMEOUT)
+    if arguments.get('timeout') is not None:
+        try:
+            timeout = float(arguments.get('timeout'))
+        except (TypeError, ValueError):
+            raise ToolError('timeout: ожидается число (секунды)') from None
+        if timeout <= 0:
+            raise ToolError('timeout: должно быть положительным числом')
+        timeout = min(timeout, float(SHELL_MAX_TIMEOUT))
+    return timeout
+
+
 def shell_run(arguments, workdir, chat_id=None):
     """shell: выполнение команды в шелле платформы (п113: имя тула =
     имя шелла — Windows powershell / macOS zsh / Linux bash; запуск
@@ -461,15 +477,7 @@ def shell_run(arguments, workdir, chat_id=None):
     cwd = os.path.realpath(str(workdir or os.getcwd()))
     if arguments.get('workdir') not in (None, ''):
         cwd = _resolve(arguments.get('workdir'), workdir)
-    timeout = float(SHELL_DEFAULT_TIMEOUT)
-    if arguments.get('timeout') is not None:
-        try:
-            timeout = float(arguments.get('timeout'))
-        except (TypeError, ValueError):
-            raise ToolError('timeout: ожидается число (секунды)') from None
-        if timeout <= 0:
-            raise ToolError('timeout: должно быть положительным числом')
-        timeout = min(timeout, float(SHELL_MAX_TIMEOUT))
+    timeout = _parse_shell_timeout(arguments)
     env = os.environ.copy()
     if chat_id:
         env['TGCLI_CHAT_ID'] = str(chat_id)
@@ -548,6 +556,34 @@ def shell_run(arguments, workdir, chat_id=None):
     return f'{head}\n{body}'
 
 
+def _python_code_bytes(arguments):
+    """code → (code, code_bytes) с валидацией (перенос дословный из
+    python_run): непустой, без суррогатов, в лимите; синтаксический
+    пречек (п76): compile() до спавна процесса — синтаксическая
+    ошибка сразу ToolError с номером строки, без запуска
+    интерпретатора и траты таймаута. Runtime-ошибки (NameError от
+    забытого import sys во вложенном коде, инцидент 2026-12-21)
+    закрывает правило само-ревью в промпте."""
+    code = arguments.get('code')
+    if not isinstance(code, str) or not code:
+        raise ToolError('python: код не задан')
+    try:
+        code_bytes = code.encode('utf-8')
+    except UnicodeEncodeError as e:
+        raise ToolError(f'python: некорректная кодировка (суррогаты): '
+                        f'{e}') from e
+    if len(code_bytes) > CODE_MAX_BYTES:
+        raise ToolError(f'python: размер превышает лимит '
+                        f'({CODE_MAX_BYTES // 1024} KB): '
+                        f'{len(code_bytes)} байт')
+    try:
+        compile(code_bytes, '<python>', 'exec')
+    except SyntaxError as e:
+        raise ToolError(f'python: синтаксическая ошибка в строке '
+                        f'{e.lineno}: {e.msg}') from e
+    return code, code_bytes
+
+
 def python_run(arguments, workdir, chat_id=None):
     """python: прямое исполнение Python-кода без файла на диске (п74,
     тикет из чата с ботом, 2026-12-21): код передаётся интерпретатору
@@ -567,40 +603,11 @@ def python_run(arguments, workdir, chat_id=None):
     (решение 4A)."""
     if not isinstance(arguments, dict):
         arguments = {}
-    code = arguments.get('code')
-    if not isinstance(code, str) or not code:
-        raise ToolError('python: код не задан')
-    try:
-        code_bytes = code.encode('utf-8')
-    except UnicodeEncodeError as e:
-        raise ToolError(f'python: некорректная кодировка (суррогаты): '
-                        f'{e}') from e
-    if len(code_bytes) > CODE_MAX_BYTES:
-        raise ToolError(f'python: размер превышает лимит '
-                        f'({CODE_MAX_BYTES // 1024} KB): '
-                        f'{len(code_bytes)} байт')
-    # Синтаксический пречек (п76): compile() до спавна процесса —
-    # синтаксическая ошибка сразу ToolError с номером строки, без
-    # запуска интерпретатора и траты таймаута. Runtime-ошибки (NameError
-    # от забытого import sys во вложенном коде, инцидент 2026-12-21)
-    # закрывает правило само-ревью в промпте.
-    try:
-        compile(code_bytes, '<python>', 'exec')
-    except SyntaxError as e:
-        raise ToolError(f'python: синтаксическая ошибка в строке '
-                        f'{e.lineno}: {e.msg}') from e
+    code, code_bytes = _python_code_bytes(arguments)
     cwd = os.path.realpath(str(workdir or os.getcwd()))
     if arguments.get('workdir') not in (None, ''):
         cwd = _resolve(arguments.get('workdir'), workdir)
-    timeout = float(SHELL_DEFAULT_TIMEOUT)
-    if arguments.get('timeout') is not None:
-        try:
-            timeout = float(arguments.get('timeout'))
-        except (TypeError, ValueError):
-            raise ToolError('timeout: ожидается число (секунды)') from None
-        if timeout <= 0:
-            raise ToolError('timeout: должно быть положительным числом')
-        timeout = min(timeout, float(SHELL_MAX_TIMEOUT))
+    timeout = _parse_shell_timeout(arguments)
     env = os.environ.copy()
     if chat_id:
         env['TGCLI_CHAT_ID'] = str(chat_id)

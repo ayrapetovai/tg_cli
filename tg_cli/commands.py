@@ -481,6 +481,219 @@ def cmd_demo(ctx, args, ui):
 
 
 # ---- команды: user-режим (MTProto) ----------------------------------------------
+
+def _user_api_cmd(ctx, args, ui):
+    """user api: сохранение API-реквизитов (api_id — идентификатор,
+    видимый prompt; api_hash — скрытый). Перенос дословный из
+    cmd_user."""
+    import getpass
+
+    if len(args) > 2:
+        raise CommandError(
+            'api_hash через командную строку запрещён (виден всем '
+            'процессам системы; п103 уровень 1). Использование: '
+            'user api [api_id] — api_hash запросят скрытым prompt\'ом')
+    api_id = None
+    if len(args) == 2:
+        try:
+            api_id = int(args[1])
+        except ValueError:
+            raise CommandError('api_id должен быть целым числом') from None
+    if not sys.stdin.isatty():
+        raise CommandError(
+            'Использование: user api <api_id> в терминале '
+            '(api_hash вводится скрытым prompt\'ом; api_id/api_hash '
+            'бесплатны: https://my.telegram.org → API development '
+            'tools)')
+    if api_id is None:
+        # api_id — идентификатор (не пароль): видимый prompt
+        s = sanitize_secret(input('api_id (my.telegram.org): '))
+        try:
+            api_id = int(s)
+        except ValueError:
+            raise CommandError('api_id должен быть целым числом') from None
+    api_hash = sanitize_secret(getpass.getpass('api_hash (скрытый ввод): '))
+    if not api_hash:
+        raise CommandError('api_hash не введён')
+    try:
+        ctx.config.set_user_api(api_id, api_hash)
+    except SecretError as e:
+        raise CommandError(str(e)) from None
+    ui.success(f'API-реквизиты сохранены (api_id={api_id}; '
+               'api_id/api_hash — в keyring)')
+
+
+def _user_status_cmd(ctx, ui):
+    """user status: бэкенд, API, сессия, телефон, анти-flood,
+    авторизация. Перенос дословный из cmd_user."""
+    session = ctx.config.path.parent / 'user.session'
+    backend = 'user (MTProto)' if ctx.backend == 'user' else 'bot (Bot API)'
+    ui.print(f'Бэкенд:       {backend}'
+             + (' [демо]' if ctx.demo else ''))
+    if ctx.config.user_api_id:
+        ui.print(f'API:          api_id={ctx.config.user_api_id} '
+                 '(api_hash сохранён)')
+    else:
+        ui.print('API:          не задан — user api [api_id] '
+                 '(api_hash — скрытый prompt)')
+    ui.print(f'Сессия:       {session} '
+             + ('(есть)' if session.exists() else '(не создана)'))
+    if ctx.config.user_phone:
+        ui.print(f'Телефон:      {ctx.config.user_phone}')
+    tmin, tmax = ctx.config.throttle
+    if tmax > 0:
+        ui.print(f'Анти-flood:   пауза {tmin:g}–{tmax:g} сек между '
+                 'отправками')
+    else:
+        ui.print('Анти-flood:   выключен — user throttle <мин> [макс] '
+                 '(напр. 3 10)')
+    if ctx.backend == 'user' and not ctx.demo:
+        try:
+            api = ctx.api
+            if api.connect():
+                ui.print('Авторизован: да (сессия валидна)')
+            else:
+                ui.print('Авторизован: нет — выполни user login')
+        except (CommandError, TelegramError) as e:
+            ui.print(f'Авторизован: ? ({e})')
+
+
+def _user_login_cmd(ctx, args, ui):
+    """user login: вход под аккаунт (телефон + код + облачный
+    пароль). Перенос дословный из cmd_user."""
+    import getpass
+
+    if ctx.demo:
+        # Решение владельца 2026-12-20: логин НЕ переключает backend
+        # (переключение — только явные user on/off)
+        ui.success('Демо: user «вошёл» (Демо-Пользователь, офлайн); '
+                   'backend не переключён')
+        return
+    # USER_ASISTANCE.md §9.1: при живом демоне с user_login_enabled
+    # session-файл его — гонка недопустима
+    busy = _user_session_busy_error(ctx)
+    if busy:
+        raise CommandError(busy)
+    if not ctx.config.user_api_id or not ctx.config.user_api_hash:
+        raise CommandError(
+            'Сначала сохрани API-реквизиты: user api [api_id] '
+            '(api_hash введут скрытым prompt\'ом; бесплатно на '
+            'https://my.telegram.org)')
+    if len(args) > 1:
+        raise CommandError(
+            'Телефон через командную строку запрещён (виден всем '
+            'процессам системы; п103 уровень 1). Использование: '
+            'user login — телефон запросят prompt\'ом (или заранее: '
+            'secrets set user_phone)')
+    phone = ctx.config.user_phone
+    if not phone:
+        if not sys.stdin.isatty():
+            raise CommandError(
+                'Телефон не сохранён и интерактивного ввода нет: '
+                'запусти user login в терминале (телефон запросят '
+                'prompt\'ом)')
+        phone = sanitize_secret(input('Телефон (+79991234567): '))
+    if not phone:
+        raise CommandError('Телефон не введён')
+
+    api = _new_user_api(ctx, notify=lambda t: ui.dim(f'анти-flood: {t}'))
+
+    def prompt_code(sent):
+        ui.info(f'Код отправлен ({getattr(sent, "type", "?")}). '
+                'Проверь Telegram на устройстве.')
+        return sanitize_secret(input('Код: '))
+
+    def prompt_password():
+        # Облачный пароль (2FA): пробелы в нём легальны — чистим
+        # только маркеры вставки и управляющие символы (keep_ws)
+        return sanitize_secret(
+            getpass.getpass('Облачный пароль (2FA): '), keep_ws=True)
+
+    try:
+        me = api.login(phone, prompt_code, prompt_password)
+    except Exception:
+        api.close()
+        raise
+    ctx._api = api  # сохранить подключённый клиент (в памяти сессии)
+    try:
+        ctx.config.set_user_phone(phone)
+    except SecretError as e:
+        raise CommandError(
+            f'Вход выполнен, но телефон не сохранён в keyring: {e}'
+            ) from None
+    # Решение владельца 2026-12-20: логин НЕ переключает backend —
+    # сессия аккаунта сохраняется, режим переключают только явно
+    # (user on/off). Инцидент 2026-12-20: переключение при логине
+    # ломало поллинг демона (USER_ASISTANCE.md §9.7).
+    ui.success(f'Вход выполнен: {me.get("first_name", "")} '
+               f'{me.get("last_name", "")}'.rstrip()
+               + (f' (@{me["username"]})' if me.get('username') else '')
+               + f', id {me.get("id")}. Сессия сохранена; '
+                 'backend не переключён')
+
+
+def _user_logout_cmd(ctx, ui):
+    """user logout: удаление user-сессии. Перенос дословный из
+    cmd_user."""
+    # USER_ASISTANCE.md §9.3: при живом демоне с user_login_enabled
+    # файл его — удаление из CLI было бы гонкой
+    busy = _user_session_busy_error(ctx)
+    if busy:
+        raise CommandError(busy)
+    api = ctx._api
+    if api is not None and hasattr(api, 'close'):
+        api.close()
+    ctx._api = None
+    session = ctx.config.path.parent / 'user.session'
+    removed = False
+    for p in (session,
+              session.with_name(session.name + '-journal'),
+              session.with_name(session.name + '.session-journal')):
+        try:
+            if p.exists():
+                p.unlink()
+                removed = True
+        except OSError:
+            pass
+    # Симметрия с логином (решение владельца 2026-12-20): логаут не
+    # трогает backend — режим переключают только явные user on/off
+    ui.success('User-сессия удалена'
+               + ('' if removed else ' (файл не найден)'))
+
+
+def _user_throttle_cmd(ctx, args, ui):
+    """user throttle: анти-flood пауза (показ/выключить/установить).
+    Перенос дословный из cmd_user."""
+    vals = args[1:]
+    if not vals:
+        tmin, tmax = ctx.config.throttle
+        if tmax > 0:
+            ui.print(f'Анти-flood пауза (user-режим): {tmin:g}–{tmax:g} сек')
+        else:
+            ui.print('Анти-flood пауза: выключена')
+        ui.dim('   user throttle <мин> [макс] — случайная пауза между '
+               'отправками (напр. 3 10); user throttle off — выключить')
+        return
+    if vals[0].lower() in ('off', '0', 'выкл'):
+        ctx.config.set_throttle(0, 0)
+        ui.success('Анти-flood пауза выключена')
+        return
+    try:
+        tmin = float(vals[0])
+        tmax = float(vals[1]) if len(vals) > 1 else tmin
+        if tmin < 0 or tmax < tmin:
+            raise ValueError
+    except ValueError:
+        raise CommandError(
+            'Использование: user throttle <мин_сек> [макс_сек] '
+            '(напр. user throttle 3 10) или user throttle off') from None
+    ctx.config.set_throttle(tmin, tmax)
+    ui.success(f'Анти-flood пауза: {tmin:g}–{tmax:g} сек между отправками '
+               '(user-режим)')
+    ui.dim('   Совет: первые дни — немного сообщений, только в свои чаты; '
+           'не пиши незнакомцам (см. README, «Анти-flood»)')
+
+
 @command('user', 'user <status|api|login|logout|on|off|throttle>',
          'User-режим: вход под аккаунтом (MTProto/Telethon); on/off — '
          'переключение backend команд CLI; login/logout сессию хранят, '
@@ -488,8 +701,6 @@ def cmd_demo(ctx, args, ui):
          'отправками',
          aliases=('acct',))
 def cmd_user(ctx, args, ui):
-    import getpass
-
     sub = (args[0] if args else 'status').lower()
 
     if sub in ('on', 'вкл', 'true', '1'):
@@ -501,202 +712,25 @@ def cmd_user(ctx, args, ui):
         ctx.set_backend('bot')
         ui.print('User-режим выключен: активен Bot API')
         return
-
+    # Подкоманды — в хелперах (перенос дословный)
     if sub == 'api':
-        if len(args) > 2:
-            raise CommandError(
-                'api_hash через командную строку запрещён (виден всем '
-                'процессам системы; п103 уровень 1). Использование: '
-                'user api [api_id] — api_hash запросят скрытым prompt\'ом')
-        api_id = None
-        if len(args) == 2:
-            try:
-                api_id = int(args[1])
-            except ValueError:
-                raise CommandError('api_id должен быть целым числом') from None
-        if not sys.stdin.isatty():
-            raise CommandError(
-                'Использование: user api <api_id> в терминале '
-                '(api_hash вводится скрытым prompt\'ом; api_id/api_hash '
-                'бесплатны: https://my.telegram.org → API development '
-                'tools)')
-        if api_id is None:
-            # api_id — идентификатор (не пароль): видимый prompt
-            s = sanitize_secret(input('api_id (my.telegram.org): '))
-            try:
-                api_id = int(s)
-            except ValueError:
-                raise CommandError('api_id должен быть целым числом') from None
-        api_hash = sanitize_secret(getpass.getpass('api_hash (скрытый ввод): '))
-        if not api_hash:
-            raise CommandError('api_hash не введён')
-        try:
-            ctx.config.set_user_api(api_id, api_hash)
-        except SecretError as e:
-            raise CommandError(str(e)) from None
-        ui.success(f'API-реквизиты сохранены (api_id={api_id}; '
-                   'api_id/api_hash — в keyring)')
+        _user_api_cmd(ctx, args, ui)
         return
 
     if sub == 'status':
-        session = ctx.config.path.parent / 'user.session'
-        backend = 'user (MTProto)' if ctx.backend == 'user' else 'bot (Bot API)'
-        ui.print(f'Бэкенд:       {backend}'
-                 + (' [демо]' if ctx.demo else ''))
-        if ctx.config.user_api_id:
-            ui.print(f'API:          api_id={ctx.config.user_api_id} '
-                     '(api_hash сохранён)')
-        else:
-            ui.print('API:          не задан — user api [api_id] '
-                     '(api_hash — скрытый prompt)')
-        ui.print(f'Сессия:       {session} '
-                 + ('(есть)' if session.exists() else '(не создана)'))
-        if ctx.config.user_phone:
-            ui.print(f'Телефон:      {ctx.config.user_phone}')
-        tmin, tmax = ctx.config.throttle
-        if tmax > 0:
-            ui.print(f'Анти-flood:   пауза {tmin:g}–{tmax:g} сек между '
-                     'отправками')
-        else:
-            ui.print('Анти-flood:   выключен — user throttle <мин> [макс] '
-                     '(напр. 3 10)')
-        if ctx.backend == 'user' and not ctx.demo:
-            try:
-                api = ctx.api
-                if api.connect():
-                    ui.print('Авторизован: да (сессия валидна)')
-                else:
-                    ui.print('Авторизован: нет — выполни user login')
-            except (CommandError, TelegramError) as e:
-                ui.print(f'Авторизован: ? ({e})')
+        _user_status_cmd(ctx, ui)
         return
 
     if sub == 'login':
-        if ctx.demo:
-            # Решение владельца 2026-12-20: логин НЕ переключает backend
-            # (переключение — только явные user on/off)
-            ui.success('Демо: user «вошёл» (Демо-Пользователь, офлайн); '
-                       'backend не переключён')
-            return
-        # USER_ASISTANCE.md §9.1: при живом демоне с user_login_enabled
-        # session-файл его — гонка недопустима
-        busy = _user_session_busy_error(ctx)
-        if busy:
-            raise CommandError(busy)
-        if not ctx.config.user_api_id or not ctx.config.user_api_hash:
-            raise CommandError(
-                'Сначала сохрани API-реквизиты: user api [api_id] '
-                '(api_hash введут скрытым prompt\'ом; бесплатно на '
-                'https://my.telegram.org)')
-        if len(args) > 1:
-            raise CommandError(
-                'Телефон через командную строку запрещён (виден всем '
-                'процессам системы; п103 уровень 1). Использование: '
-                'user login — телефон запросят prompt\'ом (или заранее: '
-                'secrets set user_phone)')
-        phone = ctx.config.user_phone
-        if not phone:
-            if not sys.stdin.isatty():
-                raise CommandError(
-                    'Телефон не сохранён и интерактивного ввода нет: '
-                    'запусти user login в терминале (телефон запросят '
-                    'prompt\'ом)')
-            phone = sanitize_secret(input('Телефон (+79991234567): '))
-        if not phone:
-            raise CommandError('Телефон не введён')
-
-        api = _new_user_api(ctx, notify=lambda t: ui.dim(f'анти-flood: {t}'))
-
-        def prompt_code(sent):
-            ui.info(f'Код отправлен ({getattr(sent, "type", "?")}). '
-                    'Проверь Telegram на устройстве.')
-            return sanitize_secret(input('Код: '))
-
-        def prompt_password():
-            # Облачный пароль (2FA): пробелы в нём легальны — чистим
-            # только маркеры вставки и управляющие символы (keep_ws)
-            return sanitize_secret(
-                getpass.getpass('Облачный пароль (2FA): '), keep_ws=True)
-
-        try:
-            me = api.login(phone, prompt_code, prompt_password)
-        except Exception:
-            api.close()
-            raise
-        ctx._api = api  # сохранить подключённый клиент (в памяти сессии)
-        try:
-            ctx.config.set_user_phone(phone)
-        except SecretError as e:
-            raise CommandError(
-                f'Вход выполнен, но телефон не сохранён в keyring: {e}'
-                ) from None
-        # Решение владельца 2026-12-20: логин НЕ переключает backend —
-        # сессия аккаунта сохраняется, режим переключают только явно
-        # (user on/off). Инцидент 2026-12-20: переключение при логине
-        # ломало поллинг демона (USER_ASISTANCE.md §9.7).
-        ui.success(f'Вход выполнен: {me.get("first_name", "")} '
-                   f'{me.get("last_name", "")}'.rstrip()
-                   + (f' (@{me["username"]})' if me.get('username') else '')
-                   + f', id {me.get("id")}. Сессия сохранена; '
-                     'backend не переключён')
+        _user_login_cmd(ctx, args, ui)
         return
 
     if sub == 'logout':
-        # USER_ASISTANCE.md §9.3: при живом демоне с user_login_enabled
-        # файл его — удаление из CLI было бы гонкой
-        busy = _user_session_busy_error(ctx)
-        if busy:
-            raise CommandError(busy)
-        api = ctx._api
-        if api is not None and hasattr(api, 'close'):
-            api.close()
-        ctx._api = None
-        session = ctx.config.path.parent / 'user.session'
-        removed = False
-        for p in (session,
-                  session.with_name(session.name + '-journal'),
-                  session.with_name(session.name + '.session-journal')):
-            try:
-                if p.exists():
-                    p.unlink()
-                    removed = True
-            except OSError:
-                pass
-        # Симметрия с логином (решение владельца 2026-12-20): логаут не
-        # трогает backend — режим переключают только явные user on/off
-        ui.success('User-сессия удалена'
-                   + ('' if removed else ' (файл не найден)'))
+        _user_logout_cmd(ctx, ui)
         return
 
     if sub == 'throttle':
-        vals = args[1:]
-        if not vals:
-            tmin, tmax = ctx.config.throttle
-            if tmax > 0:
-                ui.print(f'Анти-flood пауза (user-режим): {tmin:g}–{tmax:g} сек')
-            else:
-                ui.print('Анти-flood пауза: выключена')
-            ui.dim('   user throttle <мин> [макс] — случайная пауза между '
-                   'отправками (напр. 3 10); user throttle off — выключить')
-            return
-        if vals[0].lower() in ('off', '0', 'выкл'):
-            ctx.config.set_throttle(0, 0)
-            ui.success('Анти-flood пауза выключена')
-            return
-        try:
-            tmin = float(vals[0])
-            tmax = float(vals[1]) if len(vals) > 1 else tmin
-            if tmin < 0 or tmax < tmin:
-                raise ValueError
-        except ValueError:
-            raise CommandError(
-                'Использование: user throttle <мин_сек> [макс_сек] '
-                '(напр. user throttle 3 10) или user throttle off') from None
-        ctx.config.set_throttle(tmin, tmax)
-        ui.success(f'Анти-flood пауза: {tmin:g}–{tmax:g} сек между отправками '
-                   '(user-режим)')
-        ui.dim('   Совет: первые дни — немного сообщений, только в свои чаты; '
-               'не пиши незнакомцам (см. README, «Анти-flood»)')
+        _user_throttle_cmd(ctx, args, ui)
         return
 
     raise CommandError('Использование: user status|api <id> <hash>|'
@@ -1180,6 +1214,150 @@ def _agent_whitelist(ctx, args, ui, action):
                 'allow': allow_snapshot})
 
 
+def _schedule_list_cmd(ctx, rest):
+    """agent schedule list: активные задания — перенос дословный из
+    _agent_schedule."""
+    if rest:
+        raise CommandError('У schedule list нет аргументов')
+    from . import scheduler as scheduler_mod
+    sch = scheduler_mod.make_scheduler(ctx.config)
+    jobs = sch.list_jobs()
+    now = time.time()
+    items = []
+    for j in jobs:
+        when = j.get('when')
+        items.append({
+            'id': j['id'], 'chat': j['chat'], 'text': j['text'],
+            'type': j['type'], 'kind': j['kind'],
+            'when': when,
+            # when_str + in_str — человекочитаемая дата и
+            # относительное время срабатывания (решение
+            # владельца 2026-12-21)
+            'when_str': scheduler_mod.format_when(when),
+            'in_str': scheduler_mod.format_delta(when, now=now),
+            'recur_str': scheduler_mod.format_recur(j.get('recur')),
+            'name': j.get('name'),
+            'in_sec': round(when - now) if when else None,
+            'interval_sec': j.get('interval_sec'),
+        })
+    _agent_out({'ok': True, 'jobs': items,
+                'summary': sch.status_summary()})
+
+
+def _schedule_del_cmd(ctx, rest):
+    """agent schedule del: отмена по id или --name — перенос дословный
+    из _agent_schedule."""
+    rest, name = _pop_opt(rest, '--name')
+    if name is not None:
+        if rest:
+            raise CommandError(
+                'Использование: agent schedule del --name <имя> '
+                '(без позиционных аргументов)')
+        target, by_name = name.strip(), True
+    elif len(rest) == 1:
+        target, by_name = rest[0].strip(), False
+    else:
+        raise CommandError(
+            'Использование: agent schedule del <id> | '
+            'agent schedule del --name <имя>')
+    from . import scheduler as scheduler_mod
+    sch = scheduler_mod.make_scheduler(ctx.config)
+    job = (sch.delete_by_name(target) if by_name
+           else sch.delete(target))
+    if job is None:
+        raise CommandError(f'задание {target!r} не найдено')
+    _agent_out({'ok': True, 'deleted': job['id']})
+
+
+def _schedule_flag(args2):
+    """Флаг расписания — пара в КОНЦЕ хвоста: '--in 30m' (последние
+    два токена) или '--in=30m' (последний токен). Текст с '--in'
+    внутри (закавыченный аргумент) не путается: старый цикл «i от
+    конца» перехватывал INTERNAL вхождения и ронял хвост текста.
+    Перенос дословный из _schedule_add_cmd. Возврат (имя, значение,
+    длина головы) или None."""
+    if (args2 and '=' in args2[-1]
+            and args2[-1].startswith('--')):
+        fname, _, fval = args2[-1][2:].partition('=')
+        if fname in ('in', 'at', 'every'):
+            return (fname, fval, len(args2) - 1)
+    elif (len(args2) >= 2
+            and args2[-2] in ('--in', '--at', '--every')):
+        return (args2[-2][2:], args2[-1], len(args2) - 2)
+    return None
+
+
+def _schedule_add_spec(args2):
+    """--task-флаг + флаг расписания в КОНЦЕ хвоста + голова
+    <chat> <текст...>. Перенос дословный из _schedule_add_cmd.
+    Возврат (jtype, in_spec, at_spec, every_spec, chat, text)."""
+    # --task (п54 v2): булев флаг — вырезаем из хвоста до поиска
+    # флага расписания (позиция не важна: до или после пары)
+    is_task = '--task' in args2
+    if is_task:
+        args2 = [t for t in args2 if t != '--task']
+    in_spec = at_spec = every_spec = None
+    # Флаг в КОНЦЕ хвоста — _schedule_flag (перенос дословный)
+    flag = _schedule_flag(args2)
+    if flag is None:
+        raise CommandError(
+            'У schedule add нужен ровно один из --in/--at/--every '
+            '(пара в конце: --in 30m | --at ВРЕМЯ | --every N, '
+            'или --in=N; --at ВРЕМЯ: HH:MM, ДД.ММ.ГГГГ ЧЧ:ММ, '
+            'день недели «пн 09:30»; --every: интервал N+единицу '
+            '(30m, 2h) ИЛИ якорный повтор «daily 09:00» / '
+            '«будни 09:00» / «пн 09:30» — значение с пробелами '
+            'в кавычках; текст с такими словами — в кавычках)')
+    fname, flag_val, head_len = flag
+    if fname == 'at':
+        at_spec = flag_val
+    elif fname == 'in':
+        in_spec = flag_val
+    else:
+        every_spec = flag_val
+    head = args2[:head_len]
+    if len(head) < 2:
+        raise CommandError(
+            'Использование: agent schedule add <chat> <текст> '
+            '(--in N | --at ВРЕМЯ | --every N) [--task]')
+    return ('task' if is_task else 'text',
+            in_spec, at_spec, every_spec, head[0], ' '.join(head[1:]))
+
+
+def _schedule_add_cmd(ctx, rest):
+    """agent schedule add: постановка задания (текст + расписание) —
+    перенос дословный из _agent_schedule."""
+    # parse: <chat> <текст...> + ровно один флаг в конце хвоста:
+    # '--in N' | '--at ВРЕМЯ' | '--every N' (или '--in=N').
+    # Флаг отделяется по ПОСЛЕДНЕМУ '--' в хвосте (rsplit): текст
+    # с '--in' внутри не съедается — старый цикл «i от конца»
+    # ронял слова текста до флага.
+    args2 = list(rest)
+    # --name (п55 ч.1): опциональное имя задания — вырезаем до
+    # поиска флага расписания (значение — один токен, с пробелами
+    # в кавычках)
+    args2, name = _pop_opt(args2, '--name')
+    # --task + спеки + голова — _schedule_add_spec (перенос дословный)
+    jtype, in_spec, at_spec, every_spec, chat, text = _schedule_add_spec(
+        args2)
+    from . import scheduler as scheduler_mod
+    sch = scheduler_mod.make_scheduler(ctx.config)
+    try:
+        if in_spec is not None:
+            when = time.time() + scheduler_mod.parse_duration(in_spec)
+            job = sch.add(chat, text, jtype, when=when, name=name)
+        elif at_spec is not None:
+            job = sch.add(chat, text, jtype,
+                          when=scheduler_mod.parse_at(at_spec),
+                          name=name)
+        else:
+            job = sch.add(chat, text, jtype, name=name,
+                          **scheduler_mod.parse_every(every_spec))
+    except scheduler_mod.ScheduleError as e:
+        raise CommandError(str(e)) from None
+    _agent_out({'ok': True, 'job': job})
+
+
 def _agent_schedule(ctx, args, ui):
     """agent schedule add|list|del: планировщик заданий (п29 v1, п54 v2).
 
@@ -1206,124 +1384,15 @@ def _agent_schedule(ctx, args, ui):
             'agent schedule del <id> (см. help agent)')
     sub = args[0].lower()
     rest = args[1:]
+    # Субкоманды — в хелперах (перенос дословный)
     if sub == 'list':
-        if rest:
-            raise CommandError('У schedule list нет аргументов')
-        from . import scheduler as scheduler_mod
-        sch = scheduler_mod.make_scheduler(ctx.config)
-        jobs = sch.list_jobs()
-        now = time.time()
-        items = []
-        for j in jobs:
-            when = j.get('when')
-            items.append({
-                'id': j['id'], 'chat': j['chat'], 'text': j['text'],
-                'type': j['type'], 'kind': j['kind'],
-                'when': when,
-                # when_str + in_str — человекочитаемая дата и
-                # относительное время срабатывания (решение
-                # владельца 2026-12-21)
-                'when_str': scheduler_mod.format_when(when),
-                'in_str': scheduler_mod.format_delta(when, now=now),
-                'recur_str': scheduler_mod.format_recur(j.get('recur')),
-                'name': j.get('name'),
-                'in_sec': round(when - now) if when else None,
-                'interval_sec': j.get('interval_sec'),
-            })
-        _agent_out({'ok': True, 'jobs': items,
-                    'summary': sch.status_summary()})
+        _schedule_list_cmd(ctx, rest)
         return
     if sub == 'del':
-        rest, name = _pop_opt(rest, '--name')
-        if name is not None:
-            if rest:
-                raise CommandError(
-                    'Использование: agent schedule del --name <имя> '
-                    '(без позиционных аргументов)')
-            target, by_name = name.strip(), True
-        elif len(rest) == 1:
-            target, by_name = rest[0].strip(), False
-        else:
-            raise CommandError(
-                'Использование: agent schedule del <id> | '
-                'agent schedule del --name <имя>')
-        from . import scheduler as scheduler_mod
-        sch = scheduler_mod.make_scheduler(ctx.config)
-        job = (sch.delete_by_name(target) if by_name
-               else sch.delete(target))
-        if job is None:
-            raise CommandError(f'задание {target!r} не найдено')
-        _agent_out({'ok': True, 'deleted': job['id']})
+        _schedule_del_cmd(ctx, rest)
         return
     if sub == 'add':
-        # parse: <chat> <текст...> + ровно один флаг в конце хвоста:
-        # '--in N' | '--at ВРЕМЯ' | '--every N' (или '--in=N').
-        # Флаг отделяется по ПОСЛЕДНЕМУ '--' в хвосте (rsplit): текст
-        # с '--in' внутри не съедается — старый цикл «i от конца»
-        # ронял слова текста до флага.
-        args2 = list(rest)
-        # --name (п55 ч.1): опциональное имя задания — вырезаем до
-        # поиска флага расписания (значение — один токен, с пробелами
-        # в кавычках)
-        args2, name = _pop_opt(args2, '--name')
-        # --task (п54 v2): булев флаг — вырезаем из хвоста до поиска
-        # флага расписания (позиция не важна: до или после пары)
-        is_task = '--task' in args2
-        if is_task:
-            args2 = [t for t in args2 if t != '--task']
-        in_spec = at_spec = every_spec = None
-        # Флаг — пара в КОНЦЕ хвоста: '--in 30m' (последние два токена)
-        # или '--in=30m' (последний токен). Текст с '--in' внутри
-        # (закавыченный аргумент) не путается: старый цикл «i от конца»
-        # перехватывал INTERNAL вхождения и ронял хвост текста.
-        flag = None      # (имя, значение, длина головы)
-        if (args2 and '=' in args2[-1]
-                and args2[-1].startswith('--')):
-            fname, _, fval = args2[-1][2:].partition('=')
-            if fname in ('in', 'at', 'every'):
-                flag = (fname, fval, len(args2) - 1)
-        elif (len(args2) >= 2
-                and args2[-2] in ('--in', '--at', '--every')):
-            flag = (args2[-2][2:], args2[-1], len(args2) - 2)
-        if flag is None:
-            raise CommandError(
-                'У schedule add нужен ровно один из --in/--at/--every '
-                '(пара в конце: --in 30m | --at ВРЕМЯ | --every N, '
-                'или --in=N; --at ВРЕМЯ: HH:MM, ДД.ММ.ГГГГ ЧЧ:ММ, '
-                'день недели «пн 09:30»; --every: интервал N+единицу '
-                '(30m, 2h) ИЛИ якорный повтор «daily 09:00» / '
-                '«будни 09:00» / «пн 09:30» — значение с пробелами '
-                'в кавычках; текст с такими словами — в кавычках)')
-        fname, flag_val, head_len = flag
-        if fname == 'at':
-            at_spec = flag_val
-        elif fname == 'in':
-            in_spec = flag_val
-        else:
-            every_spec = flag_val
-        head = args2[:head_len]
-        if len(head) < 2:
-            raise CommandError(
-                'Использование: agent schedule add <chat> <текст> '
-                '(--in N | --at ВРЕМЯ | --every N) [--task]')
-        chat, text = head[0], ' '.join(head[1:])
-        from . import scheduler as scheduler_mod
-        sch = scheduler_mod.make_scheduler(ctx.config)
-        try:
-            jtype = 'task' if is_task else 'text'
-            if in_spec is not None:
-                when = time.time() + scheduler_mod.parse_duration(in_spec)
-                job = sch.add(chat, text, jtype, when=when, name=name)
-            elif at_spec is not None:
-                job = sch.add(chat, text, jtype,
-                              when=scheduler_mod.parse_at(at_spec),
-                              name=name)
-            else:
-                job = sch.add(chat, text, jtype, name=name,
-                              **scheduler_mod.parse_every(every_spec))
-        except scheduler_mod.ScheduleError as e:
-            raise CommandError(str(e)) from None
-        _agent_out({'ok': True, 'job': job})
+        _schedule_add_cmd(ctx, rest)
         return
     raise CommandError(
         f'Неизвестная субкоманда schedule: {sub}. '
@@ -1474,6 +1543,84 @@ def _agent_ask(ctx, args, ui):
                 'chat_id': resp.get('chat_id')})
 
 
+def _serve_filt_allow(ctx):
+    """Белый список для serve: agent_allow (список АВТОРОВ) или
+    фолбэк owner_id (решение владельца 2026-12-26). Пустой запуск —
+    ошибка (fail-closed). Перенос дословный из _agent_serve."""
+    filt_allow = None
+    if ctx.config.agent_allow:
+        filt_allow = set(ctx.config.agent_allow)
+    elif ctx.config.owner_id:
+        # owner_id — фолбэк (решение владельца 2026-12-26): заданного
+        # owner_id в конфиге достаточно для запуска демона — список —
+        # только владелец
+        filt_allow = {ctx.config.owner_id}
+    if not filt_allow:
+        raise CommandError(
+            'Белый список не задан: впиши в конфиг agent_allow '
+            '(список ID авторов) или owner_id')
+    return filt_allow
+
+
+def _serve_detached(serve_args, ctx, mode, filt_allow, owner_id):
+    """Detached-демон: копия себя с флагом окружения и флагами
+    отвязки от консоли (Windows: DETACHED_PROCESS; Unix: новая
+    сессия). Ждём, пока демон поднимет сокет на порту конфига.
+    Перенос дословный из _agent_serve."""
+    from . import agentd
+
+    proc = agentd.spawn_detached(serve_args, ctx)
+    deadline = time.time() + 15.0
+    pid = None
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise CommandError(
+                f'демон не запустился (код возврата '
+                f'{proc.returncode}) — см. logs.jsonl')
+        try:
+            resp = agentd.client_call(ctx.config, 'status', timeout=0.5)
+            pid = resp.get('pid') or proc.pid
+            break
+        except (agentd.SessionNotRunning, CommandError):
+            time.sleep(0.2)   # демон ещё поднимает сокет — ждём
+    if pid is None:
+        raise CommandError('демон не ответил за 15 секунд — '
+                           'см. logs.jsonl')
+    receipt = {'ok': True, 'serving': True, 'pid': pid,
+               'mode': mode, 'detached': True,
+               'port': ctx.config.agent_port}
+    if filt_allow:
+        receipt['allow'] = sorted(filt_allow)
+    if owner_id:
+        receipt['owner_id'] = owner_id
+    _agent_out(receipt)
+
+
+def _serve_restart_wait(ctx, restart_wait):
+    """Дочка перезапуска (фикс фазы 16): ждём освобождения порта ДО
+    конструирования демона — SessionStore грузит историю в
+    __init__, и загрузка должна случиться уже после полной смерти
+    старого демона (дренаж гарантирует: все его persist завершены),
+    иначе дочка возьмёт устаревшую историю и потом перезапишет
+    файл устаревшим состоянием (гонка: спавн — пока старый жив).
+    п46: значение флага — секунды ожидания порта от старого демона
+    (дренаж + запас): дочка не сдаётся раньше, чем старый демон
+    гарантированно мёртв (рассогласование потолков 120/150 давало
+    окно, где bind пробовался у живого демона); мусор — фолбэк
+    RESTART_PORT_WAIT. Перенос дословный из _agent_serve."""
+    from . import agentd
+
+    try:
+        port_wait = float(restart_wait)
+    except (TypeError, ValueError):
+        port_wait = agentd.RESTART_PORT_WAIT
+    if not agentd.wait_port_free(ctx.config.agent_port,
+                                 timeout=port_wait):
+        _get_log().warning('перезапуск: порт %s не освободился за '
+                           '%g с — пробуем bind',
+                           ctx.config.agent_port, port_wait)
+
+
 def _agent_serve(ctx, args, ui):
     """agent serve [--detach]:
     постоянная сессия — непрерывный приём сообщений.
@@ -1560,18 +1707,9 @@ def _agent_serve(ctx, args, ui):
                            '--open удалены) — белый список задаётся '
                            'в конфиге: agent_allow или owner_id '
                            '(см. help agent)')
-    filt_allow = None
-    if ctx.config.agent_allow:
-        filt_allow = set(ctx.config.agent_allow)
-    elif ctx.config.owner_id:
-        # owner_id — фолбэк (решение владельца 2026-12-26): заданного
-        # owner_id в конфиге достаточно для запуска демона — список —
-        # только владелец
-        filt_allow = {ctx.config.owner_id}
-    if not filt_allow:
-        raise CommandError(
-            'Белый список не задан: впиши в конфиг agent_allow '
-            '(список ID авторов) или owner_id')
+    # Белый список (agent_allow или фолбэк owner_id) —
+    # _serve_filt_allow (перенос дословный)
+    filt_allow = _serve_filt_allow(ctx)
     mode = 'allow'
     owner_id = ctx.config.owner_id   # ID владельца (маркер admin)
     # Живая сессия этого же конфига — не поднимаем вторую (порт занят).
@@ -1603,57 +1741,15 @@ def _agent_serve(ctx, args, ui):
     # Тот же паттерн, что RESTART_WAIT_ENV выше (инцидент 2026-12-18).
     is_detached = agentd.consume_detached()
     if detach and not is_detached:
-        # Detached-демон: копия себя с флагом окружения и флагами
-        # отвязки от консоли (Windows: DETACHED_PROCESS; Unix: новая
-        # сессия). Ждём, пока демон поднимет сокет на порту конфига.
-        proc = agentd.spawn_detached(serve_args, ctx)
-        deadline = time.time() + 15.0
-        pid = None
-        while time.time() < deadline:
-            if proc.poll() is not None:
-                raise CommandError(
-                    f'демон не запустился (код возврата '
-                    f'{proc.returncode}) — см. logs.jsonl')
-            try:
-                resp = agentd.client_call(ctx.config, 'status', timeout=0.5)
-                pid = resp.get('pid') or proc.pid
-                break
-            except (agentd.SessionNotRunning, CommandError):
-                time.sleep(0.2)   # демон ещё поднимает сокет — ждём
-        if pid is None:
-            raise CommandError('демон не ответил за 15 секунд — '
-                               'см. logs.jsonl')
-        receipt = {'ok': True, 'serving': True, 'pid': pid,
-                   'mode': mode, 'detached': True,
-                   'port': ctx.config.agent_port}
-        if filt_allow:
-            receipt['allow'] = sorted(filt_allow)
-        if owner_id:
-            receipt['owner_id'] = owner_id
-        _agent_out(receipt)
+        # Detached-демон: копия себя с флагом окружения —
+        # _serve_detached (перенос дословный)
+        _serve_detached(serve_args, ctx, mode, filt_allow, owner_id)
         return
     # Foreground (или detached-дочка): демон в вызывающем процессе
     if restart_wait:
-        # Дочка перезапуска (фикс фазы 16): ждём освобождения порта ДО
-        # конструирования демона — SessionStore грузит историю в
-        # __init__, и загрузка должна случиться уже после полной смерти
-        # старого демона (дренаж гарантирует: все его persist завершены),
-        # иначе дочка возьмёт устаревшую историю и потом перезапишет
-        # файл устаревшим состоянием (гонка: спавн — пока старый жив).
-        # п46: значение флага — секунды ожидания порта от старого
-        # демона (дренаж + запас): дочка не сдаётся раньше, чем старый
-        # демон гарантированно мёртв (рассогласование потолков 120/150
-        # давало окно, где bind пробовался у живого демона); мусор —
-        # фолбэк RESTART_PORT_WAIT
-        try:
-            port_wait = float(restart_wait)
-        except (TypeError, ValueError):
-            port_wait = agentd.RESTART_PORT_WAIT
-        if not agentd.wait_port_free(ctx.config.agent_port,
-                                     timeout=port_wait):
-            _get_log().warning('перезапуск: порт %s не освободился за '
-                               '%g с — пробуем bind',
-                               ctx.config.agent_port, port_wait)
+        # Дочка перезапуска: ждём освобождения порта —
+        # _serve_restart_wait (перенос дословный)
+        _serve_restart_wait(ctx, restart_wait)
     try:
         agentd.AgentDaemon(ctx, filt_allow, mode,
                            restart_report_from=restart_report,
@@ -1855,6 +1951,63 @@ def _agent_sent(ctx, args, ui):
                 'messages': resp.get('messages', [])})
 
 
+def _hist_int_arg(args, i, a, need):
+    """Целое значение ключа: проверка наличия + парсинг — перенос
+    дословный из _agent_history. Возврат int."""
+    if i + 1 >= len(args):
+        raise CommandError(f'{a}: {need}')
+    try:
+        return int(args[i + 1])
+    except ValueError:
+        raise CommandError(
+            f'{a}: целый номер: {args[i + 1]!r}') from None
+
+
+def _hist_float_arg(args, i, a):
+    """Значение unix-времени ключа (--since/--until): проверка
+    наличия + парсинг — перенос дословный из _agent_history.
+    Возврат float."""
+    if i + 1 >= len(args):
+        raise CommandError(f'{a}: нужно unix-время (число)')
+    try:
+        return float(args[i + 1])
+    except ValueError:
+        raise CommandError(
+            f'{a}: unix-время (число): {args[i + 1]!r}') from None
+
+
+def _hist_str_arg(args, i, a, need):
+    """Строковое значение ключа (--author): проверка наличия —
+    перенос дословный из _agent_history."""
+    if i + 1 >= len(args):
+        raise CommandError(f'{a}: {need}')
+    return args[i + 1]
+
+
+def _hist_media(args, i, a):
+    """--media: проверка наличия + тип из списка — перенос дословный
+    из _agent_history."""
+    if i + 1 >= len(args):
+        raise CommandError('--media: нужен тип или any')
+    from . import agentd
+    types = agentd.CHAT_HISTORY_MEDIA_TYPES
+    if args[i + 1] not in types:
+        raise CommandError(
+            '--media: тип из списка: ' + ', '.join(types))
+    return args[i + 1]
+
+
+def _hist_group_by(args, i, a):
+    """--group-by: проверка наличия + значение из списка — перенос
+    дословный из _agent_chat_stats."""
+    if i + 1 >= len(args):
+        raise CommandError('--group-by: author или day')
+    if args[i + 1] not in ('author', 'day'):
+        raise CommandError(
+            f'--group-by: author или day: {args[i + 1]!r}')
+    return args[i + 1]
+
+
 def _agent_history(ctx, args, ui):
     """agent chat-history [запрос...] [--chat ID] [--author имя|ID]
     [--since TS] [--until TS] [--limit N] [--reply-to N] [--media Т]
@@ -1876,73 +2029,37 @@ def _agent_history(ctx, args, ui):
     — новые сверху; id — внутренний (курсор before_id); text —
     полный текст."""
     parts, chat, author = [], None, None
-    since, until, limit = None, None, 50
-    reply_to, media, before_id = None, None, None
+    limit = 50
+    media = None
     regex = False
+    # --since/--until и --reply-to/--before-id — по ключу (группа:
+    # if/else выбора переменной слит в ключ)
+    times = {'--since': None, '--until': None}
+    ints = {'--reply-to': None, '--before-id': None}
     i = 0
     while i < len(args):
         a = args[i]
+        # значение и парсинг — в хелперах (перенос дословный)
         if a == '--chat':
-            if i + 1 >= len(args):
-                raise CommandError('--chat: нужен ID чата')
+            chat = _hist_int_arg(args, i, a, 'нужен ID чата')
             i += 1
-            try:
-                chat = int(args[i])
-            except ValueError:
-                raise CommandError(
-                    f'--chat: целый номер: {args[i]!r}') from None
         elif a == '--author':
-            if i + 1 >= len(args):
-                raise CommandError('--author: нужно имя автора или ID')
+            author = _hist_str_arg(args, i, a, 'нужно имя автора или ID')
             i += 1
-            author = args[i]
         elif a in ('--since', '--until'):
-            if i + 1 >= len(args):
-                raise CommandError(f'{a}: нужно unix-время (число)')
+            times[a] = _hist_float_arg(args, i, a)
             i += 1
-            try:
-                v = float(args[i])
-            except ValueError:
-                raise CommandError(
-                    f'{a}: unix-время (число): {args[i]!r}') from None
-            if a == '--since':
-                since = v
-            else:
-                until = v
         elif a == '--limit':
-            if i + 1 >= len(args):
-                raise CommandError('--limit: нужно число записей')
-            i += 1
-            try:
-                limit = int(args[i])
-            except ValueError:
-                raise CommandError(
-                    f'--limit: целый номер: {args[i]!r}') from None
+            limit = _hist_int_arg(args, i, a, 'нужно число записей')
             if limit < 1:
                 raise CommandError('--limit: положительное целое число')
+            i += 1
         elif a in ('--reply-to', '--before-id'):
-            if i + 1 >= len(args):
-                raise CommandError(f'{a}: нужно целое число')
+            ints[a] = _hist_int_arg(args, i, a, 'нужно целое число')
             i += 1
-            try:
-                v = int(args[i])
-            except ValueError:
-                raise CommandError(
-                    f'{a}: целый номер: {args[i]!r}') from None
-            if a == '--reply-to':
-                reply_to = v
-            else:
-                before_id = v
         elif a == '--media':
-            if i + 1 >= len(args):
-                raise CommandError('--media: нужен тип или any')
+            media = _hist_media(args, i, a)
             i += 1
-            from . import agentd
-            types = agentd.CHAT_HISTORY_MEDIA_TYPES
-            if args[i] not in types:
-                raise CommandError(
-                    '--media: тип из списка: ' + ', '.join(types))
-            media = args[i]
         elif a == '--regex':
             regex = True
         elif a.startswith('-'):
@@ -1954,10 +2071,14 @@ def _agent_history(ctx, args, ui):
     from . import agentd
     resp = agentd.client_call(ctx.config, 'history',
                               {'query': query, 'chat': chat,
-                               'author': author, 'since': since,
-                               'until': until, 'limit': limit,
-                               'reply_to': reply_to, 'media': media,
-                               'before_id': before_id, 'regex': regex})
+                               'author': author,
+                               'since': times['--since'],
+                               'until': times['--until'],
+                               'limit': limit,
+                               'reply_to': ints['--reply-to'],
+                               'media': media,
+                               'before_id': ints['--before-id'],
+                               'regex': regex})
     _agent_out(resp)
 
 
@@ -1971,51 +2092,26 @@ def _agent_chat_stats(ctx, args, ui):
     words}]} — автор: по убыванию count, день: по возрастанию даты;
     limit — потолок числа групп (по умолчанию 50)."""
     group_by, chat = 'author', None
-    since, until, limit = None, None, 50
+    times = {'--since': None, '--until': None}
+    limit = 50
     i = 0
     while i < len(args):
         a = args[i]
+        # значения и парсинг — в хелперах (перенос дословный)
         if a == '--group-by':
-            if i + 1 >= len(args):
-                raise CommandError('--group-by: author или day')
+            group_by = _hist_group_by(args, i, a)
             i += 1
-            if args[i] not in ('author', 'day'):
-                raise CommandError(
-                    f'--group-by: author или day: {args[i]!r}')
-            group_by = args[i]
         elif a == '--chat':
-            if i + 1 >= len(args):
-                raise CommandError('--chat: нужен ID чата')
+            chat = _hist_int_arg(args, i, a, 'нужен ID чата')
             i += 1
-            try:
-                chat = int(args[i])
-            except ValueError:
-                raise CommandError(
-                    f'--chat: целый номер: {args[i]!r}') from None
         elif a in ('--since', '--until'):
-            if i + 1 >= len(args):
-                raise CommandError(f'{a}: нужно unix-время (число)')
+            times[a] = _hist_float_arg(args, i, a)
             i += 1
-            try:
-                v = float(args[i])
-            except ValueError:
-                raise CommandError(
-                    f'{a}: unix-время (число): {args[i]!r}') from None
-            if a == '--since':
-                since = v
-            else:
-                until = v
         elif a == '--limit':
-            if i + 1 >= len(args):
-                raise CommandError('--limit: нужно число групп')
-            i += 1
-            try:
-                limit = int(args[i])
-            except ValueError:
-                raise CommandError(
-                    f'--limit: целый номер: {args[i]!r}') from None
+            limit = _hist_int_arg(args, i, a, 'нужно число групп')
             if limit < 1:
                 raise CommandError('--limit: положительное целое число')
+            i += 1
         elif a.startswith('-'):
             raise CommandError(f'Неизвестный ключ: {a} (см. help agent)')
         else:
@@ -2025,7 +2121,8 @@ def _agent_chat_stats(ctx, args, ui):
     from . import agentd
     resp = agentd.client_call(ctx.config, 'stats',
                               {'group_by': group_by, 'chat': chat,
-                               'since': since, 'until': until,
+                               'since': times['--since'],
+                               'until': times['--until'],
                                'limit': limit})
     _agent_out(resp)
 
@@ -2761,27 +2858,11 @@ _MEDIA_LIMITS = {'send-photo': 10 * 1024 * 1024,
                  'send-voice': 50 * 1024 * 1024}
 
 
-def _agent_send_media(ctx, sub, args, ui):
-    """agent send-photo|send-file|send-voice|send-sticker — одна квитанция.
-
-    Источник: локальный путь, file_id (bot) или URL (bot, photo/document).
-    Подпись — хвост аргументов после источника. Опции: --reply-to ID,
-    --silent, --type doc|audio (file), --tts «текст» (send-voice: синтез
-    речи в голосовое вместо источника; требует tts setup; текст дублируется
-    подписью, чтобы оставаться в истории).
-    Отправляет демон (сокет-команда send_media): клиент готовит источник
-    (tts-синтез, проверка лимита Bot API), демон — только отправку.
-    Квитанция — JSON {"ok": true, "chat_id", "message_id", "date"}.
-    """
-    api = ctx.api
-    is_user = hasattr(api, 'download_message')   # MTProto user-режим
-    args, silent = _pop_flag(args, ('--silent',))
-    args, reply_to = _pop_opt(args, '--reply-to')
-    args, mtype = _pop_opt(args, '--type')
-    args, tts = _pop_opt(args, '--tts')
-    reply_id = _int_arg([reply_to], 0, '--reply-to') if reply_to else None
-
-    chat, rest = _chat_and_rest(ctx, args)
+def _send_media_source(ctx, sub, rest, tts):
+    """Источник send-*: --tts «текст» — синтез речи (Piper) вместо
+    источника медиа; иначе источник — хвост аргументов. Перенос
+    дословный из _agent_send_media. Возврат (src, caption, tts_tmp)
+    (tts_tmp — для очистки в finally вызывающей стороны)."""
     tts_tmp = None
     if tts:
         # --tts «текст»: синтез речи (Piper) вместо источника медиа
@@ -2805,6 +2886,60 @@ def _agent_send_media(ctx, sub, args, ui):
                 f'{sub}: не указан источник медиа (путь|file_id|URL)')
         src = rest[0]
         caption = ' '.join(rest[1:]).strip() or None
+    return src, caption, tts_tmp
+
+
+def _send_media_kind(sub, src, is_user, mtype):
+    """Вид send_media-запроса (photo/voice/sticker/document) —
+    перенос дословный из _agent_send_media."""
+    if sub == 'send-photo':
+        return 'photo'
+    if sub == 'send-voice':
+        return 'voice'
+    if sub == 'send-sticker':
+        if is_user and not os.path.exists(src):
+            raise CommandError(
+                'стикер по эмодзи/file_id в user-режиме недоступен — '
+                'укажи путь к .webp-файлу')
+        if not os.path.exists(src) and not src.isascii():
+            # эмодзи: Bot API не принимает (только file_id/URL/загрузка)
+            raise CommandError(
+                'Bot API не принимает эмодзи как стикер — '
+                'укажи file_id или путь к .webp-файлу')
+        return 'sticker'
+    # send-file
+    if mtype == 'audio':
+        return 'voice'
+    if mtype in (None, '', 'doc', 'document'):
+        return 'document'
+    raise CommandError(
+        f'--type {mtype!r} для send-file пока не реализован '
+        '(доступно: doc, audio)')
+
+
+def _agent_send_media(ctx, sub, args, ui):
+    """agent send-photo|send-file|send-voice|send-sticker — одна квитанция.
+
+    Источник: локальный путь, file_id (bot) или URL (bot, photo/document).
+    Подпись — хвост аргументов после источника. Опции: --reply-to ID,
+    --silent, --type doc|audio (file), --tts «текст» (send-voice: синтез
+    речи в голосовое вместо источника; требует tts setup; текст дублируется
+    подписью, чтобы оставаться в истории).
+    Отправляет демон (сокет-команда send_media): клиент готовит источник
+    (tts-синтез, проверка лимита Bot API), демон — только отправку.
+    Квитанция — JSON {"ok": true, "chat_id", "message_id", "date"}.
+    """
+    api = ctx.api
+    is_user = hasattr(api, 'download_message')   # MTProto user-режим
+    args, silent = _pop_flag(args, ('--silent',))
+    args, reply_to = _pop_opt(args, '--reply-to')
+    args, mtype = _pop_opt(args, '--type')
+    args, tts = _pop_opt(args, '--tts')
+    reply_id = _int_arg([reply_to], 0, '--reply-to') if reply_to else None
+
+    chat, rest = _chat_and_rest(ctx, args)
+    # источник (tts-синтез или хвост аргументов) — _send_media_source
+    src, caption, tts_tmp = _send_media_source(ctx, sub, rest, tts)
 
     try:
         # размер локального файла (лимит Bot API; user-режим мягче)
@@ -2817,30 +2952,8 @@ def _agent_send_media(ctx, sub, args, ui):
                     f'(лимит {limit // (1024 * 1024)} МБ для {sub} '
                     'в Bot API)')
 
-        if sub == 'send-photo':
-            kind = 'photo'
-        elif sub == 'send-voice':
-            kind = 'voice'
-        elif sub == 'send-sticker':
-            if is_user and not os.path.exists(src):
-                raise CommandError(
-                    'стикер по эмодзи/file_id в user-режиме недоступен — '
-                    'укажи путь к .webp-файлу')
-            if not os.path.exists(src) and not src.isascii():
-                # эмодзи: Bot API не принимает (только file_id/URL/загрузка)
-                raise CommandError(
-                    'Bot API не принимает эмодзи как стикер — '
-                    'укажи file_id или путь к .webp-файлу')
-            kind = 'sticker'
-        else:  # send-file
-            if mtype == 'audio':
-                kind = 'voice'
-            elif mtype in (None, '', 'doc', 'document'):
-                kind = 'document'
-            else:
-                raise CommandError(
-                    f'--type {mtype!r} для send-file пока не реализован '
-                    '(доступно: doc, audio)')
+        # вид запроса — _send_media_kind (перенос дословный)
+        kind = _send_media_kind(sub, src, is_user, mtype)
 
         from . import agentd
         resp = agentd.client_call(ctx.config, 'send_media',
@@ -2854,6 +2967,128 @@ def _agent_send_media(ctx, sub, args, ui):
     finally:
         if tts_tmp:
             shutil.rmtree(tts_tmp, ignore_errors=True)
+
+
+def _sendpoll_options(opts_raw):
+    """--options: разбор + валидация (пустой/дубль/число/длина) —
+    перенос дословный из _agent_send_poll. Возврат списка вариантов."""
+    if not opts_raw:
+        raise CommandError(
+            'send-poll: нужны --options "A|B|C" (2–12 вариантов, '
+            'разделитель — «|»)')
+    options = [o.strip() for o in str(opts_raw).split('|')]
+    if any(not o for o in options):
+        raise CommandError('send-poll: вариант — пустая строка')
+    if len(options) != len(set(options)):
+        raise CommandError('send-poll: дубль варианта')
+    if len(options) < 2 or len(options) > 12:
+        raise CommandError(
+            f'send-poll: нужно 2–12 вариантов '
+            f'(получено {len(options)})')
+    long_opt = next((o for o in options if len(o) > 100), None)
+    if long_opt is not None:
+        raise CommandError(
+            f'send-poll: вариант «{long_opt[:40]}…» слишком длинный '
+            '(лимит 100 символов)')
+    return options
+
+
+def _sendpoll_question(rest):
+    """Вопрос из хвоста аргументов + лимит длины — перенос дословный
+    из _agent_send_poll."""
+    question = ' '.join(rest).strip()
+    if not question:
+        raise CommandError('send-poll: не указан вопрос опроса')
+    if len(question) > 300:
+        raise CommandError(
+            f'send-poll: вопрос слишком длинный ({len(question)} '
+            'симв.; лимит 300)')
+    return question
+
+
+def _sendpoll_correct_idx(part, options):
+    """Один индекс --correct: парсинг + диапазон — перенос дословный
+    из _agent_send_poll."""
+    idx = _int_arg([part], 0, '--correct')
+    if not 0 <= idx < len(options):
+        raise CommandError(
+            f'send-poll: --correct {idx} — индекс вне '
+            f'диапазона вариантов (0..{len(options) - 1})')
+    return idx
+
+
+def _sendpoll_correct_ids(correct, quiz, multi, options):
+    """--correct: 0-based индексы, несколько через запятую (п140) —
+    перенос дословный из _agent_send_poll. Возврат отсортированного
+    множества или None."""
+    correct_ids = None
+    if quiz:
+        if correct is None:
+            raise CommandError(
+                'send-poll: --quiz требует --correct N (индекс '
+                'правильного варианта, 0-based; несколько — через '
+                'запятую)')
+        ids = []
+        for part in str(correct).split(','):
+            part = part.strip()
+            if not part:
+                continue
+            ids.append(_sendpoll_correct_idx(part, options))
+        if not ids:
+            raise CommandError(
+                'send-poll: --correct — индексы не заданы')
+        if len(set(ids)) != len(ids):
+            raise CommandError('send-poll: --correct — дубли индексов')
+        correct_ids = sorted(set(ids))
+        # п140 live-наблюдение: сервер отклоняет викторину с несколькими
+        # правильными без allows_multiple_answers
+        # (QUIZ_CORRECT_ANSWERS_TOO_MUCH)
+        if len(correct_ids) > 1 and not multi:
+            raise CommandError(
+                'send-poll: викторина с несколькими правильными '
+                'ответами требует --multi (allows_multiple_answers; '
+                'иначе сервер отклоняет QUIZ_CORRECT_ANSWERS_TOO_MUCH)')
+    elif correct is not None:
+        raise CommandError('send-poll: --correct — только с --quiz')
+    return correct_ids
+
+
+def _sendpoll_close_ts(close, period_n):
+    """--close: парсинг + взаимоисключение с --period (period_n) +
+    окно валидации — перенос дословный из _agent_send_poll."""
+    close_ts = _int_arg([close], 0, '--close') if close else None
+    if close_ts is not None and period_n is not None:
+        raise CommandError(
+            'send-poll: --period и --close — только одно из '
+            '(лимиты Bot API sendPoll)')
+    if close_ts is not None:
+        now = int(time.time())
+        if not now + 5 <= close_ts <= now + 2628000:
+            raise CommandError(
+                f'send-poll: --close {close_ts} — время закрытия '
+                'должно быть через 5..2628000 секунд от текущего')
+    return close_ts
+
+
+def _sendpoll_texts(explanation, description, quiz):
+    """--explanation/--description: strip + валидация — перенос
+    дословный из _agent_send_poll. Возврат (explanation_s,
+    description_s)."""
+    explanation_s = str(explanation).strip() if explanation else None
+    if explanation_s:
+        if not quiz:
+            raise CommandError(
+                'send-poll: --explanation — только с --quiz')
+        if len(explanation_s) > 200:
+            raise CommandError(
+                f'send-poll: --explanation слишком длинный '
+                f'({len(explanation_s)} симв.; лимит 200)')
+    description_s = str(description).strip() if description else None
+    if description_s and len(description_s) > 1024:
+        raise CommandError(
+            f'send-poll: --description слишком длинный '
+            f'({len(description_s)} симв.; лимит 1024)')
+    return explanation_s, description_s
 
 
 def _agent_send_poll(ctx, args, ui):
@@ -2889,101 +3124,22 @@ def _agent_send_poll(ctx, args, ui):
     args, explanation = _pop_opt(args, '--explanation')
     args, description = _pop_opt(args, '--description')
 
-    if not opts_raw:
-        raise CommandError(
-            'send-poll: нужны --options "A|B|C" (2–12 вариантов, '
-            'разделитель — «|»)')
-    options = [o.strip() for o in str(opts_raw).split('|')]
-    if any(not o for o in options):
-        raise CommandError('send-poll: вариант — пустая строка')
-    if len(options) != len(set(options)):
-        raise CommandError('send-poll: дубль варианта')
-    if len(options) < 2 or len(options) > 12:
-        raise CommandError(
-            f'send-poll: нужно 2–12 вариантов '
-            f'(получено {len(options)})')
-    long_opt = next((o for o in options if len(o) > 100), None)
-    if long_opt is not None:
-        raise CommandError(
-            f'send-poll: вариант «{long_opt[:40]}…» слишком длинный '
-            '(лимит 100 символов)')
-
+    # варианты/вопрос/--correct/--close/тексты — в хелперах
+    # (перенос дословный)
+    options = _sendpoll_options(opts_raw)
     chat, rest = _chat_and_rest(ctx, args)
-    question = ' '.join(rest).strip()
-    if not question:
-        raise CommandError('send-poll: не указан вопрос опроса')
-    if len(question) > 300:
-        raise CommandError(
-            f'send-poll: вопрос слишком длинный ({len(question)} '
-            'симв.; лимит 300)')
-
-    # п140: --correct — 0-based индексы, несколько через запятую
-    correct_ids = None
-    if quiz:
-        if correct is None:
-            raise CommandError(
-                'send-poll: --quiz требует --correct N (индекс '
-                'правильного варианта, 0-based; несколько — через '
-                'запятую)')
-        ids = []
-        for part in str(correct).split(','):
-            part = part.strip()
-            if not part:
-                continue
-            idx = _int_arg([part], 0, '--correct')
-            if not 0 <= idx < len(options):
-                raise CommandError(
-                    f'send-poll: --correct {idx} — индекс вне '
-                    f'диапазона вариантов (0..{len(options) - 1})')
-            ids.append(idx)
-        if not ids:
-            raise CommandError(
-                'send-poll: --correct — индексы не заданы')
-        if len(set(ids)) != len(ids):
-            raise CommandError('send-poll: --correct — дубли индексов')
-        correct_ids = sorted(set(ids))
-        # п140 live-наблюдение: сервер отклоняет викторину с несколькими
-        # правильными без allows_multiple_answers
-        # (QUIZ_CORRECT_ANSWERS_TOO_MUCH)
-        if len(correct_ids) > 1 and not multi:
-            raise CommandError(
-                'send-poll: викторина с несколькими правильными '
-                'ответами требует --multi (allows_multiple_answers; '
-                'иначе сервер отклоняет QUIZ_CORRECT_ANSWERS_TOO_MUCH)')
-    elif correct is not None:
-        raise CommandError('send-poll: --correct — только с --quiz')
+    question = _sendpoll_question(rest)
+    correct_ids = _sendpoll_correct_ids(correct, quiz, multi, options)
     period_n = _int_arg([period], 0, '--period') if period else None
     if period_n is not None and not 5 <= period_n <= 2628000:
         raise CommandError(
             f'send-poll: --period {period_n} — лимит 5..2628000 секунд')
-    close_ts = _int_arg([close], 0, '--close') if close else None
-    if close_ts is not None and period_n is not None:
-        raise CommandError(
-            'send-poll: --period и --close — только одно из '
-            '(лимиты Bot API sendPoll)')
-    if close_ts is not None:
-        now = int(time.time())
-        if not now + 5 <= close_ts <= now + 2628000:
-            raise CommandError(
-                f'send-poll: --close {close_ts} — время закрытия '
-                'должно быть через 5..2628000 секунд от текущего')
+    close_ts = _sendpoll_close_ts(close, period_n)
     reply_id = (_int_arg([reply_to], 0, '--reply-to')
                 if reply_to else None)
     # п140: пояснение викторины и описание опроса
-    explanation_s = str(explanation).strip() if explanation else None
-    if explanation_s:
-        if not quiz:
-            raise CommandError(
-                'send-poll: --explanation — только с --quiz')
-        if len(explanation_s) > 200:
-            raise CommandError(
-                f'send-poll: --explanation слишком длинный '
-                f'({len(explanation_s)} симв.; лимит 200)')
-    description_s = str(description).strip() if description else None
-    if description_s and len(description_s) > 1024:
-        raise CommandError(
-            f'send-poll: --description слишком длинный '
-            f'({len(description_s)} симв.; лимит 1024)')
+    explanation_s, description_s = _sendpoll_texts(explanation,
+                                                   description, quiz)
 
     from . import agentd
     resp = agentd.client_call(ctx.config, 'send_poll',
@@ -3058,6 +3214,69 @@ def _agent_msg_op(ctx, op, args, ui):
                            {'chat': chat, 'mid': mid, 'emoji': emoji})
         _agent_out({'ok': True, 'chat_id': chat, 'message_id': mid,
                     'reaction': emoji})
+
+
+# Субкоманды agent с унифицированной сигнатурой (ctx, rest, ui) —
+# таблица вместо if/elif-цепочки (перенос дословный из cmd_agent)
+_AGENT_SUBS = {
+    'serve': _agent_serve,
+    'poll': _agent_poll,
+    'wait': _agent_wait,
+    'ask': _agent_ask,
+    'typing': _agent_typing,
+    'skip': _agent_skip,
+    'send': _agent_send,
+    'send-later': _agent_send_later,
+    'send-poll': _agent_send_poll,
+    'chats': _agent_chats,
+    'flag': _agent_flag,
+    'strangers': _agent_strangers,
+    'allow-stranger': _agent_allow_stranger,
+    'schedule': _agent_schedule,
+    'export': _agent_export,
+    'status': _agent_status,
+    'tail': _agent_tail,
+    'download': _agent_download,
+    'search': _agent_search,
+    'sent': _agent_sent,
+    'chat-history': _agent_history,
+    'chat-stats': _agent_chat_stats,
+    'batch': _agent_batch,
+    'doctor': _agent_doctor,
+    'stop': _agent_stop,
+    'restart': _agent_restart,
+    'backup': _agent_backup,
+    'restore': _agent_restore,
+}
+
+
+def _agent_dispatch(ctx, sub, rest, ui):
+    """Диспетчеризация субкоманд agent: таблица _AGENT_SUBS +
+    группы с доп. параметром. Перенос дословный из cmd_agent."""
+    handler = _AGENT_SUBS.get(sub)
+    if handler is not None:
+        handler(ctx, rest, ui)
+        return
+    if sub in ('send-photo', 'send-file', 'send-voice', 'send-sticker'):
+        _agent_send_media(ctx, sub, rest, ui)
+    elif sub in ('edit', 'delete', 'react'):
+        _agent_msg_op(ctx, sub, rest, ui)
+    elif sub in ('whitelist-add', 'whitelist-del'):
+        _agent_whitelist(ctx, rest, ui,
+                         'add' if sub == 'whitelist-add' else 'del')
+    elif sub in ('forward', 'copy'):
+        _agent_forward(ctx, rest, ui, sub)
+    elif sub in ('pin', 'unpin', 'pinned'):
+        _agent_pin(ctx, rest, ui, sub)
+    else:
+        raise CommandError(
+            f'Неизвестная субкоманда: {sub}. '
+            'Доступны: serve, poll, wait, ask, send, send-later, typing, '
+            'skip, send-photo, send-file, send-voice, send-sticker, '
+            'edit, delete, react, chats, flag, strangers, '
+            'allow-stranger, export, status, tail, forward, copy, '
+            'download, search, sent, chat-history, chat-stats, batch, doctor, '
+            'pin, unpin, pinned, stop, restart, backup, restore')
 
 
 @command('agent', 'agent <serve|poll|wait|ask|typing|skip|send|send-later|'
@@ -3230,82 +3449,8 @@ def cmd_agent(ctx, args, ui):
                 'agent pinned <chat_id> | '
                 'agent stop | agent restart')
         sub, rest = args[0].lower(), args[1:]
-        if sub == 'serve':
-            _agent_serve(ctx, rest, ui)
-        elif sub == 'poll':
-            _agent_poll(ctx, rest, ui)
-        elif sub == 'wait':
-            _agent_wait(ctx, rest, ui)
-        elif sub == 'ask':
-            _agent_ask(ctx, rest, ui)
-        elif sub == 'typing':
-            _agent_typing(ctx, rest, ui)
-        elif sub == 'skip':
-            _agent_skip(ctx, rest, ui)
-        elif sub == 'send':
-            _agent_send(ctx, rest, ui)
-        elif sub == 'send-later':
-            _agent_send_later(ctx, rest, ui)
-        elif sub in ('send-photo', 'send-file', 'send-voice', 'send-sticker'):
-            _agent_send_media(ctx, sub, rest, ui)
-        elif sub == 'send-poll':
-            _agent_send_poll(ctx, rest, ui)
-        elif sub in ('edit', 'delete', 'react'):
-            _agent_msg_op(ctx, sub, rest, ui)
-        elif sub == 'chats':
-            _agent_chats(ctx, rest, ui)
-        elif sub == 'flag':
-            _agent_flag(ctx, rest, ui)
-        elif sub == 'strangers':
-            _agent_strangers(ctx, rest, ui)
-        elif sub == 'allow-stranger':
-            _agent_allow_stranger(ctx, rest, ui)
-        elif sub in ('whitelist-add', 'whitelist-del'):
-            _agent_whitelist(ctx, rest, ui,
-                             'add' if sub == 'whitelist-add' else 'del')
-        elif sub == 'schedule':
-            _agent_schedule(ctx, rest, ui)
-        elif sub == 'export':
-            _agent_export(ctx, rest, ui)
-        elif sub == 'status':
-            _agent_status(ctx, rest, ui)
-        elif sub == 'tail':
-            _agent_tail(ctx, rest, ui)
-        elif sub == 'download':
-            _agent_download(ctx, rest, ui)
-        elif sub == 'search':
-            _agent_search(ctx, rest, ui)
-        elif sub == 'sent':
-            _agent_sent(ctx, rest, ui)
-        elif sub == 'chat-history':
-            _agent_history(ctx, rest, ui)
-        elif sub == 'chat-stats':
-            _agent_chat_stats(ctx, rest, ui)
-        elif sub == 'batch':
-            _agent_batch(ctx, rest, ui)
-        elif sub == 'doctor':
-            _agent_doctor(ctx, rest, ui)
-        elif sub in ('forward', 'copy'):
-            _agent_forward(ctx, rest, ui, sub)
-        elif sub in ('pin', 'unpin', 'pinned'):
-            _agent_pin(ctx, rest, ui, sub)
-        elif sub == 'stop':
-            _agent_stop(ctx, rest, ui)
-        elif sub == 'restart':
-            _agent_restart(ctx, rest, ui)
-        elif sub == 'backup':
-            _agent_backup(ctx, rest, ui)
-        elif sub == 'restore':
-            _agent_restore(ctx, rest, ui)
-        else:
-            raise CommandError(
-                f'Неизвестная субкоманда: {sub}. '
-                'Доступны: serve, poll, wait, ask, send, send-later, typing, '
-                'skip, send-photo, send-file, send-voice, send-sticker, '
-                'edit, delete, react, chats, flag, strangers, '
-                'allow-stranger, export, status, tail, forward, copy, '
-                'download, search, sent, chat-history, chat-stats, batch, doctor, '
-                'pin, unpin, pinned, stop, restart, backup, restore')
+        # диспетчеризация субкоманд — _agent_dispatch (перенос дословный)
+        _agent_dispatch(ctx, sub, rest, ui)
     except (CommandError, TelegramError) as e:
         _agent_out({'ok': False, 'error': str(e)})
         ctx.exit_code = 1
@@ -3335,6 +3480,35 @@ def _members_report(api, chat, limit, ui, buf):
     печатаем число и знакомых из сессии chatting (buf; в основном
     режиме buf=None — только число).
     """
+    def no_list_report():
+        """Списка нет (bot-режим или запрос не удался): число +
+        знакомые из этой сессии (buf). Перенос дословный из хвоста
+        _members_report."""
+        try:
+            n = api.get_chat_member_count(chat)
+            ui.success(f'Участников: {n}')
+        except TelegramError:
+            ui.warn('Число участников недоступно (в личном чате его нет)')
+        seen = []            # порядок встречи (для вывода)
+        seen_set = set()     # membership O(1) вместо скана списка
+        for e in (buf or ()):
+            w = e.get('who')
+            if w and w not in seen_set:
+                seen_set.add(w)
+                seen.append(w)
+        if not seen:
+            if not can_list:
+                ui.dim('Bot API не отдаёт список участников чата')
+            return
+        src = ('Telegram участников не вернул — знакомые из этой сессии:'
+               if can_list else
+               'Bot API список не отдаёт — знакомые из этой сессии:')
+        ui.dim(src)
+        for w in seen[:limit]:
+            ui.print('  ' + w)
+        if len(seen) > limit:
+            ui.dim(f'  ...и ещё {len(seen) - limit}')
+
     can_list = hasattr(api, 'list_chat_members')
     shown = []
     if can_list:
@@ -3354,30 +3528,7 @@ def _members_report(api, chat, limit, ui, buf):
             ui.dim(f'  Всего: {total}, показаны {len(shown)}')
         return
     # списка нет (bot-режим или запрос не удался): число + знакомые
-    try:
-        n = api.get_chat_member_count(chat)
-        ui.success(f'Участников: {n}')
-    except TelegramError:
-        ui.warn('Число участников недоступно (в личном чате его нет)')
-    seen = []            # порядок встречи (для вывода)
-    seen_set = set()     # membership O(1) вместо скана списка
-    for e in (buf or ()):
-        w = e.get('who')
-        if w and w not in seen_set:
-            seen_set.add(w)
-            seen.append(w)
-    if not seen:
-        if not can_list:
-            ui.dim('Bot API не отдаёт список участников чата')
-        return
-    src = ('Telegram участников не вернул — знакомые из этой сессии:'
-           if can_list else
-           'Bot API список не отдаёт — знакомые из этой сессии:')
-    ui.dim(src)
-    for w in seen[:limit]:
-        ui.print('  ' + w)
-    if len(seen) > limit:
-        ui.dim(f'  ...и ещё {len(seen) - limit}')
+    no_list_report()
 
 
 def _downloads_from_registry():

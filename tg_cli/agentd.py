@@ -175,6 +175,145 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
     # __init__) реестра нет — хелперы _rt_save_* — no-op.
     _rt = None
 
+    def _init_user_login(self):
+        """Dual-режим (USER_ASISTANCE.md §9, решение владельца
+        2026-12-20): user_login_enabled — демон стартует с постоянным
+        user-клиентом (Telethon) в дополнение к боту. Валидация как у
+        харнеса: enabled без api_id/api_hash — отказ старта; сессии
+        нет/невалидна — деградация (bot-only + маркер статуса), старт
+        не отказываем. Подключение — в фоне (run → _user_login_start):
+        сеть не блокирует запуск бота. Перенос дословный из
+        __init__."""
+        self.user_api = None
+        # disabled|connecting|connected|awaiting_login|error
+        self._user_state = 'disabled'
+        self._user_info = None      # {'id', 'first_name', 'username'}
+        self._user_me = None        # get_me аккаунта (автор исход. от аккаунта)
+        self._user_error = None     # текст последней ошибки (состояние error)
+        self._user_drained = 0      # вычерпано user-апдейтов (дренаж, §5.1)
+        self._user_thread = None
+        if self.cfg.user_login_enabled:
+            if not (self.cfg.user_api_id and self.cfg.user_api_hash):
+                err = ('user_login_enabled задан, но нет api_id/api_hash: '
+                       'сохрани реквизиты — user api <api_id> <api_hash> '
+                       '(my.telegram.org)')
+                self.log.error('демон: user login — %s', err)
+                raise CommandError(f'user login: {err}')
+            if getattr(self.ctx, 'demo', False):
+                # Демо: офлайн-симуляция — user-клиент не поднимаем
+                self.log.info('демон: user login — демо-режим, '
+                              'user-клиент не поднимается')
+            else:
+                self._user_state = 'connecting'
+
+    def _init_harness(self):
+        """Конструкция харнеса при enabled: workdir, файл сессий,
+        схемы инструментов, LLM-клиенты, Harness, MCP-менеджер,
+        потолок websearch. Перенос дословный из __init__."""
+        if not self.cfg.harness_enabled:
+            return
+        # harness.workdir (баг-репорт владельца 2026-12-23): каталога
+        # нет — создаём (с родительскими); сбой создания (права,
+        # некорректный путь) старт НЕ блокирует — warning в журнал,
+        # демон запускается как обычно
+        _wd = self.cfg.harness_workdir
+        if not os.path.isdir(_wd):
+            try:
+                Path(_wd).mkdir(parents=True, exist_ok=True)
+                self.log.info('демон: harness workdir создан: %s', _wd)
+            except (OSError, ValueError) as e:
+                self.log.warning('демон: harness workdir не создан'
+                                 ' (%s): %s — старт не блокируется',
+                                 _wd, e)
+        # Файл сессий: harness.session_path из конфига или дефолт
+        # рядом с конфигом (относительный путь разрешается от
+        # каталога конфига — Config.harness_session_path)
+        session_file = (self.cfg.harness_session_path or
+                        str(Path(self.cfg.path).parent / 'harness.session'))
+        # Схемы инструментов: КОПИЯ модульного списка (MCP-план,
+        # фаза 3) — менеджер MCP добавляет свои схемы в копию
+        # на месте (sink); модульный HARNESS_TOOL_SCHEMAS не
+        # мутируем — тесты его импортируют
+        self._tool_schemas = list(HARNESS_TOOL_SCHEMAS)
+        # Модель суммаризации (фаза 5): второй клиент тем же
+        # endpoint; не задана — None (фолбэк на клиент сессии)
+        _summary_client = None
+        _cm = self.cfg.harness_compaction_model
+        if _cm:
+            _summary_client = LLMClient(
+                self.cfg.harness_base_url, self.cfg.harness_api_key,
+                _cm, temperature=self.cfg.harness_temperature)
+        # Клиент сессии: ручка LLMAbort — жёсткое прерывание
+        # блокирующего вызова (п50): /stop закрывает сокет;
+        # температура (п57) — дефолт 0.5, харнес всегда шлёт
+        _llm_client = LLMClient(
+            self.cfg.harness_base_url, self.cfg.harness_api_key,
+            self.cfg.harness_model,
+            temperature=self.cfg.harness_temperature)
+        self._harness_abort = _llm_client.abort
+        self.harness = Harness(
+            _llm_client,
+            sessions=SessionStore(
+                Path(session_file),
+                max_bytes=self.cfg.harness_session_max_mb * 1024 * 1024,
+                retention_days=self.cfg.harness_session_retention_days),
+            max_iters=self.cfg.harness_max_iters,
+            # Уровень усилия размышлений (п111): шлётся только
+            # ходами админа (решение владельца 2026-12-24)
+            reasoning_effort=self.cfg.harness_reasoning_effort,
+            prompts=self.cfg.harness_prompts,
+            # Инструкции AGENTS.md (2026-12-21, вариант А по образцу
+            # opencode): глобальный файл по умолчанию — AGENTS.md
+            # рядом с конфигом (нет файла — молча пропускается)
+            agents_md=self.cfg.harness_agents_md,
+            agents_md_global=(self.cfg.harness_agents_md_global or
+                              str(Path(self.cfg.path).parent
+                                  / 'AGENTS.md')),
+            agents_md_extra=self.cfg.harness_agents_md_extra,
+            workdir=self.cfg.harness_workdir,
+            budget=TokenBudget(self.cfg.harness_token_cap_per_day),
+            context_tokens_user=self.cfg.harness_context_tokens_user,
+            context_tokens_admin=self.cfg.harness_context_tokens_admin,
+            compact_keep=self.cfg.harness_compact_keep,
+            background=self.cfg.harness_compaction_background,
+            compact_buffer=self.cfg.harness_compact_buffer,
+            summary_client=_summary_client,
+            executor=self._harness_tool,
+            tool_schemas=self._tool_schemas,
+            # Счётчики токенов выживают рестарт (п92 → реестр:
+            # решение владельца 2026-12-25, файл harness.usage.json
+            # упразднён): meta harness_usage в runtime.db рядом с
+            # конфигом; запись — периодически (_counter_tick) +
+            # при выключении демона (shutdown)
+            usage_store=self.cfg.runtime,
+            # п50: чекпоинт жёсткого прерывания — событие
+            # chat-scoped (_check_interrupt ставит только при
+            # совпадении чата хода)
+            interrupt_check=self._harness_interrupted)
+        # MCP (HARNESS.md «MCP: план поддержки», фазы 3-4):
+        # настроенные локальные stdio-серверы; старт
+        # асинхронный (потоки-супервайзеры; ход ждёт новые
+        # серверы grace'ом — wait_grace в _harness_loop); отказ
+        # сервера — backoff-повторы, остальные стартуют.
+        # Отложенные тулзы: mcp-config.jsonc рядом с конфигом
+        # (JSONC; п124 2026-12-26 — переименование из
+        # harness.mcp.json, миграция при старте; TTL 30 дней)
+        self._mcp = McpManager(
+            self.cfg.harness_mcp,
+            call_timeout=self.cfg.harness_mcp_call_timeout,
+            workdir=self.cfg.harness_workdir,
+            base_schemas=self._tool_schemas,
+            sink=self._tool_schemas,
+            retained_path=(Path(self.cfg.path).parent
+                           / 'mcp-config.jsonc'))
+        self._mcp.start_all()
+        # Дневной потолок websearch (п48): счётчик в памяти,
+        # сброс при рестарте — как TokenBudget; инструменты
+        # только у админа — по-user счётчик не нужен
+        self._web_search_budget = WebSearchBudget(
+            self.cfg.harness_websearch_max_per_day)
+        self._harness_q = queue.Queue()
+
     def __init__(self, ctx, filt_allow, mode, offset=None,
                  restart_report_from=None, restart_continue_chat=None):
         self.ctx = ctx
@@ -234,34 +373,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         w = self._throttle_warning()
         if w:
             self.log.warning('%s', w)
-        # Dual-режим (USER_ASISTANCE.md §9, решение владельца
-        # 2026-12-20): user_login_enabled — демон стартует с постоянным
-        # user-клиентом (Telethon) в дополнение к боту. Валидация как у
-        # харнеса: enabled без api_id/api_hash — отказ старта; сессии
-        # нет/невалидна — деградация (bot-only + маркер статуса), старт
-        # не отказываем. Подключение — в фоне (run → _user_login_start):
-        # сеть не блокирует запуск бота.
-        self.user_api = None
-        # disabled|connecting|connected|awaiting_login|error
-        self._user_state = 'disabled'
-        self._user_info = None      # {'id', 'first_name', 'username'}
-        self._user_me = None        # get_me аккаунта (автор исход. от аккаунта)
-        self._user_error = None     # текст последней ошибки (состояние error)
-        self._user_drained = 0      # вычерпано user-апдейтов (дренаж, §5.1)
-        self._user_thread = None
-        if self.cfg.user_login_enabled:
-            if not (self.cfg.user_api_id and self.cfg.user_api_hash):
-                err = ('user_login_enabled задан, но нет api_id/api_hash: '
-                       'сохрани реквизиты — user api <api_id> <api_hash> '
-                       '(my.telegram.org)')
-                self.log.error('демон: user login — %s', err)
-                raise CommandError(f'user login: {err}')
-            if getattr(self.ctx, 'demo', False):
-                # Демо: офлайн-симуляция — user-клиент не поднимаем
-                self.log.info('демон: user login — демо-режим, '
-                              'user-клиент не поднимается')
-            else:
-                self._user_state = 'connecting'
+        # Dual-режим (USER_ASISTANCE.md §9) — состояние и валидация
+        # user-клиента: перенос дословный в _init_user_login
+        self._init_user_login()
         # Состояние в памяти (под lock)
         self.lock = threading.RLock()
         self.cond = threading.Condition(self.lock)
@@ -447,108 +561,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # Ответ getMe для истории исходящих (фаза 3): id + имя
         # автора; None — ещё не получен (сбой — повтор на отправке)
         self._bot_me = None
-        if self.cfg.harness_enabled:
-            # harness.workdir (баг-репорт владельца 2026-12-23): каталога
-            # нет — создаём (с родительскими); сбой создания (права,
-            # некорректный путь) старт НЕ блокирует — warning в журнал,
-            # демон запускается как обычно
-            _wd = self.cfg.harness_workdir
-            if not os.path.isdir(_wd):
-                try:
-                    Path(_wd).mkdir(parents=True, exist_ok=True)
-                    self.log.info('демон: harness workdir создан: %s', _wd)
-                except (OSError, ValueError) as e:
-                    self.log.warning('демон: harness workdir не создан'
-                                     ' (%s): %s — старт не блокируется',
-                                     _wd, e)
-            # Файл сессий: harness.session_path из конфига или дефолт
-            # рядом с конфигом (относительный путь разрешается от
-            # каталога конфига — Config.harness_session_path)
-            session_file = (self.cfg.harness_session_path or
-                            str(Path(self.cfg.path).parent / 'harness.session'))
-            # Схемы инструментов: КОПИЯ модульного списка (MCP-план,
-            # фаза 3) — менеджер MCP добавляет свои схемы в копию
-            # на месте (sink); модульный HARNESS_TOOL_SCHEMAS не
-            # мутируем — тесты его импортируют
-            self._tool_schemas = list(HARNESS_TOOL_SCHEMAS)
-            # Модель суммаризации (фаза 5): второй клиент тем же
-            # endpoint; не задана — None (фолбэк на клиент сессии)
-            _summary_client = None
-            _cm = self.cfg.harness_compaction_model
-            if _cm:
-                _summary_client = LLMClient(
-                    self.cfg.harness_base_url, self.cfg.harness_api_key,
-                    _cm, temperature=self.cfg.harness_temperature)
-            # Клиент сессии: ручка LLMAbort — жёсткое прерывание
-            # блокирующего вызова (п50): /stop закрывает сокет;
-            # температура (п57) — дефолт 0.5, харнес всегда шлёт
-            _llm_client = LLMClient(
-                self.cfg.harness_base_url, self.cfg.harness_api_key,
-                self.cfg.harness_model,
-                temperature=self.cfg.harness_temperature)
-            self._harness_abort = _llm_client.abort
-            self.harness = Harness(
-                _llm_client,
-                sessions=SessionStore(
-                    Path(session_file),
-                    max_bytes=self.cfg.harness_session_max_mb * 1024 * 1024,
-                    retention_days=self.cfg.harness_session_retention_days),
-                max_iters=self.cfg.harness_max_iters,
-                # Уровень усилия размышлений (п111): шлётся только
-                # ходами админа (решение владельца 2026-12-24)
-                reasoning_effort=self.cfg.harness_reasoning_effort,
-                prompts=self.cfg.harness_prompts,
-                # Инструкции AGENTS.md (2026-12-21, вариант А по образцу
-                # opencode): глобальный файл по умолчанию — AGENTS.md
-                # рядом с конфигом (нет файла — молча пропускается)
-                agents_md=self.cfg.harness_agents_md,
-                agents_md_global=(self.cfg.harness_agents_md_global or
-                                  str(Path(self.cfg.path).parent
-                                      / 'AGENTS.md')),
-                agents_md_extra=self.cfg.harness_agents_md_extra,
-                workdir=self.cfg.harness_workdir,
-                budget=TokenBudget(self.cfg.harness_token_cap_per_day),
-                context_tokens_user=self.cfg.harness_context_tokens_user,
-                context_tokens_admin=self.cfg.harness_context_tokens_admin,
-                compact_keep=self.cfg.harness_compact_keep,
-                background=self.cfg.harness_compaction_background,
-                compact_buffer=self.cfg.harness_compact_buffer,
-                summary_client=_summary_client,
-                executor=self._harness_tool,
-                tool_schemas=self._tool_schemas,
-                # Счётчики токенов выживают рестарт (п92 → реестр:
-                # решение владельца 2026-12-25, файл harness.usage.json
-                # упразднён): meta harness_usage в runtime.db рядом с
-                # конфигом; запись — периодически (_counter_tick) +
-                # при выключении демона (shutdown)
-                usage_store=self.cfg.runtime,
-                # п50: чекпоинт жёсткого прерывания — событие
-                # chat-scoped (_check_interrupt ставит только при
-                # совпадении чата хода)
-                interrupt_check=self._harness_interrupted)
-            # MCP (HARNESS.md «MCP: план поддержки», фазы 3-4):
-            # настроенные локальные stdio-серверы; старт
-            # асинхронный (потоки-супервайзеры; ход ждёт новые
-            # серверы grace'ом — wait_grace в _harness_loop); отказ
-            # сервера — backoff-повторы, остальные стартуют.
-            # Отложенные тулзы: mcp-config.jsonc рядом с конфигом
-            # (JSONC; п124 2026-12-26 — переименование из
-            # harness.mcp.json, миграция при старте; TTL 30 дней)
-            self._mcp = McpManager(
-                self.cfg.harness_mcp,
-                call_timeout=self.cfg.harness_mcp_call_timeout,
-                workdir=self.cfg.harness_workdir,
-                base_schemas=self._tool_schemas,
-                sink=self._tool_schemas,
-                retained_path=(Path(self.cfg.path).parent
-                               / 'mcp-config.jsonc'))
-            self._mcp.start_all()
-            # Дневной потолок websearch (п48): счётчик в памяти,
-            # сброс при рестарте — как TokenBudget; инструменты
-            # только у админа — по-user счётчик не нужен
-            self._web_search_budget = WebSearchBudget(
-                self.cfg.harness_websearch_max_per_day)
-            self._harness_q = queue.Queue()
+        # Конструкция харнеса при enabled (workdir, сессии, схемы,
+        # LLM-клиенты, MCP, потолок websearch): перенос дословный
+        # в _init_harness
+        self._init_harness()
         # Реестр рантайм-данных (п108.2, решение владельца
         # 2026-12-25): демон — писатель банов/счётчиков хак-попыток,
         # незнакомцев и очереди отложенной отправки; состояние
@@ -625,6 +641,32 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         self.log.info('harness: шелл выбран: %s', exe)
         return exe
 
+    def _poll_fetch(self):
+        """get_updates с терпимостью к таймауту (сеть молчит —
+        продолжаем сидеть). Перенос дословный из run. Возврат
+        (ups, err)."""
+        try:
+            return self.api.get_updates(offset=self.offset, timeout=2,
+                                        limit=100, socket_timeout=5,
+                                        allowed_updates=ALLOWED_UPDATES), None
+        except TelegramError as e:
+            if getattr(e, 'is_timeout', False):
+                return [], None       # сеть молчит — продолжаем сидеть
+            return None, e            # сбой API — к обработчику ниже
+
+    def _poll_count_empty(self, new):
+        """Счётчик подряд пустых опросов + решение демо-останова —
+        перенос дословный из run. Возврат True — демо остановлено
+        (break из цикла)."""
+        if new:
+            self.empty = 0
+            return False
+        self.empty += 1
+        if self.ctx.demo and self.empty >= 2:
+            self._stop_reason = 'демо: апдейты закончились'
+            return True
+        return False
+
     # ---- жизненный цикл ------------------------------------------------------
 
     def run(self):
@@ -700,28 +742,13 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 self._schedule_tick()
                 # Счётчики токенов (п92): периодическое сохранение
                 self._counter_tick()
-                err = None
-                try:
-                    ups = self.api.get_updates(offset=self.offset, timeout=2,
-                                               limit=100, socket_timeout=5,
-                                               allowed_updates=ALLOWED_UPDATES)
-                except TelegramError as e:
-                    if getattr(e, 'is_timeout', False):
-                        ups = []       # сеть молчит — продолжаем сидеть
-                    else:
-                        ups, err = None, e   # сбой API — к обработчику ниже
+                ups, err = self._poll_fetch()
                 if ups is not None:
                     try:
                         new = self._process_updates(ups)
                         self.fails, self.last_error = 0, None
-                        if new:
-                            self.empty = 0
-                        else:
-                            self.empty += 1
-                            if self.ctx.demo and self.empty >= 2:
-                                self._stop_reason = \
-                                    'демо: апдейты закончились'
-                                break  # демо: апдейты закончились
+                        if self._poll_count_empty(new):
+                            break  # демо: апдейты закончились
                         continue
                     except Exception as e:   # сбой обработки — тоже переживаем
                         err = e
@@ -881,6 +908,52 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             threading.Thread(target=self._user_drain_loop,
                              daemon=True).start()
 
+    def _drain_log_actions(self, items):
+        """п102 (решение владельца 2026-12-25): служебные события
+        (ChatAction — участник пришёл/вышел/исключён, чат создан) →
+        журнал, НЕЗАВИСИМО от chat_history: в историю служебные не
+        пишем (решение владельца), но журнал пишется и при выключен
+        зеркале. Свой аккаунт покинул чат — WARNING (владелец должен
+        узнать, почему чат молчит). Перенос дословный из
+        _user_drain_once."""
+        for u in items:
+            if isinstance(u, dict) and u.get('chat_action') is not None:
+                with self.lock:
+                    uid = (getattr(self, '_user_info', None)
+                           or {}).get('id')
+                rec = _chat_action_log(u['chat_action'], uid)
+                if rec is not None:
+                    if rec[0] == 'warning':
+                        self.log.warning(rec[1])
+                    else:
+                        self.log.info(rec[1])
+
+    def _drain_mirror_items(self, items, ch):
+        """Зеркало user-чатов в историю (ch) — перенос дословный из
+        _user_drain_once. Гейт (_chathistory + mirror-флаг) — у
+        вызывающей стороны."""
+        for u in items:
+            if not isinstance(u, dict):
+                continue
+            if 'chat_action' in u:
+                continue   # п102: служебное — только журнал
+            try:
+                d = _agent_msg(u, allow_out=True)
+            except Exception:
+                continue
+            if d is None or d.get('ttl'):
+                continue
+            # исходящее (телефон владельца): отправка самого
+            # демона уже записана (_chathistory_record_out) —
+            # зеркальная запись того же сообщения была бы
+            # дублем; правки пишем всегда (аудит, как у входящих)
+            if (d.get('out') and not d.get('edited')
+                    and ch.has(d.get('chat_id'),
+                               d.get('message_id'))):
+                continue
+            d['account'] = 'user'
+            ch.record(d)
+
     def _user_drain_once(self):
         """Один виток дренажа очереди user-апдейтов (число вычерпанного).
 
@@ -912,47 +985,15 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         if not items:
             return 0
         n = len(items)
-        # п102 (решение владельца 2026-12-25): служебные события
-        # (ChatAction — участник пришёл/вышел/исключён, чат создан) →
-        # журнал, НЕЗАВИСИМО от chat_history: в историю служебные не
-        # пишем (решение владельца), но журнал пишется и при выключен
-        # зеркале. Свой аккаунт покинул чат — WARNING (владелец должен
-        # узнать, почему чат молчит)
-        for u in items:
-            if isinstance(u, dict) and u.get('chat_action') is not None:
-                with self.lock:
-                    uid = (getattr(self, '_user_info', None)
-                           or {}).get('id')
-                rec = _chat_action_log(u['chat_action'], uid)
-                if rec is not None:
-                    if rec[0] == 'warning':
-                        self.log.warning(rec[1])
-                    else:
-                        self.log.info(rec[1])
+        # п102: служебные события → журнал (_drain_log_actions,
+        # перенос дословный)
+        self._drain_log_actions(items)
         ch = getattr(self, '_chathistory', None)
         if (ch is not None
                 and getattr(self.cfg, 'harness_mirror_user_chats', True)):
-            for u in items:
-                if not isinstance(u, dict):
-                    continue
-                if 'chat_action' in u:
-                    continue   # п102: служебное — только журнал
-                try:
-                    d = _agent_msg(u, allow_out=True)
-                except Exception:
-                    continue
-                if d is None or d.get('ttl'):
-                    continue
-                # исходящее (телефон владельца): отправка самого
-                # демона уже записана (_chathistory_record_out) —
-                # зеркальная запись того же сообщения была бы
-                # дублем; правки пишем всегда (аудит, как у входящих)
-                if (d.get('out') and not d.get('edited')
-                        and ch.has(d.get('chat_id'),
-                                   d.get('message_id'))):
-                    continue
-                d['account'] = 'user'
-                ch.record(d)
+            # зеркало user-чатов в историю (_drain_mirror_items,
+            # перенос дословный)
+            self._drain_mirror_items(items, ch)
         with self.lock:
             self._user_drained += n
         return n
@@ -1025,6 +1066,168 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
 
     # ---- обработка апдейтов (главный поток) ------------------------------------
 
+    def _log_service_event(self, u):
+        """п102 (решение владельца 2026-12-25): служебные события
+        жизни чата → журнал (до фильтра _agent_msg: служебные
+        сообщения без контента он отсеивает молча). В inbox и
+        харнес не кладём, в chat_history не пишем — только
+        журнал; поток дальше идёт как прежде (у служебного
+        апдейта _agent_msg — None). Перенос дословный из
+        _process_updates."""
+        svc = _service_event(u)
+        if svc is not None:
+            if svc[0] == 'warning':
+                self.log.warning(svc[1])
+            else:
+                self.log.info(svc[1])
+
+    def _update_filtered(self, aid_s, d):
+        """Пре-фильтры: бан за промпт-хаки, белый список (ТОЛЬКО
+        АВТОРЫ), лимит спама (п20). Перенос дословный из
+        _process_updates. True — сообщение отброшено (continue в
+        цикле вызывающего)."""
+        # Бан за промпт-хаки — ДО любых фильтров и обработки:
+        # сообщения забаненного автора молча отбрасываются: без
+        # записи, без счётчиков, без логирования, без реакции
+        # (нажатия его кнопок отвечаем — «крутилку» гасим)
+        if aid_s is not None and aid_s in self.banned:
+            return True
+        # Белый список: filt_allow — ТОЛЬКО АВТОРЫ (решение
+        # владельца 2026-12-19: чат-записи двери не открывают,
+        # каждый автор добавляется лично; раньше сверяли «чат ИЛИ
+        # автор»). Админы и временно разрешённые незнакомцы
+        # проходят всегда — поэтому админ не может попасть в
+        # список незнакомцев (запись ниже до админов не доходит)
+        if self.filt_allow is not None:
+            if not ((aid_s is not None and aid_s in self.filt_allow)
+                    or (aid_s is not None
+                        and aid_s == self.owner_id)
+                    or (aid_s is not None
+                        and aid_s in self.stranger_ok)):
+                # Незнакомец: сообщение не записывается; автор один
+                # раз запоминается (id + имя) — без счётчика и фрагментов
+                if aid_s is not None:
+                    with self.lock:
+                        if aid_s not in self.strangers:
+                            self.strangers[aid_s] = {
+                                'name': d.get('author'),
+                                'first_seen': time.time()}
+                            self.log.info('незнакомец: author=%s имя=%r',
+                                          aid_s, d.get('author'))
+                            # Реестр (п108.2): незнакомец
+                            # переживает рестарт
+                            self._rt_save_strangers()
+                return True   # нет в белом списке
+        # Лимит спама (п20): не более spam_max_per_min сообщений от
+        # одного автора в минуту (окно 60 с); сверх — отбрасываются
+        # со счётчиком (spam_drops — видно в agent status). Админам
+        # не применяется: сообщения владельца — не спам; незнакомцы
+        # уже отфильтрованы выше и лимит не тратят.
+        if aid_s is not None and aid_s != self.owner_id:
+            if not self._spam_ok(aid_s):
+                with self.lock:
+                    n = self.spam_drops.get(aid_s, 0) + 1
+                    self.spam_drops[aid_s] = n
+                    first = n == 1
+                if first:
+                    self.log.warning(
+                        'spam: автор=%s превысил лимит (%s/мин) — '
+                        'сообщения отбрасываются (счётчик в статусе)',
+                        aid_s, self.cfg.spam_max_per_min)
+                return True
+        return False
+
+    def _index_media(self, cid_s, d):
+        """Индекс медиа для agent download: file_id запоминается для
+        сообщения (запись inbox могла уже быть прочитана poll/wait —
+        файл по требованию всё равно доступен). Перенос дословный из
+        _process_updates."""
+        if (d.get('file_id') and cid_s is not None
+                and d.get('message_id') is not None):
+            with self.lock:
+                if len(self.media_index) >= MEDIA_INDEX_CAP:
+                    self.media_index.pop(next(iter(self.media_index)))
+                self.media_index[
+                    f'{cid_s}:{d["message_id"]}'] = d['file_id']
+
+    def _consume_commands(self, cid_s, d):
+        """Стоп-слово/подтверждение (п95) + собственные команды
+        демона (п128). Перенос дословный из _process_updates.
+        Возврат consumed."""
+        # Стоп-слово (решение владельца, 2026-12-17): текст сообщения
+        # админа начинается со стоп-слова → флаг прерывания + жёсткое
+        # прерывание сессии OpenCode (в фоне). Само сообщение
+        # записывается в inbox как обычно — флаг доедет квитанцией
+        # следующего poll/wait
+        consumed = False          # п95: /ok /cancel / кнопка задачи
+        if d['admin']:
+            self._check_interrupt(d)
+            consumed = self._confirm_resolve(d)
+        elif d.get('chat_type') == 'private':
+            # /stop пользователя (решение владельца 2026-12-22):
+            # в личном чате стоп-слово работает у любого — только
+            # жёсткое прерывание, chat-scoped (рвёт ход СВОЕГО
+            # чата); soft-флаг (квитанция poll/wait) — только
+            # админ. В группах — только админ (как раньше)
+            self._check_interrupt(d, soft=False)
+        if not consumed:
+            # п128: собственные команды демона (реестр
+            # DAEMON_COMMANDS) — квитанции без LLM: потребляются
+            # ДО inbox/харнеса, работают при ЛЮБОМ состоянии
+            # харнеса (аудит — chat_history пишется ниже)
+            consumed = self._daemon_native_command(cid_s, d)
+        return consumed
+
+    def _poll_kbd_drop(self, d, consumed):
+        """п119: опрос отвечен — гасим клавиатуру (best-effort,
+        до записи в inbox: ответ дальше обрабатывается как
+        обычно — отдельным ходом). Триггеры: нажатие кнопки
+        (callback) и ЛЮБОЕ сообщение в чате с открытым
+        опросом (кроме слэш-команд; решение владельца
+        2026-12-25, вариант 1: любое сообщение — либо ответ
+        на опрос, либо запрос о завершении — кнопки в любом
+        случае не нужны; опрос — короткая сессия
+        «вопрос→ответ», голые ответы без цитаты — норма).
+        Перенос дословный из _process_updates."""
+        if not consumed:
+            if d.get('type') == 'callback':
+                self._drop_poll_kbd(d.get('chat_id'),
+                                    d.get('message_id'))
+            elif not str(d.get('text') or '').startswith('/'):
+                self._drop_poll_chat_kbd(d.get('chat_id'))
+
+    def _record_inbox(self, d, line_b, room):
+        """Запись в inbox под жёстким потолком (перепроверка под
+        lock). Перенос дословный из _process_updates."""
+        if room:
+            with self.lock:
+                if not self._room(line_b):
+                    self.dropped += 1
+                else:
+                    self.inbox.append(d)
+                    self.inbox_bytes += line_b
+                    self.received += 1
+                    self.cond.notify_all()
+        else:
+            with self.lock:
+                self.dropped += 1
+
+    def _harness_offer(self, cid_s, d):
+        """Харнес получает сообщение независимо от ёмкости inbox:
+        inbox — аудит, харнес — ответ. Выключен — harness None,
+        поведение демона как раньше. Перенос дословный из
+        _process_updates."""
+        if self.harness is None:
+            return
+        if self._group_addressed(d):
+            self._harness_enqueue(cid_s, d)
+        else:
+            # п68: групповое сообщение не адресовано боту — ход
+            # не запускается (запись inbox остаётся — аудит)
+            self.log.info('harness: чат=%s сообщение=%s не '
+                          'адресовано боту — пропуск',
+                          cid_s, d.get('message_id'))
+
     def _process_updates(self, ups):
         """Апдейты → inbox (белый список, баны, незнакомцы, маркер admin).
 
@@ -1036,18 +1239,9 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             new += 1
             with self.lock:
                 self.raw_ring.append(u)   # сырой апдейт — в кольцо (tail)
-            # п102 (решение владельца 2026-12-25): служебные события
-            # жизни чата → журнал (до фильтра _agent_msg: служебные
-            # сообщения без контента он отсеивает молча). В inbox и
-            # харнес не кладём, в chat_history не пишем — только
-            # журнал; поток дальше идёт как прежде (у служебного
-            # апдейта _agent_msg — None)
-            svc = _service_event(u)
-            if svc is not None:
-                if svc[0] == 'warning':
-                    self.log.warning(svc[1])
-                else:
-                    self.log.info(svc[1])
+            # п102: служебные события жизни чата → журнал
+            # (_log_service_event, перенос дословный)
+            self._log_service_event(u)
             if u.get('callback_query'):
                 # нажатие кнопки отвечаем всегда (даже если чат
                 # отфильтрован сессией) — иначе «крутилка» вечная
@@ -1059,65 +1253,14 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                      if d.get('chat_id') is not None else None)
             aid_s = (str(d['author_id'])
                      if d.get('author_id') is not None else None)
-            # Бан за промпт-хаки — ДО любых фильтров и обработки:
-            # сообщения забаненного автора молча отбрасываются: без
-            # записи, без счётчиков, без логирования, без реакции
-            # (нажатия его кнопок отвечаем — «крутилку» гасим)
-            if aid_s is not None and aid_s in self.banned:
+            # Пре-фильтры: бан за промпт-хаки, белый список (ТОЛЬКО
+            # АВТОРЫ), лимит спама — _update_filtered (перенос
+            # дословный); True — сообщение отброшено
+            if self._update_filtered(aid_s, d):
                 continue
-            # Белый список: filt_allow — ТОЛЬКО АВТОРЫ (решение
-            # владельца 2026-12-19: чат-записи двери не открывают,
-            # каждый автор добавляется лично; раньше сверяли «чат ИЛИ
-            # автор»). Админы и временно разрешённые незнакомцы
-            # проходят всегда — поэтому админ не может попасть в
-            # список незнакомцев (запись ниже до админов не доходит)
-            if self.filt_allow is not None:
-                if not ((aid_s is not None and aid_s in self.filt_allow)
-                        or (aid_s is not None
-                            and aid_s == self.owner_id)
-                        or (aid_s is not None
-                            and aid_s in self.stranger_ok)):
-                    # Незнакомец: сообщение не записывается; автор один
-                    # раз запоминается (id + имя) — без счётчика и фрагментов
-                    if aid_s is not None:
-                        with self.lock:
-                            if aid_s not in self.strangers:
-                                self.strangers[aid_s] = {
-                                    'name': d.get('author'),
-                                    'first_seen': time.time()}
-                                self.log.info('незнакомец: author=%s имя=%r',
-                                              aid_s, d.get('author'))
-                                # Реестр (п108.2): незнакомец
-                                # переживает рестарт
-                                self._rt_save_strangers()
-                    continue   # нет в белом списке
-            # Лимит спама (п20): не более spam_max_per_min сообщений от
-            # одного автора в минуту (окно 60 с); сверх — отбрасываются
-            # со счётчиком (spam_drops — видно в agent status). Админам
-            # не применяется: сообщения владельца — не спам; незнакомцы
-            # уже отфильтрованы выше и лимит не тратят.
-            if aid_s is not None and aid_s != self.owner_id:
-                if not self._spam_ok(aid_s):
-                    with self.lock:
-                        n = self.spam_drops.get(aid_s, 0) + 1
-                        self.spam_drops[aid_s] = n
-                        first = n == 1
-                    if first:
-                        self.log.warning(
-                            'spam: автор=%s превысил лимит (%s/мин) — '
-                            'сообщения отбрасываются (счётчик в статусе)',
-                            aid_s, self.cfg.spam_max_per_min)
-                    continue
-            # Индекс медиа для agent download: file_id запоминается для
-            # сообщения (запись inbox могла уже быть прочитана poll/wait —
-            # файл по требованию всё равно доступен)
-            if (d.get('file_id') and cid_s is not None
-                    and d.get('message_id') is not None):
-                with self.lock:
-                    if len(self.media_index) >= MEDIA_INDEX_CAP:
-                        self.media_index.pop(next(iter(self.media_index)))
-                    self.media_index[
-                        f'{cid_s}:{d["message_id"]}'] = d['file_id']
+            # Индекс медиа для agent download — _index_media
+            # (перенос дословный)
+            self._index_media(cid_s, d)
             # Жёсткий потолок inbox (count + МБ): достигли — не
             # записываем в inbox (старые сохраняются); счётчик — в
             # agent status (dropped). Проверка ДО транскрипции: если
@@ -1146,42 +1289,12 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # спутает копию с оригиналом)
             if d.get('forwarded') and 'forward_mid' not in d:
                 self._resolve_forward_source(d)
-            # Стоп-слово (решение владельца, 2026-12-17): текст сообщения
-            # админа начинается со стоп-слова → флаг прерывания + жёсткое
-            # прерывание сессии OpenCode (в фоне). Само сообщение записывается
-            # в inbox как обычно — флаг доедет квитанцией следующего poll/wait
-            consumed = False          # п95: /ok /cancel / кнопка задачи
-            if d['admin']:
-                self._check_interrupt(d)
-                consumed = self._confirm_resolve(d)
-            elif d.get('chat_type') == 'private':
-                # /stop пользователя (решение владельца 2026-12-22):
-                # в личном чате стоп-слово работает у любого — только
-                # жёсткое прерывание, chat-scoped (рвёт ход СВОЕГО
-                # чата); soft-флаг (квитанция poll/wait) — только
-                # админ. В группах — только админ (как раньше)
-                self._check_interrupt(d, soft=False)
-            if not consumed:
-                # п128: собственные команды демона (реестр
-                # DAEMON_COMMANDS) — квитанции без LLM: потребляются
-                # ДО inbox/харнеса, работают при ЛЮБОМ состоянии
-                # харнеса (аудит — chat_history пишется ниже)
-                consumed = self._daemon_native_command(cid_s, d)
-            # п119: опрос отвечен — гасим клавиатуру (best-effort,
-            # до записи в inbox: ответ дальше обрабатывается как
-            # обычно — отдельным ходом). Триггеры: нажатие кнопки
-            # (callback) и ЛЮБОЕ сообщение в чате с открытым
-            # опросом (кроме слэш-команд; решение владельца
-            # 2026-12-25, вариант 1: любое сообщение — либо ответ
-            # на опрос, либо запрос о завершении — кнопки в любом
-            # случае не нужны; опрос — короткая сессия
-            # «вопрос→ответ», голые ответы без цитаты — норма)
-            if not consumed:
-                if d.get('type') == 'callback':
-                    self._drop_poll_kbd(d.get('chat_id'),
-                                        d.get('message_id'))
-                elif not str(d.get('text') or '').startswith('/'):
-                    self._drop_poll_chat_kbd(d.get('chat_id'))
+            # Стоп-слово/подтверждение (п95) + собственные команды
+            # демона (п128) — _consume_commands (перенос дословный)
+            consumed = self._consume_commands(cid_s, d)
+            # п119: опрос отвечен — гасим клавиатуру (_poll_kbd_drop,
+            # перенос дословный)
+            self._poll_kbd_drop(d, consumed)
             if d.get('media') == 'voice':
                 # п55.4 (решение владельца 2026-12-26): распознавание —
                 # в voice-воркере, НЕ в главном цикле: скачивание +
@@ -1210,30 +1323,12 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 # в inbox не кладём и ход не запускаем (в истории
                 # чата запись осталась — аудит)
                 continue
-            if room:
-                with self.lock:
-                    if not self._room(line_b):
-                        self.dropped += 1
-                    else:
-                        self.inbox.append(d)
-                        self.inbox_bytes += line_b
-                        self.received += 1
-                        self.cond.notify_all()
-            else:
-                with self.lock:
-                    self.dropped += 1
-            # Харнес получает сообщение независимо от ёмкости inbox:
-            # inbox — аудит, харнес — ответ. Выключен — harness None,
-            # поведение демона как раньше
-            if self.harness is not None:
-                if self._group_addressed(d):
-                    self._harness_enqueue(cid_s, d)
-                else:
-                    # п68: групповое сообщение не адресовано боту — ход
-                    # не запускается (запись inbox остаётся — аудит)
-                    self.log.info('harness: чат=%s сообщение=%s не '
-                                  'адресовано боту — пропуск',
-                                  cid_s, d.get('message_id'))
+            # Запись в inbox под жёстким потолком — _record_inbox
+            # (перенос дословный)
+            self._record_inbox(d, line_b, room)
+            # Харнес получает сообщение независимо от ёмкости inbox —
+            # _harness_offer (перенос дословный)
+            self._harness_offer(cid_s, d)
         if new > 0:
             # п53 ч.2: граница батча — offset консистентен (весь батч
             # обработан), сохраняем: крэш между батчами не оставит
@@ -1241,6 +1336,72 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             # доставка на старте закрыта)
             self._persist_offset()
         return new
+
+    def _voice_apply_result(self, d):
+        """Применение результата распознавания к записи + причина
+        квитанции п129 (любая ошибка или тишина вместо речи).
+        Перенос дословный из _voice_transcript_loop. Возврат
+        receipt (None — тихо)."""
+        res = _agent_voice_transcript(self.ctx, d)
+        receipt = None            # п129: причина квитанции (None — тихо)
+        if res:
+            if res.get('text'):
+                d['transcript'] = res['text']
+            if res.get('error'):
+                d['transcript_error'] = res['error']
+                receipt = res['error']         # п129: любая ошибка
+            elif not res.get('text'):
+                receipt = 'речь не услышана'   # п129: тишина вместо речи
+        return receipt
+
+    def _voice_harness_offer(self, cid_s, d):
+        """Хвост голосового → очередь харнеса (ход стартует
+        независимо от ёмкости inbox; п68: групповое не адресовано
+        боту — хода нет). Перенос дословный из
+        _voice_transcript_loop."""
+        if self.harness is None:
+            return
+        if self._group_addressed(d):
+            self._harness_enqueue(cid_s, d)
+        else:
+            self.log.info('harness: чат=%s голосовое сообщение=%s '
+                          'не адресовано боту — пропуск',
+                          cid_s, d.get('message_id'))
+
+    def _voice_receipt(self, cid_s, d, receipt):
+        """п129: квитанция демона — исход виден отправителю
+        всегда (групповой чат не адресован боту — тишина,
+        как без хода харнеса). Перенос дословный из
+        _voice_transcript_loop."""
+        if receipt is None or not self._group_addressed(d):
+            return
+        mid = d.get('message_id')
+        head = (f'🎤 Голосовое сообщение #{mid} не распознано'
+                if mid is not None
+                else '🎤 Голосовое сообщение не распознано')
+        self.log.info('voice: чат=%s сообщение=%s — %s — '
+                      'квитанция отправителю',
+                      cid_s, mid, receipt)
+        self._send_answer(cid_s, f'{head}: {receipt}')
+
+    def _voice_drain_lost(self):
+        """Демон остановлен: остаток очереди не теряем молча —
+        каждая запись помечается в журнале (политика как у
+        переполнения inbox). Перенос дословный из
+        _voice_transcript_loop."""
+        lost = 0
+        while True:
+            try:
+                cid_s, d, _line_b, _room = self._voice_q.get_nowait()
+            except queue.Empty:
+                break
+            lost += 1
+            self.log.warning('voice: распознавание пропущено — демон '
+                             'остановлен чат=%s сообщение=%s',
+                             cid_s, d.get('message_id'))
+        if lost:
+            self.log.warning('voice: потеряно записей: %s — демон '
+                             'остановлен', lost)
 
     def _voice_transcript_loop(self):
         """Voice-воркер (п55.4, решение владельца 2026-12-26):
@@ -1269,70 +1430,22 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             except queue.Empty:
                 continue
             cid_s, d, line_b, room = item
-            res = _agent_voice_transcript(self.ctx, d)
-            receipt = None            # п129: причина квитанции (None — тихо)
-            if res:
-                if res.get('text'):
-                    d['transcript'] = res['text']
-                if res.get('error'):
-                    d['transcript_error'] = res['error']
-                    receipt = res['error']         # п129: любая ошибка
-                elif not res.get('text'):
-                    receipt = 'речь не услышана'   # п129: тишина вместо речи
+            receipt = self._voice_apply_result(d)
             # Хвост — как хвост главного цикла для обычных сообщений:
             # история (постоянный аудит, независимо от ёмкости inbox;
             # ttl не персистим, п73.2), inbox (ёмкость перепроверяется
             # под lock — гонка harmless: запись отбрасывается со
             # счётчиком), очередь харнеса (ход стартует независимо от
             # ёмкости inbox; п68: групповое не адресовано боту — хода
-            # нет)
+            # нет) — перенос дословный в хелперы
             if self._chathistory is not None and not d.get('ttl'):
                 self._chathistory.record(d)
-            if room:
-                with self.lock:
-                    if not self._room(line_b):
-                        self.dropped += 1
-                    else:
-                        self.inbox.append(d)
-                        self.inbox_bytes += line_b
-                        self.received += 1
-                        self.cond.notify_all()
-            else:
-                with self.lock:
-                    self.dropped += 1
-            if self.harness is not None:
-                if self._group_addressed(d):
-                    self._harness_enqueue(cid_s, d)
-                else:
-                    self.log.info('harness: чат=%s голосовое сообщение=%s '
-                                  'не адресовано боту — пропуск',
-                                  cid_s, d.get('message_id'))
-            # п129: квитанция демона — исход виден отправителю
-            # всегда (групповой чат не адресован боту — тишина,
-            # как без хода харнеса)
-            if receipt is not None and self._group_addressed(d):
-                mid = d.get('message_id')
-                head = (f'🎤 Голосовое сообщение #{mid} не распознано'
-                        if mid is not None
-                        else '🎤 Голосовое сообщение не распознано')
-                self.log.info('voice: чат=%s сообщение=%s — %s — '
-                              'квитанция отправителю',
-                              cid_s, mid, receipt)
-                self._send_answer(cid_s, f'{head}: {receipt}')
+            self._record_inbox(d, line_b, room)
+            self._voice_harness_offer(cid_s, d)
+            # п129: квитанция демона — исход виден отправителю всегда
+            self._voice_receipt(cid_s, d, receipt)
         # Демон остановлен: остаток очереди не теряем молча
-        lost = 0
-        while True:
-            try:
-                cid_s, d, _line_b, _room = self._voice_q.get_nowait()
-            except queue.Empty:
-                break
-            lost += 1
-            self.log.warning('voice: распознавание пропущено — демон '
-                             'остановлен чат=%s сообщение=%s',
-                             cid_s, d.get('message_id'))
-        if lost:
-            self.log.warning('voice: потеряно записей: %s — демон '
-                             'остановлен', lost)
+        self._voice_drain_lost()
 
     def _resolve_forward_source(self, d):
         """Источник пересылки (запрос владельца 2026-12-22; фикс

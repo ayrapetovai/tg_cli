@@ -313,14 +313,10 @@ def _inchat_help(ui):
         ui.print(ln)
 
 
-@command('chatting', 'chatting [chat_id]',
-         'Живой чат: входящие сообщения появляются сразу, каждая набранная '
-         'строка уходит собеседнику. Выход: Ctrl+C, пустая строка или '
-         '/quit. Команды чата: /download [папка], /photo [папка], '
-         '/history [N], /chat, /members, /edit, /delete, /react, /help, '
-         '/quit, /exit (имя можно не набирать полностью)',
-         aliases=('talk',))
-def cmd_chatting(ctx, args, ui):
+def _chatting_session(ctx, args):
+    """Сессия chatting: чат (аргумент или фолбэк owner_id, п109) +
+    название (баннер) + свой id (фильтр эха своих сообщений).
+    Перенос дословный из cmd_chatting. Возврат (chat, title, my_id)."""
     if args:
         chat = args[0]
     elif ctx.config.owner_id is not None:
@@ -331,8 +327,6 @@ def cmd_chatting(ctx, args, ui):
             'Нужен чат: укажи chatting <chat_id> или задай owner_id '
             'в конфиге (по умолчанию — личка владельца)')
     api = ctx.api
-
-    # Название чата (баннер) и свой id (фильтр эха своих сообщений)
     title = ''
     my_id = None
     try:
@@ -344,6 +338,135 @@ def cmd_chatting(ctx, args, ui):
         my_id = (api.get_me() or {}).get('id')
     except TelegramError:
         pass
+    return chat, title, my_id
+
+
+def _chatting_unknown_cmd(word, amb, ui):
+    """Сообщение о неизвестной/неоднозначной команде чата — перенос
+    дословный из cmd_chatting."""
+    shown = f'/{word}' if word else '/'
+    if amb:
+        ui.error(f'Неоднозначная команда "{shown}": '
+                 'кандидаты: '
+                 + ', '.join('/' + a for a in amb))
+    else:
+        ui.error(f'Неизвестная команда "{shown}" — '
+                 'список команд: /help')
+
+
+def _chatting_command(ctx, chat, ui, buf, text):
+    """Команда чата (строка с '/'): резолв + диспетч download/photo/
+    chat/members/edit/delete/react/help, по умолчанию — history.
+    Перенос дословный из cmd_chatting. Возврат False — выход из
+    REPL (quit/exit), True — продолжить."""
+    toks = tokenize(text[1:])
+    word = toks[0].lower() if toks else ''
+    name, amb = _inchat_resolve(word)
+    if name in ('quit', 'exit'):
+        return False
+    if name is None:
+        _chatting_unknown_cmd(word, amb, ui)
+        return True
+    try:
+        if name == 'download':
+            _inchat_download(ctx, chat, toks[1:], ui, buf)
+        elif name == 'photo':
+            _inchat_photo(ctx, chat, toks[1:], ui, buf)
+        elif name == 'chat':
+            _inchat_chat(ctx, chat, ui)
+        elif name == 'members':
+            _inchat_members(ctx, chat, toks[1:], ui, buf)
+        elif name == 'edit':
+            _inchat_edit(ctx, chat, toks[1:], ui)
+        elif name == 'delete':
+            _inchat_delete(ctx, chat, toks[1:], ui)
+        elif name == 'react':
+            _inchat_react(ctx, chat, toks[1:], ui)
+        elif name == 'help':
+            _inchat_help(ui)
+        else:
+            _inchat_history(buf, toks[1:], ui)
+    except (CommandError, TelegramError) as e:
+        ui.error(e)
+    return True
+
+
+def _chatting_read_line(editor, hist, pending):
+    """Строка ввода REPL: редактор (перерисовка) или input(). Перенос
+    дословный из cmd_chatting. None — выход из REPL (EOF/Ctrl+C —
+    оба пишут '\\n' и останавливают ввод)."""
+    try:
+        if editor is not None:
+            # строка перерисовывается: сообщение собеседника →
+            # строка стирается, сообщение печатается, промпт и
+            # набранный текст возвращаются; erase_on_enter —
+            # отправленная строка стирается, и строка «Вы: ...»
+            # встаёт на её место (чат-лента вместо эха ввода)
+            return editor.read_line('→ ', history=hist,
+                                    pending=pending,
+                                    erase_on_enter=True)
+        return input('→ ')
+    except (EOFError, KeyboardInterrupt):
+        sys.stdout.write('\n')
+        return None
+
+
+def _chatting_banner(api, ui, chat, title):
+    """Баннер chatting: название чата + примечание об отметках
+    прочтения. Перенос дословный из cmd_chatting."""
+    ui.info(f'chatting: чат {chat}' + (f' «{title}»' if title else '')
+            + '. Набранная строка уходит сразу; '
+              'Ctrl+C или пустая строка — выход.')
+    if hasattr(api, 'read_notify'):
+        ui.dim('   Отправленные сообщения помечаются временем отправки '
+               'и отметкой «прочитано» (MTProto).')
+    else:
+        ui.dim('   Примечание: Bot API не передаёт факт прочтения — '
+               'отметок «прочитано» не будет (в user-режиме есть).')
+    ui.dim('   ' + INCHAT_BANNER)
+
+
+def _chatting_input_setup(pending, ui, stop):
+    """Редактор (msvcrt) + поток-дрейнер: без редактора входящие
+    строки печатаются сразу. Перенос дословный из cmd_chatting.
+    Возврат (editor, drainer)."""
+    editor = None
+    if _can_use_editor():
+        from .editor import MsvcrtEditor
+        editor = MsvcrtEditor()
+    # Без редактора (stdin/stdout не терминал, например запуск из скрипта)
+    # основной поток висит на input() — входящим строкам нельзя копить в
+    # очереди до следующего Enter: отдельный поток печатает их сразу,
+    # по мере поступления. В редакторе так нельзя (перерисовка строки
+    # ввода) — там строки забирает pending ввода.
+    drainer = None
+    if editor is None:
+        def pipe_drainer():
+            while not stop.is_set():
+                try:
+                    line = pending.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                ui.print(line)
+
+        drainer = threading.Thread(target=pipe_drainer, name='tg-drain',
+                                   daemon=True)
+        drainer.start()
+    return editor, drainer
+
+
+@command('chatting', 'chatting [chat_id]',
+         'Живой чат: входящие сообщения появляются сразу, каждая набранная '
+         'строка уходит собеседнику. Выход: Ctrl+C, пустая строка или '
+         '/quit. Команды чата: /download [папка], /photo [папка], '
+         '/history [N], /chat, /members, /edit, /delete, /react, /help, '
+         '/quit, /exit (имя можно не набирать полностью)',
+         aliases=('talk',))
+def cmd_chatting(ctx, args, ui):
+    # Сессия: чат + название + свой id — _chatting_session (перенос
+    # дословный)
+    chat, title, my_id = _chatting_session(ctx, args)
+    api = ctx.api
 
     ctx.config.remember_chat(chat, title or str(chat))
 
@@ -418,16 +541,8 @@ def cmd_chatting(ctx, args, ui):
                               daemon=True)
     thread.start()
 
-    ui.info(f'chatting: чат {chat}' + (f' «{title}»' if title else '')
-            + '. Набранная строка уходит сразу; '
-              'Ctrl+C или пустая строка — выход.')
-    if hasattr(api, 'read_notify'):
-        ui.dim('   Отправленные сообщения помечаются временем отправки '
-               'и отметкой «прочитано» (MTProto).')
-    else:
-        ui.dim('   Примечание: Bot API не передаёт факт прочтения — '
-               'отметок «прочитано» не будет (в user-режиме есть).')
-    ui.dim('   ' + INCHAT_BANNER)
+    # Баннер — _chatting_banner (перенос дословный)
+    _chatting_banner(api, ui, chat, title)
 
     def drain():
         """Показать накопленные строки (fallback без редактора)."""
@@ -437,123 +552,63 @@ def cmd_chatting(ctx, args, ui):
             except queue.Empty:
                 return
 
-    editor = None
-    if _can_use_editor():
-        from .editor import MsvcrtEditor
-        editor = MsvcrtEditor()
-
-    # Без редактора (stdin/stdout не терминал, например запуск из скрипта)
-    # основной поток висит на input() — входящим строкам нельзя копить в
-    # очереди до следующего Enter: отдельный поток печатает их сразу,
-    # по мере поступления. В редакторе так нельзя (перерисовка строки
-    # ввода) — там строки забирает pending ввода.
-    drainer = None
-    if editor is None:
-        def pipe_drainer():
-            while not stop.is_set():
-                try:
-                    line = pending.get(timeout=0.2)
-                except queue.Empty:
-                    continue
-                ui.print(line)
-
-        drainer = threading.Thread(target=pipe_drainer, name='tg-drain',
-                                   daemon=True)
-        drainer.start()
+    # Редактор + драйнер — _chatting_input_setup (перенос дословный)
+    editor, drainer = _chatting_input_setup(pending, ui, stop)
 
     sent = 0
+
+    def send_text(line, text):
+        """Отправка сообщения в чат: регистрация в sent_msgs, эхо,
+        буфер сессии. Перенос дословный из cmd_chatting (тело try);
+        KeyboardInterrupt/TelegramError всплывают к вызывающей стороне."""
+        nonlocal sent
+        msg = api.send_message(chat, text)
+        sent += 1
+        mid = msg.get('message_id')
+        sent_at = msg.get('date') or time.time()
+        if mid is not None:
+            with sent_lock:
+                sent_msgs[mid] = sent_at
+        ts = time.strftime('%H:%M:%S', time.localtime(sent_at))
+        # эхо набранной строки стирается — сообщение встаёт на его
+        # место (в редакторе это делает erase_on_enter, здесь — вручную)
+        if editor is None:
+            _erase_last_input_line(line)
+        # своё сообщение — красным, хвост приглушённый; оба цвета
+        # зависят от msg_colors (colors off — строка полностью
+        # обычный текст)
+        ui.print(ui.paint(f'[{ts}] Вы: {text}', Colors.RED,
+                          msg_color=True)
+                 + ui.paint(f' (отправлено '
+                            f'#{mid if mid is not None else "?"})',
+                            Colors.GRAY, msg_color=True))
+        # своё сообщение — в буфере сессии (для /history)
+        _own = {'message': {'message_id': mid,
+                            'date': int(sent_at),
+                            'chat': {'id': chat}, 'text': text,
+                            'out': True}}
+        buf.append(_buf_entry(ui, _own, _own['message']))
+        if editor is None:
+            drain()
+
     try:
         while True:
-            try:
-                if editor is not None:
-                    # строка перерисовывается: сообщение собеседника →
-                    # строка стирается, сообщение печатается, промпт и
-                    # набранный текст возвращаются; erase_on_enter —
-                    # отправленная строка стирается, и строка «Вы: ...»
-                    # встаёт на её место (чат-лента вместо эха ввода)
-                    line = editor.read_line('→ ', history=hist,
-                                            pending=pending,
-                                            erase_on_enter=True)
-                else:
-                    line = input('→ ')
-            except EOFError:
-                sys.stdout.write('\n')
-                break
-            except KeyboardInterrupt:
-                sys.stdout.write('\n')
+            # ввод — _chatting_read_line (перенос дословный)
+            line = _chatting_read_line(editor, hist, pending)
+            if line is None:
                 break
             text = line.strip()
             if text.startswith('/'):
                 # команда чата: собеседнику не уходит, обрабатывает клиент
-                toks = tokenize(text[1:])
-                word = toks[0].lower() if toks else ''
-                name, amb = _inchat_resolve(word)
-                if name in ('quit', 'exit'):
+                # — _chatting_command (перенос дословный)
+                if not _chatting_command(ctx, chat, ui, buf, text):
                     break
-                if name is None:
-                    shown = f'/{word}' if word else '/'
-                    if amb:
-                        ui.error(f'Неоднозначная команда "{shown}": '
-                                 'кандидаты: '
-                                 + ', '.join('/' + a for a in amb))
-                    else:
-                        ui.error(f'Неизвестная команда "{shown}" — '
-                                 'список команд: /help')
-                    continue
-                try:
-                    if name == 'download':
-                        _inchat_download(ctx, chat, toks[1:], ui, buf)
-                    elif name == 'photo':
-                        _inchat_photo(ctx, chat, toks[1:], ui, buf)
-                    elif name == 'chat':
-                        _inchat_chat(ctx, chat, ui)
-                    elif name == 'members':
-                        _inchat_members(ctx, chat, toks[1:], ui, buf)
-                    elif name == 'edit':
-                        _inchat_edit(ctx, chat, toks[1:], ui)
-                    elif name == 'delete':
-                        _inchat_delete(ctx, chat, toks[1:], ui)
-                    elif name == 'react':
-                        _inchat_react(ctx, chat, toks[1:], ui)
-                    elif name == 'help':
-                        _inchat_help(ui)
-                    else:
-                        _inchat_history(buf, toks[1:], ui)
-                except (CommandError, TelegramError) as e:
-                    ui.error(e)
                 continue
             if not text or text.lower() in ('exit', 'quit', '/exit',
                                             '/quit'):
                 break
             try:
-                msg = api.send_message(chat, text)
-                sent += 1
-                mid = msg.get('message_id')
-                sent_at = msg.get('date') or time.time()
-                if mid is not None:
-                    with sent_lock:
-                        sent_msgs[mid] = sent_at
-                ts = time.strftime('%H:%M:%S', time.localtime(sent_at))
-                # эхо набранной строки стирается — сообщение встаёт на его
-                # место (в редакторе это делает erase_on_enter, здесь — вручную)
-                if editor is None:
-                    _erase_last_input_line(line)
-                # своё сообщение — красным, хвост приглушённый; оба цвета
-                # зависят от msg_colors (colors off — строка полностью
-                # обычный текст)
-                ui.print(ui.paint(f'[{ts}] Вы: {text}', Colors.RED,
-                                  msg_color=True)
-                         + ui.paint(f' (отправлено '
-                                    f'#{mid if mid is not None else "?"})',
-                                    Colors.GRAY, msg_color=True))
-                # своё сообщение — в буфере сессии (для /history)
-                _own = {'message': {'message_id': mid,
-                                    'date': int(sent_at),
-                                    'chat': {'id': chat}, 'text': text,
-                                    'out': True}}
-                buf.append(_buf_entry(ui, _own, _own['message']))
-                if editor is None:
-                    drain()
+                send_text(line, text)
             except KeyboardInterrupt:
                 sys.stdout.write('\n')
                 break

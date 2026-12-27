@@ -51,6 +51,42 @@ def _contact_norm(s):
     return ' '.join(str(s or '').lower().split())
 
 
+def _contact_score(c, tokens, q):
+    """Балл одного контакта по токенам запроса (перенос дословный из
+    _rank_contacts — принцип п82.1). Возврат (балл, полное имя): полное
+    имя нужно для тай-брейка сортировки."""
+    first = _contact_norm(c.get('first_name'))
+    last = _contact_norm(c.get('last_name'))
+    uname = _contact_norm(c.get('username')).lstrip('@')
+    full = f'{first} {last}'.strip()
+    phone = ''.join(ch for ch in str(c.get('phone') or '')
+                    if ch.isdigit())
+    cid = str(c.get('id') or '')
+    q_digits = ''.join(ch for ch in q if ch.isdigit())
+    score = 0
+    for t in tokens:
+        best = 0
+        if t in (full, uname):
+            best = 100
+        elif t in (first, last):
+            best = 90
+        elif first.startswith(t) or last.startswith(t) \
+                or uname.startswith(t):
+            best = 70
+        elif t in first or t in last or t in uname:
+            best = 50
+        if len(t) >= 3 and phone and t in phone:
+            best = max(best, 80)
+        if cid and t == cid:
+            best = max(best, 60)
+        score += best
+    if q in full:
+        score += 100
+    if len(q_digits) >= 4 and phone and q_digits == phone:
+        score += 120
+    return score, full
+
+
 def _rank_contacts(contacts, query, limit):
     """Поиск по релевантности в адресной книге (срез «контакты»,
     решение владельца 2026-12-20). Детерминированный скоринг, только
@@ -70,37 +106,9 @@ def _rank_contacts(contacts, query, limit):
     if not q:
         return []
     tokens = q.split()
-    q_digits = ''.join(ch for ch in q if ch.isdigit())
     scored = []
     for c in contacts or []:
-        first = _contact_norm(c.get('first_name'))
-        last = _contact_norm(c.get('last_name'))
-        uname = _contact_norm(c.get('username')).lstrip('@')
-        full = f'{first} {last}'.strip()
-        phone = ''.join(ch for ch in str(c.get('phone') or '')
-                        if ch.isdigit())
-        cid = str(c.get('id') or '')
-        score = 0
-        for t in tokens:
-            best = 0
-            if t in (full, uname):
-                best = 100
-            elif t in (first, last):
-                best = 90
-            elif first.startswith(t) or last.startswith(t) \
-                    or uname.startswith(t):
-                best = 70
-            elif t in first or t in last or t in uname:
-                best = 50
-            if len(t) >= 3 and phone and t in phone:
-                best = max(best, 80)
-            if cid and t == cid:
-                best = max(best, 60)
-            score += best
-        if q in full:
-            score += 100
-        if len(q_digits) >= 4 and phone and q_digits == phone:
-            score += 120
+        score, full = _contact_score(c, tokens, q)
         if score > 0:
             scored.append((score, full, c))
     scored.sort(key=lambda e: (-e[0], len(e[1]), e[1]))

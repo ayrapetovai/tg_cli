@@ -126,6 +126,45 @@ def _sqlite_copy(src, tmp_dir):
     return dst
 
 
+def _scalar_backup_files(cfg, td):
+    """Скалярные файлы демона в архив (перенос из backup_data):
+    SQLite-роли — побайтовая копия в td (битый файл — в skipped),
+    прочие — как есть. Возврат (files, skipped)."""
+    files = []
+    skipped = []
+    for arc, p in _scalar_files(cfg):
+        if not p.is_file():
+            continue
+        # Роль в архиве решает, а не basename: кастомный путь
+        # harness.session — всё равно SQLite-роль
+        if arc in _SQLITE_NAMES:
+            try:
+                files.append((arc, _sqlite_copy(p, Path(td))))
+            except (sqlite3.Error, OSError) as e:
+                skipped.append({'file': arc, 'reason': str(e)})
+        else:
+            files.append((arc, p))
+    return files, skipped
+
+
+def _snapshot_backup_files(d):
+    """Файлы каталога снимков в архив (перенос из backup_data): путь
+    в архиве — относительный; вне снимков (ValueError) — пропуск."""
+    files = []
+    snap = d / _SNAP_DIR
+    if not snap.is_dir():
+        return files
+    for p in sorted(snap.rglob('*')):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(snap).as_posix()
+        try:
+            files.append((f'{_SNAP_DIR}/{rel}', p))
+        except ValueError:      # теоретически: вне snap
+            continue
+    return files
+
+
 def backup_data(cfg, dest):
     """Собрать архив данных демона: dest — путь к ФАЙЛУ (.zip).
 
@@ -151,29 +190,11 @@ def backup_data(cfg, dest):
     skipped = []     # {file, reason} — ошибки копирования
     with tempfile.TemporaryDirectory() as td:
         try:
-            for arc, p in _scalar_files(cfg):
-                if not p.is_file():
-                    continue
-                # Роль в архиве решает, а не basename: кастомный путь
-                # harness.session — всё равно SQLite-роль
-                if arc in _SQLITE_NAMES:
-                    try:
-                        files.append((arc, _sqlite_copy(p, Path(td))))
-                    except (sqlite3.Error, OSError) as e:
-                        skipped.append({'file': arc, 'reason': str(e)})
-                else:
-                    files.append((arc, p))
+            s_files, s_skipped = _scalar_backup_files(cfg, td)
+            files.extend(s_files)
+            skipped.extend(s_skipped)
             files.extend(_log_rotations(d))
-            snap = d / _SNAP_DIR
-            if snap.is_dir():
-                for p in sorted(snap.rglob('*')):
-                    if not p.is_file():
-                        continue
-                    rel = p.relative_to(snap).as_posix()
-                    try:
-                        files.append((f'{_SNAP_DIR}/{rel}', p))
-                    except ValueError:      # теоретически: вне snap
-                        continue
+            files.extend(_snapshot_backup_files(d))
             with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zf:
                 for arc, p in files:
                     try:

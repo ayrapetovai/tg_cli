@@ -223,107 +223,102 @@ class MsvcrtEditor:
             sys.stdout.write('  '.join(matches) + '\n')
             sys.stdout.flush()
 
-        redraw()
-        while True:
-            if flush_pending():
-                continue
-            if not msvcrt.kbhit():
-                time.sleep(0.02)
-                continue
-            ch = msvcrt.getwch()
-            if ch in ('\r', '\n'):
-                # erase_on_enter (chatting): строка «промпт + текст» (вместе
-                # с переносами) стирается, и следующий вывод (отправленное
-                # сообщение) встаёт на её место; иначе (REPL) — обычный
-                # перевод строки, эхо команд остаётся
-                if erase_on_enter:
-                    erase_area()
-                else:
-                    sys.stdout.write('\n')
-                    sys.stdout.flush()
-                line = ''.join(buf)
-                if (history is not None and line
-                        and (not history or history[-1] != line)):
-                    history.append(line)
-                return line
-            if ch == '\x03':  # Ctrl+C
-                sys.stdout.write('^C\n')
+        def finish_line():
+            """Enter: завершить строку — перенос дословный из read_line.
+
+            erase_on_enter (chatting): строка «промпт + текст» (вместе
+            с переносами) стирается, и следующий вывод (отправленное
+            сообщение) встаёт на её место; иначе (REPL) — обычный
+            перевод строки, эхо команд остаётся.
+            """
+            if erase_on_enter:
+                erase_area()
+            else:
+                sys.stdout.write('\n')
                 sys.stdout.flush()
-                raise KeyboardInterrupt
-            if ch == '\x04':  # Ctrl+D
-                if not buf:
-                    sys.stdout.write('\n')
-                    sys.stdout.flush()
-                    raise EOFError
-                continue
-            if ch == '\t':
-                do_complete()
-                redraw()
-                continue
-            if ch == '\x08':  # Backspace
-                if pos == 0:
-                    continue        # стирать нечего — тишина, без перерисовки
-                # конец строки и курсор строго внутри строки терминала:
-                # гасим последний символ на месте — без мерцания. На
-                # границе переноса (остаток 0 или 1) — перерисовка
-                # хвоста: там '\b' неоднозначен.
-                if (pos == len(buf)
-                        and shown_len == len(prompt) + len(buf)
-                        and (len(prompt) + len(buf)) % width not in (0, 1)):
-                    sys.stdout.write('\b\x1b[K')
-                    sys.stdout.flush()
-                    shown = shown[:-1]
-                    shown_len -= 1
-                    area_rows = max(1, -(-shown_len // width))
-                    cur_row, cur_col = visual(shown_len)
-                    del buf[pos - 1]
-                    pos -= 1
-                    continue
+            line = ''.join(buf)
+            if (history is not None and line
+                    and (not history or history[-1] != line)):
+                history.append(line)
+            return line
+
+        def backspace_key():
+            """Backspace — перенос дословный из read_line (continue
+            основного цикла заменён на return)."""
+            nonlocal pos, shown, shown_len, cur_row, cur_col, area_rows
+            if pos == 0:
+                return      # стирать нечего — тишина, без перерисовки
+            # конец строки и курсор строго внутри строки терминала:
+            # гасим последний символ на месте — без мерцания. На
+            # границе переноса (остаток 0 или 1) — перерисовка
+            # хвоста: там '\b' неоднозначен.
+            if (pos == len(buf)
+                    and shown_len == len(prompt) + len(buf)
+                    and (len(prompt) + len(buf)) % width not in (0, 1)):
+                sys.stdout.write('\b\x1b[K')
+                sys.stdout.flush()
+                shown = shown[:-1]
+                shown_len -= 1
+                area_rows = max(1, -(-shown_len // width))
+                cur_row, cur_col = visual(shown_len)
                 del buf[pos - 1]
                 pos -= 1
+                return
+            del buf[pos - 1]
+            pos -= 1
+            redraw()
+
+        def nav_key(ch2):
+            """Одна клавиша расширенного кода: история/курсор/Delete —
+            перенос дословный из read_line."""
+            nonlocal buf, pos, hi
+            if ch2 == 'H':                      # Up — история назад
+                hi = min(hi, len(history or ()))
+                if hi > 0:
+                    hi -= 1
+                    buf = list(history[hi])
+                    pos = len(buf)
+            elif ch2 == 'P':                    # Down — история вперёд
+                hi += 1
+                if hi >= len(history or ()):    # в конце — пустая строка
+                    buf = []
+                    pos = 0
+                else:
+                    buf = list(history[hi])
+                    pos = len(buf)
+            elif ch2 == 'K':                     # Left
+                pos = max(0, pos - 1)
+            elif ch2 == 'M':                     # Right
+                pos = min(len(buf), pos + 1)
+            elif ch2 == 'G':                     # Home
+                pos = 0
+            elif ch2 == 'O':                     # End
+                pos = len(buf)
+            elif ch2 == 'S' and pos < len(buf):  # Delete
+                del buf[pos]
+
+        def extended_key(ch):
+            """Расширенный код (стрелки и пр.) — перенос дословный из
+            read_line."""
+            ch2 = msvcrt.getwch()
+            if ch != '\xe0':
+                return
+            old = (tuple(buf), pos)
+            nav_key(ch2)
+            if (tuple(buf), pos) == old:
+                return          # ничего не изменилось — тишина
+            if ch2 in 'HPS':
+                # история Up/Down и Delete меняют содержимое —
+                # перерисовка ('K' — это Left, не история!)
                 redraw()
-                continue
-            if ch == '\x1b':  # Esc
-                continue
-            if ch in ('\x00', '\xe0'):  # расширенные коды (стрелки и пр.)
-                ch2 = msvcrt.getwch()
-                if ch == '\xe0':
-                    old = (tuple(buf), pos)
-                    if ch2 == 'H':                      # Up — история назад
-                        hi = min(hi, len(history or ()))
-                        if hi > 0:
-                            hi -= 1
-                            buf = list(history[hi])
-                            pos = len(buf)
-                    elif ch2 == 'P':                    # Down — история вперёд
-                        hi += 1
-                        if hi >= len(history or ()):    # в конце — пустая строка
-                            buf = []
-                            pos = 0
-                        else:
-                            buf = list(history[hi])
-                            pos = len(buf)
-                    elif ch2 == 'K':                     # Left
-                        pos = max(0, pos - 1)
-                    elif ch2 == 'M':                     # Right
-                        pos = min(len(buf), pos + 1)
-                    elif ch2 == 'G':                     # Home
-                        pos = 0
-                    elif ch2 == 'O':                     # End
-                        pos = len(buf)
-                    elif ch2 == 'S' and pos < len(buf):  # Delete
-                        del buf[pos]
-                    if (tuple(buf), pos) == old:
-                        continue            # ничего не изменилось — тишина
-                    if ch2 in 'HPS':
-                        # история Up/Down и Delete меняют содержимое —
-                        # перерисовка ('K' — это Left, не история!)
-                        redraw()
-                    else:
-                        # Left/Right/Home/End — только сдвиг курсора
-                        move_to(*visual(len(prompt) + pos))
-                continue
-            # обычная печатаемая клавиша
+            else:
+                # Left/Right/Home/End — только сдвиг курсора
+                move_to(*visual(len(prompt) + pos))
+
+        def type_char(ch):
+            """Обычная печатаемая клавиша — перенос дословный из
+            read_line."""
+            nonlocal pos, shown, shown_len, cur_row, cur_col, area_rows
             if (pos == len(buf) and shown_len == len(prompt) + len(buf)):
                 # дописать символ на месте — без стирания строки
                 sys.stdout.write(ch)
@@ -339,3 +334,37 @@ class MsvcrtEditor:
                 buf.insert(pos, ch)
                 pos += 1
                 redraw()
+
+        redraw()
+        while True:
+            if flush_pending():
+                continue
+            if not msvcrt.kbhit():
+                time.sleep(0.02)
+                continue
+            ch = msvcrt.getwch()
+            if ch in ('\r', '\n'):
+                return finish_line()
+            if ch == '\x03':  # Ctrl+C
+                sys.stdout.write('^C\n')
+                sys.stdout.flush()
+                raise KeyboardInterrupt
+            if ch == '\x04':  # Ctrl+D
+                if not buf:
+                    sys.stdout.write('\n')
+                    sys.stdout.flush()
+                    raise EOFError
+                continue
+            if ch == '\t':
+                do_complete()
+                redraw()
+                continue
+            if ch == '\x08':  # Backspace
+                backspace_key()
+                continue
+            if ch == '\x1b':  # Esc
+                continue
+            if ch in ('\x00', '\xe0'):  # расширенные коды (стрелки и пр.)
+                extended_key(ch)
+                continue
+            type_char(ch)

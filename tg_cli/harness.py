@@ -1288,6 +1288,60 @@ class Harness:
                                     global_path=self.agents_md_global,
                                     extra=self.agents_md_extra)
 
+    def _wipe_answer(self, chat_id, skey, own_only):
+        """Стирание сессии /wipe — перенос дословный из handle (ветки
+        п101): own_only — член группы стирает ТОЛЬКО свою сессию
+        (изоляция: чужие истории не трогает); иначе админ (и личный
+        чат — там один участник) стирает ВСЕ сессии чата (группа — у
+        каждого автора; точный ключ покрывает legacy-запись).
+        Возврат — системная квитанция (п66: доставка всегда)."""
+        if own_only:
+            n = self.sessions.delete(skey)
+            self._bg.pop(skey, None)
+        else:
+            n = self.sessions.delete_chat(chat_id)
+            # held-саммари (фаза 4) больше не описывает сессию
+            for k in [k for k in self._bg
+                      if k == chat_id
+                      or str(k).startswith(f'{chat_id}:')]:
+                self._bg.pop(k, None)
+        answer = (WIPE_TEXT_DONE.format(n=n) if n
+                  else WIPE_TEXT_EMPTY)
+        return {'text': answer, 'iterations': 0,
+                'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
+                          'total_tokens': 0, 'cached_tokens': 0},
+                'limited': False, 'sent': False, 'system': True}
+
+    def _rollback_turn(self, session, mark, steer_restore):
+        """Откат истории хода — перенос дословный из handle (ветки
+        LLMError/TurnInterrupted): неотвеченное — откат
+        (согласованность); если компактификация за ход подменила
+        историю — mark устарел, чекпоинт не трогаем.
+        Steering (opencode: «Resume steering input...»): внедрённые
+        за ход сообщения откачены вместе с историей — возвращаем их
+        в inbox демона, следующий ход повторит (иначе сообщение
+        потерялось бы для модели: из очереди оно уже извлечено)."""
+        cur = session.history
+        rolled = False
+        if mark < len(cur):
+            m0 = cur[mark]
+            if (m0.get('role') == 'user' and not str(
+                    m0.get('content') or ''
+                    ).startswith(CHECKPOINT_MARK)):
+                del cur[mark:]
+                rolled = True
+        if rolled and steer_restore is not None:
+            steer_restore()
+
+    def _budget_add(self, bkey, usage):
+        """Засчитать расход хода в дневной потолок — перенос дословный
+        из handle (все места: START/LLMError/TurnInterrupted/успех).
+        Бюджет-модуля нет — тишина. п71: потолок считает нетто
+        (total − кэш-чтения)."""
+        if self.budget is not None:
+            self.budget.add(bkey, usage['total_tokens'],
+                            usage['cached_tokens'])
+
     def handle(self, chat_id, text, is_admin=False, author_id=None,
                images=None, chat_title=None, session_key=None,
                steer_drain=None, steer_restore=None, on_activity=None):
@@ -1363,29 +1417,10 @@ class Harness:
         # иначе — chat_id)
         skey = session_key if session_key is not None else chat_id
         if cmd in WIPE_COMMANDS:
-            if session_key is not None and not is_admin:
-                # п101: член группы стирает ТОЛЬКО свою сессию
-                # (изоляция: чужие истории не трогает)
-                n = self.sessions.delete(skey)
-                self._bg.pop(skey, None)
-            else:
-                # п101: админ (и личный чат — там один участник)
-                # стирает ВСЕ сессии чата (группа — у каждого
-                # автора; точный ключ покрывает legacy-запись)
-                n = self.sessions.delete_chat(chat_id)
-                # held-саммари (фаза 4) больше не описывает сессию
-                for k in [k for k in self._bg
-                          if k == chat_id
-                          or str(k).startswith(f'{chat_id}:')]:
-                    self._bg.pop(k, None)
-            answer = (WIPE_TEXT_DONE.format(n=n) if n
-                      else WIPE_TEXT_EMPTY)
             # system: текст сгенерирован демоном (модель не вызывалась
             # и не отправит его через send) — п66: доставка всегда
-            return {'text': answer, 'iterations': 0,
-                    'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
-                              'total_tokens': 0, 'cached_tokens': 0},
-                    'limited': False, 'sent': False, 'system': True}
+            return self._wipe_answer(chat_id, skey,
+                                     session_key is not None and not is_admin)
         bkey = str(author_id if author_id is not None else chat_id)
         if (self.budget is not None and not is_admin
                 and not self.budget.allowed(bkey)):
@@ -1405,9 +1440,7 @@ class Harness:
             resp = self._complete_checked(
                 [{'role': 'user', 'content': START_PROMPT}], None, 0)
             _sum_usage(usage, resp.get('usage'))
-            if self.budget is not None:
-                self.budget.add(bkey, usage['total_tokens'],
-                                usage['cached_tokens'])
+            self._budget_add(bkey, usage)
             return {'text': resp.get('text') or '', 'iterations': 0,
                     'usage': usage, 'limited': False, 'sent': False}
         session = self.sessions.get(skey)
@@ -1449,22 +1482,7 @@ class Harness:
             except LLMError as e:
                 # неотвеченное — откат (согласованность); если компактификация
                 # за ход подменила историю — mark устарел, чекпоинт не трогаем
-                cur = session.history
-                rolled = False
-                if mark < len(cur):
-                    m0 = cur[mark]
-                    if (m0.get('role') == 'user' and not str(
-                            m0.get('content') or ''
-                            ).startswith(CHECKPOINT_MARK)):
-                        del cur[mark:]
-                        rolled = True
-                # Steering (opencode: «Resume steering input...»):
-                # внедрённые за ход сообщения откачены вместе с
-                # историей — возвращаем их в inbox демона, следующий
-                # ход повторит (иначе сообщение потерялось бы для
-                # модели: из очереди оно уже извлечено)
-                if rolled and steer_restore is not None:
-                    steer_restore()
+                self._rollback_turn(session, mark, steer_restore)
                 # Вторая линия защиты после переполнения (основное
                 # восстановление — ретрай в _loop): компактифицируем
                 # историю, чтобы следующий ход не падал снова
@@ -1477,40 +1495,23 @@ class Harness:
                 # (решение владельца 2026-12-23, п55.2: как у
                 # TurnInterrupted — токены успешных итераций
                 # упавшего хода не теряются из дневного счётчика)
-                if self.budget is not None:
-                    self.budget.add(bkey, usage['total_tokens'],
-                                    usage['cached_tokens'])
+                self._budget_add(bkey, usage)
                 raise
             except TurnInterrupted as e:
                 # Жёсткое прерывание хода (п50: /stop админа): откат
                 # истории — как у LLMError (mark устарел при
                 # компактификации — чекпоинт не трогаем);
                 # steer-сообщения — обратно в inbox демона
-                cur = session.history
-                rolled = False
-                if mark < len(cur):
-                    m0 = cur[mark]
-                    if (m0.get('role') == 'user' and not str(
-                            m0.get('content') or ''
-                            ).startswith(CHECKPOINT_MARK)):
-                        del cur[mark:]
-                        rolled = True
-                if rolled and steer_restore is not None:
-                    steer_restore()
+                self._rollback_turn(session, mark, steer_restore)
                 # Токены до прерывания потрачены — в потолок засчитать
-                if self.budget is not None:
-                    self.budget.add(bkey, usage['total_tokens'],
-                                    usage['cached_tokens'])
+                self._budget_add(bkey, usage)
                 # system: квитанция сгенерирована демоном (п66:
                 # доставляется всегда) — модель её не видела
                 return {'text': interrupt_text(e),
                         'iterations': e.iterations or 0,
                         'usage': usage, 'limited': False, 'sent': False,
                         'interrupted': True, 'system': True}
-            if self.budget is not None:
-                # п71: потолок считает нетто (total − кэш-чтения)
-                self.budget.add(bkey, usage['total_tokens'],
-                                usage['cached_tokens'])
+            self._budget_add(bkey, usage)
             self.maybe_compact(session, sys_text=sys_text, tools=tools,
                                chat_key=skey)
             # Фоновая компактификация (фаза 4): контекст близко к потолку
@@ -1528,6 +1529,49 @@ class Harness:
             # компактификацию — история к этому моменту переписана)
             # и откат при LLMError
             self.sessions.persist(skey, session)
+
+    def _check_interrupt(self, kind, iterations, tool=None):
+        """Жёсткое прерывание (п50): /stop админа из чата активного
+        хода — raise TurnInterrupted на границе итерации ('boundary')
+        или перед исполнением тула ('tool'). Перенос дословный из
+        _loop (обе проверки)."""
+        if self.interrupt_check is not None and self.interrupt_check():
+            raise TurnInterrupted(kind, iterations=iterations, tool=tool)
+
+    def _drain_steering(self, session, steer_drain):
+        """Дренаж steering — перенос дословный из _loop: сообщения,
+        пришедшие во время предыдущей итерации, — в историю перед
+        отправкой: следующий вызов LLM их видит. Граница — между
+        итерациями (тулы исполнены), текущий вызов LLM не
+        прерывается."""
+        if steer_drain is not None:
+            for t in steer_drain():
+                session.history.append({'role': 'user',
+                                        'content': t})
+
+    def _notify_activity(self, on_activity, act):
+        """п118.1: живая сводка — callback на границе итерации (ДО
+        исполнения тулзов): демон ведёт сообщение-сводку в чате.
+        Провал callback хода не роняет (сводка — косметика).
+        Перенос дословный из _loop."""
+        if on_activity is not None:
+            try:
+                on_activity(act)
+            except Exception:
+                pass
+
+    def _strip_wrap_note(self, session, wrap_note):
+        """Доводка живёт только внутри хода: в истории не остаётся
+        (компактификация могла подменить историю за ход — ищем по
+        содержимому в текущем списке). Перенос дословный из finally
+        _loop."""
+        if wrap_note is not None:
+            for i in range(len(session.history) - 1, -1, -1):
+                m = session.history[i]
+                if (m.get('role') == 'user'
+                        and m.get('content') == wrap_note):
+                    del session.history[i]
+                    break
 
     def _loop(self, session, sys_text, tools, usage, img_msg=None,
               images=None, chat_key=None, steer_drain=None, effort=None,
@@ -1550,19 +1594,11 @@ class Harness:
                 # активного хода — граница итерации: прерываем ДО
                 # дренажа steering (сообщения вернёт демон через
                 # steer_restore — ход откачен)
-                if (self.interrupt_check is not None
-                        and self.interrupt_check()):
-                    raise TurnInterrupted('boundary', iterations=iterations)
+                self._check_interrupt('boundary', iterations)
                 # Steering (HARNESS.md «Steering: сообщения во время
-                # хода — в LLM», opencode step boundary): сообщения,
-                # пришедшие во время предыдущей итерации, — в историю
-                # перед отправкой: следующий вызов LLM их видит.
-                # Граница — между итерациями (тулы исполнены), текущий
-                # вызов LLM не прерывается
-                if steer_drain is not None:
-                    for t in steer_drain():
-                        session.history.append({'role': 'user',
-                                                'content': t})
+                # хода — в LLM», opencode step boundary): дренаж —
+                # в _drain_steering (перенос дословный)
+                self._drain_steering(session, steer_drain)
                 # авто-триггер (opencode): перед каждой отправкой — бюджет
                 # запроса ЦЕЛИКОМ; дорос — компактификация до отправки
                 # (инцидент 2026-12-18: длинный ход переполнял окно
@@ -1616,23 +1652,15 @@ class Harness:
                        'tools': [c.get('name') for c in calls]}
                 activity.append(act)
                 # п118.1: живая сводка — callback на границе итерации
-                # (ДО исполнения тулзов): демон ведёт сообщение-сводку
-                # в чате. Провал callback хода не роняет (сводка —
-                # косметика)
-                if on_activity is not None:
-                    try:
-                        on_activity(act)
-                    except Exception:
-                        pass
+                # (ДО исполнения тулзов) — в _notify_activity
+                self._notify_activity(on_activity, act)
                 sent = False   # п84: счётчик сбрасывается на раунд
                 for call in calls:
                     # Жёсткое прерывание (п50): перед исполнением
                     # каждого тула — /stop успел: дерево shell-процесса
                     # демон уже убил (kill_live_procs), ход прерываем
-                    if (self.interrupt_check is not None
-                            and self.interrupt_check()):
-                        raise TurnInterrupted('tool', iterations=iterations,
-                                              tool=call.get('name'))
+                    self._check_interrupt('tool', iterations,
+                                          call.get('name'))
                     result = self._run_tool(call)
                     if (call.get('name') in _DELIVERY_TOOLS
                             and not _tool_failed(result)
@@ -1671,16 +1699,7 @@ class Harness:
                     session.history.append({'role': 'user',
                                             'content': wrap_note})
         finally:
-            # доводка живёт только внутри хода: в истории не остаётся
-            # (компактификация могла подменить историю за ход — ищем по
-            # содержимому в текущем списке)
-            if wrap_note is not None:
-                for i in range(len(session.history) - 1, -1, -1):
-                    m = session.history[i]
-                    if (m.get('role') == 'user'
-                            and m.get('content') == wrap_note):
-                        del session.history[i]
-                        break
+            self._strip_wrap_note(session, wrap_note)
 
     def _complete_checked(self, msgs, tools, iterations, effort=None):
         """Вызов модели со штампом итераций для TurnInterrupted (п50):

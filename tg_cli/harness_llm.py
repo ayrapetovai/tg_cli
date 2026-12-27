@@ -140,18 +140,9 @@ def interrupt_text(ti):
                                  where=_interrupt_where(ti))
 
 
-def _http_transport(url, payload, timeout, api_key=None, abort=None):
-    """POST через http.client: JSON в — разобранный dict наружу.
-
-    Соединение держится до блокирующего чтения — жёсткое прерывание
-    (п50) закрывает его через abort.fire(): shutdown сокета
-    размораживает блокированный recv, сетевая ошибка распознаётся
-    флагом abort.fired как прерывание (TurnInterrupted), а не сбой
-    провайдера.
-
-    Ошибки мапятся в LLMError с человеческим описанием: HTTP-коды —
-    с подсказкой и сообщением провайдера, таймаут — отдельно."""
-    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+def _http_conn(url, timeout, api_key):
+    """HTTP(S)-соединение, заголовки и path из url (перенос дословный
+    из _http_transport): https vs http, port, query."""
     headers = {'Content-Type': 'application/json'}
     if api_key:
         headers['Authorization'] = f'Bearer {api_key}'
@@ -164,6 +155,22 @@ def _http_transport(url, payload, timeout, api_key=None, abort=None):
     path = u.path or '/'
     if u.query:
         path += '?' + u.query
+    return conn, headers, path
+
+
+def _http_transport(url, payload, timeout, api_key=None, abort=None):
+    """POST через http.client: JSON в — разобранный dict наружу.
+
+    Соединение держится до блокирующего чтения — жёсткое прерывание
+    (п50) закрывает его через abort.fire(): shutdown сокета
+    размораживает блокированный recv, сетевая ошибка распознаётся
+    флагом abort.fired как прерывание (TurnInterrupted), а не сбой
+    провайдера.
+
+    Ошибки мапятся в LLMError с человеческим описанием: HTTP-коды —
+    с подсказкой и сообщением провайдера, таймаут — отдельно."""
+    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    conn, headers, path = _http_conn(url, timeout, api_key)
     # Прерывание до отправки: /stop успел прилететь до запроса —
     # соединение не открываем, вызов не начинаем
     if abort is not None and abort.fired:

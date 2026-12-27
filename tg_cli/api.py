@@ -442,6 +442,23 @@ def _demo_fallback_peer(cid):
     return chat, sender
 
 
+# Группы методов для диспетчера MockApi._fake (рефакторинг R0912:
+# длинная цепочка if разбита на под-обработчики по категориям; тела
+# перенесены в них дословно)
+_FAKE_SEND_METHODS = ('sendMessage', 'sendPhoto', 'sendDocument',
+                      'sendVoice', 'sendSticker', 'sendPoll')
+_FAKE_CHATS_METHODS = ('getChat', 'getChatMemberCount',
+                       'getUserProfilePhotos')
+_FAKE_EDITS_METHODS = ('editMessageText', 'editMessageCaption',
+                       'editMessageReplyMarkup', 'copyMessage',
+                       'forwardMessage')
+_FAKE_SIMPLE_METHODS = ('getMe', 'getUpdates', 'getFile')
+_FAKE_NOOP_METHODS = ('sendChatAction', 'deleteMessage', 'pinChatMessage',
+                      'unpinChatMessage', 'leaveChat', 'setMyCommands',
+                      'setMessageReaction', 'answerCallbackQuery',
+                      'unpinAllChatMessages')
+
+
 class MockApi(TelegramApi):
     """Демо-режим: все методы возвращают фейковые данные, сеть не трогается."""
 
@@ -538,14 +555,10 @@ class MockApi(TelegramApi):
         return ('DEMO-IMAGE: файл не скачивался (demo-режим tg-cli).'
                 ).encode('utf-8')
 
-    def _fake(self, method, params):
-        if method == 'getMe':
-            return {'id': 777000111, 'is_bot': True,
-                    'first_name': 'Демо-бот', 'username': 'demo_bot',
-                    'can_join_groups': True,
-                    'can_read_all_group_messages': False,
-                    'supports_inline_queries': False}
-
+    def _fake_send(self, method, params):
+        """Методы отправки (sendMessage/sendPhoto/sendDocument/
+        sendVoice/sendSticker/sendPoll) — перенос дословный из _fake
+        (диспетчер гарантирует, что method из _FAKE_SEND_METHODS)."""
         if method == 'sendMessage':
             self._message_id += 1
             self._schedule_reply(params.get('chat_id'),
@@ -576,33 +589,31 @@ class MockApi(TelegramApi):
                 out['caption'] = params.get('caption')
             return out
 
-        if method == 'sendPoll':
-            # п138/п140: нативный опрос — эхо вопроса/опций (options
-            # приходит JSON-строкой — транспорт call; формат
-            # InputPollOption — объекты {"text": ...}, строки — legacy)
-            self._message_id += 1
-            try:
-                opts = json.loads(params.get('options') or '[]')
-            except (TypeError, ValueError):
-                opts = []
-            cid = params.get('chat_id')
-            texts = [o.get('text') if isinstance(o, dict) else str(o)
-                     for o in opts]
-            return {'message_id': self._message_id, 'date': int(time.time()),
-                    'chat': {'id': cid, 'type': 'private',
-                             'first_name': f'Чат {cid}'},
-                    'poll': {'question': params.get('question'),
-                             'options': [{'text': t, 'vote_count': 0}
-                                         for t in texts],
-                             'total_voter_count': 0,
-                             'is_anonymous': True,
-                             'type': params.get('type') or 'regular'}}
+        # sendPoll (остаток группы — дословно)
+        # п138/п140: нативный опрос — эхо вопроса/опций (options
+        # приходит JSON-строкой — транспорт call; формат
+        # InputPollOption — объекты {"text": ...}, строки — legacy)
+        self._message_id += 1
+        try:
+            opts = json.loads(params.get('options') or '[]')
+        except (TypeError, ValueError):
+            opts = []
+        cid = params.get('chat_id')
+        texts = [o.get('text') if isinstance(o, dict) else str(o)
+                 for o in opts]
+        return {'message_id': self._message_id, 'date': int(time.time()),
+                'chat': {'id': cid, 'type': 'private',
+                         'first_name': f'Чат {cid}'},
+                'poll': {'question': params.get('question'),
+                         'options': [{'text': t, 'vote_count': 0}
+                                     for t in texts],
+                         'total_voter_count': 0,
+                         'is_anonymous': True,
+                         'type': params.get('type') or 'regular'}}
 
-        if method == 'getUpdates':
-            # Дренаж накопившихся апдейтов (начальные + автоответы)
-            out, self._pending = self._pending, []
-            return out
-
+    def _fake_chats(self, method, params):
+        """Чаты/профили (getChat/getChatMemberCount/
+        getUserProfilePhotos) — перенос дословный из _fake."""
         if method == 'getChat':
             cid = params.get('chat_id')
             known = {
@@ -627,18 +638,17 @@ class MockApi(TelegramApi):
         if method == 'getChatMemberCount':
             return 42
 
-        if method == 'getUserProfilePhotos':
-            if str(params.get('user_id')) == '111111111':
-                return {'total_count': 1, 'photos': [[{
-                    'file_id': 'AQADdemo_profile_alice',
-                    'file_unique_id': 'demo', 'width': 640, 'height': 640}]]}
-            return {'total_count': 0, 'photos': []}
+        # getUserProfilePhotos (остаток группы — дословно)
+        if str(params.get('user_id')) == '111111111':
+            return {'total_count': 1, 'photos': [[{
+                'file_id': 'AQADdemo_profile_alice',
+                'file_unique_id': 'demo', 'width': 640, 'height': 640}]]}
+        return {'total_count': 0, 'photos': []}
 
-        if method == 'getFile':
-            return {'file_id': params.get('file_id'),
-                    'file_unique_id': 'demofile', 'file_size': 57,
-                    'file_path': 'documents/demo_file.txt'}
-
+    def _fake_edits(self, method, params):
+        """Редактирование/копирование/пересылка (editMessageText/
+        editMessageCaption/editMessageReplyMarkup/copyMessage/
+        forwardMessage) — перенос дословный из _fake."""
         if method == 'editMessageText':
             return {'message_id': params.get('message_id'),
                     'date': int(time.time()),
@@ -666,16 +676,46 @@ class MockApi(TelegramApi):
                     'chat': {'id': params.get('chat_id')},
                     'text': '(демо)'}
 
-        if method == 'forwardMessage':
-            self._message_id += 1
-            return {'message_id': self._message_id, 'date': int(time.time()),
-                    'forward_origin': {'type': 'hidden_user'},
-                    'chat': {'id': params.get('chat_id')}, 'text': '(демо)'}
+        # forwardMessage (остаток группы — дословно)
+        self._message_id += 1
+        return {'message_id': self._message_id, 'date': int(time.time()),
+                'forward_origin': {'type': 'hidden_user'},
+                'chat': {'id': params.get('chat_id')}, 'text': '(демо)'}
 
-        if method in ('sendChatAction', 'deleteMessage', 'pinChatMessage',
-                      'unpinChatMessage', 'leaveChat', 'setMyCommands',
-                      'setMessageReaction', 'answerCallbackQuery',
-                      'unpinAllChatMessages'):
+    def _fake_simple(self, method, params):
+        """Простые одиночные методы (getMe/getUpdates/getFile) —
+        перенос дословный из _fake."""
+        if method == 'getMe':
+            return {'id': 777000111, 'is_bot': True,
+                    'first_name': 'Демо-бот', 'username': 'demo_bot',
+                    'can_join_groups': True,
+                    'can_read_all_group_messages': False,
+                    'supports_inline_queries': False}
+
+        if method == 'getUpdates':
+            # Дренаж накопившихся апдейтов (начальные + автоответы)
+            out, self._pending = self._pending, []
+            return out
+
+        # getFile (остаток группы — дословно)
+        return {'file_id': params.get('file_id'),
+                'file_unique_id': 'demofile', 'file_size': 57,
+                'file_path': 'documents/demo_file.txt'}
+
+    def _fake(self, method, params):
+        """Демо-ответ на метод Bot API: диспетчер по группам методов —
+        под-обработчики _fake_send/_fake_chats/_fake_edits/_fake_simple
+        (тела перенесены дословно); неизвестный метод — шумный отказ
+        (хвост п55.6)."""
+        if method in _FAKE_SEND_METHODS:
+            return self._fake_send(method, params)
+        if method in _FAKE_CHATS_METHODS:
+            return self._fake_chats(method, params)
+        if method in _FAKE_EDITS_METHODS:
+            return self._fake_edits(method, params)
+        if method in _FAKE_SIMPLE_METHODS:
+            return self._fake_simple(method, params)
+        if method in _FAKE_NOOP_METHODS:
             return True
 
         # Хвост п55.6 (решение владельца 2026-12-26): ШУМНЫЙ отказ —

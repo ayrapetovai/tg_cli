@@ -119,6 +119,22 @@ def _repo_files(repo):
     return out
 
 
+def _verify_sha256(dest, sha256, desc):
+    """Контрольная сумма sha256 закачанного файла (LFS-файлы):
+    несовпадение — файл удалён, VoiceError (повтор setup — закачка с
+    нуля). Перенос дословный из _http_download."""
+    if not sha256:
+        return
+    h = hashlib.sha256()
+    with open(dest, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    if h.hexdigest() != sha256:
+        dest.unlink(missing_ok=True)
+        raise VoiceError(f'{desc}: контрольная сумма не совпала — '
+                         'файл удалён, запусти voice setup повторно')
+
+
 def _http_download(url, dest, size, sha256=None, notify=None, desc=''):
     """Файл → dest (п131, собственный загрузчик):
 
@@ -183,15 +199,7 @@ def _http_download(url, dest, size, sha256=None, notify=None, desc=''):
                 notify(f'{desc}: {pct}% '
                        f'({_human(pos)}/{_human(size)})')
                 next_pct = pct + 10
-    if sha256:
-        h = hashlib.sha256()
-        with open(dest, 'rb') as f:
-            for block in iter(lambda: f.read(1 << 20), b''):
-                h.update(block)
-        if h.hexdigest() != sha256:
-            dest.unlink(missing_ok=True)
-            raise VoiceError(f'{desc}: контрольная сумма не совпала — '
-                             'файл удалён, запусти voice setup повторно')
+    _verify_sha256(dest, sha256, desc)
 
 
 def _ensure_model_files(config, m, notify=None):

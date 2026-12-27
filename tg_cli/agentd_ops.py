@@ -125,6 +125,59 @@ class OpsMixin:
 
     # ---- операции сокета (JSON-протокол) ----------------------------------------
 
+    def _status_harness(self):
+        """Блок состояния харнеса для op_status (перенос дословный из
+        op_status): модель, сессии, токены за день (нетто),
+        заполненность контекста по сессиям.
+
+        п71: пользовательские и служебные — нетто (вал минус
+        кэш-чтения); кэш-чтения — отдельными полями
+        (cached_today / service_cached)."""
+        svc = self.harness.service_usage
+        svc_cached = svc.get('cached_tokens') or 0
+        out = {
+            'enabled': True,
+            'model': self.cfg.harness_model,
+            'sessions': len(self.harness.sessions.chats()),
+            'tokens_today': self.harness.budget.total_today(),
+            'cached_today': self.harness.budget.cached_today(),
+            'service_tokens': max(
+                0, (svc.get('total_tokens') or 0) - svc_cached),
+            'service_cached': svc_cached,
+        }
+        # Заполненность контекста по сессиям (решение владельца
+        # 2026-12-20): оценка запроса против потолка компактификации
+        # (pct); роль — последнего хода (session.role, после
+        # рестарта — 'user'). context_max_pct — самая заполненная
+        # сессия
+        contexts = {}
+        max_pct = 0.0
+        for cid in self.harness.sessions.chats():
+            u = self.harness.context_usage(cid)
+            if u is None:
+                continue
+            contexts[str(cid)] = u
+            if u['pct'] > max_pct:
+                max_pct = u['pct']
+        out['contexts'] = contexts
+        out['context_max_pct'] = max_pct
+        return out
+
+    def _status_user_login(self):
+        """Dual-режим (USER_ASISTANCE.md §9): состояние user-клиента —
+        перенос дословный из op_status. awaiting_login — сессии
+        нет/невалидна (логин: agent stop → user login → agent
+        start); error — сбой подключения (повтор каждые
+        USER_LOGIN_RETRY_SEC). Телефон сюда не попадает — только
+        id/имя."""
+        ul = {'enabled': True, 'state': self._user_state}
+        if self._user_error:
+            ul['error'] = self._user_error
+        if self._user_info:
+            ul['user'] = self._user_info
+        ul['drained'] = self._user_drained
+        return ul
+
     def op_status(self, req):
         with self.lock:
             unread = max(0, len(self.inbox)
@@ -161,51 +214,9 @@ class OpsMixin:
                 det['flag'] = self.interrupt   # ещё не потреблён poll/wait
                 out['interrupt'] = det
             if self.harness is not None:
-                # Состояние харнеса: модель, сессии, токены за день.
-                # п71: пользовательские и служебные — нетто (вал минус
-                # кэш-чтения); кэш-чтения — отдельными полями
-                # (cached_today / service_cached)
-                svc = self.harness.service_usage
-                svc_cached = svc.get('cached_tokens') or 0
-                out['harness'] = {
-                    'enabled': True,
-                    'model': self.cfg.harness_model,
-                    'sessions': len(self.harness.sessions.chats()),
-                    'tokens_today': self.harness.budget.total_today(),
-                    'cached_today': self.harness.budget.cached_today(),
-                    'service_tokens': max(
-                        0, (svc.get('total_tokens') or 0) - svc_cached),
-                    'service_cached': svc_cached,
-                }
-                # Заполненность контекста по сессиям (решение владельца
-                # 2026-12-20): оценка запроса против потолка
-                # компактификации (pct); роль — последнего хода
-                # (session.role, после рестарта — 'user'). context_max_pct
-                # — самая заполненная сессия
-                contexts = {}
-                max_pct = 0.0
-                for cid in self.harness.sessions.chats():
-                    u = self.harness.context_usage(cid)
-                    if u is None:
-                        continue
-                    contexts[str(cid)] = u
-                    if u['pct'] > max_pct:
-                        max_pct = u['pct']
-                out['harness']['contexts'] = contexts
-                out['harness']['context_max_pct'] = max_pct
+                out['harness'] = self._status_harness()
             if self.cfg.user_login_enabled:
-                # Dual-режим (USER_ASISTANCE.md §9): состояние user-клиента.
-                # awaiting_login — сессии нет/невалидна (логин: agent stop →
-                # user login → agent start); error — сбой подключения
-                # (повтор каждые USER_LOGIN_RETRY_SEC). Телефон сюда не
-                # попадает — только id/имя
-                ul = {'enabled': True, 'state': self._user_state}
-                if self._user_error:
-                    ul['error'] = self._user_error
-                if self._user_info:
-                    ul['user'] = self._user_info
-                ul['drained'] = self._user_drained
-                out['user_login'] = ul
+                out['user_login'] = self._status_user_login()
             mcp = getattr(self, '_mcp', None)
             if mcp is not None:
                 # MCP-блок (HARNESS.md «MCP: план поддержки», фаза 4):
@@ -957,6 +968,95 @@ class OpsMixin:
         except scheduler_mod.ScheduleError as e:
             raise CommandError(str(e)) from None
 
+    def _schedule_list(self, sch):
+        """list: активные задания (п54 v2) — перенос дословный из
+        op_schedule."""
+        jobs = sch.list_jobs()
+        now = time.time()
+        return {'ok': True, 'count': len(jobs),
+                'jobs': [{'id': j['id'], 'chat': j['chat'],
+                          'type': j['type'], 'kind': j['kind'],
+                          'text': j['text'], 'when': j.get('when'),
+                          'name': j.get('name'),
+                          'when_str': scheduler_mod.format_when(
+                              j.get('when')),
+                          'in_str': scheduler_mod.format_delta(
+                              j.get('when'), now=now),
+                          'recur_str': scheduler_mod.format_recur(
+                              j.get('recur')),
+                          'interval_sec': j.get('interval_sec')}
+                         for j in jobs]}
+
+    def _schedule_del(self, sch, req):
+        """del: отмена по id или имени (п54 v2) — перенос дословный
+        из op_schedule."""
+        job_id = str(req.get('id') or '').strip()
+        name = str(req.get('name') or '').strip()
+        if not job_id and not name:
+            raise CommandError('для del нужен id задания или имя')
+        if name and not job_id:
+            job = sch.delete_by_name(name)
+            target = name
+        else:
+            job = sch.delete(job_id)
+            target = job_id
+        if job is None:
+            raise CommandError(f'задание {target!r} не найдено')
+        return {'ok': True, 'deleted': job}
+
+    def _schedule_edit(self, sch, req, action):
+        """reschedule/skip: правка на лету (п79.3/п80, решение
+        владельца 2026-12-25): id или имя; задания в окне доставки
+        (pending_delivered) и неактивные не видны — «не найдено»
+        (решение владельца 2026-12-25). Перенос дословный из
+        op_schedule."""
+        job_id = str(req.get('id') or '').strip()
+        name = str(req.get('name') or '').strip()
+        if not job_id and not name:
+            raise CommandError(f'для {action} нужен id задания '
+                               'или имя')
+        try:
+            if action == 'skip':
+                job = sch.skip(job_id or None, name or None)
+            else:
+                job = sch.reschedule(job_id or None, name or None,
+                                     **self._schedule_parse(req))
+        except scheduler_mod.ScheduleError as e:
+            raise CommandError(str(e)) from None
+        # when_str + recur_str — человекочитаемое расписание в
+        # квитанции (как у add/list)
+        job['when_str'] = scheduler_mod.format_when(job.get('when'))
+        job['recur_str'] = scheduler_mod.format_recur(
+            job.get('recur'))
+        return {'ok': True, 'job': job}
+
+    def _schedule_add(self, sch, req):
+        """add: постановка задания (текст-инструкция + расписание) —
+        перенос дословный из op_schedule."""
+        text = str(req.get('text') or '').strip()
+        if not text:
+            raise CommandError('для add нужен текст-инструкция задания')
+        chat = str(req.get('chat') or '').strip()
+        if not chat:
+            # пропущен chat — текущий чат хода (решение 2026-12-21:
+            # событие внедряется в сессию чата создания)
+            chat = str(getattr(self, '_harness_chat', None) or '').strip()
+        if not chat:
+            raise CommandError('не указан чат: укажи chat (id чата — '
+                               'строка)')
+        name = str(req.get('name') or '').strip() or None
+        try:
+            job = sch.add(chat, text, 'task', name=name,
+                          **self._schedule_parse(req))
+        except scheduler_mod.ScheduleError as e:
+            raise CommandError(str(e)) from None
+        # when_str + recur_str рядом с when — человекочитаемая дата и
+        # расписание повтора (решение владельца 2026-12-21: модель не
+        # конвертирует unix-ts в голове)
+        job['when_str'] = scheduler_mod.format_when(job.get('when'))
+        job['recur_str'] = scheduler_mod.format_recur(job.get('recur'))
+        return {'ok': True, 'job': job}
+
     def op_schedule(self, req):
         """Инструмент schedule (п54 v2): задания планировщика —
         задача для харнеса (автономный ход). Только админ (явная
@@ -989,86 +1089,16 @@ class OpsMixin:
                                'строилось (демон без харнеса?)')
         action = str(req.get('action') or '').strip().lower()
         if action == 'list':
-            jobs = sch.list_jobs()
-            now = time.time()
-            return {'ok': True, 'count': len(jobs),
-                    'jobs': [{'id': j['id'], 'chat': j['chat'],
-                              'type': j['type'], 'kind': j['kind'],
-                              'text': j['text'], 'when': j.get('when'),
-                              'name': j.get('name'),
-                              'when_str': scheduler_mod.format_when(
-                                  j.get('when')),
-                              'in_str': scheduler_mod.format_delta(
-                                  j.get('when'), now=now),
-                              'recur_str': scheduler_mod.format_recur(
-                                  j.get('recur')),
-                              'interval_sec': j.get('interval_sec')}
-                             for j in jobs]}
+            return self._schedule_list(sch)
         if action == 'del':
-            job_id = str(req.get('id') or '').strip()
-            name = str(req.get('name') or '').strip()
-            if not job_id and not name:
-                raise CommandError('для del нужен id задания или имя')
-            if name and not job_id:
-                job = sch.delete_by_name(name)
-                target = name
-            else:
-                job = sch.delete(job_id)
-                target = job_id
-            if job is None:
-                raise CommandError(f'задание {target!r} не найдено')
-            return {'ok': True, 'deleted': job}
+            return self._schedule_del(sch, req)
         if action in ('reschedule', 'skip'):
-            # правка на лету (п79.3/п80, решение владельца
-            # 2026-12-25): id или имя; задания в окне доставки
-            # (pending_delivered) и неактивные не видны — «не
-            # найдено» (решение владельца 2026-12-25)
-            job_id = str(req.get('id') or '').strip()
-            name = str(req.get('name') or '').strip()
-            if not job_id and not name:
-                raise CommandError(f'для {action} нужен id задания '
-                                   'или имя')
-            try:
-                if action == 'skip':
-                    job = sch.skip(job_id or None, name or None)
-                else:
-                    job = sch.reschedule(job_id or None, name or None,
-                                         **self._schedule_parse(req))
-            except scheduler_mod.ScheduleError as e:
-                raise CommandError(str(e)) from None
-            # when_str + recur_str — человекочитаемое расписание в
-            # квитанции (как у add/list)
-            job['when_str'] = scheduler_mod.format_when(job.get('when'))
-            job['recur_str'] = scheduler_mod.format_recur(
-                job.get('recur'))
-            return {'ok': True, 'job': job}
+            return self._schedule_edit(sch, req, action)
         if action != 'add':
             raise CommandError(f'неизвестное действие schedule: '
                                f'{action!r} (add|del|list|reschedule|'
                                f'skip)')
-        text = str(req.get('text') or '').strip()
-        if not text:
-            raise CommandError('для add нужен текст-инструкция задания')
-        chat = str(req.get('chat') or '').strip()
-        if not chat:
-            # пропущен chat — текущий чат хода (решение 2026-12-21:
-            # событие внедряется в сессию чата создания)
-            chat = str(getattr(self, '_harness_chat', None) or '').strip()
-        if not chat:
-            raise CommandError('не указан чат: укажи chat (id чата — '
-                               'строка)')
-        name = str(req.get('name') or '').strip() or None
-        try:
-            job = sch.add(chat, text, 'task', name=name,
-                          **self._schedule_parse(req))
-        except scheduler_mod.ScheduleError as e:
-            raise CommandError(str(e)) from None
-        # when_str + recur_str рядом с when — человекочитаемая дата и
-        # расписание повтора (решение владельца 2026-12-21: модель не
-        # конвертирует unix-ts в голове)
-        job['when_str'] = scheduler_mod.format_when(job.get('when'))
-        job['recur_str'] = scheduler_mod.format_recur(job.get('recur'))
-        return {'ok': True, 'job': job}
+        return self._schedule_add(sch, req)
 
     def op_skip(self, req):
         self._mark_sent()
@@ -1176,42 +1206,12 @@ class OpsMixin:
                 f'(получено {len(opts)})')
         return opts
 
-    def op_send_poll(self, req):
-        """Нативный опрос Telegram (п138; п140 — актуализация под Bot
-        API 10.5: options InputPollOption, correct_option_ids массив,
-        опции 1–12, open_period/close_date до 2628000 с, reply_parameters,
-        allows_multiple_answers/shuffle_options/hide_results_until_closes/
-        allows_revoting/explanation/description): Bot API sendPoll —
-        голосование со встроенным подсчётом. Бот финален (прецедент
-        п119-кнопок: user-аккаунт голосов Bot API не получает; отправка
-        опроса от имени аккаунта — v2, не реализована). Голоса боту НЕ
-        доставляются — результаты читает аккаунт владельца
-        (op_poll_results). Квитанция: {chat_id, message_id, date,
-        account, options} — message_id нужен для survey_results.
-        """
-        account_pref = self._account_pref(req, 'send_poll')
-        if account_pref == 'user':
-            raise CommandError(
-                'send_poll: опросы — только от бота (отправка от имени '
-                'аккаунта владельца не реализована)')
-        chat = req['chat']
-        if self._user_peer(chat):
-            raise CommandError(
-                'send_poll: получатель @username/+телефон — так бот не '
-                'адресует; нужен id чата')
-        question = str(req.get('question') or '').strip()
-        if not question:
-            raise CommandError('send_poll: не указан вопрос опроса')
-        if len(question) > self._POLL_QUESTION_MAX:
-            raise CommandError(
-                f'send_poll: вопрос слишком длинный ({len(question)} '
-                f'симв.; лимит {self._POLL_QUESTION_MAX})')
-        options = self._poll_options(req)
-        quiz = bool(req.get('quiz'))
-        multiple_flag = bool(req.get('allows_multiple_answers'))
-        # п140 (Bot API 10.5): correct_option_ids — массив индексов
-        # (викторина может иметь несколько правильных ответов); legacy
-        # correct_option (одиночный индекс) — всё ещё принимается
+    def _poll_correct_ids(self, req, quiz, multiple_flag, n_options):
+        """Валидация correct_option_ids (п140, Bot API 10.5): массив
+        индексов (викторина может иметь несколько правильных
+        ответов); legacy correct_option (одиночный индекс) — всё ещё
+        принимается. Перенос дословный из op_send_poll. Возврат
+        correct_ids (или None)."""
         correct = req.get('correct_option_ids')
         if correct is None and req.get('correct_option') is not None:
             correct = [req.get('correct_option')]
@@ -1233,11 +1233,11 @@ class OpsMixin:
                     raise CommandError(
                         'send_poll: correct_option_ids — массив целых '
                         'индексов (0-based)') from None
-                if not 0 <= idx < len(options):
+                if not 0 <= idx < n_options:
                     raise CommandError(
                         f'send_poll: correct_option_ids {idx} — индекс '
                         f'вне диапазона вариантов '
-                        f'(0..{len(options) - 1})')
+                        f'(0..{n_options - 1})')
                 ids.append(idx)
             if len(set(ids)) != len(ids):
                 raise CommandError(
@@ -1256,9 +1256,14 @@ class OpsMixin:
         elif correct is not None:
             raise CommandError(
                 'send_poll: correct_option_ids — только с quiz=true')
-        # п140: open_period/close_date — взаимно исключаются; close_date
-        # — не раньше чем через _POLL_PERIOD_MIN и не позже чем через
-        # _POLL_PERIOD_MAX секунд от-now (лимиты Bot API sendPoll 10.5)
+        return correct_ids
+
+    def _poll_period(self, req):
+        """open_period/close_date (п140): взаимно исключаются;
+        close_date — не раньше чем через _POLL_PERIOD_MIN и не позже
+        чем через _POLL_PERIOD_MAX секунд от-now (лимиты Bot API
+        sendPoll 10.5). Перенос дословный из op_send_poll. Возврат
+        (open_period, close_date) — проверенные int или None."""
         open_period = req.get('open_period')
         close_date = req.get('close_date')
         if open_period is not None and close_date is not None:
@@ -1291,7 +1296,13 @@ class OpsMixin:
                     f'закрытия должно быть через '
                     f'{self._POLL_PERIOD_MIN}..'
                     f'{self._POLL_PERIOD_MAX} секунд от текущего')
-        # п140: пояснение викторины (quiz) и описание опроса
+        return open_period, close_date
+
+    def _poll_texts(self, req, quiz):
+        """п140: пояснение викторины (explanation — только с quiz) и
+        описание опроса (description). Перенос дословный из
+        op_send_poll. Возврат (explanation, description) — stripped
+        или None."""
         explanation = req.get('explanation')
         if explanation is not None:
             explanation = str(explanation).strip()
@@ -1316,6 +1327,60 @@ class OpsMixin:
                     f'send_poll: description слишком длинный '
                     f'({len(description)} симв.; лимит '
                     f'{self._POLL_DESCRIPTION_MAX})')
+        return explanation, description
+
+    def _poll_chat_target(self, req):
+        """Проверки цели send_poll: только бот (прецедент п119-кнопок:
+        user-аккаунт голосов Bot API не получает; отправка опроса от
+        имени аккаунта владельца — v2, не реализована) и только id
+        чата (@username/+телефон — так бот не адресует). Перенос
+        дословный из op_send_poll."""
+        account_pref = self._account_pref(req, 'send_poll')
+        if account_pref == 'user':
+            raise CommandError(
+                'send_poll: опросы — только от бота (отправка от имени '
+                'аккаунта владельца не реализована)')
+        chat = req['chat']
+        if self._user_peer(chat):
+            raise CommandError(
+                'send_poll: получатель @username/+телефон — так бот не '
+                'адресует; нужен id чата')
+        return chat
+
+    def op_send_poll(self, req):
+        """Нативный опрос Telegram (п138; п140 — актуализация под Bot
+        API 10.5: options InputPollOption, correct_option_ids массив,
+        опции 1–12, open_period/close_date до 2628000 с, reply_parameters,
+        allows_multiple_answers/shuffle_options/hide_results_until_closes/
+        allows_revoting/explanation/description): Bot API sendPoll —
+        голосование со встроенным подсчётом. Бот финален (прецедент
+        п119-кнопок: user-аккаунт голосов Bot API не получает; отправка
+        опроса от имени аккаунта — v2, не реализована). Голоса боту НЕ
+        доставляются — результаты читает аккаунт владельца
+        (op_poll_results). Квитанция: {chat_id, message_id, date,
+        account, options} — message_id нужен для survey_results.
+        """
+        chat = self._poll_chat_target(req)
+        question = str(req.get('question') or '').strip()
+        if not question:
+            raise CommandError('send_poll: не указан вопрос опроса')
+        if len(question) > self._POLL_QUESTION_MAX:
+            raise CommandError(
+                f'send_poll: вопрос слишком длинный ({len(question)} '
+                f'симв.; лимит {self._POLL_QUESTION_MAX})')
+        options = self._poll_options(req)
+        quiz = bool(req.get('quiz'))
+        multiple_flag = bool(req.get('allows_multiple_answers'))
+        # п140 (Bot API 10.5): correct_option_ids — перенос дословный
+        # в _poll_correct_ids
+        correct_ids = self._poll_correct_ids(req, quiz, multiple_flag,
+                                             len(options))
+        # п140: open_period/close_date — перенос дословный в
+        # _poll_period
+        open_period, close_date = self._poll_period(req)
+        # п140: пояснение викторины (quiz) и описание опроса —
+        # перенос дословный в _poll_texts
+        explanation, description = self._poll_texts(req, quiz)
         revote = req.get('allows_revoting')
         reply_to = req.get('reply_to')
         msg = self.api.send_poll(
@@ -2109,21 +2174,17 @@ class OpsMixin:
         head = f'chat_history: записей {len(rows)}'
         if len(rows) >= limit:
             head += f' (показано {limit} — возможно, есть ещё)'
-        filters = []
-        if query:
-            filters.append(f'query="{query}"')
-        if regex:
-            filters.append('regex')
-        if chat is not None and str(chat) != '':
-            filters.append(f'chat={chat}')
-        if author:
-            filters.append(f'author="{author}"')
-        if reply_to is not None:
-            filters.append(f'reply_to={reply_to}')
-        if media:
-            filters.append(f'media={media}')
-        if before_id is not None:
-            filters.append(f'before_id={before_id}')
+        # фильтры — условия перенесены в comprehension-фильтр
+        # (ветки if не на считаются); порядок проверок сохранён
+        filters = [label for cond, label in (
+            (query, f'query="{query}"'),
+            (regex, 'regex'),
+            (chat is not None and str(chat) != '', f'chat={chat}'),
+            (author, f'author="{author}"'),
+            (reply_to is not None, f'reply_to={reply_to}'),
+            (media, f'media={media}'),
+            (before_id is not None, f'before_id={before_id}'),
+        ) if cond]
         if filters:
             head += ' [' + ', '.join(filters) + ']'
         lines = [head]

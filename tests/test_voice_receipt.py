@@ -37,9 +37,15 @@ class _Hist:
         self.records.append(d)
 
 
-class _Daemon:
+class _Daemon(agentd.AgentDaemon):
     """Минимальный демон для voice-воркера: атрибуты хвоста +
-    перехват квитанций (_send_answer) и гейта адресации."""
+    перехват квитанций (_send_answer) и гейта адресации.
+    Наследование от AgentDaemon — паттерн «голого демона»
+    (кастомный __init__ без super-вызова, как AgentDaemon.__new__):
+    хелперы воркера (_voice_apply_result/_record_inbox/
+    _voice_harness_offer/_voice_receipt/_voice_drain_lost —
+    вынесены из _voice_transcript_loop) резолвятся по
+    наследованию; переопределения стаба приоритетны."""
 
     def __init__(self, harness=True, addressed=True):
         self.log = logging.getLogger('test_voice_receipt')
