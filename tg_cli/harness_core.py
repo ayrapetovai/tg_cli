@@ -22,7 +22,7 @@ from .harness_logic import (BG_JOIN_TIMEOUT, BUDGET_TEXT, CHECKPOINT_FORMAT,
                             _est_image_tokens, _est_msg_tokens, _est_msgs,
                             _est_tokens, _has_heading, _is_context_overflow,
                             _render_history, _shrink_transcript, _sum_usage,
-                            _summary_prompt, _tool_cancelled,
+                            _summary_prompt, _tool_cancelled, _tool_execute,
                             _tool_failed, _tool_result_content, _turn_msgs,
                             collect_instructions, system_prompt)
 from .harness_session import SessionStore
@@ -560,7 +560,7 @@ class Harness:
                     # демон уже убил (kill_live_procs), ход прерываем
                     self._check_interrupt('tool', iterations,
                                           call.get('name'))
-                    result = self._run_tool(call)
+                    result = self._run_tool(call, loop.chat_key)
                     if (call.get('name') in _DELIVERY_TOOLS
                             and not _tool_failed(result)
                             and not _tool_cancelled(result)):
@@ -615,18 +615,11 @@ class Harness:
                 e.iterations = iterations
             raise
 
-    def _run_tool(self, call):
-        """Один вызов инструмента; любая ошибка — строкой модели
-        (цикл не роняем: демон жив). Результат — как есть: строка или
-        dict (п62 view_image: {'image', 'text'} — картинку вытаскивает
-        цикл _loop)."""
-        if self._tools.executor is None:
-            return 'Инструмент недоступен'
-        try:
-            return self._tools.executor(call.get('name'),
-                                 call.get('arguments'))
-        except Exception as e:
-            return f'Ошибка инструмента: {e}'
+    def _run_tool(self, call, chat_key=None):
+        """Один вызов инструмента; сбой — строкой модели и
+        WARNING-журнал (п159). Тело — _tool_execute (harness_logic:
+        ядро у потолка C0302)."""
+        return _tool_execute(self._tools, call, chat_key)
 
     # ---- компактификация (фаза 7) --------------------------------------------
 

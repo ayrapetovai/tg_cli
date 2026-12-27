@@ -352,6 +352,28 @@ def _tool_cancelled(result):
             and result.startswith(_TOOL_CANCELLED_PREFIX))
 
 
+def _tool_execute(tools, call, chat_key=None):
+    """Тело вызова инструмента (перенос из Harness._run_tool, п159 —
+    ядро у потолка C0302): любая ошибка — строкой модели (цикл не
+    роняем: демон жив); сбой — WARNING-журнал (чат, имя тула, текст
+    ошибки с усечением 300 — тот же потолок, что у URL webfetch):
+    раньше 429/отказы были видны только в транскрипте сессии, а не в
+    logs.jsonl. Секреты маскирует фильтр лога (п103). Результат — как
+    есть: строка или dict (п62 view_image: {'image', 'text'} —
+    картинку вытаскивает цикл _loop)."""
+    name = call.get('name')
+    if tools.executor is None:
+        _log.warning('harness: инструмент недоступен чат=%s тул=%s',
+                     chat_key, name)
+        return _TOOL_NO_EXECUTOR
+    try:
+        return tools.executor(name, call.get('arguments'))
+    except Exception as e:
+        _log.warning('harness: ошибка инструмента чат=%s тул=%s: %.300s',
+                     chat_key, name, e)
+        return f'{_TOOL_ERROR_PREFIX}: {e}'
+
+
 # Честный ответ при исчерпании дневного токен-потолка (не тишина)
 BUDGET_TEXT = 'Дневной лимит токенов исчерпан — отвечу после сброса.'
 
