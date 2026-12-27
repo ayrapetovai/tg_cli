@@ -342,7 +342,7 @@ class _FakeHistory10:
     def record(self, d):
         pass          # пайплайн пишет записи — для проверки не нужно
 
-    def search(self, query=None, since=None, until=None, limit=50):
+    def search(self, filt, extra=None, limit=50):
         return self.rows
 
 

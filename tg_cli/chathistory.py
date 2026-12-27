@@ -347,6 +347,42 @@ def _append_cast_filter(where, args, value, clause, cast):
         pass
 
 
+class SearchFilter:
+    """Критерии поиска search/count (п155 R0917): что искать (query —
+    подстрока в record, регистр не важен, кириллица через casefold),
+    где (chat), кем (author — имя автора ИЛИ author_id, регистр не
+    важен), когда (since/until — unix-время). Группировка
+    аргументов search/count/_search_where в один объект; regex-режим
+    и доп. фильтры (reply_to/media), курсор пагинации (before_id) —
+    SearchExtra (второй объект пары)."""
+
+    def __init__(self, query=None, chat=None, author=None, since=None,
+                 until=None):
+        self.query = query
+        self.chat = chat
+        self.author = author
+        self.since = since
+        self.until = until
+
+
+class SearchExtra:
+    """Дополнительные параметры поиска search/count (п155 R0917):
+    regex — query интерпретировать как регулярное выражение (регистр
+    не важен, сопоставление по значимым полям record); reply_to —
+    номер сообщения, на который был ответ (колонка, решение
+    владельца 2026-12-20); media — тип медиа в record JSON ('any' —
+    любое медиа); before_id — курсор пагинации (id < before_id,
+    внутренний id таблицы, ORDER BY id DESC). Второй объект пары
+    (критерии — SearchFilter)."""
+
+    def __init__(self, reply_to=None, media=None, before_id=None,
+                 regex=False):
+        self.reply_to = reply_to
+        self.media = media
+        self.before_id = before_id
+        self.regex = regex
+
+
 class ChatHistoryStore(CleanupMixin):
     """История сообщений чатов: SQLite chat_history.db рядом с
     конфигом (путь разрешается от каталога конфига — прецедент
@@ -484,62 +520,57 @@ class ChatHistoryStore(CleanupMixin):
 
     # ---- поиск -----------------------------------------------------------------
 
-    def _search_where(self, query, chat, author, since, until,
-                     reply_to=None, media=None, before_id=None,
-                     regex=False):
+    def _search_where(self, filt, extra):
         """WHERE + аргументы для search и count — единая семантика
-        фильтров. author — имя автора ИЛИ author_id (решение
-        владельца 2026-12-20; имя — регистр не важен). Мусор
-        since/until/reply_to/before_id — тихий игнор (ясный отказ —
-        на вызывающем). reply_to — колонка (решение владельца
-        2026-12-20); media — тип в record JSON ('any' — любое
-        медиа); before_id — курсор пагинации: id < before_id
-        (внутренний id таблицы, ORDER BY id DESC); regex — query
-        интерпретировать как регулярное выражение (UDF regex_match,
-        регистр не важен), иначе подстрока LIKE."""
+        фильтров (SearchFilter: query/chat/author/since/until;
+        SearchExtra: reply_to/media/before_id/regex). author — имя
+        автора ИЛИ author_id (решение владельца 2026-12-20; имя —
+        регистр не важен). Мусор since/until/reply_to/before_id —
+        тихий игнор (ясный отказ — на вызывающем). reply_to —
+        колонка (решение владельца 2026-12-20); media — тип в
+        record JSON ('any' — любое медиа); before_id — курсор
+        пагинации: id < before_id (внутренний id таблицы, ORDER BY
+        id DESC); regex — query интерпретировать как регулярное
+        выражение (UDF regex_match, регистр не важен), иначе
+        подстрока LIKE."""
         where = []
         args = []
-        if query:
-            q = str(query)
+        if filt.query:
+            q = str(filt.query)
             if q:
-                if regex:
+                if extra.regex:
                     where.append('regex_match(record, ?)')
                 else:
                     where.append("nolower(record) LIKE '%' || nolower(?) || '%'")
                 args.append(q)
-        if chat is not None and str(chat) != '':
+        if filt.chat is not None and str(filt.chat) != '':
             where.append('chat_id = ?')
-            args.append(str(chat))
-        if author is not None and str(author).strip() != '':
-            v = str(author).strip()
+            args.append(str(filt.chat))
+        if filt.author is not None and str(filt.author).strip() != '':
+            v = str(filt.author).strip()
             where.append('(nolower(author) = nolower(?) OR author_id = ?)')
             args.extend([v, v])
-        _append_cast_filter(where, args, since, 'date >= ?', float)
-        _append_cast_filter(where, args, until, 'date <= ?', float)
-        _append_cast_filter(where, args, reply_to, 'reply_to = ?', int)
-        if media is not None and str(media) != '':
-            mv = str(media)
+        _append_cast_filter(where, args, filt.since, 'date >= ?', float)
+        _append_cast_filter(where, args, filt.until, 'date <= ?', float)
+        _append_cast_filter(where, args, extra.reply_to, 'reply_to = ?', int)
+        if extra.media is not None and str(extra.media) != '':
+            mv = str(extra.media)
             if mv == 'any':
                 where.append("json_extract(record, '$.media') IS NOT NULL")
             else:
                 where.append("json_extract(record, '$.media') = ?")
                 args.append(mv)
-        _append_cast_filter(where, args, before_id, 'id < ?', int)
+        _append_cast_filter(where, args, extra.before_id, 'id < ?', int)
         return where, args
 
-    def search(self, query=None, chat=None, author=None, since=None,
-               until=None, limit=50, reply_to=None, media=None,
-               before_id=None, regex=False):
-        """Поиск по истории: query — подстрока в record (регистр не
-        важен, кириллица через casefold); chat/author — фильтры
-        (author — имя автора или ID); since/until — unix-время
-        (date >= since, date <= until); limit — потолок выдачи
-        (1..SEARCH_LIMIT_CAP, newest first); reply_to — номер
-        сообщения, на который был ответ (колонка, решение
-        владельца 2026-12-20); media — тип медиа в record ('any' —
-        любое); before_id — курсор пагинации (id < before_id);
-        regex — query как регулярное выражение (регистр не важен,
-        сопоставление по значимым полям record).
+    def search(self, filt, extra=None, limit=50):
+        """Поиск по истории: filt — критерии SearchFilter (что искать:
+        query — подстрока в record, регистр не важен, кириллица
+        через casefold; где: chat; кем: author — имя автора или ID;
+        когда: since/until — unix-время, date >= since, date <=
+        until), extra — доп. параметры SearchExtra (regex-режим,
+        фильтры reply_to/media, курсор before_id), limit — потолок
+        выдачи (1..SEARCH_LIMIT_CAP, newest first).
         Возврат: список кортежей (date, chat_id, message_id, author,
         deleted_at, record, id) — record строкой JSON (парсит
         вызывающий), id — внутренний (курсор для before_id;
@@ -556,19 +587,18 @@ class ChatHistoryStore(CleanupMixin):
         except (TypeError, ValueError):
             limit = 50
         limit = max(1, min(limit, SEARCH_LIMIT_CAP))
-        if regex and query:
+        if extra is None:
+            extra = SearchExtra()
+        if extra.regex and filt.query:
             # Битый паттерн — re.error наружу (честная ошибка, а не
             # пустая выдача); до try, чтобы sqlite3 не обёрнул её в
             # sqlite3.Error (UDF-исключения оборачиваются)
-            _regex_compile(str(query))
+            _regex_compile(str(filt.query))
             # Предрегуляная отсечка сложного паттерна (решение
             # владельца 2026-12-21): отказ до запуска матча —
             # синхронно, без потока и ожидания
-            _check_complexity(str(query))
-        where, args = self._search_where(query, chat, author, since,
-                                         until, reply_to=reply_to,
-                                         media=media, before_id=before_id,
-                                         regex=regex)
+            _check_complexity(str(filt.query))
+        where, args = self._search_where(filt, extra)
         sql = ('SELECT date, chat_id, message_id, author, deleted_at, '
                'record, id FROM chat_history')
         if where:
@@ -581,7 +611,7 @@ class ChatHistoryStore(CleanupMixin):
                 conn = self._connect()
                 try:
                     conn.create_function('nolower', 1, _casefold)
-                    if regex:
+                    if extra.regex:
                         conn.create_function('regex_match', 2,
                                              _regex_match)
                     return conn.execute(sql, args).fetchall()
@@ -591,29 +621,27 @@ class ChatHistoryStore(CleanupMixin):
                 _log.warning('chat_history: поиск не удался: %s', e)
                 return []
 
-        if regex and query:
+        if extra.regex and filt.query:
             # ReDoS-страховка: таймаут — RegexTimeout наружу (честная
             # ошибка, а не пустая выдача)
             return _regex_guarded(_rows)
         return _rows()
 
-    def count(self, query=None, chat=None, author=None, since=None,
-              until=None, reply_to=None, media=None, before_id=None,
-              regex=False):
+    def count(self, filt, extra=None):
         """Всего записей, подходящих под фильтры (total квитанции
-        CLI/диагностики): тот же WHERE, что у search. Файла/
-        таблицы нет — 0; ошибка — warning: 0 (конвейер жив);
-        сложный паттерн — RegexTooComplex наружу, таймаут
-        regex-поиска — RegexTimeout наружу."""
+        CLI/диагностики): тот же WHERE, что у search (критерии
+        SearchFilter + доп. параметры SearchExtra). Файла/таблицы нет —
+        0; ошибка — warning: 0 (конвейер жив); сложный паттерн —
+        RegexTooComplex наружу, таймаут regex-поиска — RegexTimeout
+        наружу."""
         if not self._path or not os.path.exists(self._path):
             return 0
-        if regex and query:
-            _regex_compile(str(query))   # битый паттерн — re.error
-            _check_complexity(str(query))   # сложный — RegexTooComplex
-        where, args = self._search_where(query, chat, author, since,
-                                         until, reply_to=reply_to,
-                                         media=media, before_id=before_id,
-                                         regex=regex)
+        if extra is None:
+            extra = SearchExtra()
+        if extra.regex and filt.query:
+            _regex_compile(str(filt.query))   # битый паттерн — re.error
+            _check_complexity(str(filt.query))   # сложный — RegexTooComplex
+        where, args = self._search_where(filt, extra)
         sql = 'SELECT COUNT(*) FROM chat_history'
         if where:
             sql += ' WHERE ' + ' AND '.join(where)
@@ -623,7 +651,7 @@ class ChatHistoryStore(CleanupMixin):
                 conn = self._connect()
                 try:
                     conn.create_function('nolower', 1, _casefold)
-                    if regex:
+                    if extra.regex:
                         conn.create_function('regex_match', 2,
                                              _regex_match)
                     return conn.execute(sql, args).fetchone()[0]
@@ -633,7 +661,7 @@ class ChatHistoryStore(CleanupMixin):
                 _log.warning('chat_history: счётчик не сработал: %s', e)
                 return 0
 
-        if regex and query:
+        if extra.regex and filt.query:
             # ReDoS-страховка: таймаут — RegexTimeout наружу
             return _regex_guarded(_total)
         return _total()

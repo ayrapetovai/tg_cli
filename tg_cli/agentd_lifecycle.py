@@ -677,9 +677,10 @@ class LifecycleMixin:
             return
         try:
             rows = store.search(
-                query=text or None,
-                since=int(fdate) - FORWARD_MIRROR_WINDOW_SEC,
-                until=int(fdate) + FORWARD_MIRROR_WINDOW_SEC,
+                chathistory.SearchFilter(
+                    query=text or None,
+                    since=int(fdate) - FORWARD_MIRROR_WINDOW_SEC,
+                    until=int(fdate) + FORWARD_MIRROR_WINDOW_SEC),
                 limit=FORWARD_MIRROR_SEARCH_LIMIT)
         except Exception as e:
             self.log.warning('пересылка: зеркало — поиск не удался '

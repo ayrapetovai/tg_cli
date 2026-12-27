@@ -211,7 +211,7 @@ class FakeStore:
         self.records = []
         self.deleted = []
 
-    def search(self, **kw):
+    def search(self, filt=None, extra=None, limit=50):
         return list(self.rows)
 
     def record(self, d):

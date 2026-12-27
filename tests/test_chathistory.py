@@ -49,7 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd, security
-from tg_cli.chathistory import ChatHistoryStore
+from tg_cli.chathistory import ChatHistoryStore, SearchExtra, SearchFilter
 from tg_cli.config import Config
 from tg_cli import secrets_store  # noqa: E402
 
@@ -391,28 +391,28 @@ st = ChatHistoryStore(p, per_chat_limit=1000)
 st.record(rec(1, 'Привет мир', chat='100', name='Тимур'))
 st.record(rec(2, 'пока мир', chat='100', name='Артем'))
 st.record(rec(3, 'что-то ещё', chat='200', name='Тимур'))
-r = st.search(query='привет')
+r = st.search(SearchFilter(query='привет'))
 check('поиск: query — регистр не важен (кириллица)',
       len(r) == 1 and r[0][2] == 1)
-r = st.search(query='МИР')
+r = st.search(SearchFilter(query='МИР'))
 check('поиск: query — ВЕРХНИЙ регистр тоже находит (casefold)',
       len(r) == 2)
-r = st.search(query='мир')
+r = st.search(SearchFilter(query='мир'))
 check('поиск: query — подстрока в нескольких',
       sorted(x[2] for x in r) == [1, 2])
-r = st.search(chat='200')
+r = st.search(SearchFilter(chat='200'))
 check('поиск: фильтр chat', len(r) == 1 and r[0][1] == '200')
-r = st.search(author='тимур')
+r = st.search(SearchFilter(author='тимур'))
 check('поиск: фильтр author — регистр не важен',
       sorted(x[2] for x in r) == [1, 3])
-r = st.search(since=1700000002)
+r = st.search(SearchFilter(since=1700000002))
 check('поиск: since — не раньше', sorted(x[2] for x in r) == [2, 3])
-r = st.search(until=1700000002)
+r = st.search(SearchFilter(until=1700000002))
 check('поиск: until — не позже', sorted(x[2] for x in r) == [1, 2])
-r = st.search(limit=2)
+r = st.search(SearchFilter(), limit=2)
 check('поиск: limit — свежие первыми', [x[2] for x in r] == [3, 2])
 check('поиск: нет совпадений — пусто',
-      st.search(query='нет_такой_подстроки') == [])
+      st.search(SearchFilter(query='нет_такой_подстроки')) == [])
 
 # 19. mark_deleted: метка без физического удаления; первичное время
 #      сохраняется; помеченная видна в поиске
@@ -437,7 +437,7 @@ conn.close()
 check('метка: время не сдвинулось (первичная сохраняется)',
       da2 == 1700000500)
 check('метка: нет такого сообщения — 0', st.mark_deleted('100', 999) == 0)
-r = st.search(query='удаляемое сообщение')
+r = st.search(SearchFilter(query='удаляемое сообщение'))
 check('метка: помеченная видна в поиске с deleted_at',
       len(r) == 1 and r[0][4] == 1700000500)
 
@@ -595,17 +595,17 @@ p = TMP / 'authid.db'
 st = ChatHistoryStore(p, per_chat_limit=100)
 st.record(rec(1, 'от Тимура', name='Тимур'))
 st.record(rec(2, 'от Артема', name='Артем', author='888'))
-r = st.search(author='тимур')
+r = st.search(SearchFilter(author='тимур'))
 check('author: имя (регистр не важен)', len(r) == 1 and r[0][2] == 1)
-r = st.search(author='888')
+r = st.search(SearchFilter(author='888'))
 check('author: ID находит', len(r) == 1 and r[0][2] == 2)
-r = st.search(author='Тимур')
+r = st.search(SearchFilter(author='Тимур'))
 check('author: имя — точное совпадение', len(r) == 1)
-check('count: без фильтров — все записи', st.count() == 2)
-check('count: с фильтром', st.count(author='888') == 1)
-check('count: нет совпадений — 0', st.count(query='нет_такого') == 0)
+check('count: без фильтров — все записи', st.count(SearchFilter()) == 2)
+check('count: с фильтром', st.count(SearchFilter(author='888')) == 1)
+check('count: нет совпадений — 0', st.count(SearchFilter(query='нет_такого')) == 0)
 check('count: файла нет — 0',
-      ChatHistoryStore(TMP / 'no_such_file.db').count() == 0)
+      ChatHistoryStore(TMP / 'no_such_file.db').count(SearchFilter()) == 0)
 
 # 28. op_history: чтение для CLI (квитанция, фильтры, гейт)
 cfg11 = make_cfg('d11')
@@ -767,7 +767,7 @@ v3 = conn.execute('SELECT reply_to FROM chat_history '
                   'WHERE message_id = 3').fetchone()[0]
 conn.close()
 check('миграция: новая запись — колонка заполняется', v3 == 7)
-r = st.search(reply_to=42)
+r = st.search(SearchFilter(), SearchExtra(reply_to=42))
 check('фильтр reply_to: мигрированная запись находится',
       len(r) == 1 and r[0][2] == 1)
 
@@ -778,12 +778,12 @@ st.record(rec(1, 'первое'))
 st.record(rec(2, 'ответ на первое', reply_to=1))
 st.record(rec(3, 'ответ на первое ещё', reply_to=1))
 st.record(rec(4, 'ответ на другое', reply_to=99))
-r = st.search(reply_to=1)
+r = st.search(SearchFilter(), SearchExtra(reply_to=1))
 check('reply_to: все ответы на #1', sorted(x[2] for x in r) == [2, 3])
-check('reply_to: нет такого — пусто', st.search(reply_to=999) == [])
-check('count: reply_to', st.count(reply_to=1) == 2)
+check('reply_to: нет такого — пусто', st.search(SearchFilter(), SearchExtra(reply_to=999)) == [])
+check('count: reply_to', st.count(SearchFilter(), SearchExtra(reply_to=1)) == 2)
 check('reply_to + chat: комбинация фильтров',
-      st.search(reply_to=1, chat='200') == [])
+      st.search(SearchFilter(chat='200'), SearchExtra(reply_to=1)) == [])
 
 # 32. Фильтр media: тип + 'any' (любое медиа)
 p = TMP / 'media.db'
@@ -792,14 +792,14 @@ st.record(rec(1, 'текст'))
 st.record(rec(2, media='voice', transcript='голосовое'))
 st.record(rec(3, media='photo', file_id='fid'))
 st.record(rec(4, media='document', file_name='doc.pdf'))
-r = st.search(media='voice')
+r = st.search(SearchFilter(), SearchExtra(media='voice'))
 check('media: фильтр по типу', len(r) == 1 and r[0][2] == 2)
-r = st.search(media='photo')
+r = st.search(SearchFilter(), SearchExtra(media='photo'))
 check('media: photo находит', len(r) == 1 and r[0][2] == 3)
-r = st.search(media='any')
+r = st.search(SearchFilter(), SearchExtra(media='any'))
 check('media: any — любое медиа', sorted(x[2] for x in r) == [2, 3, 4])
-check('media: нет такого типа — пусто', st.search(media='video') == [])
-check('count: media any', st.count(media='any') == 3)
+check('media: нет такого типа — пусто', st.search(SearchFilter(), SearchExtra(media='video')) == [])
+check('count: media any', st.count(SearchFilter(), SearchExtra(media='any')) == 3)
 
 # 33. Курсор before_id: id — 7-й элемент кортежа; страницы не
 #      пересекаются (пагинация по внутреннему id)
@@ -807,20 +807,20 @@ p = TMP / 'cursor.db'
 st = ChatHistoryStore(p, per_chat_limit=100)
 for i in range(1, 6):
     st.record(rec(i, f'сообщение {i}'))
-r = st.search()
+r = st.search(SearchFilter())
 check('курсор: id — 7-й элемент, свежие первыми',
       all(len(x) == 7 for x in r) and [x[6] for x in r] == [5, 4, 3, 2, 1])
-r = st.search(before_id=4)
+r = st.search(SearchFilter(), SearchExtra(before_id=4))
 check('курсор: before_id — записи старше',
       [x[2] for x in r] == [3, 2, 1])
-r1 = st.search(limit=2)
-r2 = st.search(limit=2, before_id=r1[-1][6])
-r3 = st.search(limit=2, before_id=r2[-1][6])
+r1 = st.search(SearchFilter(), limit=2)
+r2 = st.search(SearchFilter(), SearchExtra(before_id=r1[-1][6]), limit=2)
+r3 = st.search(SearchFilter(), SearchExtra(before_id=r2[-1][6]), limit=2)
 check('курсор: страницы не пересекаются и покрывают всё',
       [x[2] for x in r1] == [5, 4] and [x[2] for x in r2] == [3, 2]
       and [x[2] for x in r3] == [1])
 check('курсор: за последней страницей — пусто',
-      st.search(before_id=r3[-1][6]) == [])
+      st.search(SearchFilter(), SearchExtra(before_id=r3[-1][6])) == [])
 
 # 34. Исходящее медиа: send_media пишет поле media в запись
 #      (раньше был только caption/маркер '[фото]' в тексте)
@@ -834,7 +834,7 @@ rs = rows(TMP / 'd13' / 'chat_history.db')
 check('исх. медиа: поле media в записи (kind)',
       json.loads(rs[0][3]).get('media') == 'photo')
 check('исх. медиа: фильтр media находит запись бота',
-      len(d13._store._chathistory.search(media='photo')) == 1)
+      len(d13._store._chathistory.search(SearchFilter(), SearchExtra(media='photo'))) == 1)
 d13._log_sent(100, {'message_id': 2, 'date': 1700001001}, 'текст',
               'send')
 rs = rows(TMP / 'd13' / 'chat_history.db')
@@ -872,7 +872,7 @@ check('тулз: нет медиа — пусто, фильтры не меша�
 out = d14._harness_tool('chat_history', {'limit': 2})
 check('тулз: упор в limit — футер с курсором',
       'Следующая страница' in out and 'before_id=' in out)
-cursor = d14._store._chathistory.search(limit=2)[-1][6]
+cursor = d14._store._chathistory.search(SearchFilter(), limit=2)[-1][6]
 out2 = d14._harness_tool('chat_history', {'limit': 2,
                                           'before_id': cursor})
 check('тулз: вторая страница по курсору (фильтр в заголовке)',
@@ -889,26 +889,26 @@ st.record(rec(1, 'кот спит'))
 st.record(rec(2, 'Кот играет'))
 st.record(rec(3, 'собака лает'))
 st.record(rec(4, 'нет совпадений'))
-r = st.search(query='кот', regex=True)
+r = st.search(SearchFilter(query='кот'), SearchExtra(regex=True))
 check('regex: регистр не важен (кот и Кот)',
       sorted(x[2] for x in r) == [1, 2])
-r = st.search(query='кот|собак', regex=True)
+r = st.search(SearchFilter(query='кот|собак'), SearchExtra(regex=True))
 check('regex: чередование находит оба',
       sorted(x[2] for x in r) == [1, 2, 3])
-r = st.search(query='к[ао]т', regex=True)
+r = st.search(SearchFilter(query='к[ао]т'), SearchExtra(regex=True))
 check('regex: класс символов', sorted(x[2] for x in r) == [1, 2])
 check('regex: точка = любой символ (иначе чем подстрока)',
-      st.search(query='к.т') == []
-      and len(st.search(query='к.т', regex=True)) == 2)
+      st.search(SearchFilter(query='к.т')) == []
+      and len(st.search(SearchFilter(query='к.т'), SearchExtra(regex=True))) == 2)
 st.record(rec(5, 'обычный текст', name='RegexАвтор'))
-r = st.search(query='regexавтор', regex=True)
+r = st.search(SearchFilter(query='regexавтор'), SearchExtra(regex=True))
 check('regex: матчит по автору', len(r) == 1 and r[0][2] == 5)
 try:
-    st.search(query='[', regex=True)
+    st.search(SearchFilter(query='['), SearchExtra(regex=True))
     check('regex: битый паттерн — re.error (честная ошибка)', False)
 except re.error:
     check('regex: битый паттерн — re.error (честная ошибка)', True)
-check('count: regex', st.count(query='кот', regex=True) == 2)
+check('count: regex', st.count(SearchFilter(query='кот'), SearchExtra(regex=True)) == 2)
 
 # 38. Тулз chat_history + op_history: regex-параметр — метка
 #      сматчившегося поля в выдаче, токен regex в заголовке,
@@ -1057,19 +1057,19 @@ st.record(rec(1, 'обычный текст'))
 # пре-проверкой до SQL (сама запись безвредна)
 st.record(rec(2, 'a' * 24 + '!'))
 try:
-    st.search(query='(a+)+b', regex=True)
+    st.search(SearchFilter(query='(a+)+b'), SearchExtra(regex=True))
     check('ReDoS: search — отказ сложного паттерна (честная ошибка)',
           False)
 except (ch41.RegexTimeout, ch41.RegexTooComplex):
     check('ReDoS: search — отказ сложного паттерна (честная ошибка)',
           True)
 try:
-    st.count(query='(a+)+b', regex=True)
+    st.count(SearchFilter(query='(a+)+b'), SearchExtra(regex=True))
     check('ReDoS: count — отказ сложного паттерна', False)
 except (ch41.RegexTimeout, ch41.RegexTooComplex):
     check('ReDoS: count — отказ сложного паттерна', True)
 check('ReDoS: обычный паттерн — не отсеян, поиск работает',
-      len(st.search(query='обычный', regex=True)) == 1)
+      len(st.search(SearchFilter(query='обычный'), SearchExtra(regex=True))) == 1)
 # guard-таймаут детерминирован: fn на sleep (отпускает GIL) — join
 # срабатывает вовремя, поток жив → RegexTimeout (без гонки с
 # завершением потока: sre-бэктрекинг держит GIL — старый флейк)

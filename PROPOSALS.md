@@ -7552,3 +7552,47 @@ category закрыты).
 Проверки: pylint scheduler.py — R0917 3 → 0, новых предупреждений
 нет. Долг: 95 → 89 (R0913×28, R0917×28, R0914×33). Тесты: полная
 регрессия 71/71. Версия 1.48.302→1.48.303.
+
+## п155 (батч 2). R0917: too-many-positional-arguments — группировка аргументов в объекты (ChatHistory: поиск) (реализовано v1.48.304)
+
+Батч 2 (ChatHistory, chathistory.py):
+- SearchFilter (query/chat/author/since/until — 5 полей) + SearchExtra
+  (reply_to/media/before_id/regex — 4 поля): группировка аргументов
+  search/count/_search_where в пару объектов. Расщепление 5+4 —
+  правило «холдеры ≤7 полей» (порог R0902: проверено — R0902 считает
+  и поля dataclass, и атрибуты обычного класса) плюс паттерн
+  «__init__ холдера ≤5 аргументов» (прецедент п151/п154: _McpReg —
+  7 атрибутов при 2 параметрах __init__); regex перенесён в
+  SearchExtra (доп. параметры), чтобы SearchFilter остался
+  5-параметрным. Сигнатуры: search(filt, extra=None, limit=50) — 3
+  позиционных; count(filt, extra=None) — 2; _search_where(filt,
+  extra) — 2. Критерии (filt) обязательны, extra=None — пустой
+  SearchExtra. Семантика фильтров и решения владельца (author —
+  имя или ID, reply_to — колонка, media 'any', before_id — курсор,
+  regex — UDF) перенесены в докстринги классов дословно.
+- R0917 chathistory.py: 3 → 0; R0913 тех же трёх функций закрыт
+  побочно (аргументов ≤5).
+- Вызывающие: agentd_ops_data (op_history — filt/extra строятся
+  один раз на search+count; op_chat_history; chat-stats — count
+  только с критериями), agentd_lifecycle (_resolve_forward_source —
+  зеркало пересылки).
+
+Тесты: test_chathistory.py — 46 вызовов search/count → пара
+SearchFilter/SearchExtra + импорт; конвертер БАЙТОВЫЙ: ast
+col_offset/end_col_offset — смещения в UTF-8 байтах, а не в
+символах, кириллица в строках ломала символьные спаны (первая
+версия конвертера в символьных смещениях молча пропустила 20
+вызовов и исказила один — файл восстановлен из HEAD, повторный
+прогон байтовым конвертером: 46/46, проблем 0). Фейки со старыми сигнатурами search (white-box,
+семантика сохранена): test_agentd (_FakeHistory29 — кортеж calls
+теперь из атрибутов filt; проверки calls[0][1]/[0][2] без
+изменений), test_dual_routing (FakeStore.search **kw → позиционные
+filt/extra), test_harness_routing (_FakeHistory10 — сигнатура в
+порядке, проходил «случайно»: filt/extra связывались в query/since).
+
+Проверки: pylint по изменённым — новых предупреждений нет;
+R0914 op_history (agentd_ops_data) углублён 24/15 → 26/15 (+2
+локальные filt/extra — DRY: одна сборка на search+count вместо
+двойного инлайна; функция и так в глубоком долге R0914, категория
+вне скоупа п155). Долг: 89 → 83 (R0913×25, R0917×25, R0914×33).
+Тесты: полная регрессия 71/71. Версия 1.48.303→1.48.304.

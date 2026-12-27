@@ -1947,8 +1947,8 @@ class _FakeHistory29:
         self.rows = rows
         self.calls = []
 
-    def search(self, query=None, since=None, until=None, limit=50):
-        self.calls.append((query, since, until, limit))
+    def search(self, filt, extra=None, limit=50):
+        self.calls.append((filt.query, filt.since, filt.until, limit))
         return self.rows
 
 

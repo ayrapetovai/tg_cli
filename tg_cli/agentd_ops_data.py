@@ -443,14 +443,16 @@ class OpsDataMixin:
                 'history: limit — целое число') from None
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
         try:
-            rows = self._store._chathistory.search(
+            filt = chathistory.SearchFilter(
                 query=query, chat=req.get('chat'), author=author,
-                since=since, until=until, limit=limit, reply_to=reply_to,
-                media=media, before_id=before_id, regex=regex)
-            total = self._store._chathistory.count(
-                query=query, chat=req.get('chat'), author=author,
-                since=since, until=until, reply_to=reply_to,
-                media=media, before_id=before_id, regex=regex)
+                since=since, until=until)
+            extra = chathistory.SearchExtra(reply_to=reply_to,
+                                            media=media,
+                                            before_id=before_id,
+                                            regex=regex)
+            rows = self._store._chathistory.search(filt, extra,
+                                                   limit=limit)
+            total = self._store._chathistory.count(filt, extra)
         except (chathistory.RegexTimeout,
                 chathistory.RegexTooComplex):
             # ReDoS-страховка: модель/CLI видят отказ (тайм-аут или
@@ -591,9 +593,13 @@ class OpsDataMixin:
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
         try:
             rows = self._store._chathistory.search(
-                query=query, chat=req.get('chat'), author=author,
-                since=since, until=until, limit=limit, reply_to=reply_to,
-                media=media, before_id=before_id, regex=regex)
+                chathistory.SearchFilter(
+                    query=query, chat=req.get('chat'), author=author,
+                    since=since, until=until),
+                chathistory.SearchExtra(reply_to=reply_to, media=media,
+                                        before_id=before_id,
+                                        regex=regex),
+                limit=limit)
         except (chathistory.RegexTimeout,
                 chathistory.RegexTooComplex):
             # ReDoS-страховка: модель видит отказ (тайм-аут или
@@ -639,8 +645,9 @@ class OpsDataMixin:
         groups = self._store._chathistory.stats(group_by=group_by, chat=chat,
                                          since=since, until=until,
                                          limit=limit)
-        total = self._store._chathistory.count(chat=chat, since=since,
-                                        until=until)
+        total = self._store._chathistory.count(
+            chathistory.SearchFilter(chat=chat, since=since,
+                                     until=until))
         return {'group_by': group_by, 'total_records': total,
                 'groups': groups}
 
