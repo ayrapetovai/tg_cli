@@ -375,7 +375,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         """Параметры расписания in/at/every для add и reschedule
         (п79.3/п80): ровно один параметр; мусор — CommandError со
         списком форматов (модель сама поправится). Возвращает
-        kwargs для Scheduler.add/reschedule."""
+        ScheduleOpts для Scheduler.add/reschedule (п155 R0917)."""
         given = [s for s in ('in', 'at', 'every')
                  if req.get(s) is not None and str(req[s]).strip()]
         if len(given) != 1:
@@ -388,10 +388,12 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                                '«будни 09:00» / «пн 09:30»)')
         try:
             if given[0] == 'in':
-                return {'when': time.time()
-                        + scheduler_mod.parse_duration(req['in'])}
+                return scheduler_mod.ScheduleOpts(
+                    when=time.time()
+                    + scheduler_mod.parse_duration(req['in']))
             if given[0] == 'at':
-                return {'when': scheduler_mod.parse_at(req['at'])}
+                return scheduler_mod.ScheduleOpts(
+                    when=scheduler_mod.parse_at(req['at']))
             return scheduler_mod.parse_every(req['every'])
         except scheduler_mod.ScheduleError as e:
             raise CommandError(str(e)) from None
@@ -448,7 +450,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                 job = sch.skip(job_id or None, name or None)
             else:
                 job = sch.reschedule(job_id or None, name or None,
-                                     **self._schedule_parse(req))
+                                     sched=self._schedule_parse(req))
         except scheduler_mod.ScheduleError as e:
             raise CommandError(str(e)) from None
         # when_str + recur_str — человекочитаемое расписание в
@@ -475,7 +477,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         name = str(req.get('name') or '').strip() or None
         try:
             job = sch.add(chat, text, 'task', name=name,
-                          **self._schedule_parse(req))
+                          sched=self._schedule_parse(req))
         except scheduler_mod.ScheduleError as e:
             raise CommandError(str(e)) from None
         # when_str + recur_str рядом с when — человекочитаемая дата и

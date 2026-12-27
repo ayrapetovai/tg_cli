@@ -595,15 +595,15 @@ class HarnessMixin:
                 return (f'{scheduler_mod.format_when(ts)}{tail} — '
                         f'одноразовая')
             if every_raw:
-                kw = scheduler_mod.parse_every(every_raw)
-                if 'recur' in kw:
-                    ts = scheduler_mod.next_recur_time(kw['recur'],
+                opts = scheduler_mod.parse_every(every_raw)
+                if opts.recur is not None:
+                    ts = scheduler_mod.next_recur_time(opts.recur,
                                                        now)
                     return (f'первое {scheduler_mod.format_when(ts)}, '
                             f'затем '
-                            f'{scheduler_mod.format_recur(kw["recur"])}'
+                            f'{scheduler_mod.format_recur(opts.recur)}'
                             f' — периодическая')
-                interval = int(kw['interval_sec'])
+                interval = int(opts.interval_sec)
                 ts = now + interval
                 return (f'первое {scheduler_mod.format_when(ts)}, '
                         f'затем каждые '

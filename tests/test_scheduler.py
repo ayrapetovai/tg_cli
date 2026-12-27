@@ -37,8 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd, scheduler as sch_mod
 from tg_cli.config import Config
-from tg_cli.scheduler import (Scheduler, ScheduleError, parse_at,
-                              parse_duration)
+from tg_cli.scheduler import (Scheduler, ScheduleError, ScheduleOpts,
+                              parse_at, parse_duration)
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_scheduler_unit'
 if TMP.exists():
@@ -155,21 +155,23 @@ except ScheduleError:
 sp = TMP / 'sched.json'
 s = Scheduler(sp)
 now = time.time()
-j1 = s.add('100', 'напоминание тест', 'text', when=now + 3600)
+j1 = s.add('100', 'напоминание тест', 'text',
+           sched=ScheduleOpts(when=now + 3600))
 check('add once: задание создано', j1['kind'] == 'once'
       and j1['status'] == 'active')
-j2 = s.add('100', 'периодика', 'text', interval_sec=3600)
+j2 = s.add('100', 'периодика', 'text',
+           sched=ScheduleOpts(interval_sec=3600))
 check('add interval: задание создано', j2['kind'] == 'interval'
       and j2['interval_sec'] == 3600)
 check('list: оба активны, отсортированы по when',
       len(s.list_jobs()) == 2)
 try:
-    s.add('100', '', 'text', when=now + 60)
+    s.add('100', '', 'text', sched=ScheduleOpts(when=now + 60))
     check('add: пустой текст — ошибка', False)
 except ScheduleError:
     check('add: пустой текст — ошибка', True)
 try:
-    s.add('', 'текст', 'text', when=now + 60)
+    s.add('', 'текст', 'text', sched=ScheduleOpts(when=now + 60))
     check('add: пустой чат — ошибка', False)
 except ScheduleError:
     check('add: пустой чат — ошибка', True)
@@ -179,7 +181,8 @@ try:
 except ScheduleError:
     check('add: без when/interval — ошибка', True)
 try:
-    s.add('100', 'текст', 'text', when=now + 60, interval_sec=60)
+    s.add('100', 'текст', 'text',
+          sched=ScheduleOpts(when=now + 60, interval_sec=60))
     check('add: оба when+interval — ошибка', False)
 except ScheduleError:
     check('add: оба when+interval — ошибка', True)
@@ -187,15 +190,19 @@ except ScheduleError:
 # 4. Лимиты
 s_min = Scheduler(TMP / 'sched_min.json', min_interval=60)
 try:
-    s_min.add('100', 'текст', 'text', interval_sec=30)
+    s_min.add('100', 'текст', 'text',
+              sched=ScheduleOpts(interval_sec=30))
     check('минимум интервала: 30 < 60 — ошибка', False)
 except ScheduleError as e:
     check('минимум интервала: 30 < 60 — ошибка', 'минимума' in str(e))
 s_max = Scheduler(TMP / 'sched_max.json', max_jobs=2)
-s_max.add('100', 'a', 'text', when=time.time() + 3600)
-s_max.add('100', 'b', 'text', when=time.time() + 3600)
+s_max.add('100', 'a', 'text',
+          sched=ScheduleOpts(when=time.time() + 3600))
+s_max.add('100', 'b', 'text',
+          sched=ScheduleOpts(when=time.time() + 3600))
 try:
-    s_max.add('100', 'c', 'text', when=time.time() + 3600)
+    s_max.add('100', 'c', 'text',
+              sched=ScheduleOpts(when=time.time() + 3600))
     check('потолок заданий: 3-е при max_jobs=2 — ошибка', False)
 except ScheduleError as e:
     check('потолок заданий: 3-е при max_jobs=2 — ошибка',
@@ -210,9 +217,9 @@ check('del: чужой id — None', s.delete('nope') is None)
 # 6. tick: сработка разового
 s_tick = Scheduler(TMP / 'sched_tick.json', retention_days=7)
 past = time.time() - 10
-j_once = s_tick.add('100', 'разовое', 'text', when=past)
+j_once = s_tick.add('100', 'разовое', 'text', sched=ScheduleOpts(when=past))
 # интервал с when в будущем — НЕ срабатывает сейчас
-j_int = s_tick.add('100', 'интервал', 'text', interval_sec=3600)
+j_int = s_tick.add('100', 'интервал', 'text', sched=ScheduleOpts(interval_sec=3600))
 fired = s_tick.tick()
 check('tick: разовое сработало', any(f['id'] == j_once['id']
                                      for f in fired))
@@ -233,7 +240,7 @@ check('tick: интервал активен, when в будущем',
 
 # 7. Догон: интервал после простоя — одно срабатывание, не шквал
 s_dog = Scheduler(TMP / 'sched_dog.json')
-j = s_dog.add('100', 'периодика', 'text', interval_sec=60)
+j = s_dog.add('100', 'периодика', 'text', sched=ScheduleOpts(interval_sec=60))
 # «простоял» час: when давно прошёл
 s_dog._load()
 s_dog._jobs[j['id']]['when'] = time.time() - 3600
@@ -247,7 +254,7 @@ check('догон: перепланирование отnow при тике (whe
 
 # 7b. confirm_delivered: ok=True — разовое fired; ok=False — повтор
 s_cf = Scheduler(TMP / 'sched_cf.json')
-jc = s_cf.add('100', 'разовое', 'text', when=time.time() - 1)
+jc = s_cf.add('100', 'разовое', 'text', sched=ScheduleOpts(when=time.time() - 1))
 fired = s_cf.tick()
 check('confirm: до confirm задание активно (pending)',
       any(x['id'] == jc['id'] for x in s_cf.list_jobs()))
@@ -255,7 +262,7 @@ s_cf.confirm_delivered(jc['id'], True)
 check('confirm ok=True: разовое → fired (TTL его видит)',
       s_cf.total_jobs() == 1
       and [x for x in s_cf._jobs.values()][0]['status'] == 'fired')
-jr = s_cf.add('100', 'разовое2', 'text', when=time.time() - 1)
+jr = s_cf.add('100', 'разовое2', 'text', sched=ScheduleOpts(when=time.time() - 1))
 s_cf.tick()
 s_cf.confirm_delivered(jr['id'], False)
 check('confirm ok=False: разовое осталось активным (повтор)',
@@ -266,7 +273,7 @@ check('confirm ok=False: повторный тик — сработка снов
       any(f['id'] == jr['id'] for f in fired2))
 # интервал при сбое отправки: when сдвинут при тике → повтор
 # через интервал, не шквал
-ji = s_cf.add('100', 'интервал', 'text', interval_sec=3600)
+ji = s_cf.add('100', 'интервал', 'text', sched=ScheduleOpts(interval_sec=3600))
 s_cf.tick()
 s_cf.confirm_delivered(ji['id'], False)
 jj = [x for x in s_cf.list_jobs() if x['id'] == ji['id']][0]
@@ -275,7 +282,7 @@ check('confirm ok=False (интервал): when уже сдвинут — не 
 
 # 8. TTL fired
 s_ttl = Scheduler(TMP / 'sched_ttl.json', retention_days=1)
-j = s_ttl.add('100', 'разовое', 'text', when=time.time() - 10)
+j = s_ttl.add('100', 'разовое', 'text', sched=ScheduleOpts(when=time.time() - 10))
 s_ttl.tick()   # fired (pending)
 s_ttl.confirm_delivered(j['id'], True)
 # подделываем last_fired старше TTL
@@ -291,7 +298,7 @@ check('TTL: fired старше retention удалён',
 # 9. Персистентность
 sp2 = TMP / 'sched_persist.json'
 s_a = Scheduler(sp2)
-jx = s_a.add('100', 'живёт между store', 'text', when=time.time() + 3600)
+jx = s_a.add('100', 'живёт между store', 'text', sched=ScheduleOpts(when=time.time() + 3600))
 s_b = Scheduler(sp2)   # новый store на том же файле
 check('персистентность: новый store видит задание',
       any(j['id'] == jx['id'] for j in s_b.list_jobs()))
@@ -337,8 +344,7 @@ d.cfg = cfg
 d.api = FakeAPI()
 d.log = __import__('logging').getLogger('test')
 d._store.scheduler = Scheduler(TMP / 'sched_demo.json')
-j_demo = d._store.scheduler.add('100', 'привет из планировщика', 'text',
-                         when=time.time() - 1)
+j_demo = d._store.scheduler.add('100', 'привет из планировщика', 'text', sched=ScheduleOpts(when=time.time() - 1))
 d._schedule_tick()
 check('демон: _schedule_tick отправил текст в чат',
       any('привет из планировщика' in t for _, t in d.api.sent))
@@ -352,7 +358,7 @@ class FailAPI:
 
 
 d.api = FailAPI()
-j_fail = d._store.scheduler.add('100', 'не уйдёт', 'text', when=time.time() - 1)
+j_fail = d._store.scheduler.add('100', 'не уйдёт', 'text', sched=ScheduleOpts(when=time.time() - 1))
 try:
     d._schedule_tick()
     check('демон: ошибка отправки не роняет виток', True)
@@ -394,7 +400,7 @@ d2._guards.spam_drops = {}
 d2._ui.interrupt_info = None
 d2._core.harness = None
 d2._store.scheduler = Scheduler(TMP / 'sched_status.json')
-d2._store.scheduler.add('100', 'текст', 'text', when=time.time() + 3600)
+d2._store.scheduler.add('100', 'текст', 'text', sched=ScheduleOpts(when=time.time() + 3600))
 st = d2.op_status({})
 check('статус: поле schedule с активными',
       st.get('schedule', {}).get('active') == 1)
@@ -461,8 +467,8 @@ check('cli add: мусор в --in — CommandError', not ok
 # и возвращается в файл при следующем сохранении демона)
 path15 = TMP / 'sched_del.json'
 A15 = Scheduler(path15)
-A15.add('100', 'первое', 'text', when=time.time() - 1)     # сработает тиком
-A15.add('100', 'второе', 'text', when=time.time() + 600)
+A15.add('100', 'первое', 'text', sched=ScheduleOpts(when=time.time() - 1))     # сработает тиком
+A15.add('100', 'второе', 'text', sched=ScheduleOpts(when=time.time() + 600))
 B15 = Scheduler(path15)                            # процесс CLI
 job15 = [j for j in B15.list_jobs() if j['text'] == 'второе'][0]
 B15.delete(job15['id'])                            # квитанция deleted
@@ -480,7 +486,7 @@ check('файл после тика демона: без воскресшего'
 # добавление через CLI по-прежнему видно (регрессия перечитывания
 # из 109c69d; п78 — детекция по содержимому вместо mtime)
 C15 = Scheduler(path15)
-C15.add('100', 'третье', 'text', when=time.time() + 900)
+C15.add('100', 'третье', 'text', sched=ScheduleOpts(when=time.time() + 900))
 check('cli add после del демона: демон видит новое задание',
       any(j['text'] == 'третье' for j in A15.list_jobs()))
 # п78: детекция изменений файла — по содержимому, не по mtime (у
@@ -492,8 +498,8 @@ loop15_bad = 0
 for k15 in range(30):
     p15 = TMP / f'sched_loop_{k15}.json'
     a15 = Scheduler(p15)
-    a15.add('100', 'первое', 'text', when=time.time() - 1)
-    a15.add('100', 'второе', 'text', when=time.time() + 600)
+    a15.add('100', 'первое', 'text', sched=ScheduleOpts(when=time.time() - 1))
+    a15.add('100', 'второе', 'text', sched=ScheduleOpts(when=time.time() + 600))
     b15 = Scheduler(p15)
     j15 = [j for j in b15.list_jobs() if j['text'] == 'второе'][0]
     b15.delete(j15['id'])
@@ -512,7 +518,7 @@ import threading as thr16
 # пропускаются (обратная совместимость не нужна, решение владельца
 # 2026-12-21)
 s16 = Scheduler(TMP / 'sched_v2.json')
-jt16 = s16.add('100', 'проверь чат', 'task', when=time.time() - 1)
+jt16 = s16.add('100', 'проверь чат', 'task', sched=ScheduleOpts(when=time.time() - 1))
 check('add task: тип в записи', jt16['type'] == 'task')
 fired16 = s16.tick()
 check('tick: сработавшее задание несёт type',
@@ -521,7 +527,7 @@ s16.confirm_delivered(jt16['id'], True)
 check('confirm task: разовое → fired',
       list(s16._jobs.values())[0]['status'] == 'fired')
 try:
-    s16.add('100', 'текст', 'remind', when=time.time() + 60)
+    s16.add('100', 'текст', 'remind', sched=ScheduleOpts(when=time.time() + 60))
     check('add: неизвестный тип — ошибка', False)
 except ScheduleError:
     check('add: неизвестный тип — ошибка', True)
@@ -547,8 +553,7 @@ d16._turn._harness_q = queue16.Queue()
 d16._turn._harness_steer = {}
 d16._turn._harness_turn_chat = '100'    # модель чата 100 ЗАНЯТА ходом
 d16._core.harness = object()            # харнес «включён» (ветка очереди)
-j16 = d16._store.scheduler.add('100', 'пришли сводку', 'task',
-                        when=time.time() - 1)
+j16 = d16._store.scheduler.add('100', 'пришли сводку', 'task', sched=ScheduleOpts(when=time.time() - 1))
 d16._schedule_tick()
 check('демон task: событие в очереди харнеса',
       d16._turn._harness_q.qsize() == 1)
@@ -569,7 +574,7 @@ check('демон task: confirm — разовое fired',
 # 16c. фолбэк (решение 2026-12-21, п54 п.d): харнес выключен —
 # текст в чат как напоминание
 d16._core.harness = None
-j16f = d16._store.scheduler.add('200', 'фолбэк', 'task', when=time.time() - 1)
+j16f = d16._store.scheduler.add('200', 'фолбэк', 'task', sched=ScheduleOpts(when=time.time() - 1))
 d16._schedule_tick()
 check('демон task: харнес выключен — фолбэк текстом в чат',
       any(c == '200' and agentd.SCHED_TASK_MARK in t
@@ -698,17 +703,15 @@ import threading as thr17
 
 # 17a. add с именем: поле в записи; без имени поля нет; list видит
 s17 = Scheduler(TMP / 'sched_p55_name.json')
-jn17 = s17.add('100', 'привет', 'task', when=time.time() + 600,
-               name='привет')
+jn17 = s17.add('100', 'привет', 'task', name='привет', sched=ScheduleOpts(when=time.time() + 600))
 check('add name: имя в записи', jn17.get('name') == 'привет')
-jn217 = s17.add('100', 'без имени', 'task', when=time.time() + 700)
+jn217 = s17.add('100', 'без имени', 'task', sched=ScheduleOpts(when=time.time() + 700))
 check('add без name: поля name нет', 'name' not in jn217)
 check('list: имя у задания',
       any(j.get('name') == 'привет' for j in s17.list_jobs()))
 # коллизия имён запрещена: отказ со списком id-кандидатов
 try:
-    s17.add('100', 'дубль', 'task', when=time.time() + 800,
-            name='привет')
+    s17.add('100', 'дубль', 'task', name='привет', sched=ScheduleOpts(when=time.time() + 800))
     check('add: коллизия имени — отказ', False)
 except ScheduleError as e:
     check('add: коллизия имени — отказ со списком id',
@@ -716,16 +719,13 @@ except ScheduleError as e:
 # после удаления имя освобождается
 s17.delete(jn17['id'])
 check('add: имя освобождается после удаления',
-      s17.add('100', 'новое', 'task', when=time.time() + 900,
-              name='привет').get('name') == 'привет')
+      s17.add('100', 'новое', 'task', name='привет', sched=ScheduleOpts(when=time.time() + 900)).get('name') == 'привет')
 
 # 17b. del по имени: единственное совпадение (коллизий среди активных
 # не бывает — add их запрещает)
 s17b = Scheduler(TMP / 'sched_p55_delname.json')
-s17b.add('100', 'задача А', 'task', when=time.time() + 600,
-         name='альфа')
-s17b.add('100', 'задача Б', 'task', when=time.time() + 700,
-         name='бета')
+s17b.add('100', 'задача А', 'task', name='альфа', sched=ScheduleOpts(when=time.time() + 600))
+s17b.add('100', 'задача Б', 'task', name='бета', sched=ScheduleOpts(when=time.time() + 700))
 jd17 = s17b.delete_by_name('альфа')
 check('delete_by_name: удалено по имени',
       jd17 is not None and jd17['text'] == 'задача А')
@@ -760,12 +760,12 @@ check('format_late: 1 час', sch_mod.format_late(3600) == '1 час')
 
 # 17d. tick: late_sec у сработавших (порог опоздания — у демона)
 s17l = Scheduler(TMP / 'sched_p55_latesec.json')
-s17l.add('100', 'просроченная', 'task', when=time.time() - 10800)
+s17l.add('100', 'просроченная', 'task', sched=ScheduleOpts(when=time.time() - 10800))
 fl17 = s17l.tick()
 check('tick: late_sec просроченного >= 10800',
       fl17 and fl17[0].get('late_sec', 0) >= 10800)
 s17l2 = Scheduler(TMP / 'sched_p55_latesec2.json')
-s17l2.add('100', 'вовремя', 'task', when=time.time())
+s17l2.add('100', 'вовремя', 'task', sched=ScheduleOpts(when=time.time()))
 fl217 = s17l2.tick()
 check('tick: late_sec сработавшего вовремя < 120 (джиттер тика)',
       fl217 and fl217[0].get('late_sec', 999) < 120)
@@ -783,14 +783,13 @@ d17._turn._harness_q = q17.Queue()
 d17._turn._harness_steer = {}
 d17._turn._harness_turn_chat = '100'
 d17._core.harness = object()
-d17._store.scheduler.add('100', 'старая задача', 'task',
-                  when=time.time() - 10800)
+d17._store.scheduler.add('100', 'старая задача', 'task', sched=ScheduleOpts(when=time.time() - 10800))
 d17._schedule_tick()
 cid17, drec17 = d17._turn._harness_q.get_nowait()
 check('демон task: пометка опоздания (3 часа) в событии',
       'просрочено на 3 часа' in drec17['text'])
 # вовремя — пометки нет
-d17._store.scheduler.add('100', 'своевременно', 'task', when=time.time())
+d17._store.scheduler.add('100', 'своевременно', 'task', sched=ScheduleOpts(when=time.time()))
 d17._schedule_tick()
 cid17b, drec17b = d17._turn._harness_q.get_nowait()
 check('демон task: вовремя — пометки опоздания нет',
@@ -806,8 +805,7 @@ d17t._store.sent_log = []
 d17t.api = FakeAPI()
 d17t._store.scheduler = Scheduler(TMP / 'sched_p55_late_text.json')
 d17t._core.harness = None
-d17t._store.scheduler.add('100', 'старое напоминание', 'text',
-                   when=time.time() - 7200)
+d17t._store.scheduler.add('100', 'старое напоминание', 'text', sched=ScheduleOpts(when=time.time() - 7200))
 d17t._schedule_tick()
 check('демон text: пометка опоздания (2 часа) в чате',
       any('просрочено на 2 часа' in t for _, t in d17t.api.sent))
@@ -928,19 +926,20 @@ check('next_recur_time: пт 09:30 после среды — пятница эт
                               after=WED10)
       == time.mktime((2026, 12, 25, 9, 30, 0, 0, 0, -1)))
 
-# 18c. parse_every: интервал ИЛИ якорный повтор
+# 18c. parse_every: интервал ИЛИ якорный повтор (п155: возврат
+# ScheduleOpts вместо kwargs-словаря)
 check('parse_every: 30m — интервал (регрессия)',
-      sch_mod.parse_every('30m') == {'interval_sec': 1800})
+      sch_mod.parse_every('30m').interval_sec == 1800)
 check('parse_every: 2h — интервал',
-      sch_mod.parse_every('2h') == {'interval_sec': 7200})
+      sch_mod.parse_every('2h').interval_sec == 7200)
 check('parse_every: daily 09:00 — якорный повтор',
-      sch_mod.parse_every('daily 09:00')
-      == {'recur': {'hour': 9, 'minute': 0, 'days': None}})
+      sch_mod.parse_every('daily 09:00').recur
+      == {'hour': 9, 'minute': 0, 'days': None})
 check('parse_every: будни 09:00 — якорный повтор',
-      sch_mod.parse_every('будни 09:00')['recur']['days']
+      sch_mod.parse_every('будни 09:00').recur['days']
       == [0, 1, 2, 3, 4])
 check('parse_every: пн 09:30 — еженедельно',
-      sch_mod.parse_every('пн 09:30')['recur']['days'] == [0])
+      sch_mod.parse_every('пн 09:30').recur['days'] == [0])
 
 # 18d. format_recur: человекочитаемо для квитанций
 check('format_recur: ежедневно 09:00',
@@ -962,20 +961,22 @@ check('format_recur: None/мусор — None',
 
 # 18e. Scheduler.add: kind recurring, валидация recur
 s_r = Scheduler(TMP / 'sched_recur.json')
-job = s_r.add('100', 'якорь', 'text',
-              recur={'hour': 9, 'minute': 0, 'days': None}, now=WED10)
+job = s_r.add('100', 'якорь', 'text', sched=ScheduleOpts(recur={'hour': 9, 'minute': 0, 'days': None}, now=WED10))
 check('add recur: kind recurring', job['kind'] == 'recurring')
 check('add recur: первое срабатывание — четверг 09:00',
       job['when'] == time.mktime((2026, 12, 24, 9, 0, 0, 0, 0, -1)))
-for bad_kwargs, bad_name in (
-        ({'recur': {'hour': 25, 'minute': 0}}, 'час 25'),
-        ({'recur': {'hour': 9, 'minute': 0, 'days': [7]}}, 'день 7'),
-        ({'recur': {'hour': 9}}, 'без minute'),
-        ({'recur': 'мусор'}, 'не словарь'),
-        ({'when': WED10 + 60,
-          'recur': {'hour': 9, 'minute': 0}}, 'два расписания')):
+for bad_sched, bad_name in (
+        (ScheduleOpts(recur={'hour': 25, 'minute': 0}, now=WED10),
+         'час 25'),
+        (ScheduleOpts(recur={'hour': 9, 'minute': 0, 'days': [7]},
+                      now=WED10), 'день 7'),
+        (ScheduleOpts(recur={'hour': 9}, now=WED10), 'без minute'),
+        (ScheduleOpts(recur='мусор', now=WED10), 'не словарь'),
+        (ScheduleOpts(when=WED10 + 60,
+                      recur={'hour': 9, 'minute': 0}, now=WED10),
+         'два расписания')):
     try:
-        s_r.add('100', 'тест', 'text', now=WED10, **bad_kwargs)
+        s_r.add('100', 'тест', 'text', sched=bad_sched)
         check(f'add recur: {bad_name} — ошибка', False)
     except ScheduleError:
         check(f'add recur: {bad_name} — ошибка', True)
@@ -983,9 +984,7 @@ for bad_kwargs, bad_name in (
 # 18f. tick: recurring перепланирует ОТ РАСПИСАНИЯ (якорь, не now);
 # догон — одно срабатывание без шквала
 s_t = Scheduler(TMP / 'sched_recur_tick.json')
-job = s_t.add('100', 'ежедневно 09:00', 'text',
-              recur={'hour': 9, 'minute': 0, 'days': None},
-              now=time.mktime((2026, 12, 28, 8, 0, 0, 0, 0, -1)))
+job = s_t.add('100', 'ежедневно 09:00', 'text', sched=ScheduleOpts(recur={'hour': 9, 'minute': 0, 'days': None}, now=time.mktime((2026, 12, 28, 8, 0, 0, 0, 0, -1))))
 jid = job['id']
 check('add recur: when — понедельник 09:00 (в тот же день)',
       job['when'] == time.mktime((2026, 12, 28, 9, 0, 0, 0, 0, -1)))
@@ -1002,9 +1001,7 @@ check('tick recurring: confirm ok — остаётся активным (не on
       s_t._jobs[jid]['status'] == 'active')
 # будни: просроченная пятница 09:00, тик в понедельник 10:00 → вторник
 s_w = Scheduler(TMP / 'sched_recur_week.json')
-job = s_w.add('100', 'будни', 'text',
-              recur={'hour': 9, 'minute': 0, 'days': [0, 1, 2, 3, 4]},
-              now=time.mktime((2026, 12, 25, 8, 0, 0, 0, 0, -1)))
+job = s_w.add('100', 'будни', 'text', sched=ScheduleOpts(recur={'hour': 9, 'minute': 0, 'days': [0, 1, 2, 3, 4]}, now=time.mktime((2026, 12, 25, 8, 0, 0, 0, 0, -1))))
 jidw = job['id']
 fired = s_w.tick(now=time.mktime((2026, 12, 28, 10, 0, 0, 0, 0, -1)))
 check('tick будни: догон — одно срабатывание', len(fired) == 1)
@@ -1035,9 +1032,7 @@ d18._turn._harness_q = q18.Queue()
 d18._turn._harness_steer = {}
 d18._turn._harness_turn_chat = '100'
 d18._core.harness = object()
-j18 = d18._store.scheduler.add('100', 'якорная задача', 'task',
-                        recur={'hour': 9, 'minute': 0, 'days': None},
-                        now=time.time())
+j18 = d18._store.scheduler.add('100', 'якорная задача', 'task', sched=ScheduleOpts(recur={'hour': 9, 'minute': 0, 'days': None}, now=time.time()))
 d18._store.scheduler._jobs[j18['id']]['when'] = time.time() - 10800  # 3 ч назад
 d18._store.scheduler._store_put(d18._store.scheduler._jobs[j18['id']])
 d18._schedule_tick()
@@ -1109,10 +1104,9 @@ check('cli add --every daily 25:00 — CommandError',
 # test_harness_send_approval.py))
 t19 = time.mktime((2026, 12, 25, 8, 0, 0, 0, 0, -1))
 s19 = Scheduler(TMP / 'sched_resched.json')
-j19 = s19.add('100', 'правь меня', 'task', when=t19 + 3600,
-              name='фикс19')
+j19 = s19.add('100', 'правь меня', 'task', name='фикс19', sched=ScheduleOpts(when=t19 + 3600))
 # 19a. смена kind: once → interval (старый when заменён)
-r19 = s19.reschedule(j19['id'], interval_sec=1800, now=t19)
+r19 = s19.reschedule(j19['id'], sched=ScheduleOpts(interval_sec=1800, now=t19))
 check('reschedule once→interval: kind и interval_sec',
       r19['kind'] == 'interval' and r19['interval_sec'] == 1800)
 check('reschedule: первое срабатывание — now + интервал',
@@ -1122,38 +1116,38 @@ check('reschedule: created/name/text/chat/type сохранены',
       and r19.get('name') == 'фикс19' and r19['text'] == 'правь меня'
       and r19['chat'] == '100' and r19['type'] == 'task')
 # 19b. interval → recurring: interval_sec стёрт, when — по расписанию
-r19b = s19.reschedule(name='фикс19',
-                      recur={'hour': 9, 'minute': 0, 'days': None},
-                      now=t19)
+r19b = s19.reschedule(name='фикс19', sched=ScheduleOpts(recur={'hour': 9, 'minute': 0, 'days': None}, now=t19))
 check('reschedule interval→recurring: recur задан, interval_sec стёрт',
       r19b['kind'] == 'recurring' and 'interval_sec' not in r19b
       and r19b['when']
       == time.mktime((2026, 12, 25, 9, 0, 0, 0, 0, -1)))
 # 19c. recurring → once: recur стёрт
-r19c = s19.reschedule(j19['id'], when=t19 + 600)
+r19c = s19.reschedule(j19['id'], sched=ScheduleOpts(when=t19 + 600))
 check('reschedule recurring→once: when задан, recur стёрт',
       r19c['kind'] == 'once' and 'recur' not in r19c
       and r19c['when'] == t19 + 600)
 # 19d. last_fired сохраняется, status — active
 s19._jobs[j19['id']]['last_fired'] = t19 - 100
 s19._store_put(s19._jobs[j19['id']])
-r19d = s19.reschedule(j19['id'], when=t19 + 900, now=t19)
+r19d = s19.reschedule(j19['id'], sched=ScheduleOpts(when=t19 + 900, now=t19))
 check('reschedule: last_fired сохранён, status active',
       r19d.get('last_fired') == t19 - 100
       and r19d['status'] == 'active')
 # 19e. валидация расписания — та же, что у add
-for nm, kw in (('два расписания', {'when': t19 + 60,
-                                   'interval_sec': 600}),
-               ('интервал ниже минимума', {'interval_sec': 10}),
-               ('мусор recur', {'recur': {'hour': 25, 'minute': 0}})):
+for nm, sched in (('два расписания', ScheduleOpts(when=t19 + 60,
+                                    interval_sec=600, now=t19)),
+                  ('интервал ниже минимума',
+                   ScheduleOpts(interval_sec=10, now=t19)),
+                  ('мусор recur',
+                   ScheduleOpts(recur={'hour': 25, 'minute': 0}, now=t19))):
     try:
-        s19.reschedule(j19['id'], now=t19, **kw)
+        s19.reschedule(j19['id'], sched=sched)
         check(f'reschedule: {nm} — ошибка', False)
     except ScheduleError:
         check(f'reschedule: {nm} — ошибка', True)
 # 19f. не найдено — id и имя
 try:
-    s19.reschedule('nosuchid', when=t19 + 60)
+    s19.reschedule('nosuchid', sched=ScheduleOpts(when=t19 + 60))
     check('reschedule: неведомый id — ошибка', False)
 except ScheduleError as e:
     check('reschedule: неведомый id — ошибка', 'не найдено' in str(e))
@@ -1165,27 +1159,25 @@ except ScheduleError as e:
 # 19g. skip interval: слот от старого when (не от now); просрочка —
 # не специально (тих сработает с пометкой на следующем тике)
 s19g = Scheduler(TMP / 'sched_skip.json')
-jg = s19g.add('100', 'интервал', 'task', interval_sec=1800, now=t19)
+jg = s19g.add('100', 'интервал', 'task', sched=ScheduleOpts(interval_sec=1800, now=t19))
 wg = jg['when']    # t19 + 1800
 skg = s19g.skip(jg['id'], now=t19 + 60)
 check('skip interval: when + интервал (слот от старого when, не now)',
       skg['when'] == wg + 1800 and skg['status'] == 'active')
-jg2 = s19g.add('100', 'просроченный', 'task', interval_sec=600,
-               now=t19 - 7200)    # when = t19 - 6600 — в прошлом
+jg2 = s19g.add('100', 'просроченный', 'task', sched=ScheduleOpts(interval_sec=600, now=t19 - 7200))    # when = t19 - 6600 — в прошлом
 skg2 = s19g.skip(jg2['id'], now=t19)
 check('skip просроченного: слот вперёд, задание всё ещё активно',
       skg2['when'] == t19 - 6000 and skg2['status'] == 'active')
 # 19h. skip recurring: следующий слот по расписанию (строго после when)
 s19h = Scheduler(TMP / 'sched_skip_recur.json')
-jh = s19h.add('100', 'якорь', 'task',
-              recur={'hour': 9, 'minute': 0, 'days': None}, now=t19)
+jh = s19h.add('100', 'якорь', 'task', sched=ScheduleOpts(recur={'hour': 9, 'minute': 0, 'days': None}, now=t19))
 skh = s19h.skip(jh['id'], now=t19 + 60)
 check('skip recurring: следующий слот расписания (строго после when)',
       skh['when'] == time.mktime((2026, 12, 26, 9, 0, 0, 0, 0, -1)))
 # 19i. skip once: пометка skipped + last_fired; тик не срабатывает;
 # TTL-чистка как у fired
 s19i = Scheduler(TMP / 'sched_skip_once.json', retention_days=1)
-ji = s19i.add('100', 'разовое', 'task', when=time.time() + 3600)
+ji = s19i.add('100', 'разовое', 'task', sched=ScheduleOpts(when=time.time() + 3600))
 ski = s19i.skip(ji['id'])
 check('skip once: status skipped + last_fired поставлен',
       ski['status'] == 'skipped' and ski.get('last_fired'))
@@ -1199,12 +1191,12 @@ check('skip once: TTL-чистка как у fired',
       ji['id'] not in s19i._jobs)
 # 19j. окно доставки и неактивные — не видятся; confirm не мешает
 s19j = Scheduler(TMP / 'sched_pending.json')
-jp = s19j.add('100', 'доставка', 'task', when=time.time() - 10)
+jp = s19j.add('100', 'доставка', 'task', sched=ScheduleOpts(when=time.time() - 10))
 s19j.tick()
 check('pending: после тика задание в окне доставки',
       'pending_delivered' in s19j._jobs[jp['id']])
 try:
-    s19j.reschedule(jp['id'], interval_sec=600)
+    s19j.reschedule(jp['id'], sched=ScheduleOpts(interval_sec=600))
     check('reschedule: задание в окне доставки — невидимо', False)
 except ScheduleError as e:
     check('reschedule: задание в окне доставки — невидимо',
@@ -1282,10 +1274,8 @@ except CommandError as e:
 db20 = TMP / 'sched_rt20.db'
 s_cli20 = Scheduler(db20)
 s_dmn20 = Scheduler(db20)
-jc20 = s_cli20.add('123', 'из CLI', 'text',
-                   when=time.time() + 3600, name='cli20')
-s_dmn20.add('456', 'из демона', 'text',
-            when=time.time() + 7200, name='dmn20')
+jc20 = s_cli20.add('123', 'из CLI', 'text', name='cli20', sched=ScheduleOpts(when=time.time() + 3600))
+s_dmn20.add('456', 'из демона', 'text', name='dmn20', sched=ScheduleOpts(when=time.time() + 7200))
 names20 = {j.get('name') for j in s_dmn20.list_jobs()}
 check('два писателя: CLI и демон видят задания друг друга',
       {'cli20', 'dmn20'} <= names20)

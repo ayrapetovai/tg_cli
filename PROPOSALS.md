@@ -7516,3 +7516,39 @@ _harness_offer_common(daemon, …) (демон аргументом — семе
 (R0913/R0914/R0917 — прежний долг; C0302: agentd_harness_turn.py —
 ровно 1000/1000). Долг: 100 → 95. Тесты: полная регрессия 71/71.
 Версия 1.48.301→1.48.302.
+
+## п155 (батч 1). R0917: too-many-positional-arguments — группировка аргументов в объекты (Scheduler) (реализовано v1.48.303)
+
+Решение владельца 2026-12-27: взят в работу долг R0917 (31 цель,
+порог max-positional-arguments=5). Подход — чистая группировка
+аргументов в объекты (прецедент — холдеры п154); два исключения:
+_Member.__init__ (jsonc.py, хот-путь парсера) — keyword-only
+(решение владельца), redirect_request (harness_web.py) — сигнатура
+продиктована urllib (HTTPRedirectHandler зовёт позиционно),
+группировка/keyword-only невозможны — точечный disable с
+обоснованием. R0913 (too-many-arguments — общее число аргументов) —
+отдельная категория, в скоуп п155 не входит (но группировка её
+побочно снижает: у функций с ≤5 аргументами после grouping обе
+category закрыты).
+
+Батч 1 (Scheduler, scheduler.py):
+- ScheduleOpts (when/interval_sec/recur/now — 4 поля): группировка
+  хвостовых аргументов add/reschedule. add(chat, text, type, sched,
+  name) — 5 позиционных; reschedule(job_id, name, sched) — 3.
+  parse_every и _schedule_parse (agentd_ops_main) теперь возвращают
+  ScheduleOpts вместо kwargs-словаря; вызовы commands_agent /
+  agentd_ops_main / agentd_harness (_schedule_when_str) обновлены.
+- _DateParts (year/mon/day/hour/minute): группировка аргументов
+  _mkdated(parts, now, spec) — 3 позиционных (было 7).
+- R0917 scheduler.py: 3 → 0; R0913 тех же трёх функций — тоже
+  закрыт (аргументов стало ≤5).
+
+Тесты: test_scheduler.py (51 вызов add/reschedule → ScheduleOpts;
+2 цикла ошибок валидации расписания переписаны с **kwargs-раз-
+ворачивания на ScheduleOpts; 5 тестов parse_every — сравнение dict →
+атрибуты), test_harness_send_approval.py (4), test_agentd.py (2);
+импорт ScheduleOpts добавлен в 3 файла.
+
+Проверки: pylint scheduler.py — R0917 3 → 0, новых предупреждений
+нет. Долг: 95 → 89 (R0913×28, R0917×28, R0914×33). Тесты: полная
+регрессия 71/71. Версия 1.48.302→1.48.303.

@@ -52,6 +52,7 @@ from tg_cli.api import TelegramError
 from tg_cli.commands import CommandError
 from tg_cli.config import Config
 from tg_cli.harness import Harness, _tool_cancelled
+from tg_cli.scheduler import ScheduleOpts
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -643,8 +644,7 @@ except CommandError as e:
 #      новое; skip once — «пропущено»)
 d, api = make_daemon(chat_label={'title': 'Цель'})
 d._turn_ctx._harness_is_admin = True
-j23 = d._store.scheduler.add('123', 'правка', 'task', interval_sec=1800,
-                      name='фикс23')
+j23 = d._store.scheduler.add('123', 'правка', 'task', name='фикс23', sched=ScheduleOpts(interval_sec=1800))
 res, t = run_confirm(d, 'schedule',
                      {'action': 'reschedule', 'id': j23['id'],
                       'every': '2h'})
@@ -681,8 +681,7 @@ t.join(5)
 check('schedule skip: ок — when сдвинут на слот',
       d._store.scheduler._jobs[j23['id']]['when'] == w23_mid + 3600)
 # skip once — «пропущено (разовое больше не сработает)»
-jo23 = d._store.scheduler.add('123', 'разовое', 'task',
-                       when=time.time() + 3600, name='once23')
+jo23 = d._store.scheduler.add('123', 'разовое', 'task', name='once23', sched=ScheduleOpts(when=time.time() + 3600))
 res, t = run_confirm(d, 'schedule',
                      {'action': 'skip', 'name': 'once23'})
 wait_for(lambda: len(api.sent) == 4)
@@ -696,8 +695,7 @@ check('schedule skip once: ок — status skipped',
 # del/list)
 d, api = make_daemon(chat_label={'title': 'Цель'})
 d._turn_ctx._harness_is_admin = True
-jd23 = d._store.scheduler.add('123', 'x', 'task', interval_sec=600,
-                       name='д23')
+jd23 = d._store.scheduler.add('123', 'x', 'task', name='д23', sched=ScheduleOpts(interval_sec=600))
 resd = {}
 
 
@@ -718,8 +716,7 @@ check('schedule skip: диспетчер — после ок применено'
 # флаг выкл — напрямую (без уведомления)
 d, api = make_daemon(confirm=False)
 d._turn_ctx._harness_is_admin = True
-jf23 = d._store.scheduler.add('123', 'x', 'task', interval_sec=600,
-                       name='ф23')
+jf23 = d._store.scheduler.add('123', 'x', 'task', name='ф23', sched=ScheduleOpts(interval_sec=600))
 r23 = d._harness_confirm_dispatch('schedule',
                                   {'action': 'skip', 'id': jf23['id']})
 check('schedule skip: флаг выкл — напрямую, без уведомления',

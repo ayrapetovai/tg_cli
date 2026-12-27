@@ -109,6 +109,20 @@ class ScheduleError(ValueError):
     """Ошибка планировщика: сообщение уходит владельцу/модели."""
 
 
+class ScheduleOpts:
+    """Параметры расписания add/reschedule (п155 R0917): ровно одно
+    из when (разовое unix-время) / interval_sec (интервал) / recur
+    (якорный повтор); now — опорное время (по умолчанию time.time()).
+    Группировка хвостовых аргументов add/reschedule в один объект."""
+
+    def __init__(self, when=None, interval_sec=None, recur=None,
+                 now=None):
+        self.when = when
+        self.interval_sec = interval_sec
+        self.recur = recur
+        self.now = now
+
+
 def parse_duration(spec):
     """'30m'/'2h'/'1d'/'45s' → секунды; ЛЮБОЕ целое число с единицей
     ('90m' — тоже; владелец 2026-12-21: модель принимала примеры из
@@ -146,14 +160,14 @@ def parse_at(spec, now=None):
         return target
     m = _DATE_DMY_RE.match(s)
     if m:
-        return _mkdated(int(m.group(3)), int(m.group(2)),
-                        int(m.group(1)), int(m.group(4)),
-                        int(m.group(5)), now, spec)
+        return _mkdated(_DateParts(int(m.group(3)), int(m.group(2)),
+                                   int(m.group(1)), int(m.group(4)),
+                                   int(m.group(5))), now, spec)
     m = _DATE_ISO_RE.match(s)
     if m:
-        return _mkdated(int(m.group(1)), int(m.group(2)),
-                        int(m.group(3)), int(m.group(4)),
-                        int(m.group(5)), now, spec)
+        return _mkdated(_DateParts(int(m.group(1)), int(m.group(2)),
+                                   int(m.group(3)), int(m.group(4)),
+                                   int(m.group(5))), now, spec)
     # День недели: «понедельник 09:30» / «пн 09:30» — ближайшее
     # будущее вхождение (сегодня, если ещё не прошло)
     parts = s.lower().split()
@@ -174,18 +188,30 @@ def parse_at(spec, now=None):
         f'неверный формат времени: {spec!r} (форматы: {_AT_FORMATS})')
 
 
-def _mkdated(year, mon, day, hour, minute, now, spec):
+class _DateParts:
+    """Компоненты даты + времени (п155 R0917): группировка
+    аргументов _mkdated (year/mon/day/hour/minute)."""
+
+    def __init__(self, year, mon, day, hour, minute):
+        self.year = year
+        self.mon = mon
+        self.day = day
+        self.hour = hour
+        self.minute = minute
+
+
+def _mkdated(parts, now, spec):
     """Дата + время → unix (для parse_at): несуществующая дата
     (31.02) или прошедшая — ScheduleError (прошедшая дата не должна
     молча превращаться в немедленный догон-срабатывание)."""
-    if hour > 23 or minute > 59:
+    if parts.hour > 23 or parts.minute > 59:
         raise ScheduleError(f'некорректное время: {spec!r}')
     try:
-        ddate = datetime.date(year, mon, day)
+        ddate = datetime.date(parts.year, parts.mon, parts.day)
     except ValueError:
         raise ScheduleError(f'некорректная дата: {spec!r}') from None
     target = time.mktime((ddate.year, ddate.month, ddate.day,
-                          hour, minute, 0, 0, 0, -1))
+                          parts.hour, parts.minute, 0, 0, 0, -1))
     if target <= now:
         raise ScheduleError(f'дата в прошлом: {spec!r}')
     return target
@@ -254,16 +280,17 @@ def next_recur_time(recur, after=None):
 
 
 def parse_every(spec):
-    """Значение every/--every → kwargs для Scheduler.add: интервал
-    ('30m' → interval_sec) ИЛИ якорный повтор ('daily 09:00' →
-    recur). п55 ч.1 п.5."""
+    """Значение every/--every → ScheduleOpts для Scheduler.add:
+    интервал ('30m' → interval_sec) ИЛИ якорный повтор ('daily
+    09:00' → recur). п55 ч.1 п.5. п155 R0917: возврат ScheduleOpts
+    (группировка хвостовых аргументов add) вместо kwargs-словаря."""
     s = str(spec).strip()
     parts = s.lower().split()
     if parts and (parts[0] in _RECUR_DAILY
                   or parts[0] in _RECUR_WEEKDAYS
                   or parts[0] in _WEEKDAYS):
-        return {'recur': parse_recur(s)}
-    return {'interval_sec': parse_duration(s)}
+        return ScheduleOpts(recur=parse_recur(s))
+    return ScheduleOpts(interval_sec=parse_duration(s))
 
 
 def format_recur(recur):
@@ -460,16 +487,19 @@ class Scheduler:
 
     # ---- операции ----------------------------------------------------------
 
-    def add(self, chat, text, type, when=None, interval_sec=None,  # pylint: disable=redefined-builtin
-            recur=None, now=None, name=None):
+    def add(self, chat, text, type, sched=None,  # pylint: disable=redefined-builtin
+            name=None):
         """Создать задание. type — 'text' (напоминание: текст в чат)
-        или 'task' (задача для харнеса, п54 v2); ровно одно
-        расписание: when (разовое unix-время), interval_sec
-        (интервал) или recur (якорный повтор {'hour','minute','days'},
-        п55 ч.1 п.5); name — опциональное имя (п55 ч.1: отмена по
-        имени, коллизии запрещены). Возвращает задание."""
+        или 'task' (задача для харнеса, п54 v2); расписание — в
+        ScheduleOpts sched (ровно одно: when (разовое unix-время),
+        interval_sec (интервал) или recur (якорный повтор
+        {'hour','minute','days'}, п55 ч.1 п.5); now — опорное
+        время); name — опциональное имя (п55 ч.1: отмена по имени,
+        коллизии запрещены). Возвращает задание."""
         self._load()
-        now = now or time.time()
+        if sched is None:
+            sched = ScheduleOpts()
+        now = sched.now or time.time()
         text = str(text or '').strip()
         if not text:
             raise ScheduleError('пустой текст задания')
@@ -494,7 +524,8 @@ class Scheduler:
                     'выбери другое имя или отменить старое')
         # валидация расписания — общая с reschedule (п79.3/п80)
         when, interval_sec, recur = _check_schedule(
-            when, interval_sec, recur, self.min_interval)
+            sched.when, sched.interval_sec, sched.recur,
+            self.min_interval)
         active = [j for j in self._jobs.values()
                   if j.get('status') == 'active']
         if len(active) >= self.max_jobs:
@@ -578,22 +609,25 @@ class Scheduler:
                     return j
         return None
 
-    def reschedule(self, job_id=None, name=None, when=None,
-                   interval_sec=None, recur=None, now=None):
+    def reschedule(self, job_id=None, name=None, sched=None):
         """Смена расписания задания (п79.3/п80, решения владельца
         2026-12-25): kind и расписание заменяются ПОЛНОСТЬЮ (правила
-        те же, что у add: первое срабатывание — when / now +
-        interval_sec / next_recur_time); старые поля расписания
-        (when/interval_sec/recur) стираются. Сохраняются created/
-        last_fired/name/type/chat/text. Задания в окне доставки/
-        подтверждения (pending_delivered) и неактивные не видятся.
-        Не найдено или мусор в расписании — ScheduleError."""
+        те же, что у add: расписание — в ScheduleOpts sched, первое
+        срабатывание — when / now + interval_sec / next_recur_time);
+        старые поля расписания (when/interval_sec/recur) стираются.
+        Сохраняются created/last_fired/name/type/chat/text. Задания
+        в окне доставки/подтверждения (pending_delivered) и
+        неактивные не видятся. Не найдено или мусор в расписании —
+        ScheduleError."""
         job = self._find_editable(job_id, name)
         if job is None:
             raise ScheduleError(_not_found_msg(job_id, name))
-        now = now or time.time()
+        if sched is None:
+            sched = ScheduleOpts()
+        now = sched.now or time.time()
         when, interval_sec, recur = _check_schedule(
-            when, interval_sec, recur, self.min_interval)
+            sched.when, sched.interval_sec, sched.recur,
+            self.min_interval)
         # смена kind (решение владельца 2026-12-25): новое
         # расписание — полная картина, старые поля стираются
         for k in ('when', 'interval_sec', 'recur'):

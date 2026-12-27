@@ -241,14 +241,15 @@ def _schedule_add_cmd(ctx, rest):
     try:
         if in_spec is not None:
             when = time.time() + scheduler_mod.parse_duration(in_spec)
-            job = sch.add(chat, text, jtype, when=when, name=name)
+            job = sch.add(chat, text, jtype, name=name,
+                          sched=scheduler_mod.ScheduleOpts(when=when))
         elif at_spec is not None:
-            job = sch.add(chat, text, jtype,
-                          when=scheduler_mod.parse_at(at_spec),
-                          name=name)
+            job = sch.add(chat, text, jtype, name=name,
+                          sched=scheduler_mod.ScheduleOpts(
+                              when=scheduler_mod.parse_at(at_spec)))
         else:
             job = sch.add(chat, text, jtype, name=name,
-                          **scheduler_mod.parse_every(every_spec))
+                          sched=scheduler_mod.parse_every(every_spec))
     except scheduler_mod.ScheduleError as e:
         raise CommandError(str(e)) from None
     _agent_out({'ok': True, 'job': job})
