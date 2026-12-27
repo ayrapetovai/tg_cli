@@ -727,14 +727,28 @@ class HarnessTurnMixin:
         # (_drop_poll_kbd). Без ветки запись была бы дублем текста
         # сообщения-контекста — data кнопки терялась бы
         if d.get('type') == 'callback':
-            mid = d.get('message_id')
-            data = str(d.get('data') or '').strip()
-            if mid is not None:
-                head = (f'[нажатие кнопки «{data}» на сообщении #{mid}'
-                        if data else
-                        f'[нажатие кнопки на сообщении #{mid}')
-                return head + self._author_tag(d) + ']'
-            return '[нажатие кнопки]'
+            return self._input_text_callback(d)
+        return self._input_text_plain(d)
+
+    def _input_text_callback(self, d):
+        """Строка нажатия опросной кнопки (п119): номер варианта +
+        сообщение-контекст; без message_id — короткая метка. Перенос
+        дословный из _harness_input_text (п153 R0911)."""
+        mid = d.get('message_id')
+        data = str(d.get('data') or '').strip()
+        if mid is not None:
+            head = (f'[нажатие кнопки «{data}» на сообщении #{mid}'
+                    if data else
+                    f'[нажатие кнопки на сообщении #{mid}')
+            return head + self._author_tag(d) + ']'
+        return '[нажатие кнопки]'
+
+    def _input_text_plain(self, d):
+        """Текст сообщения: расшифровка голосового, иначе текст;
+        метка «[сообщение #N]» (п101), маркер пересылки, префикс
+        ответа; медиа без текста — '' (молчаливый пропуск), кроме
+        пересланного (маркер + метка медиа). Перенос дословный из
+        _harness_input_text (п153 R0911)."""
         text = (d.get('transcript') or d.get('text') or '').strip()
         fwd = self._forward_marker(d)
         if not text:

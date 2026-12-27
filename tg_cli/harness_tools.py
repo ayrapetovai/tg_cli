@@ -696,16 +696,19 @@ def execute(name, arguments, workdir, chat_id=None,
           'view_image': view_image_file}.get(key)
     if fn is None:
         raise ToolError(f'неизвестный файловый инструмент: {name!r}')
-    if key == 'python':
-        return fn(arguments, workdir, chat_id=chat_id)
     args = arguments if isinstance(arguments, dict) else {}
-    if key == 'cd':
-        return fn(args, workdir, chat_id=chat_id)
-    if key == 'read':
-        return fn(args, workdir, line_limit=read_line_limit)
-    if key == 'edit':
-        return fn(args, workdir, store=store, diff_context=diff_context,
-                  diff_enabled=diff_enabled)
-    if key in ('write', 'snapshots', 'revert'):
-        return fn(args, workdir, store=store)
-    return fn(args, workdir)
+    # Сигнатура вызова на тул: (объект аргументов, доп. kwargs) —
+    # таблица вместо цепочки if (п153 R0911); python принимает
+    # arguments как есть (строка кода), прочие — args (dict)
+    spec = {
+        'python': (arguments, {'chat_id': chat_id}),
+        'cd': (args, {'chat_id': chat_id}),
+        'read': (args, {'line_limit': read_line_limit}),
+        'edit': (args, {'store': store, 'diff_context': diff_context,
+                        'diff_enabled': diff_enabled}),
+        'write': (args, {'store': store}),
+        'snapshots': (args, {'store': store}),
+        'revert': (args, {'store': store}),
+    }
+    passed, extra = spec.get(key, (args, {}))
+    return fn(passed, workdir, **extra)

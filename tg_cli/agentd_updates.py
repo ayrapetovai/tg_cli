@@ -385,6 +385,39 @@ def _service_message(m):
     return None
 
 
+# my_chat_member: статус бота → ('info'|'warning', событие) — простая
+# таблица (п153 R0911, решение владельца 2026-12-27); member/
+# administrator/owner и неизвестные статусы — особые случаи
+# (в _svc_my_chat_member)
+_SVC_STATUS_EVENTS = {
+    'created': ('info', 'событие=чат создан'),
+    'kicked': ('warning', 'событие=бот исключён из чата'),
+    'restricted': ('warning', 'событие=бот ограничен'),
+    'left': ('info', 'событие=бот вышел из чата'),
+}
+
+
+def _svc_my_chat_member(cm):
+    """my_chat_member → ('info'|'warning', текст журнала) или None
+    (статус не сменился — шум). Перенос дословный из _service_event
+    (п153 R0911)."""
+    chat = cm.get('chat') or {}
+    new_s = (cm.get('new_chat_member') or {}).get('status')
+    old_s = (cm.get('old_chat_member') or {}).get('status')
+    if not new_s or new_s == old_s:
+        return None
+    base = _svc_base(_id_str(chat.get('id')),
+                     chat.get('title') or chat.get('first_name'))
+    ev = _SVC_STATUS_EVENTS.get(new_s)
+    if ev is not None:
+        return ev[0], base + ' ' + ev[1]
+    if new_s in ('member', 'administrator', 'owner'):
+        if old_s in (None, 'left', 'kicked'):
+            return 'info', base + ' событие=бот добавлен в чат'
+        return 'info', base + f' событие=права бота: {new_s}'
+    return 'info', base + f' событие=статус бота: {new_s}'
+
+
 def _service_event(u):
     """Служебный апдейт Bot API → ('info'|'warning', текст журнала)
     или None (не служебное событие).
@@ -400,26 +433,7 @@ def _service_event(u):
     пометка в журнале)."""
     cm = u.get('my_chat_member')
     if isinstance(cm, dict):
-        chat = cm.get('chat') or {}
-        new_s = (cm.get('new_chat_member') or {}).get('status')
-        old_s = (cm.get('old_chat_member') or {}).get('status')
-        if not new_s or new_s == old_s:
-            return None
-        base = _svc_base(_id_str(chat.get('id')),
-                         chat.get('title') or chat.get('first_name'))
-        if new_s == 'created':
-            return 'info', base + ' событие=чат создан'
-        if new_s == 'kicked':
-            return 'warning', base + ' событие=бот исключён из чата'
-        if new_s == 'restricted':
-            return 'warning', base + ' событие=бот ограничен'
-        if new_s == 'left':
-            return 'info', base + ' событие=бот вышел из чата'
-        if new_s in ('member', 'administrator', 'owner'):
-            if old_s in (None, 'left', 'kicked'):
-                return 'info', base + ' событие=бот добавлен в чат'
-            return 'info', base + f' событие=права бота: {new_s}'
-        return 'info', base + f' событие=статус бота: {new_s}'
+        return _svc_my_chat_member(cm)
     m = u.get('message')
     if isinstance(m, dict):
         return _service_message(m)
@@ -446,17 +460,26 @@ def _chat_action_log(p, my_id=None):
         base += f' имя={title!r}'
     uids = ', '.join(str(x) for x in (p.get('user_ids') or []))
     mine = my_id is not None and str(my_id) in uids
+    return _chat_action_event(p, base, uids, mine)
+
+
+def _chat_action_event(p, base, uids, mine):
+    """Событие состава → строка журнала (created/kicked/left/
+    joined-added) или None (событие не логируем). Перенос дословный
+    из _chat_action_log (п153 R0911)."""
     if p.get('created'):
         return 'info', base + ' событие=чат создан'
     if p.get('kicked'):
-        if mine:
-            return 'warning', base + ' событие=аккаунт исключён из чата'
-        return 'info', base + ' событие=участник исключён: ' + uids
+        level = 'warning' if mine else 'info'
+        text = (base + ' событие=аккаунт исключён из чата' if mine
+                else base + ' событие=участник исключён: ' + uids)
+        return level, text
     if p.get('left'):
-        if mine:
-            return ('warning', base + ' событие=аккаунт покинул чат '
-                    '(вышел или исключён — источник не различает)')
-        return 'info', base + ' событие=участник вышел: ' + uids
+        level = 'warning' if mine else 'info'
+        text = ((base + ' событие=аккаунт покинул чат '
+                 '(вышел или исключён — источник не различает)') if mine
+                else base + ' событие=участник вышел: ' + uids)
+        return level, text
     if p.get('joined') or p.get('added'):
         how = 'пришёл сам' if p.get('joined') else 'добавлен'
         who = 'аккаунт' if mine else 'участник'

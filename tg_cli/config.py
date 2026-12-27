@@ -176,26 +176,10 @@ def _harness_mcp_server_fields_error(name, srv):
     return None
 
 
-def harness_config_error(harness_section):
-    """Валидация секции harness (HARNESS.md «Конфиг»): None — ошибок нет;
-    строка — причина отказа стартовать.
-
-    Правила: при enabled=true обязательна model — без неё демон
-    отказывается стартовать (ошибка сразу на старте, а не на первом
-    сообщении). Ключ endpoint'а (api_key) — в keyring (п106): в
-    секции harness поля нет, опционален по замыслу. Отсутствие
-    секции (не dict) — НЕ ошибка: действуют дефолты (enabled=false).
-    Вызывается демоном на старте (AgentDaemon); CLI харнес-конфиг не
-    валидирует — load() терпит отсутствующий и битый файл.
-
-    Лишние/неизвестные ключи в секции harness — не фатально: демон
-    стартует, но предупреждение пишется в logs.jsonl (stderr у
-    detached-демона может быть пуст — потому не warnings, а логгер).
-    """
-    if not isinstance(harness_section, dict):
-        return None
-    if not _harness_enabled(harness_section):
-        return None
+def _harness_field_errors(harness_section):
+    """Валидация плейсхолдеров и обязательных harness-полей
+    (плейсхолдер/model/temperature/reasoning_effort). Перенос
+    дословный из harness_config_error (п153 R0911)."""
     # Плейсхолдеры шаблона в harness-полях — отказ старта (п72):
     # незаполненный <...> уронил бы вызов модели в рантайме
     for key in ('base_url', 'model'):
@@ -222,6 +206,32 @@ def harness_config_error(harness_section):
     if re_val is not None and _harness_reasoning_effort(re_val) is None:
         return (f'enabled=true, но harness.reasoning_effort — не '
                 f'low/medium/high/max/xhigh ({re_val!r})')
+    return None
+
+
+def harness_config_error(harness_section):
+    """Валидация секции harness (HARNESS.md «Конфиг»): None — ошибок нет;
+    строка — причина отказа стартовать.
+
+    Правила: при enabled=true обязательна model — без неё демон
+    отказывается стартовать (ошибка сразу на старте, а не на первом
+    сообщении). Ключ endpoint'а (api_key) — в keyring (п106): в
+    секции harness поля нет, опционален по замыслу. Отсутствие
+    секции (не dict) — НЕ ошибка: действуют дефолты (enabled=false).
+    Вызывается демоном на старте (AgentDaemon); CLI харнес-конфиг не
+    валидирует — load() терпит отсутствующий и битый файл.
+
+    Лишние/неизвестные ключи в секции harness — не фатально: демон
+    стартует, но предупреждение пишется в logs.jsonl (stderr у
+    detached-демона может быть пуст — потому не warnings, а логгер).
+    """
+    if not isinstance(harness_section, dict):
+        return None
+    if not _harness_enabled(harness_section):
+        return None
+    err = _harness_field_errors(harness_section)
+    if err:
+        return err
 
     # Неизвестные ключи — предупреждение в журнал, старт не блокируем
     # (старый context_tokens не обрабатывается: как любой неизвестный —

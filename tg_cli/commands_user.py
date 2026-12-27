@@ -402,6 +402,19 @@ def _user_throttle_cmd(ctx, args, ui):
            'не пиши незнакомцам (см. README, «Анти-flood»)')
 
 
+# Субкоманды с унифицированной сигнатурой (ctx, args, ui) — таблица
+# вместо if/elif-цепочки (п153 R0911, решение владельца 2026-12-27;
+# прецедент _AGENT_SUBS, батч 2); status/logout принимают (ctx, ui) —
+# обёрнуты лямбдой
+_USER_SUBS = {
+    'api': _user_api_cmd,
+    'status': lambda c, a, u: _user_status_cmd(c, u),
+    'login': _user_login_cmd,
+    'logout': lambda c, a, u: _user_logout_cmd(c, u),
+    'throttle': _user_throttle_cmd,
+}
+
+
 @command('user', 'user <status|api|login|logout|on|off|throttle>',
          'User-режим: вход под аккаунтом (MTProto/Telethon); on/off — '
          'переключение backend команд CLI; login/logout сессию хранят, '
@@ -420,29 +433,13 @@ def cmd_user(ctx, args, ui):
         ctx.set_backend('bot')
         ui.print('User-режим выключен: активен Bot API')
         return
-    # Подкоманды — в хелперах (перенос дословный)
-    if sub == 'api':
-        _user_api_cmd(ctx, args, ui)
-        return
-
-    if sub == 'status':
-        _user_status_cmd(ctx, ui)
-        return
-
-    if sub == 'login':
-        _user_login_cmd(ctx, args, ui)
-        return
-
-    if sub == 'logout':
-        _user_logout_cmd(ctx, ui)
-        return
-
-    if sub == 'throttle':
-        _user_throttle_cmd(ctx, args, ui)
-        return
-
-    raise CommandError('Использование: user status|api <id> <hash>|'
-                       'login [телефон]|logout|on|off|throttle [мин] [макс]')
+    # Подкоманды — в таблице _USER_SUBS (тела перенесены дословно)
+    handler = _USER_SUBS.get(sub)
+    if handler is None:
+        raise CommandError('Использование: user status|api <id> <hash>|'
+                           'login [телефон]|logout|on|off|throttle '
+                           '[мин] [макс]')
+    handler(ctx, args, ui)
 
 
 # ---- команды: бот ----------------------------------------------------------------

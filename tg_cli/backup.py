@@ -244,18 +244,17 @@ def _target_path(cfg, d, n):
         return Path(cfg.path)
     if n == 'runtime.db':
         return d / 'runtime.db'
-    if n == 'harness.session':
+    if n in ('harness.session', 'chat_history.db'):
+        # Путь из конфига владельца (если задан) или каталог демона;
+        # битый ключ конфига — фолбэк в каталог (роль восстанавливается
+        # в любом случае)
+        attr = ('harness_session_path' if n == 'harness.session'
+                else 'harness_chat_history_path')
         try:
-            hs = cfg.harness_session_path
+            p = getattr(cfg, attr)
         except Exception:
-            hs = None
-        return Path(hs) if hs else d / 'harness.session'
-    if n == 'chat_history.db':
-        try:
-            ch = cfg.harness_chat_history_path
-        except Exception:
-            ch = None
-        return Path(ch) if ch else d / 'chat_history.db'
+            p = None
+        return Path(p) if p else d / n
     if n == 'logs.jsonl' or _ROT_RE.match(n):
         return d / n
     if n in ('mcp-config.jsonc', 'harness.mcp.json'):

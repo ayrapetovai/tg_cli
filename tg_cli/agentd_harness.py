@@ -394,6 +394,12 @@ class HarnessMixin:
         req = arguments if isinstance(arguments, dict) else {}
         # п68/п70/п138: нет chat — текущий чат хода
         req = self._default_chat(op, req)
+        return self._harness_tool_dispatch(op, arguments, req)
+
+    def _harness_tool_dispatch(self, op, arguments, req):
+        """Диспетчеризация проверенного имени инструмента → результат
+        (файлы/веб/подтверждение/schedule/save_media/op_*-алиас).
+        Перенос дословный из _harness_tool (п153 R0911)."""
         if op in harness_tools.TOOL_NAMES:
             # файлово-оболочечный инструмент (вкл. cd) — _tool_files
             return self._tool_files(op, arguments, req)

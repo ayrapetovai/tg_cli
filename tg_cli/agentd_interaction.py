@@ -403,6 +403,26 @@ class InteractionMixin:
         self._drop_confirm_kbd(*drop)
         return True
 
+    def _daemon_command_entry(self, d):
+        """Гейт собственной команды демона: обычное сообщение
+        (текст «/»), наличие в реестре DAEMON_COMMANDS, гейт admin
+        по реестру, гейт адресации в группе. Перенос дословный из
+        _daemon_native_command (п153 R0911). Возвращает (text, entry)
+        или None — не команда, обычный текст."""
+        if d.get('type'):
+            return None            # нажатие/реакция — не команда
+        text = str(d.get('text') or '').strip()
+        if not text.startswith('/'):
+            return None
+        entry = DAEMON_COMMANDS.get(text)
+        if entry is None:
+            return None
+        if entry.get('admin_only') and not d.get('admin'):
+            return None            # не-админу — обычный текст
+        if not self._group_addressed(d):
+            return None            # группа не адресована боту — как раньше
+        return text, entry
+
     def _daemon_native_command(self, cid, d):
         """Диспетчер собственных команд демона (реестр
         DAEMON_COMMANDS, п128): команды-квитанции без LLM — работают
@@ -424,18 +444,10 @@ class InteractionMixin:
         блокировать опрос (принцип п55.4 — голосовые). Возвращает
         consumed: True — команда поглощена (в inbox не кладётся,
         харнес не получает; аудит — chat_history в _process_updates)."""
-        if d.get('type'):
-            return False            # нажатие/реакция — не команда
-        text = str(d.get('text') or '').strip()
-        if not text.startswith('/'):
+        got = self._daemon_command_entry(d)
+        if got is None:
             return False
-        entry = DAEMON_COMMANDS.get(text)
-        if entry is None:
-            return False
-        if entry.get('admin_only') and not d.get('admin'):
-            return False            # не-админу — обычный текст
-        if not self._group_addressed(d):
-            return False            # группа не адресована боту — как раньше
+        text, entry = got
         handler = getattr(self, entry['handler'], None)
         if handler is None:
             self.log.error('п128: обработчик команды %s не найден: %s',

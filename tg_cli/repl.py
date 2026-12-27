@@ -135,6 +135,22 @@ def _setup_readline(config):
 
 
 # ---- backend 2: Windows без readline (msvcrt-мини-редактор) ---------------------------
+def _msvcrt_arg_hint(cmd, config):
+    """Подсказка пустого реестра (вместо тишины — откуда берутся
+    данные): аргумент file — файлы, чат-команды — чаты. Перенос
+    дословный из completer (п153 R0911)."""
+    if (cmd.name in FILE_ARG_CMDS
+            and not config.runtime.get_files()):
+        return ([], 'Знакомых файлов нет: копятся из updates/'
+                    'watch/chatting, фото чатов и photo/doc '
+                    '(список — files)')
+    if (cmd.name in CHAT_ARG_CMDS
+            and not config.runtime.get_chats()):
+        return ([], 'Знакомых чатов нет: копятся из updates/watch/'
+                    'chatting')
+    return None
+
+
 def _read_line_msvcrt(prompt, config):
     """Строка ввода с Tab/стрелками/историей через msvcrt (editor.py).
 
@@ -156,16 +172,7 @@ def _read_line_msvcrt(prompt, config):
             cmd, _amb = resolve_command(prev_words[0])
             if cmd is None:
                 return None
-            if (cmd.name in FILE_ARG_CMDS
-                    and not config.runtime.get_files()):
-                return ([], 'Знакомых файлов нет: копятся из updates/'
-                            'watch/chatting, фото чатов и photo/doc '
-                            '(список — files)')
-            if (cmd.name in CHAT_ARG_CMDS
-                    and not config.runtime.get_chats()):
-                return ([], 'Знакомых чатов нет: копятся из updates/watch/'
-                            'chatting')
-            return None
+            return _msvcrt_arg_hint(cmd, config)
         if ' ' in before:
             return None      # ведущие пробелы (' send…') — не дополняем
         return _command_matches(word)

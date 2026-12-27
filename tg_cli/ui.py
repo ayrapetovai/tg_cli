@@ -254,18 +254,22 @@ class UI:
                 if key == 'poll' and isinstance(m[key], dict):
                     extra = m[key].get('question', '')
                 return f'[{label}]' + (f' {extra}' if extra else '')
+        # пересланное / сервис / фолбэк — единый выход (п153 R0911:
+        # хвост if/elif слит, число возвратов сокращено)
         if m.get('forward_from') or m.get('forward_origin') or m.get('forward_sender_name'):
-            return '[пересланное сообщение]'
-        if 'new_chat_members' in m:
+            result = '[пересланное сообщение]'
+        elif 'new_chat_members' in m:
             names = ', '.join(u.get('first_name', '?')
                               for u in m['new_chat_members'])
-            return f'[сервис] пришли: {names}'
-        if 'left_chat_member' in m:
-            return '[сервис] вышел: ' + (m['left_chat_member'] or {}).get('first_name', '?')
-        skip = {'message_id', 'date', 'chat', 'from', 'sender_chat',
-                'forward_date', 'edit_date', 'out'}
-        keys = [k for k in m if k not in skip]
-        return '[' + (keys[0] if keys else 'пусто') + ']'
+            result = f'[сервис] пришли: {names}'
+        elif 'left_chat_member' in m:
+            result = '[сервис] вышел: ' + (m['left_chat_member'] or {}).get('first_name', '?')
+        else:
+            skip = {'message_id', 'date', 'chat', 'from', 'sender_chat',
+                    'forward_date', 'edit_date', 'out'}
+            keys = [k for k in m if k not in skip]
+            result = '[' + (keys[0] if keys else 'пусто') + ']'
+        return result
 
     def render_user(self, u):
         lines = [
