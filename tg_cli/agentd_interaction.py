@@ -201,13 +201,20 @@ class InteractionMixin:
         только админ (решение владельца 2026-12-22: /stop
         пользователя в личном чате — жёсткое прерывание без
         soft-флага; чужой стоп не должен дёргать квитанцию
-        CLI-агента)."""
+        CLI-агента).
+
+        Возврат: стоп-слово (hit), на которое упало сообщение,
+        иначе None. Потребитель — _consume_commands: п157
+        (решение владельца 2026-12-27) — сообщение со стоп-
+        словом НЕ заводит ход харнеса (запись inbox — аудит,
+        модель не вызывается): /stop = тишина + квитанция
+        «⏹ Ход прерван…» прерванного хода."""
         text = (d.get('text') or '').strip().lower()
         if not text:
-            return
+            return None
         hit = next((w for w in STOP_COMMANDS if text.startswith(w)), None)
         if hit is None:
-            return
+            return None
         info = {'word': hit, 'at': time.time(),
                 'chat_id': d.get('chat_id'),
                 'message_id': d.get('message_id')}
@@ -236,6 +243,7 @@ class InteractionMixin:
                           'shell-процессов убито=%s', cid_i, n_kill)
         self.log.info('interrupt: слово=%r author_id=%s message_id=%s',
                       hit, d.get('author_id'), d.get('message_id'))
+        return hit
 
     def _harness_interrupted(self):
         """Чекпоинт-колбэк харнеса (п50): активный ход прерван —

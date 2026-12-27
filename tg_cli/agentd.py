@@ -712,15 +712,19 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
     def _consume_commands(self, cid_s, d):
         """Стоп-слово/подтверждение (п95) + собственные команды
         демона (п128). Перенос дословный из _process_updates.
-        Возврат consumed."""
+        Возврат: (consumed, stop_hit) — consumed: команда п95/п128
+        поглощена; stop_hit: стоп-слово сообщения (п157 — сообщение
+        со стоп-словом НЕ заводит ход харнеса; None — заводит как
+        обычно)."""
         # Стоп-слово (решение владельца, 2026-12-17): текст сообщения
         # админа начинается со стоп-слова → флаг прерывания + жёсткое
         # прерывание сессии OpenCode (в фоне). Само сообщение
         # записывается в inbox как обычно — флаг доедет квитанцией
         # следующего poll/wait
         consumed = False          # п95: /ok /cancel / кнопка задачи
+        stop_hit = None           # п157: стоп-слово — ход не заводится
         if d['admin']:
-            self._check_interrupt(d)
+            stop_hit = self._check_interrupt(d)
             consumed = self._confirm_resolve(d)
         elif d.get('chat_type') == 'private':
             # /stop пользователя (решение владельца 2026-12-22):
@@ -728,14 +732,14 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # жёсткое прерывание, chat-scoped (рвёт ход СВОЕГО
             # чата); soft-флаг (квитанция poll/wait) — только
             # админ. В группах — только админ (как раньше)
-            self._check_interrupt(d, soft=False)
+            stop_hit = self._check_interrupt(d, soft=False)
         if not consumed:
             # п128: собственные команды демона (реестр
             # DAEMON_COMMANDS) — квитанции без LLM: потребляются
             # ДО inbox/харнеса, работают при ЛЮБОМ состоянии
             # харнеса (аудит — chat_history пишется ниже)
             consumed = self._daemon_native_command(cid_s, d)
-        return consumed
+        return consumed, stop_hit
 
     def _poll_kbd_drop(self, d, consumed):
         """п119: опрос отвечен — гасим клавиатуру (best-effort,
@@ -843,7 +847,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 self._resolve_forward_source(d)
             # Стоп-слово/подтверждение (п95) + собственные команды
             # демона (п128) — _consume_commands (перенос дословный)
-            consumed = self._consume_commands(cid_s, d)
+            consumed, stop_hit = self._consume_commands(cid_s, d)
             # п119: опрос отвечен — гасим клавиатуру (_poll_kbd_drop,
             # перенос дословный)
             self._poll_kbd_drop(d, consumed)
@@ -879,8 +883,13 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # (перенос дословный)
             self._record_inbox(d, line_b, room)
             # Харнес получает сообщение независимо от ёмкости inbox —
-            # _harness_offer (перенос дословный)
-            self._harness_offer(cid_s, d)
+            # _harness_offer (перенос дословный). Исключение п157
+            # (решение владельца 2026-12-27): сообщение со стоп-
+            # словом хода НЕ заводит — запись inbox остаётся
+            # (аудит), модель не вызывается: /stop = тишина +
+            # квитанция «⏹ Ход прерван…» прерванного хода
+            if stop_hit is None:
+                self._harness_offer(cid_s, d)
         if new > 0:
             # п53 ч.2: граница батча — offset консистентен (весь батч
             # обработан), сохраняем: крэш между батчами не оставит
