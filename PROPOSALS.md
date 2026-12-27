@@ -7806,3 +7806,38 @@ harness_tools 20/15 + 16/15, agentd_lifecycle 18/15). Долг:
 49 → 31 (R0913×0, R0917×0, R0914×31). R0913/R0917 закрыты — цель
 п155 достигнута. Тесты: полная регрессия 71/71. Версия
 1.48.307→1.48.308.
+
+## п156 (батч R1). R0914: too-many-locals — хелперы семейства commands (реализовано v1.48.309)
+
+Указание владельца 2026-12-27: рефакторинг остатка R0914 (31 цель,
+21 файл). Батчи по семействам (п155 R0913/R0917 закрыты). Батч R1 —
+семейство commands (9 целей, 5 файлов). Метод: дословный перенос
+логики в хелперы (паттерн «перенос дословный» семейства commands);
+где уместно — группировка флагов в dict (экономия имён); пороги не
+трогали (решение п143).
+
+- commands_agent_send.py:
+  * _send_kwargs 17→15: use_md слит в условие; блок кнопок →
+    _buttons_markup (проверки + JSON — дословно).
+  * _agent_send_media 21→14: флаги --silent/--reply-to/--type/--tts →
+    _send_media_opts (dict); лимит размера → _media_limit_check; api
+    инлайнен (hasattr(ctx.api, ...)).
+  * _agent_send_poll 29→15: 14 флагов/опций → _sendpoll_opts (dict);
+    валидация --period → _sendpoll_period; (chat, вопрос) →
+    _sendpoll_chat_question. Порядок валидации ошибок сохранён
+    дословно (reply_id — на вызывающей стороне, как прежде).
+  * _agent_msg_op 16→11: ветка edit → _msg_edit.
+- commands_chatting.py: cmd_chatting 18→12: живой цикл →
+  _chatting_loop (5 аргументов: ses/flow/out/hist/thread — ctx/ui/чат
+  из сессии ses); замыкание on_read → лямбда биндера read_notify.
+- commands_history.py: _agent_history 16→5: разбор ключей →
+  _hist_parse (dict фильтров запроса); _agent_doctor 16→13:
+  клиентские проверки (лог/диск/PyAV/voice) → _doctor_local_checks.
+- commands_send.py: cmd_tts 16→14: ветка remove → _tts_remove.
+- commands_user.py: cmd_secrets 16→14: ветка list → _secrets_list.
+
+Тесты: white-box не потребовался — сигнатуры прямых обращений
+(_agent_send_poll — test_send_poll, _agent_history — test_agentd)
+сохранены. Полная регрессия 71/71. Pylint по изменённым файлам —
+10.00/10, новых предупреждений нет. Долг: 31 → 22 (R0914×22).
+Версия 1.48.308→1.48.309.

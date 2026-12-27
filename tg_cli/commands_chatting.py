@@ -608,6 +608,47 @@ def _chatting_send_text(ses, flow, out, line, text):
         _chatting_drain(ses, flow)
 
 
+def _chatting_loop(ses, flow, out, hist, thread):
+    """Живой цикл chatting: ввод → отправка / команды чата;
+    финализация (join). Перенос дословный из cmd_chatting (R0914);
+    ctx/ui/чат — из сессии (ses); редактор + драйнер ставятся здесь
+    (_chatting_input_setup)."""
+    # Редактор + драйнер — _chatting_input_setup (перенос дословный)
+    editor, drainer = _chatting_input_setup(flow.pending, ses.ui,
+                                            flow.stop)
+    flow.editor = editor
+
+    try:
+        while True:
+            # ввод — _chatting_read_line (перенос дословный)
+            line = _chatting_read_line(editor, hist, flow.pending)
+            if line is None:
+                break
+            text = line.strip()
+            if text.startswith('/'):
+                # команда чата: собеседнику не уходит, обрабатывает клиент
+                # — _chatting_command (перенос дословный)
+                if not _chatting_command(ses.ctx, ses.chat, ses.ui,
+                                         flow.buf, text):
+                    break
+                continue
+            if not text or text.lower() in ('exit', 'quit', '/exit',
+                                            '/quit'):
+                break
+            try:
+                _chatting_send_text(ses, flow, out, line, text)
+            except KeyboardInterrupt:
+                sys.stdout.write('\n')
+                break
+            except TelegramError as e:
+                ses.ui.error(e)
+    finally:
+        flow.stop.set()
+        thread.join(timeout=1.0)
+        if drainer is not None:
+            drainer.join(timeout=0.5)
+
+
 @command('chatting', 'chatting [chat_id]',
          'Живой чат: входящие сообщения появляются сразу, каждая набранная '
          'строка уходит собеседнику. Выход: Ctrl+C, пустая строка или '
@@ -630,12 +671,11 @@ def cmd_chatting(ctx, args, ui):
     out = _ChattingOut()
     hist = []                 # история сообщений этой сессии chatting
 
-    def on_read(chat_id, max_id):
-        """Биндер MTProto read_notify: состояние — ses/flow/out."""
-        _chatting_on_read(chat_id, max_id, ses, flow, out)
-
+    # Биндер MTProto read_notify: состояние — ses/flow/out (лямбда
+    # вместо имени-замыкания — R0914)
     if hasattr(api, 'read_notify'):
-        api.read_notify = on_read
+        api.read_notify = lambda chat_id, max_id: _chatting_on_read(
+            chat_id, max_id, ses, flow, out)
 
     # Поток приёма — _chatting_receiver (перенос дословный)
     thread = threading.Thread(target=_chatting_receiver,
@@ -646,38 +686,7 @@ def cmd_chatting(ctx, args, ui):
     # Баннер — _chatting_banner (перенос дословный)
     _chatting_banner(api, ui, chat, title)
 
-    # Редактор + драйнер — _chatting_input_setup (перенос дословный)
-    editor, drainer = _chatting_input_setup(flow.pending, ui, flow.stop)
-    flow.editor = editor
-
-    try:
-        while True:
-            # ввод — _chatting_read_line (перенос дословный)
-            line = _chatting_read_line(editor, hist, flow.pending)
-            if line is None:
-                break
-            text = line.strip()
-            if text.startswith('/'):
-                # команда чата: собеседнику не уходит, обрабатывает клиент
-                # — _chatting_command (перенос дословный)
-                if not _chatting_command(ctx, chat, ui, flow.buf, text):
-                    break
-                continue
-            if not text or text.lower() in ('exit', 'quit', '/exit',
-                                            '/quit'):
-                break
-            try:
-                _chatting_send_text(ses, flow, out, line, text)
-            except KeyboardInterrupt:
-                sys.stdout.write('\n')
-                break
-            except TelegramError as e:
-                ui.error(e)
-    finally:
-        flow.stop.set()
-        thread.join(timeout=1.0)
-        if drainer is not None:
-            drainer.join(timeout=0.5)
+    _chatting_loop(ses, flow, out, hist, thread)
     _chatting_drain(ses, flow)
     ui.success(f'Выход из chatting: отправлено {out.sent}, '
                f'получено {flow.received[0]}.')

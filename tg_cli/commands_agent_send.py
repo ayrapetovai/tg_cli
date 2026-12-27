@@ -125,6 +125,26 @@ def _parse_delay(spec):
     return secs
 
 
+def _buttons_markup(ctx, buttons_spec, reply_buttons_spec, one_time):
+    """Кнопки (--buttons / --reply-buttons) → JSON reply_markup.
+
+    Проверки дословно из _send_kwargs: взаимоисключение двух
+    спецификаторов и бот-режим (user-аккаунт нажатия кнопок не
+    получает; пустой спецификатор — ошибка парсинга, а не пропуск).
+    """
+    if buttons_spec is not None and reply_buttons_spec is not None:
+        raise CommandError(
+            '--buttons и --reply-buttons одновременно не бывают '
+            '(два reply_markup не склеиваются)')
+    if hasattr(ctx.api, 'download_message'):
+        raise CommandError(
+            '--buttons и --reply-buttons доступны только в бот-режиме '
+            '(user-аккаунт не получает нажатия кнопок)')
+    kb = (_parse_buttons(buttons_spec) if buttons_spec is not None
+          else _parse_reply_buttons(reply_buttons_spec, one_time))
+    return json.dumps(kb, ensure_ascii=False)
+
+
 def _send_kwargs(ctx, args, allow_in=False):
     """Разбор аргументов send/send-later: (chat, text, kwargs, delay).
 
@@ -158,26 +178,14 @@ def _send_kwargs(ctx, args, allow_in=False):
     # markdown по умолчанию (конфиг send_md, default true — решение
     # владельца, 2026-12-17): --md форсирует конвертацию, --no-md —
     # литеральный текст
-    use_md = (not no_md) and (md or ctx.config.send_md)
-    if use_md:
-        # markdown → HTML-сущности; Bot API получает parse_mode=HTML,
-        # UserApi мапит его в html-режим Telethon (см. user_api.send_message).
+    # markdown → HTML-сущности; Bot API получает parse_mode=HTML,
+    # UserApi мапит его в html-режим Telethon (см. user_api.send_message).
+    if (not no_md) and (md or ctx.config.send_md):
         text = md_to_html(text)
         kwargs['parse_mode'] = 'HTML'
     if buttons_spec is not None or reply_buttons_spec is not None:
-        # Кнопки — только бот-режим: user-аккаунт нажатия не получает
-        # (пустой спецификатор — ошибка парсинга, а не пропуск)
-        if buttons_spec is not None and reply_buttons_spec is not None:
-            raise CommandError(
-                '--buttons и --reply-buttons одновременно не бывают '
-                '(два reply_markup не склеиваются)')
-        if hasattr(ctx.api, 'download_message'):
-            raise CommandError(
-                '--buttons и --reply-buttons доступны только в бот-режиме '
-                '(user-аккаунт не получает нажатия кнопок)')
-        kb = (_parse_buttons(buttons_spec) if buttons_spec is not None
-              else _parse_reply_buttons(reply_buttons_spec, one_time))
-        kwargs['reply_markup'] = json.dumps(kb, ensure_ascii=False)
+        kwargs['reply_markup'] = _buttons_markup(
+            ctx, buttons_spec, reply_buttons_spec, one_time)
     return chat, text, kwargs, delay
 
 
@@ -522,6 +530,34 @@ def _send_media_kind(sub, src, is_user, mtype):
         '(доступно: doc, audio)')
 
 
+def _send_media_opts(args):
+    """Опции send-*: --silent/--reply-to/--type/--tts → (args, dict).
+
+    Разбор дословный из _agent_send_media; dict — чтобы не заводить
+    по переменной на каждую опцию (R0914).
+    """
+    args, silent = _pop_flag(args, ('--silent',))
+    args, reply_to = _pop_opt(args, '--reply-to')
+    args, mtype = _pop_opt(args, '--type')
+    args, tts = _pop_opt(args, '--tts')
+    reply_id = (_int_arg([reply_to], 0, '--reply-to')
+                if reply_to else None)
+    return args, {'silent': silent, 'reply_to': reply_id,
+                  'mtype': mtype, 'tts': tts}
+
+
+def _media_limit_check(sub, src, is_user):
+    """Размер локального файла vs лимит Bot API — перенос дословный
+    из _agent_send_media (user-режим мягче: лимит не применяем)."""
+    limit = _MEDIA_LIMITS.get(sub)
+    size = os.path.getsize(src)
+    if limit and not is_user and size > limit:
+        raise CommandError(
+            f'файл слишком большой: {size / 1024 / 1024:.1f} МБ '
+            f'(лимит {limit // (1024 * 1024)} МБ для {sub} '
+            'в Bot API)')
+
+
 def _agent_send_media(ctx, sub, args, ui):
     """agent send-photo|send-file|send-voice|send-sticker — одна квитанция.
 
@@ -534,37 +570,27 @@ def _agent_send_media(ctx, sub, args, ui):
     (tts-синтез, проверка лимита Bot API), демон — только отправку.
     Квитанция — JSON {"ok": true, "chat_id", "message_id", "date"}.
     """
-    api = ctx.api
-    is_user = hasattr(api, 'download_message')   # MTProto user-режим
-    args, silent = _pop_flag(args, ('--silent',))
-    args, reply_to = _pop_opt(args, '--reply-to')
-    args, mtype = _pop_opt(args, '--type')
-    args, tts = _pop_opt(args, '--tts')
-    reply_id = _int_arg([reply_to], 0, '--reply-to') if reply_to else None
+    is_user = hasattr(ctx.api, 'download_message')   # MTProto user-режим
+    args, mo = _send_media_opts(args)
 
     chat, rest = _chat_and_rest(ctx, args)
     # источник (tts-синтез или хвост аргументов) — _send_media_source
-    src, caption, tts_tmp = _send_media_source(ctx, sub, rest, tts)
+    src, caption, tts_tmp = _send_media_source(ctx, sub, rest, mo['tts'])
 
     try:
         # размер локального файла (лимит Bot API; user-режим мягче)
         if os.path.exists(src):
-            limit = _MEDIA_LIMITS.get(sub)
-            size = os.path.getsize(src)
-            if limit and not is_user and size > limit:
-                raise CommandError(
-                    f'файл слишком большой: {size / 1024 / 1024:.1f} МБ '
-                    f'(лимит {limit // (1024 * 1024)} МБ для {sub} '
-                    'в Bot API)')
+            _media_limit_check(sub, src, is_user)
 
         # вид запроса — _send_media_kind (перенос дословный)
-        kind = _send_media_kind(sub, src, is_user, mtype)
+        kind = _send_media_kind(sub, src, is_user, mo['mtype'])
 
         from . import agentd
         resp = agentd.client_call(ctx.config, 'send_media',
-                                  {'kind': kind, 'chat': chat, 'source': src,
-                                   'caption': caption, 'reply_to': reply_id,
-                                   'silent': silent},
+                                  {'kind': kind, 'chat': chat,
+                                   'source': src, 'caption': caption,
+                                   'reply_to': mo['reply_to'],
+                                   'silent': mo['silent']},
                                   timeout=120.0)
         _agent_out({'ok': True, 'chat_id': chat,
                     'message_id': resp.get('message_id'),
@@ -696,6 +722,51 @@ def _sendpoll_texts(explanation, description, quiz):
     return explanation_s, description_s
 
 
+def _sendpoll_opts(args):
+    """Флаги/опции send-poll → (args, dict). Разбор дословный из
+    _agent_send_poll; dict — чтобы не заводить по переменной на каждый
+    флаг (R0914)."""
+    args, silent = _pop_flag(args, ('--silent',))
+    args, public = _pop_flag(args, ('--public',))
+    args, quiz = _pop_flag(args, ('--quiz',))
+    args, multi = _pop_flag(args, ('--multi',))
+    args, revote = _pop_flag(args, ('--revote',))
+    args, shuffle = _pop_flag(args, ('--shuffle',))
+    args, hide_results = _pop_flag(args, ('--hide-results',))
+    args, reply_to = _pop_opt(args, '--reply-to')
+    args, opts_raw = _pop_opt(args, '--options')
+    args, correct = _pop_opt(args, '--correct')
+    args, period = _pop_opt(args, '--period')
+    args, close = _pop_opt(args, '--close')
+    args, explanation = _pop_opt(args, '--explanation')
+    args, description = _pop_opt(args, '--description')
+    return args, {'silent': silent, 'public': public, 'quiz': quiz,
+                  'multi': multi, 'revote': revote, 'shuffle': shuffle,
+                  'hide_results': hide_results, 'reply_to': reply_to,
+                  'options_raw': opts_raw, 'correct': correct,
+                  'period': period, 'close': close,
+                  'explanation': explanation, 'description': description}
+
+
+def _sendpoll_chat_question(ctx, args):
+    """(chat, вопрос опроса) — перенос дословный из _agent_send_poll
+    (чат + хвост аргументов → вопрос; внутри — _chat_and_rest и
+    _sendpoll_question)."""
+    chat, rest = _chat_and_rest(ctx, args)
+    question = _sendpoll_question(rest)
+    return chat, question
+
+
+def _sendpoll_period(period):
+    """--period: парсинг + окно валидации — перенос дословный из
+    _agent_send_poll."""
+    period_n = _int_arg([period], 0, '--period') if period else None
+    if period_n is not None and not 5 <= period_n <= 2628000:
+        raise CommandError(
+            f'send-poll: --period {period_n} — лимит 5..2628000 секунд')
+    return period_n
+
+
 def _agent_send_poll(ctx, args, ui):
     """agent send-poll — нативный опрос Telegram (п138; п140 —
     актуализация под Bot API 10.5).
@@ -714,53 +785,39 @@ def _agent_send_poll(ctx, args, ui):
     "message_id", "date", "options"}; message_id нужен для чтения
     результатов (тул survey_results, оп poll_results).
     """
-    args, silent = _pop_flag(args, ('--silent',))
-    args, public = _pop_flag(args, ('--public',))
-    args, quiz = _pop_flag(args, ('--quiz',))
-    args, multi = _pop_flag(args, ('--multi',))
-    args, revote = _pop_flag(args, ('--revote',))
-    args, shuffle = _pop_flag(args, ('--shuffle',))
-    args, hide_results = _pop_flag(args, ('--hide-results',))
-    args, reply_to = _pop_opt(args, '--reply-to')
-    args, opts_raw = _pop_opt(args, '--options')
-    args, correct = _pop_opt(args, '--correct')
-    args, period = _pop_opt(args, '--period')
-    args, close = _pop_opt(args, '--close')
-    args, explanation = _pop_opt(args, '--explanation')
-    args, description = _pop_opt(args, '--description')
+    args, po = _sendpoll_opts(args)
 
     # варианты/вопрос/--correct/--close/тексты — в хелперах
     # (перенос дословный)
-    options = _sendpoll_options(opts_raw)
-    chat, rest = _chat_and_rest(ctx, args)
-    question = _sendpoll_question(rest)
-    correct_ids = _sendpoll_correct_ids(correct, quiz, multi, options)
-    period_n = _int_arg([period], 0, '--period') if period else None
-    if period_n is not None and not 5 <= period_n <= 2628000:
-        raise CommandError(
-            f'send-poll: --period {period_n} — лимит 5..2628000 секунд')
-    close_ts = _sendpoll_close_ts(close, period_n)
-    reply_id = (_int_arg([reply_to], 0, '--reply-to')
-                if reply_to else None)
+    options = _sendpoll_options(po['options_raw'])
+    chat, question = _sendpoll_chat_question(ctx, args)
+    correct_ids = _sendpoll_correct_ids(po['correct'], po['quiz'],
+                                        po['multi'], options)
+    period_n = _sendpoll_period(po['period'])
+    close_ts = _sendpoll_close_ts(po['close'], period_n)
+    reply_id = (_int_arg([po['reply_to']], 0, '--reply-to')
+                if po['reply_to'] else None)
     # п140: пояснение викторины и описание опроса
-    explanation_s, description_s = _sendpoll_texts(explanation,
-                                                   description, quiz)
+    explanation_s, description_s = _sendpoll_texts(po['explanation'],
+                                                   po['description'],
+                                                   po['quiz'])
 
     from . import agentd
     resp = agentd.client_call(ctx.config, 'send_poll',
                               {'chat': chat, 'question': question,
                                'options': options,
-                               'is_anonymous': not public,
-                               'quiz': quiz,
+                               'is_anonymous': not po['public'],
+                               'quiz': po['quiz'],
                                'correct_option_ids': correct_ids,
                                'open_period': period_n,
                                'close_date': close_ts,
                                'reply_to': reply_id,
-                               'silent': silent,
-                               'allows_multiple_answers': multi,
-                               'allows_revoting': revote or None,
-                               'shuffle_options': shuffle,
-                               'hide_results_until_closes': hide_results,
+                               'silent': po['silent'],
+                               'allows_multiple_answers': po['multi'],
+                               'allows_revoting': po['revote'] or None,
+                               'shuffle_options': po['shuffle'],
+                               'hide_results_until_closes':
+                                   po['hide_results'],
                                'explanation': explanation_s,
                                'description': description_s},
                               timeout=30.0)
@@ -768,6 +825,29 @@ def _agent_send_poll(ctx, args, ui):
                 'message_id': resp.get('message_id'),
                 'date': resp.get('date'),
                 'options': resp.get('options', len(options))})
+
+
+def _msg_edit(ctx, chat, mid, tail):
+    """Ветка edit: разметка (--md/--no-md) + client_call — перенос
+    дословный из _agent_msg_op."""
+    tail, md = _pop_flag(tail, ('--md',))
+    tail, no_md = _pop_flag(tail, ('--no-md',))
+    if md and no_md:
+        raise CommandError('--md и --no-md одновременно не бывают')
+    text = ' '.join(tail).strip()
+    if not text:
+        raise CommandError('edit: пустой новый текст сообщения')
+    edit_kwargs = {}
+    if (not no_md) and (md or ctx.config.send_md):
+        text = md_to_html(text)
+        edit_kwargs['parse_mode'] = 'HTML'
+    from . import agentd
+    resp = agentd.client_call(ctx.config, 'edit',
+                              {'chat': chat, 'mid': mid, 'text': text,
+                               'kwargs': edit_kwargs})
+    _agent_out({'ok': True, 'chat_id': chat,
+                'message_id': resp.get('message_id', mid),
+                'date': resp.get('date')})
 
 
 def _agent_msg_op(ctx, op, args, ui):
@@ -791,23 +871,7 @@ def _agent_msg_op(ctx, op, args, ui):
     from . import agentd
     config = ctx.config
     if op == 'edit':
-        tail, md = _pop_flag(tail, ('--md',))
-        tail, no_md = _pop_flag(tail, ('--no-md',))
-        if md and no_md:
-            raise CommandError('--md и --no-md одновременно не бывают')
-        text = ' '.join(tail).strip()
-        if not text:
-            raise CommandError('edit: пустой новый текст сообщения')
-        edit_kwargs = {}
-        if (not no_md) and (md or ctx.config.send_md):
-            text = md_to_html(text)
-            edit_kwargs['parse_mode'] = 'HTML'
-        resp = agentd.client_call(config, 'edit',
-                                  {'chat': chat, 'mid': mid, 'text': text,
-                                   'kwargs': edit_kwargs})
-        _agent_out({'ok': True, 'chat_id': chat,
-                    'message_id': resp.get('message_id', mid),
-                    'date': resp.get('date')})
+        _msg_edit(ctx, chat, mid, tail)
     elif op == 'delete':
         agentd.client_call(config, 'delete', {'chat': chat, 'mid': mid})
         _agent_out({'ok': True, 'chat_id': chat, 'message_id': mid})

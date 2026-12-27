@@ -539,6 +539,25 @@ def cmd_voice(ctx, args, ui):
     ui.print('  ' + (res['text'] or '(пусто — речь не услышана)'))
 
 
+def _tts_remove(ctx, ui, args):
+    """tts remove|rm — удаление голоса + квитанция. Перенос дословный
+    из cmd_tts."""
+    from . import tts as tts_mod
+    voice = args[1] if len(args) > 1 else None
+    try:
+        res = tts_mod.remove(ctx.config, voice)
+    except tts_mod.TtsError as e:
+        raise CommandError(str(e)) from None
+    if not res['removed']:
+        ui.print('Голоса не найдены — удалять нечего '
+                 f'({res["dir"]})')
+        return
+    kb = res['freed'] / 1024
+    names = ', '.join(res['removed'])
+    ui.success(f'Удалено: {names} — освобождено {kb:.0f} КБ '
+               '(маркер установки снят)')
+
+
 @command('tts', 'tts <текст...> [файл.ogg|файл.wav]',
          'Синтез речи (текст → голосовое, Piper): «tts Привет мир» — '
          'синтезирует фразу в tts_out.ogg (или в указанный файл). Один '
@@ -559,19 +578,7 @@ def cmd_tts(ctx, args, ui):
                    f'→ {res["dir"]}')
         return
     if sub in ('remove', 'rm'):
-        voice = args[1] if len(args) > 1 else None
-        try:
-            res = tts_mod.remove(ctx.config, voice)
-        except tts_mod.TtsError as e:
-            raise CommandError(str(e)) from None
-        if not res['removed']:
-            ui.print('Голоса не найдены — удалять нечего '
-                     f'({res["dir"]})')
-            return
-        kb = res['freed'] / 1024
-        names = ', '.join(res['removed'])
-        ui.success(f'Удалено: {names} — освобождено {kb:.0f} КБ '
-                   '(маркер установки снят)')
+        _tts_remove(ctx, ui, args)
         return
     if sub == 'voices':
         try:

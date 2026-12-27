@@ -159,26 +159,11 @@ def _hist_group_by(args, i, a):
     return args[i + 1]
 
 
-def _agent_history(ctx, args, ui):
-    """agent chat-history [запрос...] [--chat ID] [--author имя|ID]
-    [--since TS] [--until TS] [--limit N] [--reply-to N] [--media Т]
-    [--before-id N] [--regex]: чтение истории чата (персистентный аудит
-    chat_history.db — переживает рестарт демона и /wipe; входящие
-    после фильтров + ответы бота).
+def _hist_parse(args):
+    """Ключи/запрос agent chat-history → dict фильтров запроса.
 
-    Запрос — все аргументы вне ключей, соединяются пробелом (как
-    agent search); без аргументов — хвост последних записей.
-    --chat — фильтр по чату; --author — имя автора или ID;
-    --since/--until — unix-время; --limit — 1..200 (по умолчанию
-    50); --reply-to — номер сообщения, на который был ответ;
-    --media — тип медиа или any; --before-id — курсор пагинации
-    (записи старше внутреннего id); --regex — запрос как
-    регулярное выражение (регистр не важен). Чтение через демона
-    (harness должен быть включён).
-    Квитанция: {count, total, messages:[{id, date, chat_id,
-    message_id, author, author_id, out, origin, deleted_at, text}]}
-    — новые сверху; id — внутренний (курсор before_id); text —
-    полный текст."""
+    Перенос дословный из _agent_history (dict — чтобы не заводить
+    по переменной на каждый ключ, R0914)."""
     parts, chat, author = [], None, None
     limit = 50
     media = None
@@ -218,18 +203,36 @@ def _agent_history(ctx, args, ui):
         else:
             parts.append(a)
         i += 1
-    query = ' '.join(parts).strip() or None
+    return {'query': ' '.join(parts).strip() or None,
+            'chat': chat, 'author': author,
+            'since': times['--since'], 'until': times['--until'],
+            'limit': limit, 'reply_to': ints['--reply-to'],
+            'media': media, 'before_id': ints['--before-id'],
+            'regex': regex}
+
+
+def _agent_history(ctx, args, ui):
+    """agent chat-history [запрос...] [--chat ID] [--author имя|ID]
+    [--since TS] [--until TS] [--limit N] [--reply-to N] [--media Т]
+    [--before-id N] [--regex]: чтение истории чата (персистентный аудит
+    chat_history.db — переживает рестарт демона и /wipe; входящие
+    после фильтров + ответы бота).
+
+    Запрос — все аргументы вне ключей, соединяются пробелом (как
+    agent search); без аргументов — хвост последних записей.
+    --chat — фильтр по чату; --author — имя автора или ID;
+    --since/--until — unix-время; --limit — 1..200 (по умолчанию
+    50); --reply-to — номер сообщения, на который был ответ;
+    --media — тип медиа или any; --before-id — курсор пагинации
+    (записи старше внутреннего id); --regex — запрос как
+    регулярное выражение (регистр не важен). Чтение через демона
+    (harness должен быть включён).
+    Квитанция: {count, total, messages:[{id, date, chat_id,
+    message_id, author, author_id, out, origin, deleted_at, text}]}
+    — новые сверху; id — внутренний (курсор before_id); text —
+    полный текст."""
     from . import agentd
-    resp = agentd.client_call(ctx.config, 'history',
-                              {'query': query, 'chat': chat,
-                               'author': author,
-                               'since': times['--since'],
-                               'until': times['--until'],
-                               'limit': limit,
-                               'reply_to': ints['--reply-to'],
-                               'media': media,
-                               'before_id': ints['--before-id'],
-                               'regex': regex})
+    resp = agentd.client_call(ctx.config, 'history', _hist_parse(args))
     _agent_out(resp)
 
 
@@ -298,30 +301,20 @@ def _agent_batch(ctx, args, ui):
     _agent_out(resp)
 
 
-def _agent_doctor(ctx, args, ui):
-    """agent doctor: полный снимок здоровья одним вызовом.
-
-    Демон (живость, счётчики, inbox, токен через getMe) + клиент:
-    размер лога, свободное место на диске, PyAV (Opus для TTS),
-    voice-модель, версия. Квитанция: {ok, version,
-    checks:[{name, ok, detail}]}.
-    Демон мёртв — соединение не устанавливается, клиент честно
-    скажет «демон не отвечает» (ошибка подключения).
-    """
-    from . import __version__
-    from . import agentd
+def _doctor_local_checks(ctx):
+    """Клиентские проверки doctor: лог, диск, PyAV, voice-модель →
+    (log_size, free_gb, av_ok, voice_ok). Перенос дословный из
+    _agent_doctor."""
     from . import voice as voice_mod
     from .logging_setup import LOG_FILENAME
-
-    snap = agentd.client_call(ctx.config, 'doctor', {})
-    tok = snap.get('token') or {}
-    log_path = Path(ctx.config.path).parent / LOG_FILENAME
+    parent = Path(ctx.config.path).parent
+    log_path = parent / LOG_FILENAME
     try:
         log_size = log_path.stat().st_size if log_path.is_file() else 0
     except OSError:
         log_size = 0
     try:
-        free_gb = shutil.disk_usage(str(Path(ctx.config.path).parent))
+        free_gb = shutil.disk_usage(str(parent))
         free_gb = free_gb.free / (1024 ** 3)
     except OSError:
         free_gb = None
@@ -334,6 +327,26 @@ def _agent_doctor(ctx, args, ui):
         av_ok = True
     except ImportError:
         av_ok = False
+    return log_size, free_gb, av_ok, voice_ok
+
+
+def _agent_doctor(ctx, args, ui):
+    """agent doctor: полный снимок здоровья одним вызовом.
+
+    Демон (живость, счётчики, inbox, токен через getMe) + клиент:
+    размер лога, свободное место на диске, PyAV (Opus для TTS),
+    voice-модель, версия. Квитанция: {ok, version,
+    checks:[{name, ok, detail}]}.
+    Демон мёртв — соединение не устанавливается, клиент честно
+    скажет «демон не отвечает» (ошибка подключения).
+    """
+    from . import __version__
+    from . import agentd
+    from .logging_setup import LOG_FILENAME
+
+    snap = agentd.client_call(ctx.config, 'doctor', {})
+    tok = snap.get('token') or {}
+    log_size, free_gb, av_ok, voice_ok = _doctor_local_checks(ctx)
     checks = [
         ('daemon', True,
          f'pid {snap.get("pid")}, аптайм {snap.get("uptime")} с, '

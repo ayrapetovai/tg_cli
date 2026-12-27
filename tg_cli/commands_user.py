@@ -86,6 +86,17 @@ def cmd_logout(ctx, args, ui):
     ui.success('Токен удалён из keyring')
 
 
+def _secrets_list(ctx, ui, secret_fields):
+    """secrets list — список полей и статусы keyring. Перенос дословный
+    из cmd_secrets."""
+    ui.print('Секреты (keyring, сервис tg-harness):')
+    states = {'keyring': 'задан (keyring)'}
+    for name, _path, desc in secret_fields:
+        st = ctx.config.secret_status(name)
+        ui.print(f'  {name:<20} {states.get(st, "не задан"):<44}'
+                 f'({desc})')
+
+
 @command('secrets', 'secrets list|set <поле>|delete <поле>',
          'Секреты (keyring, сервис tg-harness; п103 уровень 1): '
          'list — что задано; set <поле> — скрытый ввод значения; '
@@ -103,12 +114,7 @@ def cmd_secrets(ctx, args, ui):
     if sub in ('list', 'ls', 'show'):
         if len(args) > 1:
             raise CommandError('Использование: secrets list')
-        ui.print('Секреты (keyring, сервис tg-harness):')
-        states = {'keyring': 'задан (keyring)'}
-        for name, _path, desc in SECRET_FIELDS:
-            st = ctx.config.secret_status(name)
-            ui.print(f'  {name:<20} {states.get(st, "не задан"):<44}'
-                     f'({desc})')
+        _secrets_list(ctx, ui, SECRET_FIELDS)
         return
 
     if len(args) < 2 or args[1] not in by_name:
