@@ -173,7 +173,7 @@ def _check_url_ssrf(url, allow_private=False):
     try:
         host = urllib.parse.urlsplit(url).hostname
     except ValueError:
-        raise _SsrfBlocked(f'url: некорректный URL: {url[:200]}')
+        raise _SsrfBlocked(f'url: некорректный URL: {url[:200]}') from None
     if not host:
         raise _SsrfBlocked(f'url: хост не задан: {url[:200]}')
     for addr in _resolve_host_addrs(host):

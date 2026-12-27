@@ -6552,3 +6552,86 @@ missing-final-newline, кандидаты-баги), возврат отключ
 после чистки, pre-commit хук (слой 2), система сборки при
 необходимости. Связан: п77 (SKIP-прецедент), п103 (гигиена секретов —
 в конвенциях AGENTS.md).
+
+## п144. Линт-чистка Pylint (вне долга сложности): правка находок кодом + точечные disable с обоснованием (2026-12-27; реализовано v1.48.287, закрыто)
+
+Цель (решение владельца после п143): пройти по всем предупреждениям
+Pylint, которые не ломают логику работы программы, и править их по
+одному. Долг сложности (too-many-*, duplicate-code) НЕ трогался —
+решение владельца п143 в силе: разбивка диспетчеров/ядра и
+сложностный долг — задача будущего pass'а.
+
+Подход — две ветки:
+1) ИСТИННЫЕ находки чинятся кодом (эквивалентное переписывание,
+   поведение не меняется), а не suppress'ом.
+2) Ложноположительные и намеренные паттерны гасятся точечным
+   `# pylint: disable=<sym>` с комментарием-обоснованием.
+
+Правки кодом (поведение идентично): raise-missing-from×14 (`raise
+... from e`), missing-final-newline×5, superfluous-parens×3,
+consider-using-in×2, no-else-return/continue×2, use-dict-literal×1,
+consider-using-max-builtin×1, chained-comparison×2, check=False×4
+(subprocess), consider-using-f-string×6, consider-using-enumerate×1
+(адаптация компакции), lambda→def (commands: notify) и
+lambda→bound-method (user_api: get_me×2), reimported +
+redefined-outer-name (commands: удалены локальные shutil/Path — уже
+на уровне модуля), inconsistent-return (cli: явный `return 0` после
+run_repl — путь REPL иначе возвращал неявный None),
+missing-class-docstring×5 (Command/Registry/Config/Colors/UI),
+класс-контракт HarnessMixin `harness_dropped: int = 0` (снял
+no-member; хост AgentDaemon.__init перекрывает). Удалён избыточный
+обработчик `except TurnInterrupted: raise` (harness_llm) — чистый
+re-raise, исключение и так уходит наверх.
+
+РЕАЛЬНЫЙ баг (единственная находка про логику, не ложная
+срабатывация): harness.py `_shrink_transcript` — генератор
+transcript-префикса строил строку как `for t in (_render_level(m,
+lv) for m in ex)`, где `m` в собственном scope НЕ привязан (утечка
+из внешнего `for m in msgs`): все строки транскрипта получали роль
+ПОСЛЕДНЕГО сообщения вместо роли каждого. Исправлено явной привязкой
+`for m in ex for t in [_render_level(m, lv)] if t`;
+test_harness_compaction зелёный.
+
+Точечные disable — 27, все с обоснованием:
+- no-member: internals stdlib `re._constants` (MAX_REPEAT/
+  MIN_REPEAT/BRANCH/LITERAL — наличие рантайм-подтверждено),
+  платформенный гейт `os.killpg`/`SIGKILL` (posix-ветка под win32-
+  гейтом);
+- deprecated-module: fallback-импорты `sre_constants`/`sre_parse`
+  (ветка Python <3.11 под `except ImportError`);
+- wrong-import-position: низовые импорты — цикл commands <->
+  commands_chatting безопасен в любом порядке (голый импорт без
+  атрибутов), sys.path-бутстрап installer, реэкспорт main;
+- super-init-not-called: MockApi — демо-поля задаются намеренно
+  напрямую, реальный TelegramApi.__init__ (валидация токена) не нужен;
+- keyword-arg-before-vararg: публичная сигнатура `UI.print(text,
+  *codes)` — все вызовы позиционные;
+- redefined-builtin: доменное имя `scheduler.add(..., type, ...)` —
+  все вызовы позиционные, внутренние использования целы;
+  альтернатива — rename в job_type (отмечено, не делалось:
+  минимальный риск в ядре выбран как disable);
+- redefined-outer-name: параметр `secrets` — контракт инъекции
+  Config(secrets=...) (тесты/демо), модульный `import secrets` не
+  затронут;
+- inconsistent-return-statements: `err()` в jsonc ВСЕГДА raise
+  (pylint не выводит NoReturn), цикл installer._fmt_size всегда
+  возвращает на «ГБ» (неявный None недостижим);
+- pointless-statement: `ctx.api` в commands — намеренный триггер
+  валидации токена;
+- comparison-with-itself: NaN-идиома `f != f` в config;
+- global-statement: per-process кеш (agentd `_detached_cached`,
+  secrets_store `_store`, harness_proc `_WIN_CPS`);
+- possibly-used-before-assignment: win32-гейт `_JOB_*`;
+- consider-using-with: ручной жизненный цикл Popen (harness_proc×2,
+  mcp) — контекстный менеджер не подходит (процесс живёт дольше
+  вызова).
+
+Итог: не-complexity предупреждений — 0 (свежий полный pylint по
+всему продуктовому коду); долг сложности — 236 сообщений
+(advisory-сводка lint-хука), отложен по решению п143. Регрессия
+70/70 зелёная (включая test_harness_compaction и test_harness_vision).
+Версия поднята до 1.48.287.
+
+Статус: реализовано, закрыто (v1.48.287). Будущий pass (решение
+владельца п143): разбивка too-many-* (диспетчеры/ядро),
+duplicate-code, возврат отключённых категорий после чистки.

@@ -86,9 +86,9 @@ REPO_DIR = Path(__file__).resolve().parent
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from tg_cli import __version__, agentd, jsonc, security  # noqa: E402
-from tg_cli.commands import CommandError  # noqa: E402
-from tg_cli.config import (DEFAULT_PATH, HARNESS_DEFAULTS, Config,
+from tg_cli import __version__, agentd, jsonc, security  # noqa: E402  # pylint: disable=wrong-import-position
+from tg_cli.commands import CommandError  # noqa: E402  # pylint: disable=wrong-import-position
+from tg_cli.config import (DEFAULT_PATH, HARNESS_DEFAULTS, Config,  # pylint: disable=wrong-import-position
                            find_placeholders, harness_config_error)
 
 # п122: шаблон конфига — JSONC (комментарии по ключам)
@@ -134,7 +134,7 @@ RUNTIME_DIRS = ('file_snapshots', 'models')
 _PRUNE_WALK = ('venv', 'node_modules')
 
 
-def _fmt_size(n):
+def _fmt_size(n):  # pylint: disable=inconsistent-return-statements
     """Человекочитаемый размер байтов."""
     if n < 1024:
         return f'{n} Б'
@@ -191,7 +191,7 @@ def install_dependencies():
     req = REPO_DIR / 'requirements.txt'
     cmd = [sys.executable, '-m', 'pip', 'install', '-r', str(req)]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True,
+        r = subprocess.run(cmd, capture_output=True, text=True, check=False,
                            encoding='utf-8', errors='replace', timeout=600)
     except (OSError, subprocess.SubprocessError) as e:
         return False, f'pip не запускается: {e}'

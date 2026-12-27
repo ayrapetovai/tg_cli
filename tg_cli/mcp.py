@@ -127,7 +127,9 @@ class McpClient:
         # harness_tools._NO_WINDOW; на POSIX 0 — no-op)
         kwargs['creationflags'] = harness_tools._NO_WINDOW
         try:
-            self._proc = subprocess.Popen(
+            # сервер-процесс живёт в self._proc (убивается при close) —
+            # «with» закрыл бы цикл жизни раньше
+            self._proc = subprocess.Popen(  # pylint: disable=consider-using-with
                 self.command, cwd=self.cwd, env=env,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, **kwargs)
@@ -308,7 +310,7 @@ class McpClient:
             with self._lock:
                 self._pending.pop(rid, None)
             raise McpError(f'mcp {self.name}: {method} не ответил за '
-                           f'{timeout:g} с')
+                           f'{timeout:g} с') from None
         if resp is None:
             raise McpError(f'mcp {self.name}: соединение потеряно')
         err = resp.get('error')
@@ -906,7 +908,7 @@ class McpManager:
         except McpError as e:
             self._log.info('harness mcp: ошибка чат=%s сервер=%s тул=%s '
                            'ошибка=%s', chat_id, server, tool_name, e)
-            raise CommandError(f'mcp {server}/{tool_name}: {e}')
+            raise CommandError(f'mcp {server}/{tool_name}: {e}') from e
         text, nontext = result_text(result)
         if isinstance(result, dict) and result.get('isError'):
             self._log.info('harness mcp: ошибка чат=%s сервер=%s тул=%s '

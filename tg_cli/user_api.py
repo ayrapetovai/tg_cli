@@ -748,14 +748,14 @@ class UserApi:
 
     def get_me_quiet(self):
         try:
-            me = self._tl_call(lambda: self._client.get_me())
+            me = self._tl_call(self._client.get_me)
             return user_to_dict(me) if me else None
         except UserApiError:
             return None
 
     # --- методы в стиле Bot API -------------------------------------------------
     def get_me(self):
-        return user_to_dict(self._tl_call(lambda: self._client.get_me()))
+        return user_to_dict(self._tl_call(self._client.get_me))
 
     def get_chat(self, chat_id):
         return chat_to_dict(self._entity(chat_id))

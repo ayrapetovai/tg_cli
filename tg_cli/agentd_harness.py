@@ -123,6 +123,11 @@ def _turn_summary_line(act):
 class HarnessMixin:
     """Миксин AgentDaemon: методы работают с состоянием демона через self."""
 
+    # Контракт с хостом: значение задаёт AgentDaemon.__init__; pylint не
+    # связывает миксин с хост-классом (иначе ложный no-member). Дефолт
+    # 0 — страховка; атрибут экземпляра хоста перекрывает это значение
+    harness_dropped: int = 0
+
     # ---- маршрутизация харнеса (фаза 5) ---------------------------------------
 
     def _harness_session(self):
@@ -513,9 +518,7 @@ class HarnessMixin:
         if job is None:
             parts.append('Было: не найдено')
         else:
-            parts.append('Было: {} ({})'.format(
-                scheduler_mod.format_when(job.get('when')) or '?',
-                self._schedule_kind_str(job)))
+            parts.append(f'Было: {scheduler_mod.format_when(job.get("when")) or "?"} ({self._schedule_kind_str(job)})')
         if action == 'skip':
             parts.append(f'Стало: {self._skip_when_str(job)}')
         else:
@@ -670,8 +673,7 @@ class HarnessMixin:
             for rec in records:
                 for i in range(len(inbox) - 1, -1, -1):
                     if inbox[i] is rec:
-                        if i + 1 > top:
-                            top = i + 1
+                        top = max(top, i + 1)
                         break
             self.cursor = top
 
@@ -837,7 +839,7 @@ class HarnessMixin:
         # qsize+put между потоками (опрос и voice-воркер) harmless:
         # потолок — мягкая граница, перебор на единицу допустим
         cap = self.cfg.harness_queue_max
-        if cap > 0 and self._harness_q.qsize() >= cap:
+        if 0 < cap <= self._harness_q.qsize():
             with self.lock:
                 self.harness_dropped += 1
                 n_dropped = self.harness_dropped
@@ -1257,9 +1259,7 @@ class HarnessMixin:
                     continue
                 mime = HARNESS_VISION_MIME.get(ext, 'image/jpeg')
                 images.append({'name': name, 'mime': mime,
-                               'url': 'data:%s;base64,%s' % (
-                                   mime,
-                                   base64.b64encode(data).decode('ascii'))})
+                               'url': f'data:{mime};base64,{base64.b64encode(data).decode("ascii")}'})
                 self._harness_media.append(
                     {'name': name, 'mime': mime, 'data': data,
                      'message_id': s.get('message_id')})   # п58.2: save_media

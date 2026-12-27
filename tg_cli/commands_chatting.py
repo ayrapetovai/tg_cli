@@ -41,7 +41,7 @@ INCHAT_COMMANDS = ('download', 'history', 'quit', 'exit', 'help',
                    'chat', 'members', 'photo', 'edit', 'delete', 'react')
 
 # короткая подсказка в баннере chatting: перечисление команд — задача /help
-INCHAT_BANNER = ('В чате есть команды — справка: /help, выход: /exit.')
+INCHAT_BANNER = 'В чате есть команды — справка: /help, выход: /exit.'
 
 
 def _inchat_resolve(word):

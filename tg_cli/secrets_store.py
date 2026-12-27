@@ -174,7 +174,7 @@ _store = None
 def default_store():
     """Хранилище по умолчанию: MemoryStore (хук окружения) или
     KeyringStore (=keyring ОС, обязательная зависимость)."""
-    global _store
+    global _store  # pylint: disable=global-statement (кеш на процесс)
     if _store is None:
         if os.environ.get(MEMORY_ENV):
             _store = MemoryStore()

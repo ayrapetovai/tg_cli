@@ -459,7 +459,7 @@ class Scheduler:
 
     # ---- операции ----------------------------------------------------------
 
-    def add(self, chat, text, type, when=None, interval_sec=None,
+    def add(self, chat, text, type, when=None, interval_sec=None,  # pylint: disable=redefined-builtin
             recur=None, now=None, name=None):
         """Создать задание. type — 'text' (напоминание: текст в чат)
         или 'task' (задача для харнеса, п54 v2); ровно одно

@@ -12,7 +12,7 @@ import sys
 # Чтобы `import tg_cli` работал при запуске из любого места
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from tg_cli.cli import main  # noqa: E402
+from tg_cli.cli import main  # noqa: E402  # pylint: disable=wrong-import-position
 
 if __name__ == '__main__':
     sys.exit(main())

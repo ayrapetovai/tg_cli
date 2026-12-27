@@ -345,7 +345,7 @@ def harness_config_error(harness_section):
         if is_placeholder(v):
             return (f'enabled=true, но harness.{key} — плейсхолдер '
                     f'шаблона ({v!r}): заполни конфиг')
-    if not (str(harness_section.get('model') or '').strip()):
+    if not str(harness_section.get('model') or '').strip():
         return 'enabled=true, но не задана harness.model'
 
     # Температура сэмплирования (п57): если задана (не None) — число
@@ -480,7 +480,9 @@ def mask_secret_line(text):
 
 
 class Config:
-    def __init__(self, path=None, secrets=None):
+    """Конфигурация tg-cli: файл настроек и доступ к секретам."""
+
+    def __init__(self, path=None, secrets=None):  # pylint: disable=redefined-outer-name
         self.path = Path(path) if path else DEFAULT_PATH
         # Хранилище секретов (п103 уровень 1, решение владельца
         # 2026-12-23): keyring по умолчанию (MemoryStore — хук
@@ -1001,7 +1003,7 @@ class Config:
             f = float(v)
         except (TypeError, ValueError):
             return float(HARNESS_DEFAULTS['counter_update_interval'])
-        if f != f or f in (float('inf'), float('-inf')) or f < 0:
+        if f != f or f in (float('inf'), float('-inf')) or f < 0:  # pylint: disable=comparison-with-itself
             return float(HARNESS_DEFAULTS['counter_update_interval'])
         return f
 

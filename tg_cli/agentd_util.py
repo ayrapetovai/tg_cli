@@ -83,9 +83,9 @@ def _rank_contacts(contacts, query, limit):
         score = 0
         for t in tokens:
             best = 0
-            if t == full or t == uname:
+            if t in (full, uname):
                 best = 100
-            elif t == first or t == last:
+            elif t in (first, last):
                 best = 90
             elif first.startswith(t) or last.startswith(t) \
                     or uname.startswith(t):

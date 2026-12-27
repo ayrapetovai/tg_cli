@@ -117,7 +117,7 @@ def consume_detached():
     процесс-тест стал демоном и не вернул управление). Тот же класс
     утечки, что RESTART_WAIT_ENV (инцидент 2026-12-18).
     """
-    global _detached_cached
+    global _detached_cached  # pylint: disable=global-statement (кеш на процесс)
     if _detached_cached is None:
         _detached_cached = os.environ.pop(DETACH_ENV, None) == '1'
     return _detached_cached
@@ -1692,7 +1692,7 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             with self.lock:
                 if self._confirm is task:
                     self._confirm = None
-            raise CommandError(f'не удалось уведомить владельца: {e}')
+            raise CommandError(f'не удалось уведомить владельца: {e}') from e
         if timeout > 0:
             timed_out = not ev.wait(timeout)
         else:

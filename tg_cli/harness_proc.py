@@ -228,7 +228,7 @@ def _win_cps():
     """Системные кодовые страницы (OEM, ANSI) через GetOEMCP/GetACP
     (работают без подключённой консоли — эмпирика 2026-12-18);
     (None, None) — недоступны (тогда старое поведение декода)."""
-    global _WIN_CPS
+    global _WIN_CPS  # pylint: disable=global-statement (ленивый кеш кодовых страниц)
     if _WIN_CPS is None:
         cps = (None, None)
         try:
@@ -258,7 +258,7 @@ def _cp_garbage_score(s):
         o = ord(ch)
         if o <= 0x7F:
             continue                       # ASCII — одинаков во всех CP
-        elif 0x2500 <= o <= 0x25FF:
+        if 0x2500 <= o <= 0x25FF:
             bad += 3
         elif 0x400 <= o <= 0x52F:          # кириллический блок
             if (0x410 <= o <= 0x42F or 0x430 <= o <= 0x44F
@@ -322,6 +322,7 @@ def _new_kill_job():
     if sys.platform != 'win32':
         return None
     try:
+        # pylint: disable=possibly-used-before-assignment  # _JOB_* — win32-гейт модуля
         k = ctypes.windll.kernel32
         k.CreateJobObjectW.restype = ctypes.c_void_p
         k.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
@@ -387,13 +388,14 @@ def _kill_tree(proc):
     if sys.platform == 'win32':
         try:
             subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
-                           capture_output=True, timeout=10,
+                           capture_output=True, check=False, timeout=10,
                            creationflags=_NO_WINDOW)
         except (OSError, subprocess.SubprocessError):
             pass
     else:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            # POSIX-сигналы: win32-ветка выше делает это недостижимым
+            os.killpg(proc.pid, signal.SIGKILL)  # pylint: disable=no-member
         except OSError:
             pass
     try:
@@ -464,7 +466,7 @@ def shell_run(arguments, workdir, chat_id=None):
         try:
             timeout = float(arguments.get('timeout'))
         except (TypeError, ValueError):
-            raise ToolError('timeout: ожидается число (секунды)')
+            raise ToolError('timeout: ожидается число (секунды)') from None
         if timeout <= 0:
             raise ToolError('timeout: должно быть положительным числом')
         timeout = min(timeout, float(SHELL_MAX_TIMEOUT))
@@ -493,7 +495,9 @@ def shell_run(arguments, workdir, chat_id=None):
         # одним аргументом, без промежуточного парсинга (класс бага с
         # экранированными кавычками — диагностика 2026-12-24)
         exe, flags, cmd_prefix = _shell_spawn()
-        proc = subprocess.Popen([exe, *flags, cmd_prefix + command],
+        # ручной жизненный цикл: communicate+таймаут, kill-tree, job,
+        # finally — «with» закрыл бы процесс преждевременно
+        proc = subprocess.Popen([exe, *flags, cmd_prefix + command],  # pylint: disable=consider-using-with
                                 cwd=cwd, env=env,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT,
@@ -522,7 +526,7 @@ def shell_run(arguments, workdir, chat_id=None):
             log.warning('harness shell: чат=%s таймаут %gs команда=%.200s',
                         chat_id, timeout, command)
             raise ToolError(f'команда не завершилась за {timeout:g} с; '
-                            'процесс остановлен')
+                            'процесс остановлен') from None
     except OSError as e:
         raise ToolError(f'не удалось запустить команду: {e}') from e
     finally:
@@ -593,7 +597,7 @@ def python_run(arguments, workdir, chat_id=None):
         try:
             timeout = float(arguments.get('timeout'))
         except (TypeError, ValueError):
-            raise ToolError('timeout: ожидается число (секунды)')
+            raise ToolError('timeout: ожидается число (секунды)') from None
         if timeout <= 0:
             raise ToolError('timeout: должно быть положительным числом')
         timeout = min(timeout, float(SHELL_MAX_TIMEOUT))
@@ -621,7 +625,8 @@ def python_run(arguments, workdir, chat_id=None):
     job = _new_kill_job()
     proc = None
     try:
-        proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-B', '-'],
+        # ручной жизненный цикл (см. shell): «with» сломал бы таймаут/kill
+        proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-B', '-'],  # pylint: disable=consider-using-with
                                 cwd=cwd, env=env,
                                 stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE,
@@ -649,7 +654,7 @@ def python_run(arguments, workdir, chat_id=None):
             log.warning('harness python: чат=%s таймаут %gs sha256=%s',
                         chat_id, timeout, sha)
             raise ToolError(f'код не завершился за {timeout:g} с; '
-                            'процесс остановлен')
+                            'процесс остановлен') from None
     except OSError as e:
         raise ToolError(f'не удалось запустить интерпретатор: {e}') from e
     finally:

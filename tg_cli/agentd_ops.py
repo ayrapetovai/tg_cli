@@ -955,7 +955,7 @@ class OpsMixin:
                 return {'when': scheduler_mod.parse_at(req['at'])}
             return scheduler_mod.parse_every(req['every'])
         except scheduler_mod.ScheduleError as e:
-            raise CommandError(str(e))
+            raise CommandError(str(e)) from None
 
     def op_schedule(self, req):
         """Инструмент schedule (п54 v2): задания планировщика —
@@ -1035,7 +1035,7 @@ class OpsMixin:
                     job = sch.reschedule(job_id or None, name or None,
                                          **self._schedule_parse(req))
             except scheduler_mod.ScheduleError as e:
-                raise CommandError(str(e))
+                raise CommandError(str(e)) from None
             # when_str + recur_str — человекочитаемое расписание в
             # квитанции (как у add/list)
             job['when_str'] = scheduler_mod.format_when(job.get('when'))
@@ -1062,7 +1062,7 @@ class OpsMixin:
             job = sch.add(chat, text, 'task', name=name,
                           **self._schedule_parse(req))
         except scheduler_mod.ScheduleError as e:
-            raise CommandError(str(e))
+            raise CommandError(str(e)) from None
         # when_str + recur_str рядом с when — человекочитаемая дата и
         # расписание повтора (решение владельца 2026-12-21: модель не
         # конвертирует unix-ts в голове)
@@ -2132,7 +2132,7 @@ class OpsMixin:
             if chat is not None and str(chat) != '':
                 lines.append(CHATHISTORY_NO_MATCH_HINT)
             return '\n'.join(lines)
-        for date, cid, mid, auth, deleted_at, raw, rid in rows:
+        for date, cid, mid, auth, deleted_at, raw, _ in rows:
             try:
                 rec = json.loads(raw)
             except (ValueError, TypeError):

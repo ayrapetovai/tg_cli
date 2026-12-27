@@ -7,6 +7,8 @@ import time
 
 
 class Colors:
+    """ANSI-коды цветов для консольного вывода."""
+
     RESET = '\033[0m'
     BOLD = '\033[1m'
     DIM = '\033[2m'
@@ -38,6 +40,8 @@ def _update_date(update):
 
 
 class UI:
+    """Консольный интерфейс: цветной вывод и запросы у пользователя."""
+
     def __init__(self, force_color=None):
         # Включаем ANSI-escape-коды в консоли Windows 10+ — прямым
         # вызовом SetConsoleMode, БЕЗ подпроцессов. Раньше тут стоял
@@ -76,7 +80,7 @@ class UI:
         self.msg_colors = True
 
     # ---- базовый вывод ---------------------------------------------------
-    def print(self, text='', *codes):
+    def print(self, text='', *codes):  # pylint: disable=keyword-arg-before-vararg
         with self._lock:
             if codes and self.color:
                 print(''.join(codes) + str(text) + Colors.RESET)

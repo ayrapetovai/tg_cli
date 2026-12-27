@@ -442,7 +442,7 @@ class MockApi(TelegramApi):
         'Согласен! (демо-ответ)',
     )
 
-    def __init__(self):
+    def __init__(self):  # pylint: disable=super-init-not-called
         self.token = 'DEMO:123456789:abcdefghijklmnopqrstuvwxyz'
         self.base_url = 'https://demo.invalid'
         self.timeout = 5.0

@@ -42,8 +42,8 @@ try:
     from re import _constants as _re_constants
     from re import _parser as _re_parser
 except ImportError:
-    import sre_constants as _re_constants
-    import sre_parse as _re_parser
+    import sre_constants as _re_constants  # pylint: disable=deprecated-module
+    import sre_parse as _re_parser  # pylint: disable=deprecated-module
 
 from . import security
 from .logging_setup import get_logger
@@ -184,7 +184,7 @@ def _scan_complexity(items, in_repeat):
     for it in items:
         op = it[0]
         av = it[1] if len(it) > 1 else None
-        if op in (_re_constants.MAX_REPEAT, _re_constants.MIN_REPEAT):
+        if op in (_re_constants.MAX_REPEAT, _re_constants.MIN_REPEAT):  # pylint: disable=no-member
             if in_repeat:
                 raise RegexTooComplex(
                     'regex: слишком сложный паттерн — квантор внутри '
@@ -193,7 +193,7 @@ def _scan_complexity(items, in_repeat):
             nl = _node_list(body)
             if nl is not None:
                 _scan_complexity(nl, True)
-        elif op == _re_constants.BRANCH:
+        elif op == _re_constants.BRANCH:  # pylint: disable=no-member
             branches = (av[1]
                         if isinstance(av, tuple) and len(av) > 1
                         else None)
@@ -227,7 +227,7 @@ def _leading_literals(items):
     не-литерального элемента)."""
     seq = []
     for it in items:
-        if it[0] == _re_constants.LITERAL:
+        if it[0] == _re_constants.LITERAL:  # pylint: disable=no-member
             seq.append(it[1])
         else:
             break
@@ -692,7 +692,7 @@ class ChatHistoryStore:
             g['count'] += 1
             g['chars'] += len(text)
             g['words'] += len(text.split())
-        items = [dict(key=k, **v) for k, v in groups.items()]
+        items = [{'key': k, **v} for k, v in groups.items()]
         if by_day:
             items.sort(key=lambda x: str(x['key']))
         else:

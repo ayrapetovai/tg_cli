@@ -67,8 +67,8 @@ def main(argv=None):
         # выставляет команда (agent-режим: 1 при {"ok": false})
         execute(ctx, rest, ui)
         return ctx.exit_code
-    else:
-        run_repl(ctx, ui)
+    run_repl(ctx, ui)
+    return 0
 
 
 if __name__ == '__main__':

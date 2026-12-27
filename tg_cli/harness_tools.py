@@ -174,8 +174,7 @@ def view_image_file(arguments, workdir):
                         '(png/jpeg/gif/webp — по сигнатуре байт)')
     name = os.path.basename(p)
     return {'image': {'name': name, 'mime': mime,
-                      'url': 'data:%s;base64,%s' % (
-                          mime, base64.b64encode(data).decode('ascii'))},
+                      'url': f'data:{mime};base64,{base64.b64encode(data).decode("ascii")}'},
             'text': (f'Показал себе изображение {name} ({mime}, '
                      f'{len(data)} байт) — картинка в сообщении '
                      'пользователя ниже результата инструмента.')}

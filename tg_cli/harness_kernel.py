@@ -28,7 +28,7 @@ def _pos_int(value, name):
     try:
         n = int(value)
     except (TypeError, ValueError):
-        raise ToolError(f'{name}: ожидается целое число')
+        raise ToolError(f'{name}: ожидается целое число') from None
     if n < 1:
         raise ToolError(f'{name}: ожидается положительное целое число')
     return n

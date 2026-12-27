@@ -194,8 +194,6 @@ def _http_transport(url, payload, timeout, api_key=None, abort=None):
         code = resp.status
         # Retry-After (п53 ч.1): провайдер просит подождать до повтора
         retry_hdr = resp.headers.get('Retry-After')
-    except TurnInterrupted:
-        raise
     except OSError as e:
         if abort is not None and abort.fired:
             # сокет закрыт abort.fire() — жёсткое прерывание (п50),

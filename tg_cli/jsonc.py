@@ -200,7 +200,7 @@ class _P:
                 break
 
     # ---- значения -----------------------------------------------------------
-    def parse_string(self):
+    def parse_string(self):  # pylint: disable=inconsistent-return-statements
         s, n = self.s, self.n
         i = self.i + 1
         while i < n:
@@ -220,7 +220,7 @@ class _P:
         except ValueError:
             self.err('битая escape-последовательность в строке', start)
 
-    def parse_value_node(self):
+    def parse_value_node(self):  # pylint: disable=inconsistent-return-statements
         """Значение: (данные, _Obj/_Arr или None, начало значения)."""
         self.skip_ws()
         start = self.i

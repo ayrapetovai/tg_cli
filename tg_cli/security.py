@@ -90,7 +90,7 @@ def _sid_str(sid):
     authority = int.from_bytes(sid[2:8], 'big')
     subs = [int.from_bytes(sid[8 + 4 * i:12 + 4 * i], 'little')
             for i in range(count)]
-    return 'S-{}-{}-{}'.format(revision, authority, '-'.join(map(str, subs)))
+    return f'S-{revision}-{authority}-{"-".join(map(str, subs))}'
 
 
 # Рискованные субъекты: «Все», группы и сервисные учётки с широким доступом

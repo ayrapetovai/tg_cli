@@ -31,6 +31,8 @@ class CommandError(Exception):
 
 @dataclass
 class Command:
+    """Одна команда реестра: имя, обработчик, справка, псевдонимы."""
+
     name: str
     handler: object
     usage: str = ''
@@ -40,6 +42,8 @@ class Command:
 
 
 class Registry:
+    """Реестр команд: имя/псевдоним -> Command."""
+
     def __init__(self):
         self.commands = {}  # name -> Command
         self.aliases = {}   # alias -> Command
@@ -126,9 +130,11 @@ class Context:
                 'User-режим: не заданы api_id/api_hash. Получи их на '
                 'https://my.telegram.org и сохрани: user api [api_id] '
                 '(api_hash введут скрытым prompt\'ом)')
-        notify = None
         if self.ui is not None:
-            notify = lambda text: self.ui.dim(f'анти-flood: {text}')
+            def notify(text):
+                return self.ui.dim(f'анти-flood: {text}')
+        else:
+            notify = None
         return _new_user_api(self, notify=notify)
 
     def set_backend(self, backend):
@@ -685,7 +691,7 @@ def cmd_user(ctx, args, ui):
         except ValueError:
             raise CommandError(
                 'Использование: user throttle <мин_сек> [макс_сек] '
-                '(напр. user throttle 3 10) или user throttle off')
+                '(напр. user throttle 3 10) или user throttle off') from None
         ctx.config.set_throttle(tmin, tmax)
         ui.success(f'Анти-flood пауза: {tmin:g}–{tmax:g} сек между отправками '
                    '(user-режим)')
@@ -1316,7 +1322,7 @@ def _agent_schedule(ctx, args, ui):
                 job = sch.add(chat, text, jtype, name=name,
                               **scheduler_mod.parse_every(every_spec))
         except scheduler_mod.ScheduleError as e:
-            raise CommandError(str(e))
+            raise CommandError(str(e)) from None
         _agent_out({'ok': True, 'job': job})
         return
     raise CommandError(
@@ -1588,7 +1594,7 @@ def _agent_serve(ctx, args, ui):
         raise CommandError(str(e)) from None
     # Токен/бэкенд проверяем ЗДЕСЬ (в родителе): ошибка конфига — сразу,
     # а не «демон не стартовал» в detached-режиме
-    ctx.api
+    ctx.api  # pylint: disable=pointless-statement
     # Флаг detached-дочки потребляется ЗДЕСЬ (кеш + уборка из environ),
     # на любом пути запуска: демон спавнит детей (harness shell-
     # инструменты, opencode), они наследуют окружение; утёкший флаг
@@ -2054,8 +2060,6 @@ def _agent_doctor(ctx, args, ui):
     Демон мёртв — соединение не устанавливается, клиент честно
     скажет «демон не отвечает» (ошибка подключения).
     """
-    import shutil
-    from pathlib import Path
     from . import __version__
     from . import agentd
     from . import voice as voice_mod
@@ -2959,7 +2963,7 @@ def _agent_send_poll(ctx, args, ui):
             '(лимиты Bot API sendPoll)')
     if close_ts is not None:
         now = int(time.time())
-        if not (now + 5 <= close_ts <= now + 2628000):
+        if not now + 5 <= close_ts <= now + 2628000:
             raise CommandError(
                 f'send-poll: --close {close_ts} — время закрытия '
                 'должно быть через 5..2628000 секунд от текущего')
@@ -3831,4 +3835,4 @@ def execute(ctx, tokens, ui):
 # буфер сессии) перенесён в commands_chatting.py (п82.3). Голый импорт
 # внизу связывает модуль, не читая его атрибутов, поэтому цикл
 # commands <-> commands_chatting безопасен в любом порядке импорта.
-from . import commands_chatting  # noqa: F401,E402
+from . import commands_chatting  # noqa: F401,E402  # pylint: disable=wrong-import-position

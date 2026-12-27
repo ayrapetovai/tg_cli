@@ -515,7 +515,7 @@ def collect_instructions(workdir=None, global_path=None, extra=None,
     files.extend(_agents_md_sources(extra, max_bytes, seen))
     if not files:
         return ''
-    return '\n\n'.join('Instructions from: %s\n%s' % (path, content)
+    return '\n\n'.join(f'Instructions from: {path}\n{content}'
                        for path, content in files)
 
 
@@ -553,8 +553,7 @@ def _with_tool_images(msgs, tool_imgs):
     parts = []
     for im in tool_imgs:
         parts.append({'type': 'text',
-                      'text': '[view_image: %s] — изображение с диска'
-                              % im.get('name')})
+                      'text': f'[view_image: {im.get("name")}] — изображение с диска'})
         parts.append({'type': 'image_url',
                       'image_url': {'url': im.get('url')}})
     return list(msgs) + [{'role': 'user', 'content': parts}]
@@ -1055,7 +1054,7 @@ def _shrink_transcript(msgs, room):
         return None
     renders = [[
         '\n'.join(f"[{m.get('role')}] {t}".rstrip()
-                  for t in (_render_level(m, lv) for m in ex) if t)
+                  for m in ex for t in [_render_level(m, lv)] if t)
         for lv in range(_TRANSCRIPT_LEVELS)]
         for ex in exchanges]
     # Пустые уже на уровне 0 обмены отбрасываются (opencode:
@@ -1077,12 +1076,12 @@ def _shrink_transcript(msgs, room):
     total = sum(size(r[0]) for r in renders)
     newest = len(renders) - 1
     for lv in range(1, _TRANSCRIPT_LEVELS):
-        for i in range(len(renders)):
+        for i, r in enumerate(renders):
             if total <= budget:
                 break
-            if i == newest and not renders[i][lv]:
+            if i == newest and not r[lv]:
                 continue      # самый свежий — сжать, но не выбросить
-            total += size(renders[i][lv]) - size(renders[i][levels[i]])
+            total += size(r[lv]) - size(r[levels[i]])
             levels[i] = lv
     if total > budget:
         return None
@@ -1902,7 +1901,7 @@ class Harness:
         # на ошибку оценки (sys/схемы инструментов в запрос не входят)
         target = self._summary_target(frame, session.role)
         prompt_msgs = list(msgs) + [{'role': 'user', 'content': prompt}]
-        if target > 0 and _est_msgs(prompt_msgs) > target:
+        if 0 < target < _est_msgs(prompt_msgs):
             # Ступень 2: история без хвоста (opencode withoutTail)
             prompt_msgs = (list(msgs[:cut])
                            + [{'role': 'user', 'content': prompt}])
