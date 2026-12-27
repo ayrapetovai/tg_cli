@@ -7119,3 +7119,54 @@ TicksMixin (6 приватных методов) в lifecycle-мить agentd.py
 владельцем остальных модулей. Поведение идентично — перезапуск
 демона не срочный; применение в проде и пуш — по команде
 владельца.
+
+## п152 (батч 2). C0302: разделение harness.py на подмодули (реализовано v1.48.296; закрыто)
+
+Продолжение п152 (батч 1 — installer/config/agentd_ops/user_api,
+v1.48.295). Разрешение владельца 2026-12-27: «Продолжай
+рефакторинг».
+
+harness.py 2096→90 (фасад) + 3 подмодуля (тела перенесены
+дословно — порядок, комментарии, docstring; EOL LF по образцу
+исходника):
+  * harness_prompts.py (257): константы системных промптов
+    (_ADMIN_CHAT_HEAD/_ADMIN_DELIVERY_REPORT/_ADMIN_TOOLS_TAIL,
+    SYSTEM_PROMPT_ADMIN/USER).
+  * harness_logic.py (875): сборка промпта/запроса (system_prompt,
+    build_messages, _chat_context, _turn_msgs), инструкции AGENTS.md
+    (кэш _AGENTS_CACHE, collect_instructions), картинки хода,
+    тул-маркеры (_DELIVERY_TOOLS, _tool_*), дневные потолки
+    (TokenBudget/WebSearchBudget, _today), константы и механизмы
+    компактификации (оценка _est_*, сжатие транскрипта, рендер
+    истории, суммаризация).
+  * harness_core.py (962): класс Harness (ядро цикла — 31 метод,
+    имена и порядок как в HEAD).
+  * harness.py (90, фасад): docstring и блок ре-экспорта п82.2
+    (harness_llm/harness_session) дословно; ре-экспорт всех имён
+    логики/промптов/Harness — пути импорта потребителей (agentd.py,
+    agentd_harness.py, тесты) не меняются. Мёртвый импорт
+    pathlib.Path (ноль использований — AST-проверка) не перенесён;
+    namespace фасада vs HEAD отличается только его удалением.
+    Списки ре-экспорта — из AST (не хардкод); свободные имена
+    блоков сверены AST-проверкой до применения (единственная
+    находка — SessionStore внутри Harness).
+
+Проверки: pylint vs HEAD — C0302 ушёл, остаточный долг переехал
+дословно (мультимножество (код, def): 14→13, единственное отличие
+C0302; R0902/R0913×4/R0914×4/R0917×4 — Harness в core,
+_shrink_transcript в logic); C0413 первой редакции фасада (импорт
+после _log) устранён переносом ре-экспорта до _log. Смоук:
+публичная поверхность (25 внешних имён), идентичности (Harness/
+TokenBudget/промпты; логгер-синглтон общий), 31 метод Harness.
+Тесты: 41 целевой (harness×28, agents_md, usage_persist,
+verbosity, poll_buttons, send_poll, dual_routing, contacts,
+user_mirror, user_chat_action, user_login, service_events,
+status_cmd, agentd) — зелёные; полная регрессия 71/71. Скан
+диффа: чист.
+
+Долг после батча 2 (репозиторий): 117 — R0914×32, R0913×31
+(+R0917×31), R0911×11, R0902×9, C0302×3 (agentd 2562,
+agentd_harness 1897, commands 4036 — батч 3, R0901 вариант B).
+
+Поведение идентично — перезапуск демона не срочный; применение
+в проде и пуш — по команде владельца.
