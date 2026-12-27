@@ -2068,14 +2068,14 @@ class OpsMixin:
     def _chathistory_arg_int(req, key, prefix='chat_history'):
         """Целочисленный аргумент (reply_to/before_id) или None;
         мусор — CommandError (конвенция ясного отказа)."""
-        v = req.get(key)
-        if v is None:
+        raw = req.get(key)
+        if raw is None:
             return None
-        try:
-            return int(v)
-        except (TypeError, ValueError):
+        v = chathistory.to_int(raw)
+        if v is None:
             raise CommandError(
                 f'{prefix}: {key} — целое число') from None
+        return v
 
     @staticmethod
     def _chathistory_arg_media(req, prefix='chat_history'):

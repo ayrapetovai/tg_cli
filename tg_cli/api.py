@@ -431,6 +431,17 @@ class TelegramApi:
             raise TelegramError(f'Ошибка сети: {e.reason}') from None
 
 
+def _demo_fallback_peer(cid):
+    """Фолбэк chat+sender для неизвестного id (демо-моки MockApi и
+    MockUserApi): числовой id — int, имя «Чат <cid>»; отправитель —
+    обезличенный собеседник."""
+    cidv = int(cid) if cid.lstrip('-').isdigit() else cid
+    chat = {'id': cidv, 'type': 'private',
+            'first_name': f'Чат {cid}'}
+    sender = {'id': 999000111, 'first_name': 'Собеседник'}
+    return chat, sender
+
+
 class MockApi(TelegramApi):
     """Демо-режим: все методы возвращают фейковые данные, сеть не трогается."""
 
@@ -498,10 +509,7 @@ class MockApi(TelegramApi):
                       else {'id': 333333333, 'first_name': 'Сара',
                             'username': 'sara_demo'})
         else:
-            cidv = int(cid) if cid.lstrip('-').isdigit() else cid
-            chat = {'id': cidv, 'type': 'private',
-                    'first_name': f'Чат {cid}'}
-            sender = {'id': 999000111, 'first_name': 'Собеседник'}
+            chat, sender = _demo_fallback_peer(cid)
         self._pending.append({
             'update_id': self._update_id, 'date': int(time.time()),
             'message': {

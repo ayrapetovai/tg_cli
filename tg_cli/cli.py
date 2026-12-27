@@ -6,6 +6,7 @@ import sys
 from . import __version__, security
 from .commands import Context, execute
 from .config import Config
+from .console import force_utf8_streams
 from .repl import run_repl
 from .ui import UI
 
@@ -34,11 +35,7 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
 
     # Стабильный UTF-8 вывод в консолях Windows
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding='utf-8', errors='replace')
-        except Exception:
-            pass
+    force_utf8_streams()
 
     ns, rest = build_parser().parse_known_args(argv)
 

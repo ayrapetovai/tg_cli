@@ -315,6 +315,21 @@ def create_private_dir(path):
     return p
 
 
+def harden_new_db(path, fresh):
+    """Созданный сейчас файл SQLite — приватные права на каталог и
+    файл (best effort: OSError — пропуск; защита не роняет запись).
+    Прецедент: хранилища рядом с конфигом (chat_history, harness.session,
+    runtime.db); fresh вычисляется ДО соединения (sqlite3.connect
+    файл создаёт)."""
+    if not fresh:
+        return
+    try:
+        create_private_dir(os.path.dirname(path))
+        harden_file(path)
+    except OSError:
+        pass
+
+
 # --- аудит на старте ----------------------------------------------------------------
 def sensitive_targets(config):
     """Существующие чувствительные пути: каталог конфига + файлы."""

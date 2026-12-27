@@ -6635,3 +6635,77 @@ test_harness_compaction зелёный.
 Статус: реализовано, закрыто (v1.48.287). Будущий pass (решение
 владельца п143): разбивка too-many-* (диспетчеры/ядро),
 duplicate-code, возврат отключённых категорий после чистки.
+
+## п145. Устранение дублирования кода (duplicate-code ×9): вынос общих механизмов + миксин (2026-12-27; реализовано v1.48.288, закрыто)
+
+Цель (указание владельца 2026-12-27): устранить долг сложности в
+части duplicate-code (9 находок Pylint) — вынесением в одну функцию
+либо паттерном проектирования, НЕ suppress'ом. Остаток долга
+(too-many-*, 227) не тронут — решение владельца п143 в силе.
+
+9 находок сгруппировались в 6 кластеров; каждый закрыт одним
+механизмом (поведение идентично — регрессия 70/70):
+
+1. SQLite-хранилища (chat_history, harness.session, runtime.db) —
+   3 находки:
+   - новый модуль tg_cli/sqlite_util.py:
+     * CleanupMixin — троттлинг чистки (интервал 24ч + потолок файла
+       + стартап force): тело `_maybe_cleanup`, дословно одинаковое у
+       двух сторов и مشابه у третьего, определено один раз;
+       RuntimeErrorStore получает дефолт `_max_bytes = 0` (без потолка
+       — как раньше); интервал — константа модуля (прежние
+       `_CLEANUP_INTERVAL` трёх модулей слиты в одну; harness_session
+       реэкспортит имя для harness.py — прецедент п82.2);
+     * run_cleanup(log, label, connect, purge) — транзакция чистки:
+       соединение, тело удалений, гарантированное закрытие, ошибка
+       SQLite/OS — warning + None (шаблонный метод; тела сторов —
+       `_purge`, возврат: число или список удалённого);
+     * commit_vacuum(conn, deleted) — хвост «коммит + VACUUM вне
+       транзакции».
+   - security.harden_new_db(path, fresh) — ужесточение прав свежего
+       файла (best effort) в трёх `_connect` (fresh вычисляется до
+       sqlite3.connect — он файл создаёт).
+2. Движки voice/tts — 2 находки: новый модуль tg_cli/engines.py:
+   - models_dir — каталог моделей (ранее дословное определение в
+     обоих модулях; voice/tts реэкспортируют имя);
+   - module_available(*names) — проверка доступности пакетов без
+     импорта-падения (voice: faster_whisper; tts: piper_tts/piper);
+     `engine_installed` в каждом модуле сохранён как публичное имя
+     (доступается через модуль из commands/agentd_util, патчится
+     тестами);
+   - pip_install(pip_name, notify, error) — установка движка через
+     pip без консольного окна; класс ошибки — аргумент вызова
+     (TtsError/VoiceError — конвенция ясного отказа сохранена).
+   Из voice/tts ушли неиспользуемые импорты subprocess/sys и
+   дублированная константа _NO_WINDOW.
+3. Точки входа (cli.main, installer.main, migrate_secrets.main) —
+   1 находка: новый модуль tg_cli/console.py: force_utf8_streams —
+   стабильный UTF-8 вывод (ранее три копии цикла reconfigure, включая
+   migrate_secrets.py вне области линта).
+4. Чтение harness-параметров (make_store/make_scheduler) — 1
+   находка: config.harness_int/harness_float (через _harness_param;
+   duck-typing cfg — не Config; отсутствие секции/мусор — default).
+   Замкнутые _i/_f и извлечение `h` удалены из обоих модулей.
+5. Безопасное целое (chathistory._reply_to_col ↔
+   agentd_ops._chathistory_arg_int) — 1 находка: chathistory.to_int
+   (None/мусор — None); agentd_ops сохраняет конвенцию CommandError
+   («целое число») для аргументов.
+6. Демо-фолбэк (MockApi ↔ MockUserApi, _schedule_reply) — 1
+   находка: api._demo_fallback_peer(cid) — chat+sender для
+   неизвестного id; user_api импортирует (прецедент межмодульных
+   подчёркиваний — _agent_msg).
+
+Тесты следом за кодом: test_no_window — константа _NO_WINDOW теперь
+в engines (проверка №1); проверка №7 (pip install voice/tts с
+creationflags) не менялась — подмена subprocess.run глобальна, флаг
+доходит до точки спавна через engines.pip_install.
+
+Итог: duplicate-code 9 → 0; не-complexity предупреждений — 0
+(свежий полный pylint); долг сложности 236 → 227 (too-many-* и
+too-many-lines — отложен по решению п143). Нетто −112 строк в
+изменённых файлах + 3 новых модуля (sqlite_util, engines, console —
+только stdlib). Регрессия 70/70 зелёная. Версия поднята до
+1.48.288.
+
+Статус: реализовано, закрыто (v1.48.288). Будущий pass (решение
+владельца п143): разбивка too-many-* (диспетчеры/ядро).

@@ -39,6 +39,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .config import harness_float, harness_int
+
 # Потолки по умолчанию (конфиг harness.snapshot_* перекрывает)
 DEFAULT_MAX_MB = 1.0        # один снимок
 DEFAULT_KEEP = 20           # снимков на файл
@@ -271,26 +273,11 @@ class SnapshotStore:
 def make_store(cfg):
     """SnapshotStore из конфига (harness.snapshot_*; отсутствие
     секции/мусор — дефолты модуля)."""
-    h = cfg.harness if hasattr(cfg, 'harness') else {}
-
-    def _f(key, default):
-        v = h.get(key, default) if isinstance(h, dict) else default
-        try:
-            return float(v)
-        except (TypeError, ValueError):
-            return default
-
-    def _i(key, default):
-        v = h.get(key, default) if isinstance(h, dict) else default
-        try:
-            return int(v)
-        except (TypeError, ValueError):
-            return default
-
     return SnapshotStore(
         Path(str(cfg.path)).parent / 'file_snapshots',
-        max_mb=_f('snapshot_max_mb', DEFAULT_MAX_MB),
-        keep=_i('snapshot_keep', DEFAULT_KEEP),
-        total_mb=_f('snapshot_total_mb', DEFAULT_TOTAL_MB),
-        retention_days=_i('snapshot_retention_days',
-                          DEFAULT_RETENTION_DAYS))
+        max_mb=harness_float(cfg, 'snapshot_max_mb', DEFAULT_MAX_MB),
+        keep=harness_int(cfg, 'snapshot_keep', DEFAULT_KEEP),
+        total_mb=harness_float(cfg, 'snapshot_total_mb',
+                               DEFAULT_TOTAL_MB),
+        retention_days=harness_int(cfg, 'snapshot_retention_days',
+                                   DEFAULT_RETENTION_DAYS))

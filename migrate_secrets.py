@@ -32,7 +32,7 @@ REPO_DIR = Path(__file__).resolve().parent
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from tg_cli import jsonc, security  # noqa: E402
+from tg_cli import console, jsonc, security  # noqa: E402
 from tg_cli.config import DEFAULT_PATH, is_placeholder  # noqa: E402
 from tg_cli.secrets_store import (SECRET_FIELDS, SecretError,  # noqa: E402
                                   default_store)
@@ -124,11 +124,7 @@ def _write(config_path, text):
 
 def main(argv=None):
     # Стабильный UTF-8 вывод в консолях Windows (как в installer.py)
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding='utf-8', errors='replace')
-        except Exception:
-            pass
+    console.force_utf8_streams()
     p = argparse.ArgumentParser(
         prog='migrate_secrets.py',
         description='Очистка конфига от секретных полей: значения '

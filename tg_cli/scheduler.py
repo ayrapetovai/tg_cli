@@ -69,6 +69,7 @@ import time
 import uuid
 
 from . import runtime_store
+from .config import harness_int
 
 # Дефолты лимитов (конфиг harness.schedule_* перекрывает)
 DEFAULT_MAX_JOBS = 20
@@ -762,18 +763,10 @@ def make_scheduler(cfg):
     """Scheduler из конфига (harness.schedule_*; отсутствие/мусор —
     дефолты модуля). Хранилище — реестр runtime.db рядом с конфигом
     (п108.2)."""
-    h = cfg.harness if hasattr(cfg, 'harness') else {}
-
-    def _i(key, default):
-        v = h.get(key, default) if isinstance(h, dict) else default
-        try:
-            return int(v)
-        except (TypeError, ValueError):
-            return default
-
     return Scheduler(
         getattr(cfg, 'runtime', None),
-        max_jobs=_i('schedule_max_jobs', DEFAULT_MAX_JOBS),
-        min_interval=_i('schedule_min_interval', DEFAULT_MIN_INTERVAL),
-        retention_days=_i('schedule_retention_days',
-                          DEFAULT_RETENTION_DAYS))
+        max_jobs=harness_int(cfg, 'schedule_max_jobs', DEFAULT_MAX_JOBS),
+        min_interval=harness_int(cfg, 'schedule_min_interval',
+                                 DEFAULT_MIN_INTERVAL),
+        retention_days=harness_int(cfg, 'schedule_retention_days',
+                                   DEFAULT_RETENTION_DAYS))

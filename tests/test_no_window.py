@@ -10,8 +10,9 @@ Win11: хост Windows Terminal, CASCADIA_HOSTING_WINDOW_CLASS; замер
 доходит до всех точек спавна: shell_run (argv-запуск шелла
 платформы, п113), python_run,
 _kill_tree (taskkill), McpClient.start, security (whoami/icacls),
-voice/tts (pip install). Механика: подмена subprocess.Popen/run/
-check_output и os.killpg рекордерами (восстановление в finally).
+engines (pip install voice/tts). Механика: подмена
+subprocess.Popen/run/check_output и os.killpg рекордерами
+(восстановление в finally).
 
 Запуск: python test_no_window.py (cwd не важен).
 """
@@ -24,7 +25,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tg_cli import harness_tools, mcp, security, tts, voice
+from tg_cli import engines, harness_tools, mcp, security, tts, voice
 
 FAILED = []
 TOTAL = 0
@@ -46,8 +47,7 @@ EXPECT = (subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
 check('константы: _NO_WINDOW == CREATE_NO_WINDOW (win) / 0 (POSIX)',
       harness_tools._NO_WINDOW == EXPECT
       and security._NO_WINDOW == EXPECT
-      and voice._NO_WINDOW == EXPECT
-      and tts._NO_WINDOW == EXPECT)
+      and engines._NO_WINDOW == EXPECT)
 
 
 class FakeProc:

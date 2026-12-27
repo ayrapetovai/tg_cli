@@ -18,16 +18,16 @@ import time
 
 from . import security
 from .logging_setup import get_logger
+# _CLEANUP_INTERVAL — реэкспорт для harness.py (прецедент п82.2):
+# интервал чистки живёт в sqlite_util (CleanupMixin)
+from .sqlite_util import (CleanupMixin, _CLEANUP_INTERVAL, commit_vacuum,
+                          run_cleanup)
 
 _log = get_logger()
 
 # Белый список ролей при загрузке персистентной истории: битая запись
 # (не dict, чужая роль) — сессия пропускается, демон не падает
 _HISTORY_ROLES = frozenset({'admin', 'user', 'assistant', 'tool', 'system'})
-
-# Частота чистки в процессе работы: не чаще раза в 24 часа; на старте
-# и при превышении потолка файла — немедленно
-_CLEANUP_INTERVAL = 24 * 3600
 
 # Запас на накладные расходы файла (схема SQLite, заголовки строк,
 # ключи чатов): после VACUUM размер ~ суммарный payload истории +
@@ -56,7 +56,7 @@ class Session:
         self.workdir = None
 
 
-class SessionStore:
+class SessionStore(CleanupMixin):
     """chat_id → сессия. С путём — персистентность в SQLite
     (~/.tg_cli/harness.session): история переживает рестарт демона
     (дополнение 4 HARNESS.md); ops админа (sessions, session_history)
@@ -115,12 +115,7 @@ class SessionStore:
             conn.execute(
                 "ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL "
                 "DEFAULT 'user'")
-        if fresh:
-            try:
-                security.create_private_dir(os.path.dirname(self._path))
-                security.harden_file(self._path)
-            except OSError:
-                pass        # защита best effort: сохранение не роняем
+        security.harden_new_db(self._path, fresh)
         return conn
 
     def _load(self):
@@ -251,58 +246,38 @@ class SessionStore:
 
     # ---- чистка старых записей и потолок файла ------------------------------
 
-    def _maybe_cleanup(self, force=False):
-        """Триггер чистки: стартап (force) либо не чаще раза в
-        _CLEANUP_INTERVAL; при превышении потолка файла — немедленно."""
-        if not self._path or not os.path.exists(self._path):
-            self._last_cleanup = time.time()
-            return
-        now = time.time()
-        over = False
-        if self._max_bytes > 0:
-            try:
-                over = os.path.getsize(self._path) > self._max_bytes
-            except OSError:
-                over = False
-        if (not force and not over
-                and now - self._last_cleanup < _CLEANUP_INTERVAL):
-            return
-        self._cleanup()
-        self._last_cleanup = time.time()
-
     def _cleanup(self):
         """TTL + срезка под потолок (самые старые первыми) + VACUUM;
         удалённые сессии убираются и из ОЗУ."""
-        deleted = []
-        try:
-            conn = self._connect()
-            try:
-                if self._retention_days > 0:
-                    cutoff = time.time() - self._retention_days * 86400
-                    rows = conn.execute(
-                        'SELECT chat_id FROM sessions '
-                        'WHERE updated_at < ?', (cutoff,)).fetchall()
-                    deleted.extend(r[0] for r in rows)
-                    if rows:
-                        conn.executemany(
-                            'DELETE FROM sessions WHERE chat_id = ?',
-                            [(r[0],) for r in rows])
-                if self._max_bytes > 0:
-                    deleted.extend(self._trim_to_limit(conn))
-                if deleted:
-                    conn.commit()       # VACUUM вне транзакции
-                    conn.execute('VACUUM')
-                conn.commit()
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('harness: чистка сессий не удалась: %s', e)
+        deleted = run_cleanup(
+            _log, 'harness: чистка сессий не удалась: %s',
+            self._connect, self._purge)
+        if deleted is None:
             return
         for cid in deleted:
             self._sessions.pop(cid, None)
         if deleted:
             _log.info('harness: удалено старых сессий: %d (%s)',
                       len(deleted), self._path)
+
+    def _purge(self, conn):
+        """Тело чистки: TTL по давности + срезка под потолок + VACUUM;
+        возврат — список chat_id удалённых сессий."""
+        deleted = []
+        if self._retention_days > 0:
+            cutoff = time.time() - self._retention_days * 86400
+            rows = conn.execute(
+                'SELECT chat_id FROM sessions '
+                'WHERE updated_at < ?', (cutoff,)).fetchall()
+            deleted.extend(r[0] for r in rows)
+            if rows:
+                conn.executemany(
+                    'DELETE FROM sessions WHERE chat_id = ?',
+                    [(r[0],) for r in rows])
+        if self._max_bytes > 0:
+            deleted.extend(self._trim_to_limit(conn))
+        commit_vacuum(conn, deleted)
+        return deleted
 
     def _trim_to_limit(self, conn):
         """Срезка под потолок файла: пока суммарный payload истории не

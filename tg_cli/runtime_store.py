@@ -50,17 +50,16 @@ import sqlite3
 import time
 
 from . import security
+from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup
 
 _log = logging.getLogger('tg_cli.runtime')
 
-# Чистка в процессе не чаще этого интервала (прецедент: chat_history)
-_CLEANUP_INTERVAL = 86400.0
 # Дефолтный TTL реестра файлов, ДНИ (п108, владелец 2026-12-25:
 # «по времени, как у Telegram»; потолок ключом files_retention_days)
 DEFAULT_RETENTION_DAYS = 30
 
 
-class RuntimeErrorStore:
+class RuntimeErrorStore(CleanupMixin):
     """files/chats/last_offset: SQLite рядом с конфигом.
 
     path=None — no-op (страховка: реестр не обязателен для жизни
@@ -666,28 +665,10 @@ class RuntimeErrorStore:
             'CREATE TABLE IF NOT EXISTS repl_history ('
             'seq INTEGER PRIMARY KEY AUTOINCREMENT, '
             "cmd TEXT NOT NULL DEFAULT '')")
-        if fresh:
-            try:
-                security.create_private_dir(os.path.dirname(self._path))
-                security.harden_file(self._path)
-            except OSError:
-                pass        # защита best effort: запись не роняем
+        security.harden_new_db(self._path, fresh)
         return conn
 
     # ---- чистка TTL ---------------------------------------------------------------
-
-    def _maybe_cleanup(self, force=False):
-        """Триггер чистки: стартап (force) либо не чаще раза в
-        _CLEANUP_INTERVAL (прецедент: chat_history)."""
-        if not self._path or not os.path.exists(self._path):
-            self._last_cleanup = time.time()
-            return
-        now = time.time()
-        if (not force
-                and now - self._last_cleanup < _CLEANUP_INTERVAL):
-            return
-        self._cleanup()
-        self._last_cleanup = now
 
     def _cleanup(self):
         """TTL реестра файлов (files_retention_days, п108) + VACUUM.
@@ -695,23 +676,18 @@ class RuntimeErrorStore:
         чатов; offset — одно значение). ≤0 — чистка выключена."""
         if self._retention <= 0:
             return
-        cutoff = time.time() - self._retention * 86400.0
-        deleted = 0
-        try:
-            conn = self._connect()
-            try:
-                cur = conn.execute('DELETE FROM files WHERE ts < ?',
-                                   (cutoff,))
-                deleted = cur.rowcount
-                if deleted:
-                    conn.commit()       # VACUUM вне транзакции
-                    conn.execute('VACUUM')
-                conn.commit()
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('runtime: чистка не удалась: %s', e)
-            return
+        deleted = run_cleanup(
+            _log, 'runtime: чистка не удалась: %s',
+            self._connect, self._purge)
         if deleted:
             _log.info('runtime: удалено старых файлов: %d (%s)',
                       deleted, self._path)
+
+    def _purge(self, conn):
+        """Тело чистки: удаление протухших файлов + VACUUM; возврат —
+        число удалённых записей."""
+        cutoff = time.time() - self._retention * 86400.0
+        cur = conn.execute('DELETE FROM files WHERE ts < ?', (cutoff,))
+        deleted = cur.rowcount
+        commit_vacuum(conn, deleted)
+        return deleted

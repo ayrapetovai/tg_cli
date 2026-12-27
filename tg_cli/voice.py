@@ -15,11 +15,11 @@
 
 import hashlib
 import json
-import subprocess
-import sys
 import time
 import urllib.request
 from pathlib import Path
+
+from .engines import models_dir, module_available, pip_install
 
 ENGINE_PIP = 'faster-whisper'
 DEFAULT_MODEL = 'small'
@@ -45,30 +45,14 @@ def _human(n):
     """Размер для статуса: МБ (≥1 МБ) или КБ."""
     return f'{n >> 20} МБ' if n >= (1 << 20) else f'{n >> 10} КБ'
 
-# pip install — без консольного окна (Windows): демон detached,
-# console-app ребёнок без CREATE_NO_WINDOW всплывает окном на мгновение
-# (тот же класс, что harness_tools._NO_WINDOW). На POSIX 0 — no-op.
-_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-
 
 class VoiceError(Exception):
     """Ошибка распознавания речи (понятное сообщение пользователю)."""
 
 
-def models_dir(config):
-    """Каталог моделей: <каталог конфига>/models (создаётся по мере нужды)."""
-    d = Path(config.path).parent / 'models'
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
 def engine_installed():
     """Доступен ли faster-whisper (без импорта-падения)."""
-    try:
-        import faster_whisper  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    return module_available('faster_whisper')
 
 
 def _marker(config):
@@ -274,15 +258,7 @@ def setup(config, model=None, notify=None):
     """
     m = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
     if not engine_installed():
-        if notify:
-            notify(f'ставлю {ENGINE_PIP} (pip, один раз)...')
-        r = subprocess.run(
-            [sys.executable, '-m', 'pip', 'install', ENGINE_PIP],
-            capture_output=True, text=True, check=False,
-            creationflags=_NO_WINDOW)
-        if r.returncode != 0:
-            tail = (r.stderr or r.stdout or '')[-300:]
-            raise VoiceError(f'pip install {ENGINE_PIP} не удался: {tail}')
+        pip_install(ENGINE_PIP, notify, VoiceError)
     # п131: файлы модели → <models>/<m>/ — собственный загрузчик
     # (чанки, дозакачка, проверка sha256): huggingface_hub не
     # участвует; в память модель грузится при первой транскрипции

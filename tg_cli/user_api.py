@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 
 from . import security
-from .api import TelegramError
+from .api import TelegramError, _demo_fallback_peer
 
 
 class UserApiError(TelegramError):
@@ -1340,10 +1340,7 @@ class MockUserApi:
                     'title': 'Демо-канал'}
             sender = {'id': 444444444, 'first_name': 'Аноним'}
         else:
-            cidv = int(cid) if cid.lstrip('-').isdigit() else cid
-            chat = {'id': cidv, 'type': 'private',
-                    'first_name': f'Чат {cid}'}
-            sender = {'id': 999000111, 'first_name': 'Собеседник'}
+            chat, sender = _demo_fallback_peer(cid)
         self._pending.append({
             'update_id': 600 + n, 'date': int(time.time()),
             'message': {'message_id': 20 + n, 'date': int(time.time()),

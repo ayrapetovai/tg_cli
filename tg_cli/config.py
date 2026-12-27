@@ -250,6 +250,28 @@ def _harness_enabled(h):
     return bool(v)
 
 
+def _harness_param(cfg, key, default, cast):
+    """Числовой параметр harness-секции: cfg может быть не Config
+    (duck-typing make_store/make_scheduler); нет секции/не dict/мусор —
+    default."""
+    h = cfg.harness if hasattr(cfg, 'harness') else {}
+    v = h.get(key, default) if isinstance(h, dict) else default
+    try:
+        return cast(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def harness_int(cfg, key, default):
+    """Целый параметр harness-секции (отсутствие/мусор — default)."""
+    return _harness_param(cfg, key, default, int)
+
+
+def harness_float(cfg, key, default):
+    """Дробный параметр harness-секции (отсутствие/мусор — default)."""
+    return _harness_param(cfg, key, default, float)
+
+
 # Плейсхолдеры шаблона config.template.json (п72): значения в угловых
 # скобках <...> — заполнить ДО запуска. Проверяются только поля-
 # плейсхолдеры шаблона (harness.base_url, harness.model — п106:

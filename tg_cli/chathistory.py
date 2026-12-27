@@ -47,10 +47,11 @@ except ImportError:
 
 from . import security
 from .logging_setup import get_logger
+from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup
 
 _log = get_logger()
 
-_CLEANUP_INTERVAL = 24 * 3600     # чистка не чаще раза в сутки
+# Интервал чистки — в sqlite_util (CleanupMixin)
 _CLEANUP_OVERHEAD = 32 * 1024     # накладные расходы SQLite на файл
 _CLEANUP_ROW_OVERHEAD = 200       # байт на строку (служебные данные)
 
@@ -298,11 +299,9 @@ def _regex_match(record_json, pattern):
     return 0
 
 
-def _reply_to_col(d):
-    """reply_to записи → значение колонки (целое; нет/мусор — None).
-    Колонка — решение владельца 2026-12-20 (миграция из record
-    JSON); в самой записи поле остаётся как было (полный аудит)."""
-    v = (d or {}).get('reply_to')
+def to_int(v):
+    """Значение → целое; None/мусор — None. Общий между модулями:
+    _reply_to_col (поля записей) и аргументы chat_history (agentd_ops)."""
     if v is None:
         return None
     try:
@@ -311,7 +310,14 @@ def _reply_to_col(d):
         return None
 
 
-class ChatHistoryStore:
+def _reply_to_col(d):
+    """reply_to записи → значение колонки (целое; нет/мусор — None).
+    Колонка — решение владельца 2026-12-20 (миграция из record
+    JSON); в самой записи поле остаётся как было (полный аудит)."""
+    return to_int((d or {}).get('reply_to'))
+
+
+class ChatHistoryStore(CleanupMixin):
     """История сообщений чатов: SQLite chat_history.db рядом с
     конфигом (путь разрешается от каталога конфига — прецедент
     harness.session).
@@ -727,12 +733,7 @@ class ChatHistoryStore:
             'CREATE INDEX IF NOT EXISTS idx_ch_mid '
             'ON chat_history (chat_id, message_id)')
         self._migrate_reply_to(conn)
-        if fresh:
-            try:
-                security.create_private_dir(os.path.dirname(self._path))
-                security.harden_file(self._path)
-            except OSError:
-                pass        # защита best effort: запись не роняем
+        security.harden_new_db(self._path, fresh)
         return conn
 
     def _migrate_reply_to(self, conn):
@@ -769,45 +770,22 @@ class ChatHistoryStore:
 
     # ---- чистка старых записей и потолок файла ------------------------------
 
-    def _maybe_cleanup(self, force=False):
-        """Триггер чистки: стартап (force) либо не чаще раза в
-        _CLEANUP_INTERVAL; при превышении потолка файла — немедленно."""
-        if not self._path or not os.path.exists(self._path):
-            self._last_cleanup = time.time()
-            return
-        now = time.time()
-        over = False
-        if self._max_bytes > 0:
-            try:
-                over = os.path.getsize(self._path) > self._max_bytes
-            except OSError:
-                over = False
-        if (not force and not over
-                and now - self._last_cleanup < _CLEANUP_INTERVAL):
-            return
-        self._cleanup()
-        self._last_cleanup = time.time()
-
     def _cleanup(self):
         """Срезка под потолок (самые старые записи первыми) + VACUUM."""
-        deleted = 0
-        try:
-            conn = self._connect()
-            try:
-                if self._max_bytes > 0:
-                    deleted = self._trim_to_limit(conn)
-                if deleted:
-                    conn.commit()       # VACUUM вне транзакции
-                    conn.execute('VACUUM')
-                conn.commit()
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('chat_history: чистка не удалась: %s', e)
-            return
+        deleted = run_cleanup(
+            _log, 'chat_history: чистка не удалась: %s',
+            self._connect, self._purge)
         if deleted:
             _log.info('chat_history: удалено старых записей: %d (%s)',
                       deleted, self._path)
+
+    def _purge(self, conn):
+        """Тело чистки: срезка под потолок + VACUUM; возврат — число
+        удалённых записей."""
+        deleted = (self._trim_to_limit(conn)
+                   if self._max_bytes > 0 else 0)
+        commit_vacuum(conn, deleted)
+        return deleted
 
     def _trim_to_limit(self, conn):
         """Срезка под потолок файла: пока суммарный объём записей не

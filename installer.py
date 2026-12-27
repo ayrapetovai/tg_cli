@@ -86,7 +86,7 @@ REPO_DIR = Path(__file__).resolve().parent
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from tg_cli import __version__, agentd, jsonc, security  # noqa: E402  # pylint: disable=wrong-import-position
+from tg_cli import __version__, agentd, console, jsonc, security  # noqa: E402  # pylint: disable=wrong-import-position
 from tg_cli.commands import CommandError  # noqa: E402  # pylint: disable=wrong-import-position
 from tg_cli.config import (DEFAULT_PATH, HARNESS_DEFAULTS, Config,  # pylint: disable=wrong-import-position
                            find_placeholders, harness_config_error)
@@ -988,11 +988,7 @@ def do_uninstall(config_dir, repo_dir=REPO_DIR, yes=False, dry_run=False):
 
 def main(argv=None):
     # Стабильный UTF-8 вывод в консолях Windows (как в cli.main)
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding='utf-8', errors='replace')
-        except Exception:
-            pass
+    console.force_utf8_streams()
     p = argparse.ArgumentParser(
         prog='installer.py',
         description='Установщик tg-cli: install и uninstall '
