@@ -7879,3 +7879,41 @@ _open_with_chain_fix — test_harness_web). Целевые 14 файлов —
 зелёные. Полная регрессия 71/71. Pylint по изменённым файлам —
 10.00/10, новых предупреждений нет. Долг: 22 → 13 (R0914×13:
 R3×8 agentd, R4×5). Версия 1.48.309→1.48.310.
+
+## п156 (батч R3). R0914: too-many-locals — хелперы семейства
+## agentd (реализовано v1.48.311)
+
+Остаток 8 целей R0914 (семейство agentd_*). Метод как в R1/R2:
+дословный перенос в хелперы; чистые хелперы без self — в
+agentd_util (принцип п152 батч 3); где файл у лимита C0302 —
+перенос в соседний модуль (agentd_harness_turn — ровно 1000 строк).
+
+- agentd_harness_turn.py: _harness_images 16→15: ленивый импорт →
+  from-импорт HARNESS_VISION_MAX_BYTES внутри функции (патч тестом
+  атрибута модуля сохранён — чтение при каждом вызове);
+  _harness_answer 19→15: ask-слоты → _harness_ask_slots
+  (agentd_util); ask_slots/verb/on_activity — инлайн.
+- agentd_interaction.py: _confirm_request 16→15: текст уведомления →
+  _confirm_note (agentd_util).
+- agentd_lifecycle.py: _resolve_forward_private_mirror 18→12:
+  фильтр кандидатов → _mirror_cands (agentd_util; импорт json
+  уехал туда же).
+- agentd_ops_data.py: op_history 26→8: разбор аргументов →
+  _history_opts (dict); рендер строк → _history_messages;
+  построение SearchFilter/SearchExtra осталось в try — конструкторы
+  компилируют regex (ReDoS-страховка RegexTimeout/RegexTooComplex).
+- agentd_ops_main.py: _status_summary 19→9: секция харнеса →
+  _status_harness_lines, строка user-клиента → _status_user_line;
+  _chat_history_live 16→15: fetch — инлайн; _format_chathistory
+  20→10: запись → _format_chathistory_row.
+
+Новые хелперы (счёт локальных): _harness_ask_slots 4, _confirm_note
+4, _mirror_cands 14, _history_opts 12, _history_messages 12,
+_status_harness_lines 12, _status_user_line 3, _format_chathistory_row
+15.
+
+Тесты: white-box не потребовался — перенос дословный, порядок
+валидаций/ошибок сохранён. Полная регрессия 71/71. Pylint по
+изменённым файлам — 10.00/10, новых предупреждений нет.
+Долг: 13 → 5 (R0914×5: R4 — backup, chathistory, security,
+user_api_media, voice). Версия 1.48.310→1.48.311.

@@ -402,28 +402,10 @@ class OpsDataMixin:
         tail = log[-limit:]
         return {'count': len(tail), 'messages': list(reversed(tail))}
 
-    def op_history(self, req):
-        """История чата (персистентный аудит chat_history.db) —
-        чтение для CLI (agent chat-history). В отличие от тула
-        chat_history (форматированная строка для LLM), квитанция —
-        структура: {count, total, messages} — новые сверху; total —
-        всего совпадений под фильтрами (диагностика: «count ==
-        limit» иначе неоднозначно). Поля записи: id (внутренний —
-        курсор before_id), date, chat_id, message_id, author,
-        author_id, out (исходящее ли — Telegram не отдаёт боту его
-        собственные сообщения, их пишет демон), origin (путь
-        отправки), deleted_at, text — ПОЛНЫЙ текст (аудит; кап
-        1000 — только выдача тула), фолбэк на транскрипт
-        голосовых. Фильтры (LLM-ревью 2026-12-20): reply_to — номер
-        сообщения, на который был ответ; media — тип медиа или
-        'any'; before_id — курсор пагинации (id < before_id);
-        regex — query как регулярное выражение (регистр не важен,
-        битый паттерн — CommandError; слишком сложный паттерн —
-        отказ до запуска матча → CommandError, ReDoS-страховка).
-        Харнес выключен — честная ошибка."""
-        if self._store._chathistory is None:
-            raise CommandError('история чата не запущена '
-                               '(harness.enabled=false)')
+    def _history_opts(self, req):
+        """Фильтры запроса истории: разбор аргументов (query/author/
+        since/until/reply_to/before_id/media/regex/limit) с валидацией.
+        Перенос дословный из op_history (п156 R0914)."""
         query = req.get('query')
         query = str(query) if query is not None else None
         author = req.get('author')
@@ -448,28 +430,14 @@ class OpsDataMixin:
             raise CommandError(
                 'history: limit — целое число') from None
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
-        try:
-            filt = chathistory.SearchFilter(
-                query=query, chat=req.get('chat'), author=author,
-                since=since, until=until)
-            extra = chathistory.SearchExtra(reply_to=reply_to,
-                                            media=media,
-                                            before_id=before_id,
-                                            regex=regex)
-            rows = self._store._chathistory.search(filt, extra,
-                                                   limit=limit)
-            total = self._store._chathistory.count(filt, extra)
-        except (chathistory.RegexTimeout,
-                chathistory.RegexTooComplex):
-            # ReDoS-страховка: модель/CLI видят отказ (тайм-аут или
-            # предрегуляную отсечку сложного паттерна), а не пустую
-            # выдачу (решение владельца 2026-12-20; сообщение —
-            # решение владельца 2026-12-21: достаточно тайм-аутного)
-            raise CommandError(
-                f'history: regex — тайм-аут '
-                f'({chathistory.REGEX_TIMEOUT_SEC:g} с): паттерн '
-                'слишком сложный — упрости его или сузь фильтры '
-                '(chat/since/until)') from None
+        return {'query': query, 'author': author, 'since': since,
+                'until': until, 'reply_to': reply_to,
+                'before_id': before_id, 'media': media,
+                'regex': regex, 'limit': limit}
+
+    def _history_messages(self, rows):
+        """Строки поиска → список сообщений квитанции. Перенос
+        дословный из op_history (п156 R0914)."""
         messages = []
         for date, cid, mid, auth, deleted_at, raw, rid in rows:
             try:
@@ -493,6 +461,59 @@ class OpsDataMixin:
                 'deleted_at': deleted_at,
                 'text': str(rec.get('text') or rec.get('transcript')
                             or '')})
+        return messages
+
+    def op_history(self, req):
+        """История чата (персистентный аудит chat_history.db) —
+        чтение для CLI (agent chat-history). В отличие от тула
+        chat_history (форматированная строка для LLM), квитанция —
+        структура: {count, total, messages} — новые сверху; total —
+        всего совпадений под фильтрами (диагностика: «count ==
+        limit» иначе неоднозначно). Поля записи: id (внутренний —
+        курсор before_id), date, chat_id, message_id, author,
+        author_id, out (исходящее ли — Telegram не отдаёт боту его
+        собственные сообщения, их пишет демон), origin (путь
+        отправки), deleted_at, text — ПОЛНЫЙ текст (аудит; кап
+        1000 — только выдача тула), фолбэк на транскрипт
+        голосовых. Фильтры (LLM-ревью 2026-12-20): reply_to — номер
+        сообщения, на который был ответ; media — тип медиа или
+        'any'; before_id — курсор пагинации (id < before_id);
+        regex — query как регулярное выражение (регистр не важен,
+        битый паттерн — CommandError; слишком сложный паттерн —
+        отказ до запуска матча → CommandError, ReDoS-страховка).
+        Харнес выключен — честная ошибка."""
+        if self._store._chathistory is None:
+            raise CommandError('история чата не запущена '
+                               '(harness.enabled=false)')
+        # разбор фильтров — _history_opts (перенос дословный);
+        # построение filt/extra — ЗДЕСЬ, в try: конструкторы компилируют
+        # regex и могут бросить RegexTimeout/RegexTooComplex (ReDoS-
+        # страховка ниже)
+        opts = self._history_opts(req)
+        try:
+            filt = chathistory.SearchFilter(
+                query=opts['query'], chat=req.get('chat'),
+                author=opts['author'], since=opts['since'],
+                until=opts['until'])
+            extra = chathistory.SearchExtra(reply_to=opts['reply_to'],
+                                            media=opts['media'],
+                                            before_id=opts['before_id'],
+                                            regex=opts['regex'])
+            rows = self._store._chathistory.search(filt, extra,
+                                                   limit=opts['limit'])
+            total = self._store._chathistory.count(filt, extra)
+        except (chathistory.RegexTimeout,
+                chathistory.RegexTooComplex):
+            # ReDoS-страховка: модель/CLI видят отказ (тайм-аут или
+            # предрегуляную отсечку сложного паттерна), а не пустую
+            # выдачу (решение владельца 2026-12-20; сообщение —
+            # решение владельца 2026-12-21: достаточно тайм-аутного)
+            raise CommandError(
+                f'history: regex — тайм-аут '
+                f'({chathistory.REGEX_TIMEOUT_SEC:g} с): паттерн '
+                'слишком сложный — упрости его или сузь фильтры '
+                '(chat/since/until)') from None
+        messages = self._history_messages(rows)
         return {'count': len(messages), 'total': total,
                 'messages': messages}
 

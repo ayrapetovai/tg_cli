@@ -18,7 +18,7 @@ from .agentd_util import (HARNESS_ERROR_TEXT, HARNESS_MERGE_HARD_CAP,
                           HARNESS_SEND_RETRY_DELAY,
                           HARNESS_TYPING_SAFETY_CAP, HARNESS_VISION_MIME,
                           _agent_image_info, _chat_not_found,
-                          _msg_plural)
+                          _harness_ask_slots, _msg_plural)
 from .api import TelegramError
 from .harness import (HandleHooks, HandleOpts, LLMError, TurnInterrupted, interrupt_text)
 
@@ -528,9 +528,9 @@ class HarnessTurnMixin:
         на диск ничего не пишется — privacy п58.1 сохраняется).
         """
         # п152 (батч 3, паттерн п55.1): ленивое чтение — тесты
-        # патчат agentd_harness.HARNESS_VISION_MAX_BYTES.
-        from . import agentd_harness
-        HARNESS_VISION_MAX_BYTES = agentd_harness.HARNESS_VISION_MAX_BYTES
+        # патчат agentd_harness.HARNESS_VISION_MAX_BYTES; from-импорт
+        # внутри функции читает атрибут при каждом вызове (п156 R0914)
+        from .agentd_harness import HARNESS_VISION_MAX_BYTES
         self._turn_ctx._harness_media = []   # п58.2: байты только текущего хода
         images, notes = [], []
         for s in (d.get('sources') or [d]):
@@ -801,9 +801,6 @@ class HarnessTurnMixin:
         threading.Thread(target=self._harness_typing, args=(cid, done),
                          daemon=True).start()
         r = None
-        # п64: ask-слот у каждого сообщения пачки свой — ответ уйдёт всем
-        ask_slots = (d.get('ask_slots')
-                     or ([d['ask_slot']] if d.get('ask_slot') else []))
         # Steering (HARNESS.md «Steering»): колбэки steer-inbox для
         # границ шага хода (harness._loop). box — потреблённые записи
         # хода: при откате LLMError restore кладёт их обратно в голову
@@ -839,20 +836,23 @@ class HarnessTurnMixin:
             # границе итерации с тулзами. Гейт: только ход админа
             # (user-роли всегда dialog — решение 2026-12-25).
             # /status до сюда не доходит (п128: команду потребляет
-            # демон до очереди харнеса)
-            verb = getattr(self.cfg, 'harness_verbosity', 'dialog')
-            on_activity = (self._live_summary_hook(cid)
-                           if self._turn_ctx._harness_is_admin
-                           and verb == 'verbose' else None)
+            # демон до очереди харнеса); п156 R0914: verb/on_activity
+            # — инлайн (одноиспользуемые)
             r = self._core.harness.handle(
                 cid, text,
                 opts=HandleOpts(is_admin=bool(d.get('admin')),
                                 author_id=d.get('author_id'),
                                 images=images or None, chat_title=d.get('chat'),
                                 session_key=self._turn_ctx._harness_session_key),
-                hooks=HandleHooks(steer_drain=_steer_drain,
-                                  steer_restore=_steer_restore,
-                                  on_activity=on_activity))
+                hooks=HandleHooks(
+                    steer_drain=_steer_drain,
+                    steer_restore=_steer_restore,
+                    on_activity=(
+                        self._live_summary_hook(cid)
+                        if (self._turn_ctx._harness_is_admin
+                            and getattr(self.cfg, 'harness_verbosity',
+                                        'dialog') == 'verbose')
+                        else None)))
             answer = r.get('text') or ''
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)
@@ -871,18 +871,12 @@ class HarnessTurnMixin:
             done.set()
             self._turn_ctx._harness_media = []   # п58.2: байты не держим после хода
             self._turn_ctx._harness_msg = None   # п58.3: запись хода тоже
-        for slot in ask_slots:
-            # ask (п42): результат уходит сокет-клиенту (CLI). done.set()
-            # ДО _send_answer — CLI не блокируется ретраями доставки в
-            # чат; ход при этом обычный (вариант А: ответ доедет и в
-            # чат). Ветка LLMError: CLI получает ту же ошибку, что чат.
-            # Аномальные сбои (не LLMError) слот не заполняют — CLI
-            # получит timed_out (безопасно by design, п42).
-            slot['result'] = {
-                'text': answer,
-                'iterations': (r or {}).get('iterations'),
-                'usage': (r or {}).get('usage')}
-            slot['done'].set()
+        # п64: ask-слот у каждого сообщения пачки свой — ответ уйдёт
+        # всем; заполнение слотов — _harness_ask_slots (перенос дословный)
+        _harness_ask_slots(
+            d.get('ask_slots')
+            or ([d['ask_slot']] if d.get('ask_slot') else []),
+            answer, r)
         self._harness_deliver(cid, d, r, answer, err)
 
     def _harness_turn_input(self, cid, d):

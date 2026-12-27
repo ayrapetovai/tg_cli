@@ -201,41 +201,54 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                  f'Режим: {mode}, inbox: принято {received}, '
                  f'непрочитанных {unread}']
         if self._core.harness is not None:
-            h = self._core.harness
-            svc = h._usage.service_usage
-            svc_cached = svc.get('cached_tokens') or 0
-            svc_net = max(0, (svc.get('total_tokens') or 0) - svc_cached)
-            lines.append(f'Харнес: {self.cfg.harness_model}, '
-                         f'сессий: {len(h.sessions.chats())}')
-            if h._usage.budget is not None:
-                lines.append(f'Токены сегодня: {h._usage.budget.total_today()} '
-                             f'(кэш {h._usage.budget.cached_today()}), '
-                             f'служебные: {svc_net} (кэш {svc_cached})')
-            # заполненность контекста: этот чат + максимум по сессиям
-            max_pct = 0.0
-            for c in h.sessions.chats():
-                cu = h.context_usage(c)
-                if cu is not None and cu['pct'] > max_pct:
-                    max_pct = cu['pct']
-            u = h.context_usage(f'{cid}:{author_id}'
-                                if author_id is not None else cid)
-            if u is None:
-                u = h.context_usage(cid)
-            if u is not None:
-                lines.append(f'Контекст: этот чат {u["pct"]}% '
-                             f'({u["est"]}/{u["ceiling"]}), '
-                             f'макс {max_pct}%')
-            elif max_pct:
-                lines.append(f'Контекст: макс {max_pct}%')
-            lines.append('Модель: ' + self._model_status_line())
+            lines.extend(self._status_harness_lines(cid, author_id))
         else:
             lines.append('Харнес: выключен')
         if self.cfg.user_login_enabled:
-            state = _USER_STATE_RU.get(self._user._user_state, self._user._user_state)
-            name = (self._user._user_info or {}).get('first_name')
-            lines.append('Пользователь-клиент: ' + state
-                         + (f' ({name})' if name else ''))
+            lines.append(self._status_user_line())
         return '\n'.join(lines)
+
+    def _status_harness_lines(self, cid, author_id):
+        """Харнес-секция сводки /status: модель/сессии, токены,
+        контекст, проба модели. Перенос дословный из _status_summary
+        (п156 R0914)."""
+        h = self._core.harness
+        svc = h._usage.service_usage
+        svc_cached = svc.get('cached_tokens') or 0
+        svc_net = max(0, (svc.get('total_tokens') or 0) - svc_cached)
+        lines = [f'Харнес: {self.cfg.harness_model}, '
+                 f'сессий: {len(h.sessions.chats())}']
+        if h._usage.budget is not None:
+            lines.append(f'Токены сегодня: {h._usage.budget.total_today()} '
+                         f'(кэш {h._usage.budget.cached_today()}), '
+                         f'служебные: {svc_net} (кэш {svc_cached})')
+        # заполненность контекста: этот чат + максимум по сессиям
+        max_pct = 0.0
+        for c in h.sessions.chats():
+            cu = h.context_usage(c)
+            if cu is not None and cu['pct'] > max_pct:
+                max_pct = cu['pct']
+        u = h.context_usage(f'{cid}:{author_id}'
+                            if author_id is not None else cid)
+        if u is None:
+            u = h.context_usage(cid)
+        if u is not None:
+            lines.append(f'Контекст: этот чат {u["pct"]}% '
+                         f'({u["est"]}/{u["ceiling"]}), '
+                         f'макс {max_pct}%')
+        elif max_pct:
+            lines.append(f'Контекст: макс {max_pct}%')
+        lines.append('Модель: ' + self._model_status_line())
+        return lines
+
+    def _status_user_line(self):
+        """Строка «Пользователь-клиент» для сводки /status. Перенос
+        дословный из _status_summary (п156 R0914)."""
+        state = _USER_STATE_RU.get(self._user._user_state,
+                                   self._user._user_state)
+        name = (self._user._user_info or {}).get('first_name')
+        return ('Пользователь-клиент: ' + state
+                + (f' ({name})' if name else ''))
 
     def _model_status_line(self):
         """Живая проба статуса модели для /status (п91): GET
@@ -683,9 +696,11 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
             return None
         filtered = bool(filt.query or filt.author
                         or filt.since is not None or filt.until is not None)
-        fetch = limit * 4 if filtered else limit
         try:
-            msgs = uapi.export_history(filt.chat, limit=fetch)
+            # п156 R0914: fetch — инлайн (одноиспользуемая); окно
+            # limit*4 при фильтрах — см. докстринг
+            msgs = uapi.export_history(
+                filt.chat, limit=limit * 4 if filtered else limit)
         except UserApiError as e:
             raise CommandError(f'chat_history: {e}') from None
         q = str(filt.query).lower() if filt.query else None
@@ -878,27 +893,35 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
             if filt.chat is not None and str(filt.chat) != '':
                 lines.append(CHATHISTORY_NO_MATCH_HINT)
             return '\n'.join(lines)
-        for date, cid, mid, auth, deleted_at, raw, _ in rows:
-            try:
-                rec = json.loads(raw)
-            except (ValueError, TypeError):
-                rec = {}
-            who = auth or rec.get('author') or '?'
-            if rec.get('out'):
-                who += ' [исх.]'
-            line = (f'{_fmt_unix(date)} | чат {cid} | {who} | '
-                    f'#{mid}')
-            if pat:
-                fields = _regex_matched_fields(rec, pat)
-                if fields:
-                    line += f' [match→{",".join(fields)}]'
-            lines.append(line)
-            text = _chathistory_text(rec)
-            if text:
-                lines.append(text)
-            if deleted_at is not None:
-                lines.append(f'[удалено: {_fmt_unix(deleted_at)}]')
+        for row in rows:
+            lines.extend(self._format_chathistory_row(row, pat))
         if len(rows) >= limit:
             lines.append(f'Следующая страница (старее): '
                          f'before_id={rows[-1][6]}')
         return '\n'.join(lines)
+
+    def _format_chathistory_row(self, row, pat):
+        """Одна запись поиска → список строк (заголовок + текст +
+        «[удалено]»). Перенос дословный из _format_chathistory
+        (п156 R0914)."""
+        date, cid, mid, auth, deleted_at, raw = row[:6]
+        try:
+            rec = json.loads(raw)
+        except (ValueError, TypeError):
+            rec = {}
+        who = auth or rec.get('author') or '?'
+        if rec.get('out'):
+            who += ' [исх.]'
+        line = (f'{_fmt_unix(date)} | чат {cid} | {who} | '
+                f'#{mid}')
+        if pat:
+            fields = _regex_matched_fields(rec, pat)
+            if fields:
+                line += f' [match→{",".join(fields)}]'
+        out = [line]
+        text = _chathistory_text(rec)
+        if text:
+            out.append(text)
+        if deleted_at is not None:
+            out.append(f'[удалено: {_fmt_unix(deleted_at)}]')
+        return out

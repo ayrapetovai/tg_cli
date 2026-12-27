@@ -8,6 +8,7 @@ agentd.py 2026-12-22, разгрузка файла — решение влад�
 _harness_offer_common, п152 батч 3). Реэкспорт из agentd.py сохранён:
 agentd.X работает как прежде."""
 
+import json
 import os
 import tempfile
 
@@ -481,3 +482,66 @@ def _harness_offer_common(daemon, cid_s, d, kind):
         daemon.log.info('harness: чат=%s %sсообщение=%s не '
                         'адресовано боту — пропуск',
                         cid_s, kind, d.get('message_id'))
+
+
+def _harness_ask_slots(ask_slots, answer, r):
+    """ask (п42): результат хода в слоты сокет-клиента (CLI).
+    Перенос дословный из _harness_answer (п156 R0914; принцип п152
+    батч 3 — чистый хелпер без self в agentd_util)."""
+    for slot in ask_slots:
+        # done.set() ДО _send_answer — CLI не блокируется
+        # ретраями доставки в чат; ход при этом обычный (вариант
+        # А: ответ доедет и в чат). Ветка LLMError: CLI получает
+        # ту же ошибку, что чат. Аномальные сбои (не LLMError)
+        # слот не заполняют — CLI получит timed_out (безопасно
+        # by design, п42).
+        slot['result'] = {
+            'text': answer,
+            'iterations': (r or {}).get('iterations'),
+            'usage': (r or {}).get('usage')}
+        slot['done'].set()
+
+
+def _confirm_note(kind, chat_label, body, section):
+    """Текст уведомления задачи на подтверждение: с заголовком блока
+    (section — Текст/Медиа/Пересылка/Копия) или без него (None —
+    превью со своей структурой идёт сразу после «В чат:», правка
+    владельца 2026-12-22 для schedule). Перенос дословный из
+    _confirm_request (п156 R0914)."""
+    if section:
+        return (f'⏳ Задача на подтверждение: {kind}\n'
+                f'В чат: {chat_label}\n'
+                f'{section}:\n{body}')
+    return (f'⏳ Задача на подтверждение: {kind}\n'
+            f'В чат: {chat_label}\n'
+            f'{body}')
+
+
+def _mirror_cands(rows, text, media, chat_id):
+    """Кандидаты оригинала из строк зеркала: строгий фильтр (не
+    удалённое, не чат, где пересылка, account='user', совпадение
+    текста/медиа). Перенос дословный из
+    _resolve_forward_private_mirror (п156 R0914)."""
+    cands = []
+    for row in rows or ():
+        try:
+            _date, cid, mid, author, deleted_at, rec_json, _id = row
+        except Exception:
+            continue
+        if deleted_at is not None:
+            continue          # удалённое — реакция не поставить
+        if str(cid) == str(chat_id):
+            continue          # чат, где пересылка — не оригинал
+        try:
+            rec = json.loads(rec_json) if rec_json else {}
+        except Exception:
+            continue
+        if rec.get('account') != 'user':
+            continue          # вид бота — id MTProto в зеркале юзера
+        if text:
+            if rec.get('text') != text:
+                continue
+        elif rec.get('media') != media:
+            continue
+        cands.append((cid, mid, author))
+    return cands

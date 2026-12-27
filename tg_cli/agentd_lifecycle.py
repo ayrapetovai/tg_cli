@@ -3,7 +3,6 @@
 слиты сюда — п152 батч 3, вариант B решения владельца 2026-12-27;
 миксин AgentDaemon). Методы используют состояние демона через self."""
 
-import json
 import os
 import queue
 import sys
@@ -22,7 +21,7 @@ from .agentd_util import (AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
                           FORWARD_MIRROR_WINDOW_SEC, RAW_RING,
                           RESTART_HANDSHAKE_GRACE, SCHED_TASK_MARK,
                           SCHED_TEXT_MARK, SENT_LOG_CAP, _chat_not_found,
-                          _sched_late_note)
+                          _mirror_cands, _sched_late_note)
 from .api import TelegramError
 from .commands import CommandError, _agent_out
 from .config import harness_config_error, token_error
@@ -694,28 +693,7 @@ class LifecycleMixin:
                              'чат=%s сообщение=%s: %s',
                              d.get('chat_id'), d.get('message_id'), e)
             rows = None
-        cands = []
-        for row in rows or ():
-            try:
-                _date, cid, mid, author, deleted_at, rec_json, _id = row
-            except Exception:
-                continue
-            if deleted_at is not None:
-                continue          # удалённое — реакция не поставить
-            if str(cid) == str(d.get('chat_id')):
-                continue          # чат, где пересылка — не оригинал
-            try:
-                rec = json.loads(rec_json) if rec_json else {}
-            except Exception:
-                continue
-            if rec.get('account') != 'user':
-                continue          # вид бота — id MTProto в зеркале юзера
-            if text:
-                if rec.get('text') != text:
-                    continue
-            elif rec.get('media') != media:
-                continue
-            cands.append((cid, mid, author))
+        cands = _mirror_cands(rows, text, media, d.get('chat_id'))
         if len(cands) != 1:
             d['forward_source'] = 'не определён'
             self.log.info('пересылка: зеркало — оригинал не найден '

@@ -16,7 +16,7 @@ from .agentd_util import (CONFIRM_CANCEL_DATA, CONFIRM_OK_DATA,
                           RESTART_CONT_ENV, RESTART_CONT_MARK,
                           RESTART_PORT_MARGIN, RESTART_REPORT_ENV,
                           RESTART_WAIT_ENV, SENT_TEXT_CAP,
-                          _harness_offer_common)
+                          _confirm_note, _harness_offer_common)
 from .api import TelegramError
 from .commands import (BOT_ADMIN_CHAT_COMMANDS, BOT_ADMIN_COMMANDS,
                        CommandError)
@@ -323,22 +323,13 @@ class InteractionMixin:
         # уведомлении нет (решение владельца 2026-12-22: шум —
         # кнопки самодостаточны; команды /ok /cancel работают)
         chat_label = self._chat_label(chat) or str(chat)
-        if section:
-            note = (f'⏳ Задача на подтверждение: {kind}\n'
-                    f'В чат: {chat_label}\n'
-                    f'{section}:\n{body}')
-        else:
-            # без заголовка блока (правка владельца 2026-12-22:
-            # schedule — первое «Задание:» убрано, превью со своей
-            # структурой идёт сразу после «В чат:»)
-            note = (f'⏳ Задача на подтверждение: {kind}\n'
-                    f'В чат: {chat_label}\n'
-                    f'{body}')
         try:
             # reply_markup — JSON-строка (транспорт call — urlencode,
-            # dict ушёл бы repr'ом; стиль commands.py --kb)
+            # dict ушёл бы repr'ом; стиль commands.py --kb); текст
+            # уведомления — _confirm_note (перенос дословный)
             sent = self.api.send_message(
-                confirm_chat, note,
+                confirm_chat,
+                _confirm_note(kind, chat_label, body, section),
                 reply_markup=json.dumps(
                     {'inline_keyboard': [[
                         {'text': '✅ Ок',
