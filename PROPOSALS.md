@@ -7917,3 +7917,37 @@ _status_harness_lines 12, _status_user_line 3, _format_chathistory_row
 изменённым файлам — 10.00/10, новых предупреждений нет.
 Долг: 13 → 5 (R0914×5: R4 — backup, chathistory, security,
 user_api_media, voice). Версия 1.48.310→1.48.311.
+
+## п156 (батч R4). R0914: too-many-locals — остаток целей вне
+## семейства agentd/harness (реализовано v1.48.312)
+
+Остаток 5 целей R0914. Метод как в R1–R3: дословный перенос в
+хелперы; чистые хелперы без self — в соседний модуль (принцип
+п152 батч 3).
+
+- backup.py: restore_data 20→13: классификация записей →
+  _restore_split; запись снимков → _restore_snaps; квитанция →
+  _restore_receipt.
+- chathistory.py: stats 22→11: SQL+аргументы → _stats_sql;
+  выборка строк → _stats_fetch (метод); агрегация →
+  _stats_aggregate.
+- security.py: _check_windows 18→11: обход ACE дакла →
+  _ace_problems.
+- user_api_media.py: poll_results 20→14: отказ с диагностикой →
+  _poll_diag; user_api.py у лимита C0302 (1015/1000 после
+  вставки) — _poll_diag чистая (без self), уехал в
+  user_api_media.py (user_api.py вернулись к 998 строкам);
+  tmedia/tresults инлайн (getattr-дефолт эквивалентен None-guard).
+- voice.py: _http_download 17→15: end и mode инлайн
+  (одноиспользуемые).
+
+Новые хелперы (счёт локальных): _restore_split 2, _restore_snaps
+10, _restore_receipt 6, _stats_sql 6, _stats_aggregate 10,
+_stats_fetch 5, _ace_problems 12, _poll_diag 6.
+
+Тесты: white-box не потребовался — перенос дословный, порядок
+валидаций/ошибок сохранён (test_send_poll покрывает путь
+_poll_diag — «пустой ответ — отказ с диагностикой»). Полная
+регрессия 71/71. Pylint по изменённым файлам — 10.00/10, новых
+предупреждений нет. Долг: 5 → 0 — R0914 закрыт полностью
+(31 цель: R1×9, R2×9, R3×8, R4×5). Версия 1.48.311→1.48.312.

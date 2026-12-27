@@ -126,6 +126,31 @@ class _ACE_HEADER(ctypes.Structure):
 ACCESS_ALLOWED_ACE = 0
 
 
+def _ace_problems(path, base, acl_size, ace_count):
+    """Обход ACE дакла: рискованные SID с опасной маской → список
+    проблем. Перенос дословный из _check_windows (п156 R0914)."""
+    problems = []
+    offset = base + ctypes.sizeof(_ACL_HEADER)
+    end = base + acl_size
+    for _ in range(ace_count):
+        if offset >= end:
+            break
+        hdr = ctypes.cast(offset, ctypes.POINTER(_ACE_HEADER)).contents
+        ace_size = hdr.AceSize
+        if ace_size < 8:
+            break
+        if hdr.AceType == ACCESS_ALLOWED_ACE:
+            mask = ctypes.cast(offset + 4,
+                               ctypes.POINTER(ctypes.c_uint)).contents.value
+            sid = ctypes.string_at(offset + 8, ace_size - 8)
+            who = RISKY_SIDS.get(sid)
+            if who and _mask_is_dangerous(mask):
+                problems.append(
+                    f'{path}: у "{who}" есть доступ на чтение/запись')
+        offset += ace_size
+    return problems
+
+
 def _check_windows(path):
     try:
         advapi32 = ctypes.windll.advapi32
@@ -148,31 +173,14 @@ def _check_windows(path):
         if err != 0:
             return [f'{path}: не удалось прочитать ACL (код {err})']
 
-        problems = []
         try:
             if not dacl.value:
                 # NULL DACL = полный доступ для всех
                 return [f'{path}: отсутствует DACL — полный доступ для всех']
             base = dacl.value
             acl = ctypes.cast(base, ctypes.POINTER(_ACL_HEADER)).contents
-            offset = base + ctypes.sizeof(_ACL_HEADER)
-            end = base + acl.AclSize
-            for _ in range(acl.AceCount):
-                if offset >= end:
-                    break
-                hdr = ctypes.cast(offset, ctypes.POINTER(_ACE_HEADER)).contents
-                ace_size = hdr.AceSize
-                if ace_size < 8:
-                    break
-                if hdr.AceType == ACCESS_ALLOWED_ACE:
-                    mask = ctypes.cast(offset + 4,
-                                       ctypes.POINTER(ctypes.c_uint)).contents.value
-                    sid = ctypes.string_at(offset + 8, ace_size - 8)
-                    who = RISKY_SIDS.get(sid)
-                    if who and _mask_is_dangerous(mask):
-                        problems.append(
-                            f'{path}: у "{who}" есть доступ на чтение/запись')
-                offset += ace_size
+            problems = _ace_problems(path, base, acl.AclSize,
+                                     acl.AceCount)
         finally:
             kernel32.LocalFree.argtypes = [ctypes.c_void_p]
             kernel32.LocalFree.restype = ctypes.c_ulong

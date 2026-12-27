@@ -177,9 +177,9 @@ def _http_download(url, dest, size, opts=None):
     fails = 0
     next_pct = 10
     while pos < size:
-        end = min(pos + _CHUNK, size) - 1
+        # п156 R0914: end — инлайн (одноиспользуемая)
         req = urllib.request.Request(
-            url, headers={'Range': f'bytes={pos}-{end}',
+            url, headers={'Range': f'bytes={pos}-{min(pos + _CHUNK, size) - 1}',
                           'User-Agent': 'tg-cli'})
         try:
             with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
@@ -203,8 +203,9 @@ def _http_download(url, dest, size, opts=None):
             backoff = min(backoff * 2, 30.0)
             continue
         fails = 0
-        mode = 'wb' if full else 'ab'  # 200 (Range проигнорирован) — перезапись
-        with open(dest, mode) as f:
+        # 200 (Range проигнорирован) — перезапись (п156 R0914: mode
+        # инлайн)
+        with open(dest, 'wb' if full else 'ab') as f:
             f.write(data)
         pos = len(data) if full else pos + len(data)
         # Прогресс — только для многочанковых файлов (иначе шум)

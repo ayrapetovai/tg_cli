@@ -13,6 +13,25 @@ from .user_api_base import (UserApiError, _telethon, _tl_text,
                             message_to_dict)
 
 
+def _poll_diag(resp, mid):
+    """Отказ с диагностикой: что реально вернул Telegram (тип
+    ответа + длины/состав векторов). Бросает UserApiError.
+    Перенос дословный из poll_results (п156 R0914; чистая функция —
+    без self, принцип п152 батч 3)."""
+    bits = [type(resp).__name__]
+    ups = getattr(resp, 'updates', None)
+    if ups is not None:
+        names = ', '.join(type(x).__name__ for x in ups[:5])
+        bits.append(f'updates={len(ups)}'
+                    + (f' [{names}]' if names else ''))
+    rmsg = getattr(resp, 'messages', None)
+    if rmsg is not None:
+        bits.append(f'messages={len(rmsg)}')
+    raise UserApiError(
+        f'Telegram не вернул сообщение с результатами '
+        f'опроса #{mid} (ответ: {"; ".join(bits)})')
+
+
 class UserApiMediaMixin:
     """Медиа (отправка/скачивание), результаты опросов, экспорт истории, меню команд, очередь апдейтов.
 
@@ -119,23 +138,11 @@ class UserApiMediaMixin:
         resp = self._tl_call(lambda: self._rt.client(req))
         target = self._poll_find_target(resp, mid, entity)
         if target is None:
-            # отказ с диагностикой: что реально вернул Telegram
-            # (тип ответа + длины/состав векторов)
-            bits = [type(resp).__name__]
-            ups = getattr(resp, 'updates', None)
-            if ups is not None:
-                names = ', '.join(type(x).__name__ for x in ups[:5])
-                bits.append(f'updates={len(ups)}'
-                            + (f' [{names}]' if names else ''))
-            rmsg = getattr(resp, 'messages', None)
-            if rmsg is not None:
-                bits.append(f'messages={len(rmsg)}')
-            raise UserApiError(
-                f'Telegram не вернул сообщение с результатами '
-                f'опроса #{mid} (ответ: {"; ".join(bits)})')
-        tmedia = getattr(target, 'media', None)
-        tresults = (getattr(tmedia, 'results', None)
-                    if tmedia is not None else None)
+            # отказ с диагностикой — _poll_diag (перенос дословный)
+            _poll_diag(resp, mid)
+        # Результаты опроса в медиа сообщения (None-guard избыточен:
+        # getattr(None, 'results', None) = None — п156 R0914:
+        # tmedia/tresults инлайн)
         answers = list(getattr(poll, 'answers', None) or [])
         out = {'question': _tl_text(getattr(poll, 'question', None)),
                'options': [_tl_text(getattr(a, 'text', None))
@@ -146,7 +153,9 @@ class UserApiMediaMixin:
                'public_voters': bool(getattr(poll, 'public_voters',
                                               False)),
                'quiz': bool(getattr(poll, 'quiz', False))}
-        self._poll_fill_results(out, answers, tresults)
+        self._poll_fill_results(
+            out, answers,
+            getattr(getattr(target, 'media', None), 'results', None))
         return out
 
     def export_history(self, chat_id, limit=None):

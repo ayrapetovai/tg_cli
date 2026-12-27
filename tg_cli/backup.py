@@ -288,6 +288,57 @@ def _aside_dir(target, replaced):
     replaced.append(str(target))
 
 
+def _restore_split(infos):
+    """Классификация записей архива: ignored + файлы/снимки
+    (known → file_entries/snap_entries). Перенос дословный из
+    restore_data (п156 R0914)."""
+    known = [(i, i.filename.replace('\\', '/'))
+             for i in infos if _is_known(i.filename.replace('\\', '/'))]
+    return {
+        'ignored': [i.filename for i in infos
+                    if not _is_known(i.filename.replace('\\', '/'))],
+        'file_entries': [(i, n) for i, n in known
+                         if not n.startswith(_SNAP_DIR + '/')],
+        'snap_entries': [(i, n) for i, n in known
+                         if n.startswith(_SNAP_DIR + '/')],
+    }
+
+
+def _restore_snaps(zf, snap_entries, d, replaced, restored):
+    """Запись снимков file_snapshots: каталог в отвод (.bak), затем
+    записи (rel проверен валидацией zip-slip). Перенос дословный из
+    restore_data (п156 R0914)."""
+    if not snap_entries:
+        return
+    snap_dir = d / _SNAP_DIR
+    _aside_dir(snap_dir, replaced)
+    for info, n in snap_entries:
+        rel = n[len(_SNAP_DIR) + 1:]
+        target = snap_dir / rel    # rel проверен: без '..'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(zf.read(info))
+        security.harden_file(target)
+        restored.append(n)
+
+
+def _restore_receipt(src, restored, ignored, replaced):
+    """Квитанция восстановления: пометка о секретах/конфиге +
+    optional replaced/ignored. Перенос дословный из restore_data
+    (п156 R0914)."""
+    note = ('секреты в архив не входят (keyring) — введи заново; '
+            'перезапусти демон (agent serve --detach), чтобы состояние '
+            'подхватилось')
+    if 'config.json' not in restored:
+        note += '; config.json в архиве не было — текущий конфиг не тронут'
+    receipt = {'ok': True, 'path': str(src), 'restored': restored,
+               'note': note}
+    if replaced:
+        receipt['replaced'] = replaced
+    if ignored:
+        receipt['ignored'] = ignored
+    return receipt
+
+
 def restore_data(cfg, src):
     """Восстановить данные демона из архива: src — путь к zip.
 
@@ -310,53 +361,28 @@ def restore_data(cfg, src):
                 raise CommandError(
                     f'архив содержит недопустимый путь: {i.filename} — '
                     'восстановление отклонено')
-        known = [(i, i.filename.replace('\\', '/'))
-                 for i in infos if _is_known(i.filename.replace('\\', '/'))]
-        ignored = [i.filename for i in infos
-                   if not _is_known(i.filename.replace('\\', '/'))]
-        file_entries = [(i, n) for i, n in known
-                        if not n.startswith(_SNAP_DIR + '/')]
-        snap_entries = [(i, n) for i, n in known
-                        if n.startswith(_SNAP_DIR + '/')]
+        # классификация записей — _restore_split (перенос дословный)
+        entries = _restore_split(infos)
         d = _data_dir(cfg)
         security.create_private_dir(d)
         restored = []
         replaced = []
         try:
-            for info, n in file_entries:
+            for info, n in entries['file_entries']:
                 target = _target_path(cfg, d, n)
                 if target is None:      # теоретически: роль не разобрана
-                    ignored.append(n)
+                    entries['ignored'].append(n)
                     continue
                 _aside_file(target, replaced)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(zf.read(info))
                 security.harden_file(target)   # best effort
                 restored.append(n)
-            if snap_entries:
-                snap_dir = d / _SNAP_DIR
-                _aside_dir(snap_dir, replaced)
-                for info, n in snap_entries:
-                    rel = n[len(_SNAP_DIR) + 1:]
-                    target = snap_dir / rel    # rel проверен: без '..'
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(zf.read(info))
-                    security.harden_file(target)
-                    restored.append(n)
+            _restore_snaps(zf, entries['snap_entries'], d, replaced,
+                           restored)
         except OSError as e:
             raise CommandError(
                 f'восстановление прервано: {e} — проверь состояние '
                 'каталога данных (прежние версии отведены в .bak)') \
                 from None
-    note = ('секреты в архив не входят (keyring) — введи заново; '
-            'перезапусти демон (agent serve --detach), чтобы состояние '
-            'подхватилось')
-    if 'config.json' not in restored:
-        note += '; config.json в архиве не было — текущий конфиг не тронут'
-    receipt = {'ok': True, 'path': str(src), 'restored': restored,
-               'note': note}
-    if replaced:
-        receipt['replaced'] = replaced
-    if ignored:
-        receipt['ignored'] = ignored
-    return receipt
+    return _restore_receipt(src, restored, entries['ignored'], replaced)

@@ -347,6 +347,54 @@ def _append_cast_filter(where, args, value, clause, cast):
         pass
 
 
+def _stats_sql(chat, since, until):
+    """SQL агрегатов + аргументы: фильтр чата и since/until (приведение
+    к float — _append_cast_filter). Перенос дословный из stats
+    (п156 R0914)."""
+    where, args = [], []
+    if chat is not None and str(chat) != '':
+        where.append('chat_id = ?')
+        args.append(str(chat))
+    _append_cast_filter(where, args, since, 'date >= ?', float)
+    _append_cast_filter(where, args, until, 'date <= ?', float)
+    # Текст: text, иначе транскрипт голосовых (NULLIF — пустая
+    # строка → NULL, иначе COALESCE не дошёл бы до транскрипта);
+    # reply_text НЕ считаем (это цитата чужого сообщения)
+    sql = ("SELECT author_id, author, date, "
+           "COALESCE(NULLIF(json_extract(record, '$.text'), ''), "
+           "json_extract(record, '$.transcript'), '') AS text "
+           "FROM chat_history")
+    if where:
+        sql += ' WHERE ' + ' AND '.join(where)
+    return sql, args
+
+
+def _stats_aggregate(rows, by_day):
+    """Агрегаты по ключу группы: count/chars/words на группу; день —
+    дата → %Y-%m-%d (битая дата — '—'), автор — автор (ID, '?' если
+    нет). Перенос дословный из stats (п156 R0914)."""
+    groups = {}
+    for aid, auth, date, text in rows:
+        text = text or ''
+        if by_day:
+            try:
+                ts = float(date)
+                key = (time.strftime('%Y-%m-%d',
+                                     time.localtime(ts))
+                       if ts > 0 else '—')
+            except (TypeError, ValueError, OverflowError):
+                key = '—'
+        else:
+            key = (auth or (str(aid) if aid is not None else None)
+                   or '?')
+        g = groups.setdefault(key, {'count': 0, 'chars': 0,
+                                    'words': 0})
+        g['count'] += 1
+        g['chars'] += len(text)
+        g['words'] += len(text.split())
+    return [{'key': k, **v} for k, v in groups.items()]
+
+
 class SearchFilter:
     """Критерии поиска search/count (п155 R0917): что искать (query —
     подстрока в record, регистр не важен, кириллица через casefold),
@@ -682,56 +730,32 @@ class ChatHistoryStore(CleanupMixin):
             limit = max(1, int(limit))
         except (TypeError, ValueError):
             limit = 50
-        where, args = [], []
-        if chat is not None and str(chat) != '':
-            where.append('chat_id = ?')
-            args.append(str(chat))
-        _append_cast_filter(where, args, since, 'date >= ?', float)
-        _append_cast_filter(where, args, until, 'date <= ?', float)
-        # Текст: text, иначе транскрипт голосовых (NULLIF — пустая
-        # строка → NULL, иначе COALESCE не дошёл бы до транскрипта);
-        # reply_text НЕ считаем (это цитата чужого сообщения)
-        sql = ("SELECT author_id, author, date, "
-               "COALESCE(NULLIF(json_extract(record, '$.text'), ''), "
-               "json_extract(record, '$.transcript'), '') AS text "
-               "FROM chat_history")
-        if where:
-            sql += ' WHERE ' + ' AND '.join(where)
-        try:
-            conn = self._connect()
-            try:
-                rows = conn.execute(sql, args).fetchall()
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('chat_history: агрегаты не сработали: %s', e)
+        # SQL+аргументы — _stats_sql; выборка строк — _stats_fetch;
+        # агрегация — _stats_aggregate (перенос дословный, п156 R0914)
+        sql, args = _stats_sql(chat, since, until)
+        rows = self._stats_fetch(sql, args)
+        if rows is None:
             return []
         by_day = str(group_by) == 'day'
-        groups = {}
-        for aid, auth, date, text in rows:
-            text = text or ''
-            if by_day:
-                try:
-                    ts = float(date)
-                    key = (time.strftime('%Y-%m-%d',
-                                         time.localtime(ts))
-                           if ts > 0 else '—')
-                except (TypeError, ValueError, OverflowError):
-                    key = '—'
-            else:
-                key = (auth or (str(aid) if aid is not None else None)
-                       or '?')
-            g = groups.setdefault(key, {'count': 0, 'chars': 0,
-                                        'words': 0})
-            g['count'] += 1
-            g['chars'] += len(text)
-            g['words'] += len(text.split())
-        items = [{'key': k, **v} for k, v in groups.items()]
+        items = _stats_aggregate(rows, by_day)
         if by_day:
             items.sort(key=lambda x: str(x['key']))
         else:
             items.sort(key=lambda x: (-x['count'], str(x['key'])))
         return items[:limit]
+
+    def _stats_fetch(self, sql, args):
+        """Выборка строк агрегатов; ошибка — warning, None (конвейер
+        жив). Перенос дословный из stats (п156 R0914)."""
+        try:
+            conn = self._connect()
+            try:
+                return conn.execute(sql, args).fetchall()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('chat_history: агрегаты не сработали: %s', e)
+            return None
 
     # ---- схема -----------------------------------------------------------------
 
