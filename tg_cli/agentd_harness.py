@@ -7,6 +7,7 @@ HARNESS.md)."""
 
 import os
 import json
+import re
 import time
 import threading
 import base64
@@ -24,6 +25,7 @@ from .agentd_util import (AGENT_TYPING_REFRESH, HARNESS_ERROR_TEXT,
                           HARNESS_SEND_RETRIES, HARNESS_SEND_RETRY_DELAY,
                           HARNESS_TYPING_SAFETY_CAP,
                           HARNESS_VISION_MAX_BYTES, HARNESS_VISION_MIME,
+                          TG_TEXT_CAP,
                           _agent_image_info, _chat_not_found, _msg_plural)
 from .agentd_tools import HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS
 from .harness_proc import shell_tool_name
@@ -118,6 +120,136 @@ def _turn_summary_line(act):
         if phrase not in phrases:
             phrases.append(phrase)
     return ', '.join(phrases) + suffix
+
+
+# ---- дробление длинного текста для sendMessage (п147) -------------------------
+# Границы — по переносам строк; строка длиннее потолка (без переносов —
+# base64, минифицированный код) — жёсткий разрез (_tg_units). Открытые
+# теги на границе закрываются в конце части и открываются заново в
+# начале следующей (многострочный <pre> — блоки кода и таблицы
+# md_to_html — может разрезаться по границе): каждая часть самодостаточна
+# для парсинга Telegram. Вставки — только при границе с открытым стеком;
+# текст без тегов дробление не искажает (''.join частей == оригинал).
+
+# Теги md_to_html (<b>, <i>, <s>, <code>, <pre>, <a href> — с атрибутами
+# class/href): для закрытия/переоткрытия на границах частей.
+_TG_TAG = re.compile(r'</?(?:b|i|s|code|pre|a)(?:\s[^>]*)?>')
+
+
+def _tg_scan(stack, text):
+    """Обновление стека открытых тегов фрагментом (на месте): открывающий
+    тег кладётся, закрывающий снимает верхушку. Вывод конвертера
+    добросовестно вложен (вложенность не поддерживается — md_to_html);
+    непарный закрывающий при пустом стеке пропускается."""
+    for m in _TG_TAG.finditer(text):
+        tok = m.group(0)
+        if tok.startswith('</'):
+            if stack:
+                stack.pop()
+        else:
+            stack.append(tok)
+    return stack
+
+
+def _tg_close(stack):
+    """Закрывающие теги открытых (в обратном порядке): пары <b>…</b>."""
+    return ''.join('</' + re.match(r'</?(\w+)', tok).group(1) + '>'
+                   for tok in reversed(stack))
+
+
+def _tg_units(line, cap):
+    """Строка → куски для упаковки: строка ≤ cap — [строка]; иначе
+    жёсткий разрез по cap, не внутрь <тега> (откат к его '<'); тег
+    длиннее cap — разрез принудительный (куски могут порвать тег —
+    патология: такой тег в сообщение всё равно не влезет)."""
+    if len(line) <= cap:
+        return [line]
+    units = []
+    while len(line) > cap:
+        cut = cap
+        lt = line.rfind('<', 0, cap)
+        if lt > line.rfind('>', 0, cap) and lt > 0:
+            cut = lt          # рез внутри тега — откат к его началу
+        units.append(line[:cut])
+        line = line[cut:]
+    if line:
+        units.append(line)
+    return units
+
+
+def _tg_pieces(text, cap):
+    """Текст → куски для упаковки: переносы строк — отдельными кусками
+    (восстановление склейки), строки длиннее cap — жёсткий разрез
+    (_tg_units)."""
+    pieces = []
+    lines = text.split('\n')
+    for i, line in enumerate(lines):
+        if i:
+            pieces.append('\n')
+        pieces.extend(_tg_units(line, cap))
+    return pieces
+
+
+def _tg_head_fit(piece, budget, stack, tag_safe, avail):
+    """Жёсткий дробый рез куска, не влезающего в свежую часть: самый
+    длинный префикс, влезающий вместе с opens/closes границы (avail —
+    остаток места в части: cap - cur_len; рез не внутрь <тега> —
+    _tg_units). Возврат (head, стек_head, closes_head)."""
+    while True:
+        head = _tg_units(piece, budget)[0]
+        stack_head = _tg_scan(list(stack), head) if tag_safe else []
+        closes_head = len(_tg_close(stack_head))
+        if len(head) + closes_head <= avail or budget <= 1:
+            return head, stack_head, closes_head
+        budget -= 1      # закрытия head больше, чем у куска — жмём
+
+
+def _split_tg_text(text, tag_safe=True, cap=TG_TEXT_CAP):
+    """Текст для sendMessage → части ≤ cap (лимит Telegram — TG_TEXT_CAP).
+
+    Границы — по переносам строк; строка длиннее cap режется жёстко
+    (_tg_units). tag_safe (parse_mode=HTML): открытые теги на границе
+    закрываются в конце части и переоткрываются в начале следующей
+    (многострочный <pre> — код/таблицы — делится на самодостаточные
+    части). Гарантия «часть ≤ cap даже с вставками»: кусок, который не
+    влезает в новую часть вместе с opens/closes, дробится жёстко
+    (_tg_head_fit; префикс — в текущую, остаток — в следующую).
+    Plain-текст (tag_safe=False) — без теговой обработки. Короткий
+    текст — одноэлементный список."""
+    if len(text) <= cap:
+        return [text]
+    pieces = _tg_pieces(text, cap)
+    chunks = []
+    cur = []
+    cur_len = 0
+    stack = []
+    idx = 0
+    while idx < len(pieces):
+        piece = pieces[idx]
+        idx += 1
+        stack_p = _tg_scan(list(stack), piece) if tag_safe else []
+        closes_p = len(_tg_close(stack_p))
+        if cur and cur_len + len(piece) + closes_p > cap:
+            # граница: часть уходит с закрытием открытых тегов;
+            # следующая начинается с переоткрытия
+            chunks.append(''.join(cur) + _tg_close(stack))
+            cur = list(stack)
+            cur_len = sum(map(len, cur))
+        if cur_len + len(piece) + closes_p > cap:
+            # кусок не влезает в свежую часть (opens + кусок + closes):
+            # жёсткий дробный рез — префикс в текущую, остаток в
+            # следующую
+            head, stack_p, closes_p = _tg_head_fit(
+                piece, max(cap - cur_len - closes_p, 1), stack,
+                tag_safe, cap - cur_len)
+            pieces.insert(idx, piece[len(head):])
+            piece = head
+        cur.append(piece)
+        cur_len += len(piece)
+        stack = stack_p
+    if cur:
+        chunks.append(''.join(cur) + _tg_close(stack))
+    return chunks
 
 
 class HarnessMixin:
@@ -1109,9 +1241,15 @@ class HarnessMixin:
     def _send_answer(self, cid, text):
         """Доставка ответа харнеса в чат с ретраями (сетевые сбои Telegram
         transient): при TelegramError повтор через HARNESS_SEND_RETRY_DELAY,
-        всего HARNESS_SEND_RETRIES попыток. Если не вышло — ответ не теряется
-        молча: кладётся в очередь отложенной отправки (tries уже начислен),
-        очередь сама дошлёт через минуту или пометит error в статусе.
+        всего HARNESS_SEND_RETRIES попыток. Длинный текст (> TG_TEXT_CAP —
+        лимит sendMessage Telegram) делится на части по границам строк
+        (_split_tg_text, п147 — инцидент 2026-12-27: постоянный отказ
+        «message is too long» ретраи не лечат): каждая часть — своё
+        сообщение со своим ретраем; недоставленный остаток (начиная
+        с не ушедшей части) уходит в очередь отложенной отправки
+        отдельными записями —
+        ответ не теряется молча, очередь сама дошлёт через минуту или
+        пометит error в статусе.
 
         Markdown-политика как у инструмента send (_md_kwargs): конфиг
         send_md по умолчанию true — ответ модели конвертируется в HTML
@@ -1119,42 +1257,64 @@ class HarnessMixin:
         kwargs, need_md = self._md_kwargs({})
         orig_text = text      # для журнала — оригинал до md-конвертации
         text = self._md_text(text, need_md)
-        delay = HARNESS_SEND_RETRY_DELAY
-        for attempt in range(1, HARNESS_SEND_RETRIES + 1):
-            try:
-                msg = self.api.send_message(cid, text, **kwargs)
-                self._log_sent(cid, msg, orig_text, 'answer')
-                return True
-            except TelegramError as e:
-                self.log.error('harness: не отправлен ответ чат=%s (попытка %s/%s): %s',
-                               cid, attempt, HARNESS_SEND_RETRIES, e)
-                if attempt == 1 and _chat_not_found(e):
-                    # п102 (решение владельца 2026-12-25): отдельная
-                    # пометка — сырой ошибки API недостаточно для
-                    # диагностики; один раз (дальнейшие попытки — та
-                    # же ошибка, шум не нужен)
-                    self.log.warning('harness: чат=%s — chat not found: '
-                                     'чат, вероятно, удалён или бот '
-                                     'исключён', cid)
-                if attempt < HARNESS_SEND_RETRIES:
-                    # 429: серверная пауза (п73.3) — не жать, уважать её
-                    ra = getattr(e, 'retry_after', None)
-                    if ra and ra > delay:
-                        delay = ra
-                    time.sleep(delay)
-                    delay *= 2
-        # Все попытки исчерпаны — страховка через очередь отложенной отправки
-        with self.lock:
-            self.queue.append({
-                'send_at': time.time() + 60,
-                'chat': cid, 'text': text, 'kwargs': dict(kwargs),
-                'tries': 2
-            })
-            # Реестр (п108.2): страховка переживает рестарт
-            self._rt_save_queue()
-        self.log.warning('harness: ответ чат=%s не доставлен, передан в '
-                         'очередь отложенной отправки', cid)
-        return False
+        chunks = _split_tg_text(text,
+                                tag_safe=bool(kwargs.get('parse_mode')))
+        total = len(chunks)
+
+        def _send_chunk(chunk, idx):
+            """Одна часть: цикл ретраев (backoff; 429 retry_after —
+            уважается, п73.3). True — доставлена."""
+            delay = HARNESS_SEND_RETRY_DELAY
+            for attempt in range(1, HARNESS_SEND_RETRIES + 1):
+                try:
+                    msg = self.api.send_message(cid, chunk, **kwargs)
+                    self._log_sent(cid, msg, orig_text if total == 1
+                                   else chunk, 'answer')
+                    return True
+                except TelegramError as e:
+                    self.log.error('harness: не отправлен ответ чат=%s '
+                                   '(попытка %s/%s)%s: %s',
+                                   cid, attempt, HARNESS_SEND_RETRIES,
+                                   f' часть {idx + 1}/{total}'
+                                   if total > 1 else '', e)
+                    if attempt == 1 and _chat_not_found(e):
+                        # п102 (решение владельца 2026-12-25): отдельная
+                        # пометка — сырой ошибки API недостаточно для
+                        # диагностики; один раз (дальнейшие попытки — та
+                        # же ошибка, шум не нужен)
+                        self.log.warning('harness: чат=%s — chat not found: '
+                                         'чат, вероятно, удалён или бот '
+                                         'исключён', cid)
+                    if attempt < HARNESS_SEND_RETRIES:
+                        # 429: серверная пауза (п73.3) — не жать, уважать её
+                        ra = getattr(e, 'retry_after', None)
+                        if ra and ra > delay:
+                            delay = ra
+                        time.sleep(delay)
+                        delay *= 2
+            return False
+
+        for idx, chunk in enumerate(chunks):
+            if _send_chunk(chunk, idx):
+                continue
+            # Часть не ушла (попытки исчерпаны) — остаток (с этой) в
+            # очередь отложенной отправки: по записи на часть (каждая
+            # ≤ TG_TEXT_CAP), порядок сохраняется; доставленные части
+            # не дублируются
+            with self.lock:
+                for rest in chunks[idx:]:
+                    self.queue.append({
+                        'send_at': time.time() + 60,
+                        'chat': cid, 'text': rest,
+                        'kwargs': dict(kwargs),
+                        'tries': 2
+                    })
+                # Реестр (п108.2): страховка переживает рестарт
+                self._rt_save_queue()
+            self.log.warning('harness: ответ чат=%s не доставлен, передан в '
+                             'очередь отложенной отправки', cid)
+            return False
+        return True
 
     def _live_summary_hook(self, cid):
         """п118.1 (решение владельца 2026-12-25): verbose — ЖИВАЯ
