@@ -48,7 +48,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd, harness_tools
 from tg_cli.config import Config, HARNESS_DEFAULTS
-from tg_cli.harness_tools import ToolError, execute
+from tg_cli.harness_tools import ExecOpts, ToolError, execute
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -142,7 +142,7 @@ check('shell: абсолютный workdir вне — разрешён',
 
 # 5. Окружение TGCLI_CHAT_ID (п77: подстановка переменной по платформе
 #    — PS $env:ИМЯ, POSIX $VAR)
-r = execute(SHELL_TOOL, {'command': env_cmd}, WD, chat_id='42')
+r = execute(SHELL_TOOL, {'command': env_cmd}, WD, opts=ExecOpts(chat_id='42'))
 check('shell: TGCLI_CHAT_ID в окружении', '42' in r)
 
 # 6. Ошибочные аргументы
@@ -329,7 +329,7 @@ log.setLevel(logging.INFO)   # в демоне уровень ставит setup
 h = Capture()
 log.addHandler(h)
 try:
-    execute(SHELL_TOOL, {'command': 'echo audit-me'}, WD, chat_id='7')
+    execute(SHELL_TOOL, {'command': 'echo audit-me'}, WD, opts=ExecOpts(chat_id='7'))
 finally:
     log.removeHandler(h)
 check('shell: аудит — запись в журнале (команда, код)',

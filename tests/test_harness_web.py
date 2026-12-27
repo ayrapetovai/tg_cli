@@ -241,7 +241,8 @@ with with_net(resp=FakeResp('<html><body><p>страница</p></body></html>')
 assert 'страница' in out, out
 with with_net(resp=FakeResp(tavily_body, ctype='application/json')):
     out = harness_tools.web_execute('websearch', {'query': 'q'},
-                                    provider='tavily')
+                                    opts=harness_tools.WebOpts(
+                                        provider='tavily'))
 assert json.loads(out)['count'] == 2, out
 try:
     harness_tools.web_execute('bogus', {})
@@ -661,7 +662,12 @@ captured13 = {}
 
 
 def fake_we(name, arguments, **kw):
+    # п155: хвост — холдер opts=WebOpts (демон передаёт его);
+    # фейк извлекает из него allow_private (assertion — тот же)
     captured13.update(kw)
+    opts = kw.get('opts')
+    if opts is not None:
+        captured13['allow_private'] = opts.allow_private
     return 'ok'
 
 

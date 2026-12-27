@@ -67,7 +67,7 @@ from .harness_web import (WEB_FETCH_DEFAULT_CHARS, WEB_FETCH_MAX_BYTES,
                           _open_with_chain_fix, _RedirectRecorder,
                           _resolve_host_addrs, _SsrfBlocked,
                           _tavily_search, _WEBSEARCH_PROVIDERS,
-                          web_execute, web_fetch, web_search)
+                          WebOpts, web_execute, web_fetch, web_search)
 from .logging_setup import get_logger
 
 # Дефолтный лимит поиска glob/grep — как DEFAULT_SEARCH_LIMIT у
@@ -675,19 +675,32 @@ def cd_workdir(arguments, workdir, chat_id=None):
     return json.dumps({'ok': True, 'workdir': new_wd}, ensure_ascii=False)
 
 
-def execute(name, arguments, workdir, chat_id=None,
-            read_line_limit=0, store=None, diff_context=None,
-            diff_enabled=True):
+class ExecOpts:
+    """Опции выполнения для диспетча execute (п155 R0917): chat_id —
+    shell и python (аудит, п113), read_line_limit — только для read
+    (конфиг harness.read_line_limit), store — хранилище снимков
+    (write/edit/snapshots/revert, п35), diff_context/diff_enabled —
+    только для edit (п33, конфиг harness.edit_diff*)."""
+
+    def __init__(self, chat_id=None, read_line_limit=0, store=None,
+                 diff_context=None, diff_enabled=True):
+        self.chat_id = chat_id
+        self.read_line_limit = read_line_limit
+        self.store = store
+        self.diff_context = diff_context
+        self.diff_enabled = diff_enabled
+
+
+def execute(name, arguments, workdir, opts=None):
     """Диспетч файлового инструмента по имени; неизвестное имя —
-    ToolError. chat_id — shell и python;
-    read_line_limit — только для read (конфиг harness.read_line_limit);
-    store — хранилище снимков (write/edit/snapshots/revert, п35);
-    diff_context/diff_enabled — только для edit (п33, конфиг
-    harness.edit_diff*)."""
+    ToolError. Хвост опций — холдер ExecOpts (п155 R0917): chat_id
+    (shell/python), read_line_limit (read), store (снимки),
+    diff_context/diff_enabled (edit)."""
+    opts = opts or ExecOpts()
     key = str(name or '')
     if key == shell_tool_name() or key == 'shell':
         # п113: шелл-тул платформы + совместимый алиас 'shell'
-        return shell_run(arguments, workdir, chat_id=chat_id)
+        return shell_run(arguments, workdir, chat_id=opts.chat_id)
     fn = {'read': read_file, 'write': write_file, 'edit': edit_file,
           'glob': glob_files, 'grep': grep_files,
           'python': python_run,
@@ -701,14 +714,15 @@ def execute(name, arguments, workdir, chat_id=None,
     # таблица вместо цепочки if (п153 R0911); python принимает
     # arguments как есть (строка кода), прочие — args (dict)
     spec = {
-        'python': (arguments, {'chat_id': chat_id}),
-        'cd': (args, {'chat_id': chat_id}),
-        'read': (args, {'line_limit': read_line_limit}),
-        'edit': (args, {'store': store, 'diff_context': diff_context,
-                        'diff_enabled': diff_enabled}),
-        'write': (args, {'store': store}),
-        'snapshots': (args, {'store': store}),
-        'revert': (args, {'store': store}),
+        'python': (arguments, {'chat_id': opts.chat_id}),
+        'cd': (args, {'chat_id': opts.chat_id}),
+        'read': (args, {'line_limit': opts.read_line_limit}),
+        'edit': (args, {'store': opts.store,
+                        'diff_context': opts.diff_context,
+                        'diff_enabled': opts.diff_enabled}),
+        'write': (args, {'store': opts.store}),
+        'snapshots': (args, {'store': opts.store}),
+        'revert': (args, {'store': opts.store}),
     }
     passed, extra = spec.get(key, (args, {}))
     return fn(passed, workdir, **extra)

@@ -31,7 +31,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd, harness_tools
 from tg_cli.config import Config
-from tg_cli.harness_tools import ToolError, execute
+from tg_cli.harness_tools import ExecOpts, ToolError, execute
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -176,12 +176,12 @@ check('edit: diff — контекст вокруг изменения (дефо
       ' one' in r and ' two' in r and ' four' in r and ' six' in r)
 # контекст настраивается
 r = execute('edit', {'path': 'diff.txt', 'oldString': 'THREE',
-                     'newString': '3'}, WD, diff_context=1)
+                     'newString': '3'}, WD, opts=ExecOpts(diff_context=1))
 check('edit: diff_context=1 — один рядок контекста с каждой стороны',
       ' two' in r and ' four' in r and ' five' not in r)
 # выключение
 r = execute('edit', {'path': 'diff.txt', 'oldString': '3',
-                     'newString': 'three'}, WD, diff_enabled=False)
+                     'newString': 'three'}, WD, opts=ExecOpts(diff_enabled=False))
 check('edit: diff_enabled=False — только «Edited»',
       r.startswith('Edited') and '@@' not in r)
 # replaceAll со счётчиком и diff
@@ -195,7 +195,7 @@ big = TMP / 'bigdiff.txt'
 big.write_text('\n'.join(f'line {i}' for i in range(500)) + '\n',
                encoding='utf-8')
 r = execute('edit', {'path': 'bigdiff.txt', 'oldString': 'line 250',
-                     'newString': 'CHANGED'}, WD, diff_context=150)
+                     'newString': 'CHANGED'}, WD, opts=ExecOpts(diff_context=150))
 check('edit: большой diff — усечение с пометкой',
       'truncated' in r and 'read the file' in r)
 
@@ -257,7 +257,7 @@ check('wide: системный файл — читается', r.startswith('1:
 LONG_FILE = TMP / 'long_line.txt'
 LONG_FILE.write_text('short\n' + 'x' * 5000 + '\nend\n', encoding='utf-8')
 r = execute('read', {'path': 'long_line.txt'}, WD,
-            read_line_limit=harness_tools.MAX_LINE_LENGTH)
+            opts=ExecOpts(read_line_limit=harness_tools.MAX_LINE_LENGTH))
 check('read: короткая строка не тронута', r.startswith('1: short'))
 long_shown = [ln for ln in r.splitlines() if ln.startswith('2: ')][0]
 check('read: длинная строка усечена до MAX_LINE_LENGTH с пометкой',
@@ -266,11 +266,11 @@ check('read: длинная строка усечена до MAX_LINE_LENGTH с 
 check('read: строка после длинной читается',
       any(ln.startswith('3: end') for ln in r.splitlines()))
 # лимит — настройка: execute(read_line_limit=N)
-r = execute('read', {'path': 'long_line.txt'}, WD, read_line_limit=100)
+r = execute('read', {'path': 'long_line.txt'}, WD, opts=ExecOpts(read_line_limit=100))
 check('read: read_line_limit=100 — усечение до 100 символов',
       '2: ' + 'x' * 100 + '...(truncated)' in r)
 # 0 — строки целиком (обратная совместимость)
-r = execute('read', {'path': 'long_line.txt'}, WD, read_line_limit=0)
+r = execute('read', {'path': 'long_line.txt'}, WD, opts=ExecOpts(read_line_limit=0))
 check('read: read_line_limit=0 — строка целиком',
       ('2: ' + 'x' * 5000) in r and 'truncated)' not in r.split('3: ')[0])
 # по умолчанию (без аргумента) — 0: строка целиком

@@ -28,7 +28,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 from tg_cli import agentd, file_snapshots, harness_tools
 from tg_cli.config import Config
 from tg_cli.file_snapshots import SnapshotStore
-from tg_cli.harness_tools import ToolError, execute
+from tg_cli.harness_tools import ExecOpts, ToolError, execute
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -70,21 +70,21 @@ ok, msg = st.revert(str(f))
 check('store: откат без снимков — ошибка', not ok and 'снимков нет' in msg)
 
 # 2. write/edit прокидывают store
-r = execute('write', {'path': 'b.txt', 'content': 'one\n'}, WD, store=st)
+r = execute('write', {'path': 'b.txt', 'content': 'one\n'}, WD, opts=ExecOpts(store=st))
 check('write: создание без снимка (файла не было)',
       r.startswith('Created') and '(snapshot' not in r)
-r = execute('write', {'path': 'b.txt', 'content': 'two\n'}, WD, store=st)
+r = execute('write', {'path': 'b.txt', 'content': 'two\n'}, WD, opts=ExecOpts(store=st))
 check('write: перезапись — снимок в результате',
       r.startswith('Wrote') and '(snapshot' in r)
 check('write: файл перезаписан',
       Path(WD, 'b.txt').read_text(encoding='utf-8') == 'two\n')
 r = execute('edit', {'path': 'b.txt', 'oldString': 'two', 'newString': 'three'},
-            WD, store=st)
+            WD, opts=ExecOpts(store=st))
 check('edit: снимок в результате', '(snapshot' in r)
 check('edit: файл изменён',
       Path(WD, 'b.txt').read_text(encoding='utf-8') == 'three\n')
 # откат через инструмент
-r = execute('revert', {'path': 'b.txt'}, WD, store=st)
+r = execute('revert', {'path': 'b.txt'}, WD, opts=ExecOpts(store=st))
 check('revert: инструмент откатил к «two»',
       r.startswith('Reverted') and Path(WD, 'b.txt').read_text(encoding='utf-8') == 'two\n')
 # revert без store — ошибка
@@ -99,13 +99,13 @@ check('write: без store — как раньше (без хвоста)',
       r == f'Created file successfully: {Path(WD, "c.txt")}')
 
 # 3. snapshots: список и сводка
-r = execute('snapshots', {'path': 'b.txt'}, WD, store=st)
+r = execute('snapshots', {'path': 'b.txt'}, WD, opts=ExecOpts(store=st))
 check('snapshots: список снимков файла',
       'snapshots for' in r and 'bytes' in r)
-r = execute('snapshots', {}, WD, store=st)
+r = execute('snapshots', {}, WD, opts=ExecOpts(store=st))
 check('snapshots: сводка хранилища',
       'file snapshots:' in r and 'snapshot(s)' in r)
-r = execute('snapshots', {'path': 'c.txt'}, WD, store=st)
+r = execute('snapshots', {'path': 'c.txt'}, WD, opts=ExecOpts(store=st))
 check('snapshots: файл без снимков — пометка',
       'no snapshots' in r)
 # 3b. stats(): публичный аксессор сводки (хвост п55.6, решение
@@ -155,18 +155,18 @@ check('revert по несуществующему id — ошибка',
 st3 = SnapshotStore(TMP / 'snaps8')
 v = TMP / 'v.txt'
 v.write_text('v1\n', encoding='utf-8')
-execute('write', {'path': str(v), 'content': 'v2\n'}, WD, store=st3)
-execute('write', {'path': str(v), 'content': 'v3\n'}, WD, store=st3)
-r = execute('revert', {'path': str(v)}, WD, store=st3)
+execute('write', {'path': str(v), 'content': 'v2\n'}, WD, opts=ExecOpts(store=st3))
+execute('write', {'path': str(v), 'content': 'v3\n'}, WD, opts=ExecOpts(store=st3))
+r = execute('revert', {'path': str(v)}, WD, opts=ExecOpts(store=st3))
 check('revert: восстановлен последний снимок (v2)',
       r.startswith('Reverted') and v.read_text(encoding='utf-8') == 'v2\n')
-r = execute('revert', {'path': str(v)}, WD, store=st3)
+r = execute('revert', {'path': str(v)}, WD, opts=ExecOpts(store=st3))
 check('revert: «откатить откат» — пре-ревертовое (v3) восстановимо',
       r.startswith('Reverted') and v.read_text(encoding='utf-8') == 'v3\n')
 n_before = len(st3.list_snapshots(str(v)))
 try:
     execute('revert', {'path': str(v), 'snapshot': 'несуществующий'},
-            WD, store=st3)
+            WD, opts=ExecOpts(store=st3))
     check('revert: неверный id — ошибка', False)
 except ToolError as e:
     check('revert: неверный id — ошибка', 'не найден' in str(e))

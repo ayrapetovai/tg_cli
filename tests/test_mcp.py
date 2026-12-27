@@ -28,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tg_cli.mcp import McpClient, McpError
+from tg_cli.mcp import McpClient, McpClientOpts, McpError
 
 TMP = Path(tempfile.gettempdir()) / 'tgcli_mcp_test'
 if TMP.exists():
@@ -136,7 +136,7 @@ def check(name, cond):
 
 def make_client(mode, **kw):
     return McpClient('fake', [sys.executable, str(FAKE)],
-                     env={'FAKE_MCP_MODE': mode}, **kw)
+                     opts=McpClientOpts(env={'FAKE_MCP_MODE': mode}, **kw))
 
 
 # 1. Handshake + tools/list

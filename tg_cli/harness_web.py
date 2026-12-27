@@ -193,6 +193,10 @@ class _RedirectRecorder(urllib.request.HTTPRedirectHandler):
         self.visited = []
         self._allow_private = allow_private
 
+    # Сигнатура продиктована urllib: HTTPRedirectHandler.redirect_request
+    # вызывается стандартной библиотекой позиционно — изменить нельзя
+    # (п155 R0917/R0913 — точечный disable)
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         self.visited.append(newurl)
         _check_url_ssrf(newurl, self._allow_private)
@@ -409,17 +413,34 @@ def web_search(arguments, provider=None, api_key=None, chat_id=None):
                       ensure_ascii=False)
 
 
-def web_execute(name, arguments, provider=None, api_key=None,
-                fetch_max_chars=WEB_FETCH_DEFAULT_CHARS, chat_id=None,
-                allow_private=False):
+class WebOpts:
+    """Опции веб-инструментов для диспетча web_execute (п155
+    R0917): provider/api_key — провайдер websearch (конфиг демона
+    harness.websearch_*), fetch_max_chars — обрезка страницы webfetch,
+    chat_id — чат для аудита, allow_private — разрешение приватных
+    адресов (п51)."""
+
+    def __init__(self, provider=None, api_key=None,
+                 fetch_max_chars=WEB_FETCH_DEFAULT_CHARS, chat_id=None,
+                 allow_private=False):
+        self.provider = provider
+        self.api_key = api_key
+        self.fetch_max_chars = fetch_max_chars
+        self.chat_id = chat_id
+        self.allow_private = allow_private
+
+
+def web_execute(name, arguments, opts=None):
     """Диспетч веб-инструмента по имени (п48): webfetch / websearch.
     Вызывается из agentd._harness_tool (параметры — из конфига
     демона). Неизвестное имя — ToolError."""
+    opts = opts or WebOpts()
     key = str(name or '')
     if key == 'webfetch':
-        return web_fetch(arguments, fetch_max_chars=fetch_max_chars,
-                         chat_id=chat_id, allow_private=allow_private)
+        return web_fetch(arguments, fetch_max_chars=opts.fetch_max_chars,
+                         chat_id=opts.chat_id,
+                         allow_private=opts.allow_private)
     if key == 'websearch':
-        return web_search(arguments, provider=provider, api_key=api_key,
-                          chat_id=chat_id)
+        return web_search(arguments, provider=opts.provider,
+                          api_key=opts.api_key, chat_id=opts.chat_id)
     raise ToolError(f'неизвестный веб-инструмент: {name!r}')

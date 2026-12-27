@@ -39,6 +39,7 @@ from . import harness_tools
 from . import jsonc
 from .commands import CommandError
 from .logging_setup import get_logger
+from .mcp_state import McpClientOpts, McpManagerOpts
 
 PROTOCOL_VERSION = '2025-03-26'
 HANDSHAKE_TIMEOUT = 10.0   # сек: handshake + tools/list (локальный spawn)
@@ -120,14 +121,16 @@ class McpClient:
     (отдельный поток) могут идти параллельно — у каждого запроса
     своя очередь по id."""
 
-    def __init__(self, name, command, env=None, cwd=None,
-                 call_timeout=60.0, on_tools_changed=None):
+    def __init__(self, name, command, opts=None):
         self.name = str(name)
+        # Хвост опций — холдер McpClientOpts (п155 R0917).
+        opts = opts or McpClientOpts()
         # Группировка атрибутов (п154 R0902): конфиг → _spec, соединение
         # → _conn, тулы/очередь → _io; name и _lock — пряыми.
-        self._spec = _McpSpec([str(c) for c in command], dict(env or {}),
-                              cwd, float(call_timeout or 0),
-                              on_tools_changed)
+        self._spec = _McpSpec([str(c) for c in command],
+                              dict(opts.env or {}), opts.cwd,
+                              float(opts.call_timeout or 0),
+                              opts.on_tools_changed)
         self._lock = threading.Lock()
         self._conn = _McpConn()
         self._io = _McpIO()
@@ -525,16 +528,18 @@ class McpManager:
     харнес читает список каждый ход, изменения между ходами видны
     модели. Отказ сервера не останавливает остальные."""
 
-    def __init__(self, servers, call_timeout=60.0, workdir=None,
-                 base_schemas=None, sink=None, retained_path=None):
+    def __init__(self, servers, opts=None):
+        # Хвост опций — холдер McpManagerOpts (п155 R0917).
+        opts = opts or McpManagerOpts()
         # Группировка атрибутов (п154 R0902): конфиг → _cfg, реестр/
         # отложенные тулы → _reg, потоки/синхронизация → _conc; _log —
         # прямым (горячий). Значения и комментарии — дословно в холдерах.
-        self._cfg = _McpCfg(float(call_timeout or 0), workdir,
-                            list(base_schemas or []), sink, time.time())
+        self._cfg = _McpCfg(float(opts.call_timeout or 0), opts.workdir,
+                            list(opts.base_schemas or []), opts.sink,
+                            time.time())
         self._reg = _McpReg({str(k): dict(v or {})
                              for k, v in (servers or {}).items()},
-                            retained_path)
+                            opts.retained_path)
         self._conc = _McpConc()
         self._log = get_logger()
         self._load_retained()
@@ -643,10 +648,11 @@ class McpManager:
                                     else 'connecting'),
                             attempts=attempt_no, error=None)
             client = McpClient(name, srv.get('command') or [],
-                               env=srv.get('env'),
-                               cwd=self._resolve_cwd(srv.get('cwd')),
-                               call_timeout=self._cfg.call_timeout,
-                               on_tools_changed=self._on_tools_changed)
+                               opts=McpClientOpts(
+                                   env=srv.get('env'),
+                                   cwd=self._resolve_cwd(srv.get('cwd')),
+                                   call_timeout=self._cfg.call_timeout,
+                                   on_tools_changed=self._on_tools_changed))
             try:
                 client.start()
             except Exception as e:   # попытка — произвольный код детей;

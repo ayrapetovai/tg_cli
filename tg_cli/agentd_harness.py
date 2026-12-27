@@ -340,11 +340,12 @@ class HarnessMixin:
             return new_wd
         return harness_tools.execute(
             op, arguments, self._harness_cwd(),
-            chat_id=getattr(self._turn_ctx, '_harness_chat', None),
-            read_line_limit=self.cfg.harness_read_line_limit,
-            store=self._store.snapshots,
-            diff_context=self.cfg.harness_edit_diff_context,
-            diff_enabled=self.cfg.harness_edit_diff)
+            opts=harness_tools.ExecOpts(
+                chat_id=getattr(self._turn_ctx, '_harness_chat', None),
+                read_line_limit=self.cfg.harness_read_line_limit,
+                store=self._store.snapshots,
+                diff_context=self.cfg.harness_edit_diff_context,
+                diff_enabled=self.cfg.harness_edit_diff))
 
     def _tool_web(self, op, arguments):
         """Веб-инструмент (webfetch/websearch, п48) — перенос
@@ -362,11 +363,12 @@ class HarnessMixin:
             self._core._web_search_budget.add()
         return harness_tools.web_execute(
             op, arguments,
-            provider=self.cfg.harness_websearch_provider,
-            api_key=self.cfg.harness_websearch_api_key,
-            fetch_max_chars=self.cfg.harness_webfetch_max_chars,
-            chat_id=getattr(self._turn_ctx, '_harness_chat', None),
-            allow_private=self.cfg.harness_webfetch_allow_private)
+            opts=harness_tools.WebOpts(
+                provider=self.cfg.harness_websearch_provider,
+                api_key=self.cfg.harness_websearch_api_key,
+                fetch_max_chars=self.cfg.harness_webfetch_max_chars,
+                chat_id=getattr(self._turn_ctx, '_harness_chat', None),
+                allow_private=self.cfg.harness_webfetch_allow_private))
 
     def _harness_tool(self, name, arguments):
         """Вызов инструмента моделью: имя → op демона, MCP-тул

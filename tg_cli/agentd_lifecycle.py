@@ -26,10 +26,10 @@ from .agentd_util import (AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
 from .api import TelegramError
 from .commands import CommandError, _agent_out
 from .config import harness_config_error, token_error
-from .harness import (CtxOpts, Harness, InstrOpts, LLMClient, RunOpts,
-                      SessionStore, TokenBudget, WebSearchBudget)
+from .harness import (ClientOpts, CtxOpts, Harness, InstrOpts, LLMClient,
+                      RunOpts, SessionStore, TokenBudget, WebSearchBudget)
 from .logging_setup import get_logger as _get_log
-from .mcp import McpManager
+from .mcp import McpManager, McpManagerOpts
 
 
 class LifecycleMixin:
@@ -102,14 +102,14 @@ class LifecycleMixin:
         if _cm:
             _summary_client = LLMClient(
                 self.cfg.harness_base_url, self.cfg.harness_api_key,
-                _cm, temperature=self.cfg.harness_temperature)
+                _cm, opts=ClientOpts(temperature=self.cfg.harness_temperature))
         # Клиент сессии: ручка LLMAbort — жёсткое прерывание
         # блокирующего вызова (п50): /stop закрывает сокет;
         # температура (п57) — дефолт 0.5, харнес всегда шлёт
         _llm_client = LLMClient(
             self.cfg.harness_base_url, self.cfg.harness_api_key,
             self.cfg.harness_model,
-            temperature=self.cfg.harness_temperature)
+            opts=ClientOpts(temperature=self.cfg.harness_temperature))
         self._turn._harness_abort = _llm_client.abort
         self._core.harness = Harness(
             _llm_client,
@@ -165,12 +165,13 @@ class LifecycleMixin:
         # harness.mcp.json, миграция при старте; TTL 30 дней)
         self._core._mcp = McpManager(
             self.cfg.harness_mcp,
-            call_timeout=self.cfg.harness_mcp_call_timeout,
-            workdir=self.cfg.harness_workdir,
-            base_schemas=self._core._tool_schemas,
-            sink=self._core._tool_schemas,
-            retained_path=(Path(self.cfg.path).parent
-                           / 'mcp-config.jsonc'))
+            opts=McpManagerOpts(
+                call_timeout=self.cfg.harness_mcp_call_timeout,
+                workdir=self.cfg.harness_workdir,
+                base_schemas=self._core._tool_schemas,
+                sink=self._core._tool_schemas,
+                retained_path=(Path(self.cfg.path).parent
+                               / 'mcp-config.jsonc')))
         self._core._mcp.start_all()
         # Дневной потолок websearch (п48): счётчик в памяти,
         # сброс при рестарте — как TokenBudget; инструменты

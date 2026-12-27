@@ -40,8 +40,8 @@
 # Имена остаются импортируемыми из harness как прежде; мишени патчей
 # констант ретраев и _retry_after_seconds — в harness_llm (код читает
 # свои глобалы; прецедент п82.1/82.5).
-from .harness_llm import (DEFAULT_TIMEOUT, INTERRUPT_TEXT, LLMAbort,
-                          LLMClient, LLMError, RETRY_AFTER_MAX,
+from .harness_llm import (ClientOpts, DEFAULT_TIMEOUT, INTERRUPT_TEXT,
+                          LLMAbort, LLMClient, LLMError, RETRY_AFTER_MAX,
                           RETRY_ATTEMPTS, RETRY_DELAYS, TurnInterrupted,
                           _cached_tokens, _http_error_text, _http_transport,
                           _interrupt_where, _retry_after_seconds, _usage_int,

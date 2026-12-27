@@ -36,7 +36,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd, harness_tools
 from tg_cli.config import Config
-from tg_cli.harness_tools import ToolError, execute
+from tg_cli.harness_tools import ExecOpts, ToolError, execute
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -184,7 +184,7 @@ check('python: интерпретатор — sys.executable (питон дем�
       sys.executable in r)
 r = execute('python', {'code':
                      'import os; print(os.environ.get('
-                     '"TGCLI_CHAT_ID"))'}, WD, chat_id='42')
+                     '"TGCLI_CHAT_ID"))'}, WD, opts=ExecOpts(chat_id='42'))
 check('python: TGCLI_CHAT_ID в окружении', '42' in r)
 r = execute('python', {'code':
                      'import os; print(os.environ.get('
@@ -243,9 +243,9 @@ h = Capture()
 log.addHandler(h)
 audit_code = "print('audit-me')"
 try:
-    execute('python', {'code': audit_code}, WD, chat_id='7')
+    execute('python', {'code': audit_code}, WD, opts=ExecOpts(chat_id='7'))
     long_code = ('print(1)\n' * 2000) + '# TAIL_MARKER_XYZ\n'
-    execute('python', {'code': long_code}, WD, chat_id='8')
+    execute('python', {'code': long_code}, WD, opts=ExecOpts(chat_id='8'))
 finally:
     log.removeHandler(h)
 start_idx = next((i for i, m in enumerate(records)

@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd, harness_tools
 from tg_cli.harness import (Harness, LLMClient, LLMError, TurnInterrupted, LLMAbort, TokenBudget,
-                            CtxOpts, HandleHooks, HandleOpts, RunOpts)
+                            ClientOpts, CtxOpts, HandleHooks, HandleOpts, RunOpts)
 
 FAILED = []
 TOTAL = 0
@@ -195,7 +195,7 @@ class BlockServer:
 srv = BlockServer()
 ab = LLMAbort()
 c = LLMClient(f'http://127.0.0.1:{srv.port}/v1', 'k', 'm',
-              timeout=5, abort=ab)
+              opts=ClientOpts(timeout=5, abort=ab))
 
 
 def fire_soon():
@@ -223,7 +223,7 @@ srv2 = BlockServer()
 ab2 = LLMAbort()
 ab2.fire()
 c2 = LLMClient(f'http://127.0.0.1:{srv2.port}/v1', 'k', 'm',
-               timeout=5, abort=ab2)
+               opts=ClientOpts(timeout=5, abort=ab2))
 try:
     c2.complete([{'role': 'user', 'content': 'hi'}])
     check('llm-обрыв до запроса: подънят TurnInterrupted', False)

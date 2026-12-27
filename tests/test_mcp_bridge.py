@@ -39,8 +39,8 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 from tg_cli import agentd
 from tg_cli.commands import CommandError
 from tg_cli.config import Config
-from tg_cli.mcp import (MCP_NAME_MAX, McpManager, mcp_tool_name,
-                        result_text, sanitize_name)
+from tg_cli.mcp import (MCP_NAME_MAX, McpManager, McpManagerOpts,
+                        mcp_tool_name, result_text, sanitize_name)
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -194,9 +194,9 @@ check('результат: пустой — пустая строка без ф�
 # 3. McpManager: схемы, sink, disabled, отказ, коллизия
 sink = []
 mgr = McpManager({'fake': {'command': [sys.executable, str(FAKE)]}},
-                 base_schemas=[{'type': 'function',
+                 opts=McpManagerOpts(base_schemas=[{'type': 'function',
                                 'function': {'name': 'base'}}],
-                 sink=sink)
+                 sink=sink))
 mgr.start_all()          # старт асинхронный (фаза 4)
 check('менеджер: sink = встроенные + mcp-схемы',
       wait_mcp(mgr, 3) and
@@ -224,7 +224,7 @@ mgr2 = McpManager({'off': {'command': [sys.executable, '-c', 'pass'],
                            'disabled': True},
                    'bad': {'command': ['tgcli-нет-такого-сервера']},
                    'fake': {'command': [sys.executable, str(FAKE)]}},
-                  sink=sink2)
+                  opts=McpManagerOpts(sink=sink2))
 mgr2.start_all()          # отказ не должен бросать
 check('менеджер: disabled пропуск, отказ — backoff, остальные стартуют',
       wait_mcp(mgr2, 3) and
@@ -234,7 +234,7 @@ mgr2.stop_all()
 sink3 = []
 mgr3 = McpManager({'a.b': {'command': [sys.executable, str(FAKE)]},
                    'a_b': {'command': [sys.executable, str(FAKE)]}},
-                  sink=sink3)
+                  opts=McpManagerOpts(sink=sink3))
 mgr3.start_all()
 # финал: сервер 'a.b' (меньше в сортировке) выиграл — его тулы в
 # реестре под именем mcp__a_b__echo; тулзы 'a_b' пропущены

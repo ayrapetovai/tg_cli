@@ -293,29 +293,45 @@ def _cached_tokens(usage):
     return _usage_int(usage.get('cached_tokens'))
 
 
+class ClientOpts:
+    """Опции вызова LLMClient (п155 R0917): timeout — HTTP-таймаут
+    вызова, transport — транспорт url/payload/timeout -> разобранный
+    ответ (по умолчанию — http.client; в тестах подставляется
+    сценарный), abort — ручка жёсткого прерывания (п50; None — своя),
+    temperature — температура сэмплирования (п57; None — не передавать)."""
+
+    def __init__(self, timeout=DEFAULT_TIMEOUT, transport=None,
+                 abort=None, temperature=None):
+        self.timeout = timeout
+        self.transport = transport
+        self.abort = abort
+        self.temperature = temperature
+
+
 class LLMClient:
     """Клиент OpenAI-совместимого API: chat.completions + инструменты."""
 
-    def __init__(self, base_url, api_key, model,
-                 timeout=DEFAULT_TIMEOUT, transport=None, abort=None,
-                 temperature=None):
+    def __init__(self, base_url, api_key, model, opts=None):
+        # Хвост опций — холдер ClientOpts (п155 R0917); дефолты
+        # дословно из старой сигнатуры.
+        opts = opts or ClientOpts()
         self.base_url = (base_url or '').rstrip('/')
         self.api_key = api_key
         self.model = model
-        self.timeout = timeout
+        self.timeout = opts.timeout
         # Температура сэмплирования (п57): None — не передавать
         # (серверный дефолт endpoint); значение — поле payload
         # каждого вызова (компактификация наследует)
-        self.temperature = temperature
+        self.temperature = opts.temperature
         # Жёсткое прерывание вызова (п50): ручка демона — fire()
         # закрывает сокет блокирующего вызова. Не задана — своя
         # (клиент живёт без прерывания: fire некому позвать)
-        self.abort = abort if abort is not None else LLMAbort()
+        self.abort = opts.abort if opts.abort is not None else LLMAbort()
         # transport(url, payload, timeout) -> разобранный ответ (dict);
         # по умолчанию — http.client; в тестах подставляется сценарный
-        self._transport = transport or partial(_http_transport,
-                                               api_key=api_key,
-                                               abort=self.abort)
+        self._transport = opts.transport or partial(_http_transport,
+                                                   api_key=api_key,
+                                                   abort=self.abort)
 
     def complete(self, messages, tools=None, effort=None):
         """Один вызов модели. Нормализованный ответ:

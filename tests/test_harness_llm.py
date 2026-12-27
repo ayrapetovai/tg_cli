@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # клиент LLM переехал в harness_llm (п82.2): мишени патчей констант
 # ретраев — там; из harness имена работают через реэкспорт
 import tg_cli.harness_llm as llm_mod
-from tg_cli.harness import (LLMClient, LLMError, LLMAbort,
+from tg_cli.harness import (ClientOpts, LLMClient, LLMError, LLMAbort,
                             TurnInterrupted)
 
 FAILED = []
@@ -59,10 +59,10 @@ MSG = lambda **kw: {'choices': [{'message': kw}]}  # noqa: E731
 # --- 1. Контракт нормализации (сценарный транспорт) --------------------------
 
 # 1a. Текстовый ответ
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {'content': 'привет'}}],
      'usage': {'prompt_tokens': 10, 'completion_tokens': 5,
-               'total_tokens': 15}}))
+               'total_tokens': 15}})))
 r = c.complete([{'role': 'user', 'content': 'hi'}])
 check('текст: text нормализован', r['text'] == 'привет')
 check('текст: tool_calls пуст', r['tool_calls'] == [])
@@ -71,13 +71,13 @@ check('текст: usage разобран',
                      'total_tokens': 15, 'cached_tokens': 0})
 
 # 1b. tool_calls: валидный JSON-строка аргументов -> dict
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {
         'content': None,
         'tool_calls': [{'id': 'call_1',
                         'function': {'name': 'send',
                                      'arguments': '{"chat": 1, "text": "привет"}'}}],
-    }}]}))
+    }}]})))
 r = c.complete([{'role': 'user', 'content': 'hi'}])
 check('tool_calls: текст None при вызове инструмента', r['text'] is None)
 check('tool_calls: id/name разобраны',
@@ -87,29 +87,29 @@ check('tool_calls: arguments — dict',
       r['tool_calls'][0]['arguments'] == {'chat': 1, 'text': 'привет'})
 
 # 1c. tool_calls: кривой JSON в arguments — остаётся строкой
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {
         'tool_calls': [{'id': 'c', 'function': {'name': 'f',
-                                                'arguments': '{сломалось'}}]}}]}))
+                                                'arguments': '{сломалось'}}]}}]})))
 r = c.complete([])
 check('tool_calls: кривой JSON — строка сохранена',
       r['tool_calls'][0]['arguments'] == '{сломалось')
 
 # 1d. content — список частей (некоторые провайдеры)
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {'content': [{'text': 'раз '},
-                                          {'text': 'два'}]}}]}))
+                                          {'text': 'два'}]}}]})))
 r = c.complete([])
 check('content-список: части склеены', r['text'] == 'раз два')
 
 # 1e. Пустой/отсутствующий контент (tool-call без текста) — None
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
-    MSG(content='   ')))
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
+    MSG(content='   '))))
 check('пустой текст: None', c.complete([])['text'] is None)
 
 # 1f. Ошибка провайдера в ответе 200
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
-    {'error': {'message': 'moderation blocked'}}))
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
+    {'error': {'message': 'moderation blocked'}})))
 try:
     c.complete([])
     check('ошибка в 200: LLMError', False)
@@ -118,21 +118,21 @@ except LLMError as e:
           'moderation blocked' in str(e))
 
 # 1g. Пустые choices / не-dict / мусор в usage
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted({'choices': []}))
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted({'choices': []})))
 try:
     c.complete([])
     check('пустые choices: LLMError', False)
 except LLMError:
     check('пустые choices: LLMError', True)
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted('мусор'))
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted('мусор')))
 try:
     c.complete([])
     check('ответ-мусор: LLMError', False)
 except LLMError:
     check('ответ-мусор: LLMError', True)
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {'content': 'x'}}],
-     'usage': {'prompt_tokens': 'много', 'total_tokens': None}}))
+     'usage': {'prompt_tokens': 'много', 'total_tokens': None}})))
 r = c.complete([])
 check('usage-мусор: нули', r['usage']['prompt_tokens'] == 0
       and r['usage']['total_tokens'] == 0
@@ -141,47 +141,47 @@ check('usage-мусор: нули', r['usage']['prompt_tokens'] == 0
 # 1g-б. Кэш-чтения промпта (п71): формат нашего сервера
 # (prompt_tokens_details.cached_tokens), фолбэк на верхний уровень,
 # отсутствие — ноль, зажим не больше prompt_tokens
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {'content': 'x'}}],
      'usage': {'prompt_tokens': 100, 'completion_tokens': 5,
                'total_tokens': 105,
-               'prompt_tokens_details': {'cached_tokens': 90}}}))
+               'prompt_tokens_details': {'cached_tokens': 90}}})))
 r = c.complete([])
 check('кэш: prompt_tokens_details разобран',
       r['usage']['cached_tokens'] == 90)
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {'content': 'x'}}],
      'usage': {'prompt_tokens': 50, 'completion_tokens': 2,
-               'total_tokens': 52, 'cached_tokens': 40}}))
+               'total_tokens': 52, 'cached_tokens': 40}})))
 r = c.complete([])
 check('кэш: фолбэк на верхний уровень',
       r['usage']['cached_tokens'] == 40)
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {'content': 'x'}}],
      'usage': {'prompt_tokens': 30, 'completion_tokens': 3,
-               'total_tokens': 33}}))
+               'total_tokens': 33}})))
 r = c.complete([])
 check('кэш: нет поля — ноль', r['usage']['cached_tokens'] == 0)
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {'content': 'x'}}],
      'usage': {'prompt_tokens': 20, 'completion_tokens': 1,
                'total_tokens': 21,
-               'prompt_tokens_details': {'cached_tokens': 999}}}))
+               'prompt_tokens_details': {'cached_tokens': 999}}})))
 r = c.complete([])
 check('кэш: зажим не больше prompt_tokens',
       r['usage']['cached_tokens'] == 20)
-c = LLMClient('http://x/v1', 'k', 'm', transport=scripted(
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
     {'choices': [{'message': {'content': 'x'}}],
      'usage': {'prompt_tokens': 20, 'completion_tokens': 1,
                'total_tokens': 21,
-               'prompt_tokens_details': 'мусор'}}))
+               'prompt_tokens_details': 'мусор'}})))
 r = c.complete([])
 check('кэш: мусор в details — ноль',
       r['usage']['cached_tokens'] == 0)
 
 # 1h. Транспорт бросает не-LLMError — обёртка в LLMError (демон жив)
 c = LLMClient('http://x/v1', 'k', 'm',
-              transport=scripted(exc=RuntimeError('внезапное')))
+              opts=ClientOpts(transport=scripted(exc=RuntimeError('внезапное'))))
 try:
     c.complete([])
     check('сбой транспорта: обёртка LLMError', False)
@@ -197,19 +197,19 @@ def capture_transport(url, payload, timeout):
     return MSG(content='ok')
 
 
-c = LLMClient('http://x/v1', 'k', 'm', transport=capture_transport,
-              temperature=0.5)
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=capture_transport,
+              temperature=0.5))
 c.complete([{'role': 'user', 'content': 'hi'}])
 check('п57: температура задана — поле в payload',
       seen_payloads[-1].get('temperature') == 0.5)
-c = LLMClient('http://x/v1', 'k', 'm', transport=capture_transport)
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=capture_transport))
 c.complete([{'role': 'user', 'content': 'hi'}])
 check('п57: температура не задана — поля в payload нет',
       'temperature' not in seen_payloads[-1])
 
 # 1j. Уровень усилия размышлений (п111): поле payload — только когда
 #     effort передан (значение вычисляет харнес: лишь ходы админа)
-c = LLMClient('http://x/v1', 'k', 'm', transport=capture_transport)
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=capture_transport))
 c.complete([{'role': 'user', 'content': 'hi'}], effort='high')
 check('п111: effort передан — поле reasoning_effort в payload',
       seen_payloads[-1].get('reasoning_effort') == 'high')
@@ -328,7 +328,7 @@ try:
     seen_before = len(STATE['seen'])
     t0 = time.time()
     try:
-        LLMClient(BASE, 'k', 'm', timeout=0.3).complete([])
+        LLMClient(BASE, 'k', 'm', opts=ClientOpts(timeout=0.3)).complete([])
         check('таймаут: LLMError', False)
     except LLMError as e:
         check('таймаут: понятная ошибка', 'таймаут' in str(e))
@@ -367,7 +367,7 @@ try:
             raise LLMError('сбой соединения: временный', retryable=True)
         return MSG(content='после ретрая')
 
-    c = LLMClient('http://x/v1', 'k', 'm', transport=flaky33)
+    c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=flaky33))
     r = c.complete([])
     check('3a. ретрай: успех на 2-й попытке',
           r['text'] == 'после ретрая' and len(calls33) == 2)
@@ -381,7 +381,7 @@ try:
         raise LLMError('HTTP 503 (провайдер временно недоступен)',
                        status=503, retryable=True)
 
-    c = LLMClient('http://x/v1', 'k', 'm', transport=dead33)
+    c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=dead33))
     try:
         c.complete([])
         check('3b. исчерпание: LLMError', False)
@@ -399,7 +399,7 @@ try:
         raise LLMError('HTTP 401 (ключ отклонён провайдером)',
                        status=401, retryable=False)
 
-    c = LLMClient('http://x/v1', 'k', 'm', transport=auth33)
+    c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=auth33))
     try:
         c.complete([])
         check('3c. 401: LLMError', False)
@@ -413,7 +413,7 @@ try:
         calls33d.append(1)
         raise TurnInterrupted('llm')
 
-    c = LLMClient('http://x/v1', 'k', 'm', transport=stop33)
+    c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=stop33))
     try:
         c.complete([])
         check('3d. прерывание: пройдёт насквозь', False)
@@ -428,7 +428,7 @@ try:
         calls33e.append(1)
         raise RuntimeError('внезапное')
 
-    c = LLMClient('http://x/v1', 'k', 'm', transport=weird33)
+    c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=weird33))
     try:
         c.complete([])
         check('3e. не-LLMError: обёртка', False)
@@ -449,7 +449,7 @@ try:
 
     llm_mod.RETRY_DELAYS = (99.0, 99.0)
     t0 = time.time()
-    c = LLMClient('http://x/v1', 'k', 'm', transport=ra33)
+    c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=ra33))
     r = c.complete([])
     check('3f. Retry-After уважается (план backoff не сработал)',
           r['text'] == 'ok' and time.time() - t0 < 5.0)
@@ -463,8 +463,8 @@ try:
         ab33.fire()   # /stop успел прилететь до паузы
         raise LLMError('сбой соединения: временный', retryable=True)
 
-    c = LLMClient('http://x/v1', 'k', 'm', transport=flaky_stop33,
-                  abort=ab33)
+    c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=flaky_stop33,
+                  abort=ab33))
     try:
         c.complete([])
         check('3g. /stop в паузе: TurnInterrupted', False)

@@ -7742,3 +7742,67 @@ handle/_loop мельче, но всё ещё >15: 30/15 → 24/15, 26/15 →
 (вызов handle и импорт сжаты — модуль снова 1000/1000). Долг:
 62 → 49 (R0913×9, R0917×9, R0914×31). Тесты: полная регрессия
 71/71. Версия 1.48.306→1.48.307.
+
+## п155 (батч 6). R0917: too-many-positional-arguments — группировка аргументов в объекты (MCP/LLM/jsonc/voice + special) (реализовано v1.48.308)
+
+Батч 6 (MCP/LLM/jsonc/voice + special):
+- LLMClient.__init__: хвост (timeout/transport/abort/temperature) →
+  ClientOpts (4 поля, обычный класс, harness_llm.py);
+  __init__(base_url, api_key, model, opts=None) — 4 позиционных
+  (было 7). Вызывающие: agentd_lifecycle ×2 (клиент сессии и
+  суммаризации). Реэкспорт фасада harness.py.
+- harness_tools.execute: хвост (chat_id/read_line_limit/store/
+  diff_context/diff_enabled) → ExecOpts (5, обычный):
+  execute(name, arguments, workdir, opts=None) — 4 (было 8).
+  Вызывающий: agentd_harness._tool_files.
+- harness_web.web_execute: хвост (provider/api_key/
+  fetch_max_chars/chat_id/allow_private) → WebOpts (5, обычный):
+  web_execute(name, arguments, opts=None) — 3 (было 7).
+  Вызывающий: agentd_harness._tool_web; реэкспорт через
+  harness_tools (имена веб-модуля — как прежде).
+- McpClient.__init__: хвост (env/cwd/call_timeout/on_tools_changed)
+  → McpClientOpts (4, обычный): __init__(name, command, opts=None) —
+  3 (было 6). Вызывающий: супервайзер mcp.
+- McpManager.__init__: хвост (call_timeout/workdir/base_schemas/
+  sink/retained_path) → McpManagerOpts (5, обычный): __init__(servers,
+  opts=None) — 2 (было 6). Вызывающий: agentd_lifecycle.
+  Холдеры — в новом модуле mcp_state.py: в mcp.py нет бюджета на
+  холдеры (C0302: 993/1000 строк); прецедент — harness_state.py
+  (батч 5).
+- voice._http_download: хвост (sha256/notify/desc) → DownloadOpts
+  (3, обычный): _http_download(url, dest, size, opts=None) — 4
+  (было 6). Вызывающий: _ensure_model_files.
+- jsonc._Member.__init__: span-вариант (решение владельца
+  2026-12-27): __init__(key, value, node, span) — 4 позиционных
+  (было 7); _MemberSpan создаётся на вызове (parse_obj) — он и так
+  аллоцировался внутри __init__, дополнительных аллокаций на
+  хот-пути нет. Причина выбора: R0913 считает и keyword-only
+  аргументы (проверено эмпирически) — keyword-only не закрывал
+  R0913.
+- jsonc.Document._merge: хвост (add_comment/added/removed) →
+  _MergeCtx (приватный, __slots__, 3 поля): _merge(obj, cur,
+  desired, path, ctx) — 5 (было 7); ctx передаётся рекурсией
+  как есть. Вызывающие: set, sync_text.
+- _RedirectRecorder.redirect_request (harness_web): точечный
+  disable R0913+R0917 — сигнатура продиктована urllib
+  (HTTPRedirectHandler.redirect_request вызывается стандартной
+  библиотекой позиционно, изменить нельзя).
+- R0917: 9 → 0; R0913 тех же девяти функций → 0. Все холдеры ≤5
+  полей — обычные классы (dataclass не потребовался).
+
+Тесты: white-box — скрипт-конвертер (64 вызова в 8 файлах:
+LLMClient ×28, McpManager ×13 (resilience 10 + bridge 3), execute
+×23 (filetools/python/snapshots/shell), McpClient make_client;
+BOM/EOL сохранены); вручную: _http_download ×4 + фейк _fake_dl
+(test_voice_download — sha256 из DownloadOpts), web_execute +
+фейк fake_we (test_harness_web — allow_private из WebOpts,
+assertion сохранён); test_harness_search/test_cd_tool/test_no_window/
+test_harness_vision — вызовы без хвоста, не тронуты.
+
+Проверки: pylint по изменённым — новых предупреждений нет; R0914:
+voice._http_download мельче 19/15 → 17/15, остальные — существующие
+(те же функции, сдвиг строк: harness_llm 16/15, harness_web 17/15,
+harness_tools 20/15 + 16/15, agentd_lifecycle 18/15). Долг:
+49 → 31 (R0913×0, R0917×0, R0914×31). R0913/R0917 закрыты — цель
+п155 достигнута. Тесты: полная регрессия 71/71. Версия
+1.48.307→1.48.308.

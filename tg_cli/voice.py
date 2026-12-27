@@ -135,7 +135,19 @@ def _verify_sha256(dest, sha256, desc):
                          'файл удалён, запусти voice setup повторно')
 
 
-def _http_download(url, dest, size, sha256=None, notify=None, desc=''):
+class DownloadOpts:
+    """Опции загрузки _http_download (п155 R0917): sha256 —
+    контрольная сумма (LFS-файлы; несовпадение — файл удалён),
+    notify — callback прогресса, desc — описание файла в сообщениях
+    и ошибках."""
+
+    def __init__(self, sha256=None, notify=None, desc=''):
+        self.sha256 = sha256
+        self.notify = notify
+        self.desc = desc
+
+
+def _http_download(url, dest, size, opts=None):
     """Файл → dest (п131, собственный загрузчик):
 
     - чанки по _CHUNK байт (Range) — короткие запросы: зависание
@@ -148,7 +160,10 @@ def _http_download(url, dest, size, sha256=None, notify=None, desc=''):
       нуля);
     - проверка sha256 (LFS-файлы): несовпадение — файл удалён,
       VoiceError (повтор setup — закачка с нуля).
+
+    Хвост опций — холдер DownloadOpts (п155 R0917).
     """
+    opts = opts or DownloadOpts()
     if size <= 0:                      # пустой файл — создать/обнулить
         dest.write_bytes(b'')
         return
@@ -174,7 +189,7 @@ def _http_download(url, dest, size, sha256=None, notify=None, desc=''):
             fails += 1
             if fails > _RETRIES:
                 raise VoiceError(
-                    f'{desc}: закачка не удалась после {_RETRIES} '
+                    f'{opts.desc}: закачка не удалась после {_RETRIES} '
                     f'повторов ({type(e).__name__}: {e}) — дозакачка: '
                     'запусти voice setup повторно') from e
             time.sleep(backoff)
@@ -183,7 +198,7 @@ def _http_download(url, dest, size, sha256=None, notify=None, desc=''):
         if not data:                   # пустой чанк — тоже сбой (повтор)
             fails += 1
             if fails > _RETRIES:
-                raise VoiceError(f'{desc}: сервер вернул пустой чанк')
+                raise VoiceError(f'{opts.desc}: сервер вернул пустой чанк')
             time.sleep(backoff)
             backoff = min(backoff * 2, 30.0)
             continue
@@ -193,13 +208,13 @@ def _http_download(url, dest, size, sha256=None, notify=None, desc=''):
             f.write(data)
         pos = len(data) if full else pos + len(data)
         # Прогресс — только для многочанковых файлов (иначе шум)
-        if size and notify and size >= _CHUNK:
+        if size and opts.notify and size >= _CHUNK:
             pct = pos * 100 // size
             if pct >= next_pct:
-                notify(f'{desc}: {pct}% '
-                       f'({_human(pos)}/{_human(size)})')
+                opts.notify(f'{opts.desc}: {pct}% '
+                            f'({_human(pos)}/{_human(size)})')
                 next_pct = pct + 10
-    _verify_sha256(dest, sha256, desc)
+    _verify_sha256(dest, opts.sha256, opts.desc)
 
 
 def _ensure_model_files(config, m, notify=None):
@@ -226,8 +241,9 @@ def _ensure_model_files(config, m, notify=None):
             notify(f'{f["path"]}: скачиваю ({_human(f["size"])})...')
         d.mkdir(parents=True, exist_ok=True)
         _http_download(f'{HF_API}/{repo}/resolve/main/{f["path"]}',
-                       dest, f['size'], sha256=f.get('sha256'),
-                       notify=notify, desc=f['path'])
+                       dest, f['size'],
+                       opts=DownloadOpts(sha256=f.get('sha256'),
+                                         notify=notify, desc=f['path']))
     return d
 
 

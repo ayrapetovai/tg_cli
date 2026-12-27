@@ -43,7 +43,7 @@ from tg_cli import mcp as mcp_mod
 from tg_cli.commands import CommandError
 from tg_cli.config import Config
 from tg_cli.logging_setup import get_logger
-from tg_cli.mcp import McpManager
+from tg_cli.mcp import McpManager, McpManagerOpts
 from tg_cli import secrets_store  # noqa: E402
 
 # Токен демона — только keyring (п106): инъекция в хранилище процесса
@@ -157,7 +157,7 @@ RET.write_text('// отложенные тулзы (тест JSONC)\n'
 sink = []
 mgr = McpManager({'live': {'command': ['tgcli-нет']},
                   'stale': {'command': ['tgcli-нет']}},
-                 retained_path=RET, sink=sink)
+                 opts=McpManagerOpts(retained_path=RET, sink=sink))
 check('retained: JSONC (комментарии) — схемы видны до соединений, '
       'протухшее выбито',
       [s['function']['name'] for s in sink] == ['mcp__live__echo'])
@@ -170,7 +170,7 @@ except CommandError as e:
 mgr.stop_all()
 
 RET.write_text('-totalный мусор {{{', encoding='utf-8')
-mgr = McpManager({}, retained_path=RET)
+mgr = McpManager({}, opts=McpManagerOpts(retained_path=RET))
 check('retained: битый файл — пусто, без падения',
       mgr.tool_count == 0)
 mgr.stop_all()
@@ -183,7 +183,7 @@ RET3.write_text(json.dumps(
 sink = []
 mgr = McpManager({'off': {'command': ['tgcli-нет'], 'disabled': True},
                   'a': {'command': ['tgcli-нет']}},
-                 retained_path=RET3, sink=sink)
+                 opts=McpManagerOpts(retained_path=RET3, sink=sink))
 check('retained: disabled-сервер — схемы не воскрешаем',
       [s['function']['name'] for s in sink] == ['mcp__a__echo'])
 mgr.stop_all()
@@ -194,7 +194,7 @@ RET4 = TMP / 'retained_two.json'
 sink = []
 mgr = McpManager({'srv1': {'command': [sys.executable, str(FAKE)]},
                   'srv2': {'command': [sys.executable, str(FAKE)]}},
-                 retained_path=RET4, sink=sink)
+                 opts=McpManagerOpts(retained_path=RET4, sink=sink))
 mgr.start_all()
 ok = wait_for(lambda: mgr.tool_count == 4, timeout=15)
 data = jsonc.loads(RET4.read_text(encoding='utf-8')) \
@@ -217,7 +217,7 @@ old_ret.write_text(json.dumps(
     encoding='utf-8')
 sink = []
 mgr = McpManager({'live': {'command': ['tgcli-нет']}},
-                 retained_path=new_ret, sink=sink)
+                 opts=McpManagerOpts(retained_path=new_ret, sink=sink))
 mig = jsonc.loads(new_ret.read_text(encoding='utf-8')) \
     if new_ret.is_file() else {}
 check('миграция: старый файл → новый (indent, данные и ts целы)',
@@ -232,7 +232,7 @@ mgr.stop_all()
 RET2 = TMP / 'retained_save.json'
 sink = []
 mgr = McpManager({'fake': {'command': [sys.executable, str(FAKE)]}},
-                 retained_path=RET2, sink=sink)
+                 opts=McpManagerOpts(retained_path=RET2, sink=sink))
 mgr.start_all()
 check('retained: сохранены тулы успешного списка',
       wait_for(lambda: RET2.exists(), timeout=10))
@@ -253,7 +253,7 @@ RET5.write_text('{\n  // комментарий владельца\n  "a": '
                 encoding='utf-8')
 sink = []
 mgr = McpManager({'fake': {'command': [sys.executable, str(FAKE)]}},
-                 retained_path=RET5, sink=sink)
+                 opts=McpManagerOpts(retained_path=RET5, sink=sink))
 mgr.start_all()
 ok = wait_for(lambda: RET5.exists()
               and '"fake"' in RET5.read_text(encoding='utf-8'),
@@ -289,7 +289,7 @@ finally:
 # 5. Реконнект после смерти сервера
 sink = []
 mgr = McpManager({'fake': {'command': [sys.executable, str(FAKE)]}},
-                 sink=sink)
+                 opts=McpManagerOpts(sink=sink))
 mgr.start_all()
 check('реконнект: сервер подключён',
       wait_for(lambda: mgr.tool_count == 2, timeout=10))
@@ -307,7 +307,7 @@ mgr.stop_all()
 sink = []
 mgr = McpManager({'slow': {'command': [sys.executable, str(FAKE)],
                            'env': {'FAKE_MCP_MODE': 'slow'}}},
-                 sink=sink)
+                 opts=McpManagerOpts(sink=sink))
 mgr.start_all()
 t0 = time.time()
 mgr.wait_grace()
@@ -330,7 +330,7 @@ mgr.stop_all()
 # цикла: по логам видно, что сервер остановлен при рестарте)
 sink = []
 mgr = McpManager({'fake': {'command': [sys.executable, str(FAKE)]}},
-                 sink=sink)
+                 opts=McpManagerOpts(sink=sink))
 mgr.start_all()
 ok = wait_for(lambda: mgr.tool_count == 2, timeout=10)
 client = (mgr.resolve('mcp__fake__echo') or (None, None, None))[1]

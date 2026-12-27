@@ -97,13 +97,12 @@ class _Member:
 
     __slots__ = ('key', 'value', 'node', '_span', '_cm')
 
-    def __init__(self, key, value, node, key_start, value_start,
-                 value_end, comma_end):
+    def __init__(self, key, value, node, span):
         self.key = key
         self.value = value
         self.node = node            # _Obj/_Arr для контейнеров, иначе None
-        self._span = _MemberSpan(key_start, value_start, value_end,
-                                 comma_end)
+        self._span = span           # позиции в тексте (п155: _MemberSpan
+        #                           с вызова — без аллокаций на хот-пути)
         self._cm = _MemberComments()
 
 
@@ -126,6 +125,19 @@ class _Arr:
         self.data = data
         self.open_idx = open_idx
         self.close_idx = close_idx
+
+
+class _MergeCtx:
+    """Контекст прохода слияния (п155 R0917): add_comment — комментарий
+    для добавляемых ключей (None — не добавлять), added/removed —
+    списки изменённых путей (коллекторы; заполняет Document._merge)."""
+
+    __slots__ = ('add_comment', 'added', 'removed')
+
+    def __init__(self, add_comment, added, removed):
+        self.add_comment = add_comment
+        self.added = added
+        self.removed = removed
 
 
 class _P:
@@ -300,8 +312,9 @@ class _P:
                 # без запятой дальше может быть только «}» (иначе —
                 # пропущена запятая между членами)
                 self.err('ожидалась «,» или «}»')
-            members.append(_Member(key, value, node, key_start,
-                                   value_start, value_end, comma_end))
+            members.append(_Member(key, value, node,
+                                   _MemberSpan(key_start, value_start,
+                                               value_end, comma_end)))
         return _Obj({m.key: m.value for m in members}, members,
                     open_idx, close)
 
@@ -542,32 +555,30 @@ class Document:
         if m is None:
             return False
         if isinstance(m.value, dict) and isinstance(value, dict):
-            added, removed = [], []
-            self._merge(m.node, m.value, value, path, None,
-                        added, removed)
+            self._merge(m.node, m.value, value, path,
+                        _MergeCtx(None, [], []))
             return True
         self._apply_object_ops(parent, [('set', path[-1], value)])
         return True
 
-    def _merge(self, obj, cur, desired, path, add_comment,
-               added, removed):
+    def _merge(self, obj, cur, desired, path, ctx):
         """Согласовать содержимое _Obj с desired (рекурсивно);
-        собрать ops и применить за один проход на объект."""
+        собрать ops и применить за один проход на объект.
+        Хвост — холдер _MergeCtx (п155 R0917)."""
         ops = []
         for k in list(cur):
             if k not in desired:
                 ops.append(('del', k))
-                removed.append(path + [k])
+                ctx.removed.append(path + [k])
         for k, v in desired.items():
             if k not in cur:
-                ops.append(('add', k, v, add_comment))
-                added.append(path + [k])
+                ops.append(('add', k, v, ctx.add_comment))
+                ctx.added.append(path + [k])
             elif cur[k] != v:
                 m = self._find_member(obj, k)
                 if m is not None and isinstance(m.value, dict) \
                         and isinstance(v, dict):
-                    self._merge(m.node, m.value, v, path + [k],
-                                add_comment, added, removed)
+                    self._merge(m.node, m.value, v, path + [k], ctx)
                 else:
                     ops.append(('set', k, v))
         if ops:
@@ -608,7 +619,6 @@ def sync_text(raw, desired, add_comment=None):
     doc = Document.parse(raw)
     if add_comment is None:
         add_comment = f'добавлено {date.today().isoformat()}'
-    added, removed = [], []
-    doc._merge(doc._root, doc.data, desired, [], add_comment,
-               added, removed)
-    return doc.dumps(), added, removed
+    ctx = _MergeCtx(add_comment, [], [])
+    doc._merge(doc._root, doc.data, desired, [], ctx)
+    return doc.dumps(), ctx.added, ctx.removed

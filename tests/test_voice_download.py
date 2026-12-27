@@ -137,7 +137,8 @@ orig_urlopen = urllib.request.urlopen
 urllib.request.urlopen = urlopen
 try:
     voice._http_download('https://x/model.bin', dest, len(body),
-                         notify=notes.append, desc='model.bin')
+                         opts=voice.DownloadOpts(notify=notes.append,
+                                                 desc='model.bin'))
 finally:
     urllib.request.urlopen = orig_urlopen
     voice._CHUNK = orig_chunk
@@ -199,7 +200,8 @@ urllib.request.urlopen = _always_fail
 err = None
 try:
     _with_sleep_silenced(lambda: voice._http_download(
-        'https://x/f.bin', dest, 100, desc='f.bin'))
+        'https://x/f.bin', dest, 100,
+        opts=voice.DownloadOpts(desc='f.bin')))
 except voice.VoiceError as e:
     err = e
 finally:
@@ -237,14 +239,16 @@ try:
     bad = Path(tmp) / 'bad.bin'
     try:
         voice._http_download('https://x/b.bin', bad, len(small),
-                             sha256=hashlib.sha256(b'wrong').hexdigest())
+                             opts=voice.DownloadOpts(
+                                 sha256=hashlib.sha256(b'wrong').hexdigest()))
         raise AssertionError('sha256 не проверен')
     except voice.VoiceError as e:
         assert 'контрольная сумма' in str(e), e
     assert not bad.exists(), 'файл с неверной суммой должен быть удалён'
     good = Path(tmp) / 'good.bin'
     voice._http_download('https://x/g.bin', good, len(small),
-                         sha256=hashlib.sha256(small).hexdigest())
+                         opts=voice.DownloadOpts(
+                             sha256=hashlib.sha256(small).hexdigest()))
     assert good.read_bytes() == small
 finally:
     urllib.request.urlopen = orig_urlopen
@@ -293,7 +297,10 @@ got_dl = []
 orig_rf, orig_dl = voice._repo_files, voice._http_download
 
 
-def _fake_dl(url, dest, size, sha256=None, notify=None, desc=''):
+def _fake_dl(url, dest, size, opts=None):
+    # п155: хвост — холдер DownloadOpts (реальная сигнатура
+    # _http_download); фейк использует только sha256
+    sha256 = opts.sha256 if opts is not None else None
     got_dl.append((url, str(dest), size, sha256))
     dest.write_bytes(b'y' * size)
 
