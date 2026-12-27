@@ -7239,3 +7239,87 @@ agentd_harness 1897 — батч 3, R0901 вариант B).
 
 Поведение идентично — перезапуск демона не срочный; применение
 в проде и пуш — по команде владельца.
+
+## п152 (батч 3). C0302: разделение agentd.py/agentd_harness.py на подмодули (реализовано v1.48.298; закрыто)
+
+Продолжение п152 (батч 2 — commands.py, v1.48.297). Решения
+владельца 2026-12-27: R0901 вариант B (TicksMixin слит в lifecycle),
+ребаланс (voice-группа → interaction; _user_identity остаётся в
+agentd.py; harness-резка — один разрез L953/954). agentd.py 2562→910,
+agentd_harness.py 1897→953 (тела перенесены дословно — порядок,
+комментарии, docstring; EOL CRLF по образцу исходника):
+  * agentd_lifecycle.py (982): LifecycleMixin — __init__ + _init_*
+    хелперы, run/shutdown/poll, пересылка/комнаты/spam + тики
+    (agentd_ticks.py 233 строки удалён — вариант B; ссылок в
+    тестах/потребителях нет).
+  * agentd_interaction.py (968): InteractionMixin — голосовые
+    квитанции, прерывание/подтверждения, команды демона, журнал
+    исходящих, рестарт + STOP_COMMANDS/DAEMON_COMMANDS дословно
+    (реэкспорт из agentd.py сохранён — тесты читают/мутируют
+    agentd.X; идентичность объектов и in-place мутация подтверждены
+    смоуком).
+  * agentd_harness_turn.py (986): HarnessTurnMixin — ход харнеса
+    (очередь/объединение/ход/ответ/доставка/картинки/typing).
+    Хелперы сводки/разбивки (_split_tg_text, _TURN_SUMMARY_*)
+    остались в agentd_harness.py.
+  * agentd_harness.py (953): HarnessMixin R-группа + хелперы/
+    константы (_tg_*, _split_tg_text, _TURN_SUMMARY_*).
+  * agentd.py (910): хост AgentDaemon (строка класса с 5 миксинами),
+    __init__ + остаточные методы (_user_identity, сокет, op_stop,
+    _process_updates, _fail, реестр offset), реэкспорты миксинов.
+
+Pylint *Mixin: E1101/W0201 на self-атрибуты не срабатывают;
+исключение — aug-присваивание необъявленного атрибута (self.X +=) —
+harness_dropped: int = 0 объявлен в HarnessTurnMixin (подтверждено).
+MRO подтверждён смоуком: 7 предков (Lifecycle, Interaction, Harness,
+HarnessTurn, Ops, OpsAgent, OpsData).
+
+Ленивые алиасы (паттерн п55.1) — 5 мест (места вызова дословны,
+цели патчей подтверждены grep'ом тестов): run (agentd.detached/
+server_socket; кеш agentd._detached_cached), op_restart
+(agentd.spawn_detached), _voice_apply_result
+(agentd._agent_voice_transcript), _harness_typing
+(agentd_harness.AGENT_TYPING_REFRESH), _harness_images
+(agentd_harness.HARNESS_VISION_MAX_BYTES).
+
+Ловушка W0201 (побочный эффект резки): _init_*-хелперы, присваивающие
+9 атрибутов, переехали в LifecycleMixin — pylint не засчитывает
+init-вызовы миксина хост-классу (в HEAD было 0 — хелперы в том же
+классе; проба: объявление class-атрибута гасит W0201). Решение
+владельца 2026-12-27: дефолты class-атрибутов в AgentDaemon
+(user_api, _user_state='disabled', _user_info, _user_me, _user_error,
+last_error, offset, _offset_logged=False, _stop_reason='' — начальные
+значения дословно из _init_*; прецедент _rt = None). W0201×13 → 0;
+семантика экземпляра не меняется (__init__ → _init_* перекрывают
+дефолты); тестовым стабам — safe-дефолты. Ловушка E0602
+(CommandError не импортирован в шапке lifecycle — _init_user_login/
+_init_token_check): импорт добавлен.
+
+Дедуп R0801 (решение владельца 2026-12-27, прецедент батча 2):
+резка разнесла _harness_offer (agentd.py) и _voice_harness_offer
+(agentd_interaction.py) — общий guard «harness None / не адресовано /
+enqueue» (в HEAD оба в одном файле — внутрифайловый дубль не
+флагует). Заведён хелпер agentd_util._harness_offer_common
+(daemon, cid_s, d, kind); оба блока заменены вызовами (kind — '' /
+'голосовое ' — тексты логов воспроизводятся дословно, смоук
+подтвердил); тестовые стабы — duck typing (стабы переопределяют
+_group_addressed/_harness_enqueue).
+
+Долг после батча 3 (репозиторий): 117 — R0914×33, R0913×31
+(+R0917×31), R0911×11, R0902×11, C0302×0 (база батча 2 — 116:
+C0302×2 ушли; +1 R0914 — _harness_images: ленивый алиас (п55.1) +2
+локали → 16/15, неизбежно в рамках паттерна; +2 R0902 —
+структурные: 80 уникальных self-атрибутов сохранены дословно (AST:
+0 утрачено/0 новых), размазаны по 5 классам — порог 7 превышают 4
+класса вместо 2 (HEAD: AgentDaemon 77, HarnessMixin 12)).
+Мультимножества (код, def) функционных кодов — идентичны HEAD (долг
+переехал дословно).
+
+Проверки: pylint по 6 файлам — E/W/C=0 (exit=8, только refactor).
+Смоук: импорт, MRO=7 предков, идентичности реэкспортов, 18 методов,
+harness_dropped, 9 дефолтов, дедуп (тексты логов/enqueue). Тесты:
+полная регрессия 71/71. Скан диффа: чист. Версия
+1.48.297→1.48.298.
+
+Поведение идентично — перезапуск демона не срочный; применение
+в проде и пуш — по команде владельца.

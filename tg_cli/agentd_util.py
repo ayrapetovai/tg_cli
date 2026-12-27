@@ -4,7 +4,8 @@ agentd.py 2026-12-22, разгрузка файла — решение влад�
 
 Состояние демона здесь НЕ живёт: только константы (кольца, потолки,
 окна, метки) и функции без self (формат, нормализация, распознавание
-голоса, метки ошибок Telegram). Реэкспорт из agentd.py сохранён:
+голоса, метки ошибок Telegram, общий guard демона —
+_harness_offer_common, п152 батч 3). Реэкспорт из agentd.py сохранён:
 agentd.X работает как прежде."""
 
 import os
@@ -456,3 +457,27 @@ def _agent_image_info(d):
         if not d.get('sticker_animated') and not d.get('sticker_video'):
             return 'sticker.webp', '.webp'
     return None
+
+
+def _harness_offer_common(daemon, cid_s, d, kind):
+    """Общий guard предложения сообщения харнесу (п152 батч 3, дедуп
+    R0801 — решение владельца 2026-12-27, прецедент батча 2):
+    _harness_offer (agentd.py) и _voice_harness_offer
+    (agentd_interaction.py) в HEAD были в одном файле (внутрифайловый
+    дубль R0801 не флагует); резка разнесла их — сработал
+    межфайловый. Тело — дословно из обоих блоков; kind — метка перед
+    «сообщение» в логе пропуска ('' — сообщение, 'голосовое ' — хвост
+    голосового): тексты логов воспроизводятся дословно. Демон —
+    аргументом (duck typing: тестовые стабы переопределяют
+    _group_addressed/_harness_enqueue).
+    """
+    if daemon.harness is None:
+        return
+    if daemon._group_addressed(d):
+        daemon._harness_enqueue(cid_s, d)
+    else:
+        # п68: групповое сообщение не адресовано боту — ход
+        # не запускается (запись inbox остаётся — аудит)
+        daemon.log.info('harness: чат=%s %sсообщение=%s не '
+                        'адресовано боту — пропуск',
+                        cid_s, kind, d.get('message_id'))
