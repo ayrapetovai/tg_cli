@@ -314,10 +314,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             self.cfg.harness_websearch_max_per_day)
         self._harness_q = queue.Queue()
 
-    def __init__(self, ctx, filt_allow, mode, offset=None,
-                 restart_report_from=None, restart_continue_chat=None):
-        self.ctx = ctx
-        self.cfg = ctx.config
+    def _init_token_check(self):
+        """Отказ старта с понятной причиной: токен не задан (keyring
+        пуст) или харнес-конфиг невалиден. Перенос дословный из
+        __init__."""
         # Секреты демон только читает (п103 уровень 1, п106): только
         # keyring — Config._secret_get; очистку легаси-полей из
         # конфига делает скрипт migrate_secrets.py в корне
@@ -339,19 +339,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         if h_err:
             _get_log().error('демон: харнес — %s', h_err)
             raise CommandError(f'harness: {h_err}')
-        # Главный поллинг — всегда Bot API независимо от backend
-        # (USER_ASISTANCE.md §9.7, инцидент 2026-12-20: user login
-        # переключал backend — демон «поллил» user-события, сообщения
-        # боту отсеивались как «своё эхо»). getattr: тестовые
-        # SimpleNamespace-фикстуры без bot_api. Строим сразу: ошибка
-        # токена — на старте.
-        self.api = getattr(ctx, 'bot_api', None) or ctx.api
-        self.filt_allow = filt_allow
-        self.mode = mode
-        # ID владельца (строка или None; п107 — одно значение,
-        # п109 — имя owner_id)
-        self.owner_id = self.cfg.owner_id
-        self.log = _get_log()
+
+    def _init_offset(self, offset):
+        """Offset апдейтов: реестр runtime.db или явный аргумент
+        (приоритет); флаг первой записи в журнал. Перенос дословный
+        из __init__."""
         # Offset апдейтов (п53 ч.2, решение владельца 2026-12-22 →
         # реестр: решение владельца 2026-12-25, файл
         # agentd.offset.json упразднён): meta agentd_offset в
@@ -366,20 +358,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # (владелец 2026-12-22): наблюдаемость персиста; последующие
         # записи молчат (каждая пачка — было бы спамом)
         self._offset_logged = False
-        # п73.1 (п135 — dual-режим): отправка с аккаунта без throttle
-        # — риск ограничений аккаунта: warning на старте (дефолт с
-        # v1.48.113 — 3/10; 0/0 — только явная настройка
-        # `user throttle off` или старый конфиг)
-        w = self._throttle_warning()
-        if w:
-            self.log.warning('%s', w)
-        # Dual-режим (USER_ASISTANCE.md §9) — состояние и валидация
-        # user-клиента: перенос дословный в _init_user_login
-        self._init_user_login()
-        # Состояние в памяти (под lock)
-        self.lock = threading.RLock()
-        self.cond = threading.Condition(self.lock)
-        self.stop_event = threading.Event()
+
+    def _init_restart(self, restart_report_from, restart_continue_chat):
+        """Состояние остановки/перезапуска демона: причина, дренаж,
+        замена из spawn_detached, отчёт и ключ продолжения. Перенос
+        дословный из __init__."""
         # Причина остановки для журнала (решение владельца
         # 2026-12-25): ставит триггер (команда stop / дренаж
         # перезапуска / Ctrl+C / конец демо); строка «стоп» в
@@ -414,6 +397,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         self._drain_timeout = max(
             float(self.cfg.harness_restart_drain_timeout),
             float(harness_tools.SHELL_MAX_TIMEOUT))
+
+    def _init_steering(self):
+        """Состояние хода харнеса: занятость воркера, steering-inbox,
+        жёсткое прерывание. Перенос дословный из __init__."""
         self._harness_busy = False  # worker отвечает прямо сейчас
         # Steering (HARNESS.md «Steering: сообщения во время хода — в
         # LLM», план 2026-12-20): чей ход активен (воркер внутри
@@ -435,23 +422,10 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # http.client закрывает сокет); ставится при старте харнеса
         self._harness_stop = threading.Event()
         self._harness_abort = None
-        # Задача на подтверждение (п95): None | dict — текущая задача
-        # ({'kind', 'chat', 'event', 'result'}); ставит воркер
-        # (_confirm_request), резолвит поток опроса (_confirm_resolve),
-        # снимает жёсткий /stop (_confirm_cancel)
-        self._confirm = None
-        # Реестр опросных клавиатур (п119, решение владельца
-        # 2026-12-25): (chat_id, message_id) сообщений с inline-
-        # кнопками от send-тула модели; ответ на опрос (нажатие
-        # кнопки или текст-ответ) гасит клавиатуру
-        # (_drop_poll_kbd). В памяти (рестарт — клавиатура
-        # останется, harmless); потолок — OpsMixin._POLL_KB_CAP
-        self._poll_kb = {}
-        # Кэш человекочитаемых имён чатов для уведомлений (п95):
-        # str(chat_id) → имя | None (отказ тоже кэшируется)
-        self._chat_labels = {}
-        # п64: окно объединения сообщений (сек; 0 — выключено)
-        self._merge_window = float(self.cfg.harness_merge_window)
+
+    def _init_counters(self):
+        """Счётчики и буферы в памяти: inbox, Ring, лимиты, баны,
+        медиа-индекс. Перенос дословный из __init__."""
         self.inbox = []             # принятые сообщения (list, порядок)
         self.cursor = 0             # позиция прочитанного (двигают poll/
                                     # wait и харнес по завершённым ходам,
@@ -477,14 +451,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         self.sent_log = deque(maxlen=SENT_LOG_CAP)  # исходящие (п43)
         self.interrupt = False      # флаг прерывания (стоп-слово админа)
         self.interrupt_info = None  # подробности последнего прерывания
-        # Рабочая директория харнеса (п56.2): живёт в LLM-сессии
-        # (Session.workdir), меняется инструментом cd (только админ) —
-        # сессии изолированы; см. _harness_cwd()/_harness_session().
 
-        self.queue = []             # очередь отложенной отправки
-        self.tk = {'last_fire': 0.0, 'since': None}
-        self.started = time.time()
-        self._server = None
+    def _init_persistence(self):
+        """Персистентное хранилище: снимки файлов, история чата,
+        планировщик — строятся только при harness_enabled. Перенос
+        дословный из __init__."""
         # Снимки файловых изменений (п35): хранилище рядом с конфигом;
         # write/edit фиксируют прежнюю версию, snapshots/revert —
         # инструменты модели. Чистка TTL — на старте (снимки на диске
@@ -524,6 +495,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
                 per_chat_limit=self.cfg.harness_chat_history_limit,
                 max_bytes=self.cfg.harness_chat_history_max_mb * 1024
                 * 1024)
+
+    def _init_harness_fields(self):
+        """Поля харнеса и voice-воркера до конструкции (_init_harness):
+        очередь, счётчики, MCP, картинки хода, кэши бота. Перенос
+        дословный из __init__."""
         # Харнес (фаза 5): LLM-ассистент внутри демона. Выключен
         # (дефолт) — None: поведение как раньше (inbox + внешний
         # агент). Включён: очередь + worker-поток (обработка
@@ -561,10 +537,11 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
         # Ответ getMe для истории исходящих (фаза 3): id + имя
         # автора; None — ещё не получен (сбой — повтор на отправке)
         self._bot_me = None
-        # Конструкция харнеса при enabled (workdir, сессии, схемы,
-        # LLM-клиенты, MCP, потолок websearch): перенос дословный
-        # в _init_harness
-        self._init_harness()
+
+    def _init_runtime(self):
+        """Реестр рантайм-данных (п108.2): восстановление банов/
+        счётчиков/очереди из runtime.db. Перенос дословный из
+        __init__."""
         # Реестр рантайм-данных (п108.2, решение владельца
         # 2026-12-25): демон — писатель банов/счётчиков хак-попыток,
         # незнакомцев и очереди отложенной отправки; состояние
@@ -577,6 +554,90 @@ class AgentDaemon(TicksMixin, HarnessMixin, OpsMixin):
             self.log.warning('демон: реестр недоступен: %s', e)
             self._rt = None
         self._rt_restore()
+
+    def __init__(self, ctx, filt_allow, mode, offset=None,
+                 restart_report_from=None, restart_continue_chat=None):
+        self.ctx = ctx
+        self.cfg = ctx.config
+        # Токен и харнес-конфиг: отказ старта с понятной причиной —
+        # перенос дословный в _init_token_check
+        self._init_token_check()
+        # Главный поллинг — всегда Bot API независимо от backend
+        # (USER_ASISTANCE.md §9.7, инцидент 2026-12-20: user login
+        # переключал backend — демон «поллил» user-события, сообщения
+        # боту отсеивались как «своё эхо»). getattr: тестовые
+        # SimpleNamespace-фикстуры без bot_api. Строим сразу: ошибка
+        # токена — на старте.
+        self.api = getattr(ctx, 'bot_api', None) or ctx.api
+        self.filt_allow = filt_allow
+        self.mode = mode
+        # ID владельца (строка или None; п107 — одно значение,
+        # п109 — имя owner_id)
+        self.owner_id = self.cfg.owner_id
+        self.log = _get_log()
+        # Offset апдейтов из реестра (или явный аргумент): перенос
+        # дословный в _init_offset
+        self._init_offset(offset)
+        # п73.1 (п135 — dual-режим): отправка с аккаунта без throttle
+        # — риск ограничений аккаунта: warning на старте (дефолт с
+        # v1.48.113 — 3/10; 0/0 — только явная настройка
+        # `user throttle off` или старый конфиг)
+        w = self._throttle_warning()
+        if w:
+            self.log.warning('%s', w)
+        # Dual-режим (USER_ASISTANCE.md §9) — состояние и валидация
+        # user-клиента: перенос дословный в _init_user_login
+        self._init_user_login()
+        # Состояние в памяти (под lock)
+        self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
+        self.stop_event = threading.Event()
+        # Состояние остановки/перезапуска (причина, дренаж, замена,
+        # отчёт, ключ продолжения): перенос дословный в _init_restart
+        self._init_restart(restart_report_from, restart_continue_chat)
+        # Состояние хода харнеса (steering, жёсткое прерывание):
+        # перенос дословный в _init_steering
+        self._init_steering()
+        # Задача на подтверждение (п95): None | dict — текущая задача
+        # ({'kind', 'chat', 'event', 'result'}); ставит воркер
+        # (_confirm_request), резолвит поток опроса (_confirm_resolve),
+        # снимает жёсткий /stop (_confirm_cancel)
+        self._confirm = None
+        # Реестр опросных клавиатур (п119, решение владельца
+        # 2026-12-25): (chat_id, message_id) сообщений с inline-
+        # кнопками от send-тула модели; ответ на опрос (нажатие
+        # кнопки или текст-ответ) гасит клавиатуру
+        # (_drop_poll_kbd). В памяти (рестарт — клавиатура
+        # останется, harmless); потолок — OpsMixin._POLL_KB_CAP
+        self._poll_kb = {}
+        # Кэш человекочитаемых имён чатов для уведомлений (п95):
+        # str(chat_id) → имя | None (отказ тоже кэшируется)
+        self._chat_labels = {}
+        # п64: окно объединения сообщений (сек; 0 — выключено)
+        self._merge_window = float(self.cfg.harness_merge_window)
+        # Счётчики и буферы в памяти: перенос дословный в _init_counters
+        self._init_counters()
+        # Рабочая директория харнеса (п56.2): живёт в LLM-сессии
+        # (Session.workdir), меняется инструментом cd (только админ) —
+        # сессии изолированы; см. _harness_cwd()/_harness_session().
+
+        self.queue = []             # очередь отложенной отправки
+        self.tk = {'last_fire': 0.0, 'since': None}
+        self.started = time.time()
+        self._server = None
+        # Персистентное хранилище (снимки, история чата, планировщик):
+        # перенос дословный в _init_persistence
+        self._init_persistence()
+        # Поля харнеса и voice-воркера до конструкции: перенос
+        # дословный в _init_harness_fields
+        self._init_harness_fields()
+        # Конструкция харнеса при enabled (workdir, сессии, схемы,
+        # LLM-клиенты, MCP, потолок websearch): перенос дословный
+        # в _init_harness
+        self._init_harness()
+        # Реестр рантайм-данных: восстановление состояния — перенос
+        # дословный в _init_runtime
+        self._init_runtime()
 
     # ---- реестр рантайм-данных (п108.2) ------------------------------------
 

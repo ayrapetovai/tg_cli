@@ -571,32 +571,17 @@ class McpManager:
                 continue
             # сервера нет (или он мёртв) — (ре)подключение
             if client is not None:
-                client.stop()
-                with self._state_lock:
-                    self._clients.pop(name, None)
                 # потеря связи — провал №N для backoff реконнекта
                 # (1/2/4/8 с, потолок 10); неудачная попытка
                 # реконнекта увеличивает счётчик тем же
                 lost_failures += 1
-                self._set_state(name, status='reconnecting')
-                self._log.warning('mcp %s: связь потеряна — переподключаемся',
-                                  name)
-                self._sync()
-            # пауза перед попыткой: холодный старт — 2с × 4ⁿ (капитуляция
-            # после COLD_ATTEMPTS); реконнект — 1/2/4/8 с, потолок 10
-            if ever_connected:
-                delay = lost_retry_delay(lost_failures)
-            else:
-                delay = cold_retry_delay(cold_failures)
-                if delay is None:
-                    self._set_state(
-                        name, status='failed',
-                        error=('попыток исчерпано — капитуляция до правки '
-                               'конфига и рестарта демона'))
-                    self._log.warning('mcp %s: попыток холодного старта '
-                                      'исчерпано (%s) — капитуляция',
-                                      name, COLD_ATTEMPTS)
-                    break
+                self._drop_dead_client(name, client)
+            # пауза перед попыткой: расписание — _retry_delay;
+            # None — капитуляция (холодные попытки исчерпаны)
+            delay = self._retry_delay(name, ever_connected,
+                                      cold_failures, lost_failures)
+            if delay is None:
+                break
             if delay > 0 and self._stop.wait(delay):
                 break
             # попытка: spawn + handshake + tools/list
@@ -643,6 +628,37 @@ class McpManager:
             self._log.info('mcp %s: запущен, тулов=%d', name,
                            len(client.tools))
             self._sync()
+
+    def _drop_dead_client(self, name, client):
+        """Потеря связи: остановить клиента, убрать из реестра, статус
+        reconnecting, лог, синхронизация схем. Счётчик провалов связи
+        увеличивает вызывающий. Перенос дословный из _supervise."""
+        client.stop()
+        with self._state_lock:
+            self._clients.pop(name, None)
+        self._set_state(name, status='reconnecting')
+        self._log.warning('mcp %s: связь потеряна — переподключаемся',
+                          name)
+        self._sync()
+
+    def _retry_delay(self, name, ever_connected, cold_failures,
+                     lost_failures):
+        """Пауза перед попыткой: холодный старт — 2с × 4ⁿ (капитуляция
+        после COLD_ATTEMPTS); реконнект после потери связи — 1/2/4/8 с,
+        потолок 10. None — холодные попытки исчерпаны, капитуляция
+        (статус failed ставится здесь). Перенос дословный из _supervise."""
+        if ever_connected:
+            return lost_retry_delay(lost_failures)
+        delay = cold_retry_delay(cold_failures)
+        if delay is None:
+            self._set_state(
+                name, status='failed',
+                error=('попыток исчерпано — капитуляция до правки '
+                       'конфига и рестарта демона'))
+            self._log.warning('mcp %s: попыток холодного старта '
+                              'исчерпано (%s) — капитуляция',
+                              name, COLD_ATTEMPTS)
+        return delay
 
     def _set_state(self, name, **fields):
         """Обновить состояние сервера (под локом)."""

@@ -455,6 +455,144 @@ def _chatting_input_setup(pending, ui, stop):
     return editor, drainer
 
 
+class _ChattingSession:
+    """Состояние сессии chatting: контекст, API, UI, чат, свой id —
+    общее для потока приёма и функций отправки."""
+
+    def __init__(self, ctx, api, ui, chat, my_id):
+        self.ctx = ctx
+        self.api = api
+        self.ui = ui
+        self.chat = chat
+        self.my_id = my_id
+
+
+class _ChattingFlow:
+    """Состояние потока приёма: событие остановки, счётчик принятых,
+    очередь отрендеренных строк для redraw ввода, буфер истории
+    сессии. editor ставится после _chatting_input_setup."""
+
+    def __init__(self, max_messages, max_mb):
+        self.stop = threading.Event()
+        self.received = [0]
+        self.pending = queue.Queue()   # отрендеренные строки для redraw ввода
+        # История сессии: /history и /download (лимиты — конфиг
+        # history_max_messages / history_max_mb; ≤0 — без лимита)
+        self.buf = _MemHistory(max_messages, max_mb)
+        self.editor = None
+
+
+class _ChattingOut:
+    """Состояние отправки: реестр отправленных сообщений, показанные
+    отметки «прочитано», блокировка реестра, счётчик отправленного."""
+
+    def __init__(self):
+        self.sent_msgs = {}   # message_id -> время отправки (сек)
+        self.read_shown = set()   # уже показанные отметки «прочитано»
+        self.sent_lock = threading.Lock()   # sent_msgs правит main, читает приёмник
+        self.sent = 0
+
+
+def _chatting_on_read(chat_id, max_id, ses, flow, out):
+    """Собеседник прочитал наши сообщения до max_id (только MTProto).
+    Перенос дословный из cmd_chatting (on_read)."""
+    if str(chat_id) != str(ses.chat):
+        return
+    ts = time.strftime('%H:%M:%S', time.localtime())
+    with out.sent_lock:
+        items = sorted(out.sent_msgs)
+    for mid in items:
+        if mid <= max_id and mid not in out.read_shown:
+            out.read_shown.add(mid)
+            flow.pending.put(f'[{ts}] прочитано (сообщ. #{mid})')
+
+
+def _chatting_receiver(ses, flow):
+    """Поток-приёмник: апдейты печатаются по мере поступления, пока
+    основной поток ждёт ввода. Чужие чаты и своё эхо
+    отфильтровываются. Перенос дословный из cmd_chatting (receiver)."""
+    offset = None
+    learned = []   # апдейты целевого чата для реестра файлов
+    while not flow.stop.is_set():
+        t0 = time.monotonic()
+        try:
+            updates = ses.api.get_updates(offset=offset, timeout=2,
+                                          limit=100, socket_timeout=5)
+        except TelegramError as e:
+            # сетевая ошибка не фатальна: сообщаем и повторяем
+            flow.pending.put(f'(ошибка updates: {e} — повторяю...)')
+            flow.stop.wait(2)
+            continue
+        for u in updates:
+            offset = u.get('update_id', offset or 0) + 1
+            if flow.stop.is_set():
+                break
+            m = u.get('message') or u.get('edited_message')
+            if not m or str((m.get('chat') or {}).get('id')) != str(ses.chat):
+                continue  # сообщения других чатов не показываем
+            if m.get('out'):
+                continue  # своё исходящее (эхо MTProto)
+            frm = m.get('from') or {}
+            if ses.my_id is not None and frm.get('id') == ses.my_id:
+                continue
+            flow.received[0] += 1
+            learned.append(u)   # файл из целевого чата — в реестр
+            entry = _buf_entry(ses.ui, u, m)   # история для /history
+            flow.buf.append(entry)
+            if entry['line']:
+                flow.pending.put(entry['line'])
+        if learned:
+            _remember_files(ses.ctx, learned)  # конфиг пишет только приёмник
+            learned = []   # обработанные не переписывать каждый цикл
+        # Мок-режимы отвечают мгновенно — не крутим CPU впустую
+        if not updates and time.monotonic() - t0 < 0.5:
+            flow.stop.wait(0.25)
+
+
+def _chatting_drain(ses, flow):
+    """Показать накопленные строки (fallback без редактора). Перенос
+    дословный из cmd_chatting (drain)."""
+    while True:
+        try:
+            ses.ui.print(flow.pending.get_nowait())
+        except queue.Empty:
+            return
+
+
+def _chatting_send_text(ses, flow, out, line, text):
+    """Отправка сообщения в чат: регистрация в sent_msgs, эхо,
+    буфер сессии. Перенос дословный из cmd_chatting (send_text);
+    KeyboardInterrupt/TelegramError всплывают к вызывающей стороне."""
+    msg = ses.api.send_message(ses.chat, text)
+    out.sent += 1
+    mid = msg.get('message_id')
+    sent_at = msg.get('date') or time.time()
+    if mid is not None:
+        with out.sent_lock:
+            out.sent_msgs[mid] = sent_at
+    ts = time.strftime('%H:%M:%S', time.localtime(sent_at))
+    # эхо набранной строки стирается — сообщение встаёт на его
+    # место (в редакторе это делает erase_on_enter, здесь — вручную)
+    if flow.editor is None:
+        _erase_last_input_line(line)
+    # своё сообщение — красным, хвост приглушённый; оба цвета
+    # зависят от msg_colors (colors off — строка полностью
+    # обычный текст)
+    ses.ui.print(ses.ui.paint(f'[{ts}] Вы: {text}', Colors.RED,
+                              msg_color=True)
+                 + ses.ui.paint(f' (отправлено '
+                                f'#{mid if mid is not None else "?"})',
+                                Colors.GRAY, msg_color=True))
+    # своё сообщение — в буфере сессии (для /history)
+    _own = {'message': {'message_id': mid,
+                        'date': int(sent_at),
+                        'chat': {'id': ses.chat}, 'text': text,
+                        'out': True}}
+    flow.buf.append(_buf_entry(ses.ui, _own, _own['message']))
+    if flow.editor is None:
+        _chatting_drain(ses, flow)
+
+
 @command('chatting', 'chatting [chat_id]',
          'Живой чат: входящие сообщения появляются сразу, каждая набранная '
          'строка уходит собеседнику. Выход: Ctrl+C, пустая строка или '
@@ -470,158 +608,64 @@ def cmd_chatting(ctx, args, ui):
 
     ctx.config.remember_chat(chat, title or str(chat))
 
-    # Поток-приёмник: апдейты печатаются по мере поступления, пока основной
-    # поток ждёт ввода. Чужие чаты и своё эхо отфильтровываются.
-    stop = threading.Event()
-    received = [0]
-    pending = queue.Queue()   # отрендеренные строки для redraw ввода
-    # История сессии: /history и /download (лимиты — конфиг
-    # history_max_messages / history_max_mb; ≤0 — без лимита)
-    buf = _MemHistory(ctx.config.history_max_messages,
-                      ctx.config.history_max_mb)
+    # Держатели состояния: сессия, поток приёма, реестр отправки
+    ses = _ChattingSession(ctx, api, ui, chat, my_id)
+    flow = _ChattingFlow(ctx.config.history_max_messages,
+                         ctx.config.history_max_mb)
+    out = _ChattingOut()
     hist = []                 # история сообщений этой сессии chatting
-    sent_msgs = {}            # message_id -> время отправки (сек)
-    read_shown = set()        # уже показанные отметки «прочитано»
-    sent_lock = threading.Lock()   # sent_msgs правит main, читает приёмник
 
     def on_read(chat_id, max_id):
-        """Собеседник прочитал наши сообщения до max_id (только MTProto)."""
-        if str(chat_id) != str(chat):
-            return
-        ts = time.strftime('%H:%M:%S', time.localtime())
-        with sent_lock:
-            items = sorted(sent_msgs)
-        for mid in items:
-            if mid <= max_id and mid not in read_shown:
-                read_shown.add(mid)
-                pending.put(f'[{ts}] прочитано (сообщ. #{mid})')
+        """Биндер MTProto read_notify: состояние — ses/flow/out."""
+        _chatting_on_read(chat_id, max_id, ses, flow, out)
 
     if hasattr(api, 'read_notify'):
         api.read_notify = on_read
 
-    def receiver():
-        offset = None
-        learned = []   # апдейты целевого чата для реестра файлов
-        while not stop.is_set():
-            t0 = time.monotonic()
-            try:
-                updates = api.get_updates(offset=offset, timeout=2,
-                                          limit=100, socket_timeout=5)
-            except TelegramError as e:
-                # сетевая ошибка не фатальна: сообщаем и повторяем
-                pending.put(f'(ошибка updates: {e} — повторяю...)')
-                stop.wait(2)
-                continue
-            for u in updates:
-                offset = u.get('update_id', offset or 0) + 1
-                if stop.is_set():
-                    break
-                m = u.get('message') or u.get('edited_message')
-                if not m or str((m.get('chat') or {}).get('id')) != str(chat):
-                    continue  # сообщения других чатов не показываем
-                if m.get('out'):
-                    continue  # своё исходящее (эхо MTProto)
-                frm = m.get('from') or {}
-                if my_id is not None and frm.get('id') == my_id:
-                    continue
-                received[0] += 1
-                learned.append(u)   # файл из целевого чата — в реестр
-                entry = _buf_entry(ui, u, m)   # история для /history
-                buf.append(entry)
-                if entry['line']:
-                    pending.put(entry['line'])
-            if learned:
-                _remember_files(ctx, learned)  # конфиг пишет только приёмник
-                learned = []   # обработанные не переписывать каждый цикл
-            # Мок-режимы отвечают мгновенно — не крутим CPU впустую
-            if not updates and time.monotonic() - t0 < 0.5:
-                stop.wait(0.25)
-
-    thread = threading.Thread(target=receiver, name='tg-chatting',
+    # Поток приёма — _chatting_receiver (перенос дословный)
+    thread = threading.Thread(target=_chatting_receiver,
+                              args=(ses, flow), name='tg-chatting',
                               daemon=True)
     thread.start()
 
     # Баннер — _chatting_banner (перенос дословный)
     _chatting_banner(api, ui, chat, title)
 
-    def drain():
-        """Показать накопленные строки (fallback без редактора)."""
-        while True:
-            try:
-                ui.print(pending.get_nowait())
-            except queue.Empty:
-                return
-
     # Редактор + драйнер — _chatting_input_setup (перенос дословный)
-    editor, drainer = _chatting_input_setup(pending, ui, stop)
-
-    sent = 0
-
-    def send_text(line, text):
-        """Отправка сообщения в чат: регистрация в sent_msgs, эхо,
-        буфер сессии. Перенос дословный из cmd_chatting (тело try);
-        KeyboardInterrupt/TelegramError всплывают к вызывающей стороне."""
-        nonlocal sent
-        msg = api.send_message(chat, text)
-        sent += 1
-        mid = msg.get('message_id')
-        sent_at = msg.get('date') or time.time()
-        if mid is not None:
-            with sent_lock:
-                sent_msgs[mid] = sent_at
-        ts = time.strftime('%H:%M:%S', time.localtime(sent_at))
-        # эхо набранной строки стирается — сообщение встаёт на его
-        # место (в редакторе это делает erase_on_enter, здесь — вручную)
-        if editor is None:
-            _erase_last_input_line(line)
-        # своё сообщение — красным, хвост приглушённый; оба цвета
-        # зависят от msg_colors (colors off — строка полностью
-        # обычный текст)
-        ui.print(ui.paint(f'[{ts}] Вы: {text}', Colors.RED,
-                          msg_color=True)
-                 + ui.paint(f' (отправлено '
-                            f'#{mid if mid is not None else "?"})',
-                            Colors.GRAY, msg_color=True))
-        # своё сообщение — в буфере сессии (для /history)
-        _own = {'message': {'message_id': mid,
-                            'date': int(sent_at),
-                            'chat': {'id': chat}, 'text': text,
-                            'out': True}}
-        buf.append(_buf_entry(ui, _own, _own['message']))
-        if editor is None:
-            drain()
+    editor, drainer = _chatting_input_setup(flow.pending, ui, flow.stop)
+    flow.editor = editor
 
     try:
         while True:
             # ввод — _chatting_read_line (перенос дословный)
-            line = _chatting_read_line(editor, hist, pending)
+            line = _chatting_read_line(editor, hist, flow.pending)
             if line is None:
                 break
             text = line.strip()
             if text.startswith('/'):
                 # команда чата: собеседнику не уходит, обрабатывает клиент
                 # — _chatting_command (перенос дословный)
-                if not _chatting_command(ctx, chat, ui, buf, text):
+                if not _chatting_command(ctx, chat, ui, flow.buf, text):
                     break
                 continue
             if not text or text.lower() in ('exit', 'quit', '/exit',
                                             '/quit'):
                 break
             try:
-                send_text(line, text)
+                _chatting_send_text(ses, flow, out, line, text)
             except KeyboardInterrupt:
                 sys.stdout.write('\n')
                 break
             except TelegramError as e:
                 ui.error(e)
     finally:
-        stop.set()
+        flow.stop.set()
         thread.join(timeout=1.0)
         if drainer is not None:
             drainer.join(timeout=0.5)
-    drain()
-    ui.success(f'Выход из chatting: отправлено {sent}, '
-               f'получено {received[0]}.')
+    _chatting_drain(ses, flow)
+    ui.success(f'Выход из chatting: отправлено {out.sent}, '
+               f'получено {flow.received[0]}.')
 
 
 def _erase_last_input_line(typed):

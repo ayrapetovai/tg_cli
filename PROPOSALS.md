@@ -6966,3 +6966,81 @@ R0904 закрыт.
 Статус: реализовано, закрыто (v1.48.293). Поведение идентично —
 перезапуск демона не срочный; применение в проде и пуш (вместе
 с п149) — по команде владельца.
+
+## п151. R0915: too-many-statements ×8 — вынос в модульные функции и классы состояния (реализовано v1.48.294, закрыто)
+
+Цель (указание владельца 2026-12-27 «Исправь R0915
+too-many-statements»): устранить 8 сообщений R0915 (лимит 50
+statements) в репозитории. Без suppress'ов и повышения порога (п143:
+долг виден и устраняется); поведение идентично — тела, комментарии и
+порядок блоков перенесены дословно.
+
+Механика (сверена по исходнику Pylint design_analysis.py и
+эмпирически): R0915 считает по модели astroid — baseline 1; вложенные
+def/class/While/For/Return сами +0, но тела вложенных def/class идут
+в счётчик всех внешних функций; If +1 (+1 при orelse не-одиночный
+elif); Try +len(handlers)+orelse+finalbody; ExceptHandler +1; прочие
+is_statement-узлы +1 (continue/break/raise/import); docstring,
+return и lambda не считаются. Модель совпала с Pylint на всех 8
+должниках и 30 калибровочных конструкциях.
+
+Должники и фиксы (до → после):
+  * harness_proc.py: shell_run 51→44, python_run 53→46 — общие
+    хелперы _run_env(chat_id) (окружение ребёнка: TGCLI_CHAT_ID +
+    PYTHONIOENCODING, п44) и _run_result(proc, out) (хвост «код
+    возврата + вывод», усечение, путь полного вывода); log.info
+    остался в вызывающих.
+  * mcp.py: _supervise 54→44 — _retry_delay(name, ever_connected,
+    cold_failures, lost_failures) (None — капитуляция холодных
+    попыток, статус failed ставится внутри) и _drop_dead_client
+    (stop + уборка из реестра + reconnecting + лог + sync).
+  * commands.py: md_to_html 53→20 — табличный обход вынесен в 5
+    модульных функций (_md_cell_width, _md_table_cells,
+    _md_is_table_line, _md_table_html, _md_tables); замыкание
+    _stash (плейсхолдеры) осталось в md_to_html и передаётся
+    колбэком; _heading_line и _pre-замыкание не тронуты.
+  * agentd_harness.py: _harness_answer 69→42 — _harness_turn_input
+    (текст+картинки, None — на что отвечать не на что),
+    _harness_turn_context (чат/ключ сессии/админ/лог запроса),
+    _harness_deliver(cid, d, r, answer, err) (доставка + лог
+    итога). HarnessMixin — миксин: W0201 на записи атрибутов вне
+    __init__ не срабатывает (эмпирика п150).
+  * agentd.py: __init__ 97→32 — 8 хелперов, вызываемых ПРЯМО из
+    __init__ (прецедент _init_user_login/_init_harness; W0201 не
+    срабатывает через _called_in_methods): _init_token_check,
+    _init_offset(offset), _init_restart(restart_report_from,
+    restart_continue_chat), _init_steering, _init_counters,
+    _init_persistence, _init_harness_fields, _init_runtime;
+    queue/tk/started/_server и throttle-warning остались инлайн;
+    порядок блоков и позиции вызовов сохранены дословно.
+  * commands_chatting.py: cmd_chatting 101→41 — три класса
+    состояния (_ChattingSession: ctx/api/ui/chat/my_id;
+    _ChattingFlow: stop/received/pending/buf + editor после
+    _chatting_input_setup; _ChattingOut: sent_msgs/read_shown/
+    sent_lock/sent) и четыре модульные функции (_chatting_on_read,
+    _chatting_receiver, _chatting_drain, _chatting_send_text —
+    nonlocal sent стал out.sent); тонкий биндер on_read для
+    api.read_notify сохранён; поток приёма создаётся через
+    args=(ses, flow) на том же месте.
+  * editor.py: read_line 196→35 — классы состояния _EditBuffer
+    (buf/pos/hi) и _EditRender (width/shown/shown_len/cur_row/
+    cur_col/area_rows) + 11 модульных функций (_visual, _move_to,
+    _erase_area, _redraw, _flush_pending, _do_complete,
+    _finish_line, _backspace_key, _nav_key, _extended_key,
+    _type_char); nonlocal-переприсваивания стали записями в
+    атрибуты; в _extended_key локальный import msvcrt
+    (import-outside-toplevel отключён конфигом). Методами MsvcrtEditor
+    не выносилось — сработали бы W0201/R0902.
+
+Проверки: pylint-сравнение с HEAD (7 файлов): 49→39 — ровно минус
+R0915×8 и минус R0914×2 (md_to_html 24/15 и read_line 28/15 — оба
+упали ниже порога; R0914 у cmd_chatting уменьшился с 26 до 18, но
+остался), новых находок нет (W0201/R0902/R0911/R0912/R0913 — ни
+одного нового). Полная регрессия 71/71 зелёная.
+
+Долг после п151 (весь репозиторий): 122 сообщения — R0914×32,
+R0913×31 (+R0917×31), R0911×11, R0902×9, C0302×8; R0915 закрыт.
+
+Статус: реализовано, закрыто (v1.48.294). Поведение идентично —
+перезапуск демона не срочный; применение в проде и пуш (вместе
+с п149, п150) — по команде владельца.

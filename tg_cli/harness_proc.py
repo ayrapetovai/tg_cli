@@ -460,6 +460,32 @@ def _parse_shell_timeout(arguments):
     return timeout
 
 
+def _run_env(chat_id):
+    """Окружение ребёнка (shell/python общий): TGCLI_CHAT_ID (если чат)
+    и PYTHONIOENCODING=utf-8. Перенос дословный из shell_run/python_run.
+    п44: Python-дети в pipe по умолчанию пишут ANSI
+    (cp1251) — модель видит кракозябры; принуждаем utf-8 stdio детей
+    (на POSIX и так utf-8 — присваивание no-op)."""
+    env = os.environ.copy()
+    if chat_id:
+        env['TGCLI_CHAT_ID'] = str(chat_id)
+    env['PYTHONIOENCODING'] = 'utf-8'
+    return env
+
+
+def _run_result(proc, out):
+    """Хвост исполнения (shell/python общий): код возврата, посрочный
+    декод, усечение, формат «exit code: N» + вывод. Перенос дословный
+    из shell_run/python_run. Возврат (текст, код возврата, путь
+    полного вывода или None)."""
+    rc = proc.returncode
+    output = _decode_shell_output(out or b'')
+    shown, full_path = _shell_preview(output)
+    head = f'exit code: {rc}'
+    body = shown if shown else '(no output)'
+    return f'{head}\n{body}', rc, full_path
+
+
 def shell_run(arguments, workdir, chat_id=None):
     """shell: выполнение команды в шелле платформы (п113: имя тула =
     имя шелла — Windows powershell / macOS zsh / Linux bash; запуск
@@ -478,13 +504,7 @@ def shell_run(arguments, workdir, chat_id=None):
     if arguments.get('workdir') not in (None, ''):
         cwd = _resolve(arguments.get('workdir'), workdir)
     timeout = _parse_shell_timeout(arguments)
-    env = os.environ.copy()
-    if chat_id:
-        env['TGCLI_CHAT_ID'] = str(chat_id)
-    # п44: Python-дети в pipe по умолчанию пишут ANSI (cp1251) — модель
-    # видит кракозябры; принуждаем utf-8 stdio детей (на POSIX и так
-    # utf-8 — присваивание no-op)
-    env['PYTHONIOENCODING'] = 'utf-8'
+    env = _run_env(chat_id)
     log = get_logger()
     # Старт — до исполнения: висящая команда иначе невидима в диагностике
     # (результат логируется только по завершении; инцидент 2026-12-18:
@@ -545,15 +565,11 @@ def shell_run(arguments, workdir, chat_id=None):
             # job'а (прямые цепи) не переживают команду; осиротевшие
             # через cmd.exe возможны (см. комментарий к константам)
             _close_job(job)
-    rc = proc.returncode
-    output = _decode_shell_output(out or b'')
-    shown, full_path = _shell_preview(output)
+    text, rc, full_path = _run_result(proc, out)
     log.info('harness shell: чат=%s команда=%.200s cwd=%s код=%s%s',
              chat_id, command, cwd, rc,
              f' вывод→{full_path}' if full_path else '')
-    head = f'exit code: {rc}'
-    body = shown if shown else '(no output)'
-    return f'{head}\n{body}'
+    return text
 
 
 def _python_code_bytes(arguments):
@@ -608,13 +624,10 @@ def python_run(arguments, workdir, chat_id=None):
     if arguments.get('workdir') not in (None, ''):
         cwd = _resolve(arguments.get('workdir'), workdir)
     timeout = _parse_shell_timeout(arguments)
-    env = os.environ.copy()
-    if chat_id:
-        env['TGCLI_CHAT_ID'] = str(chat_id)
-    # п44 (как у shell): принуждаем utf-8 stdio ребёнка; -X utf8 в
-    # аргументах — дубль на всякий случай (изолированный режим не
-    # включаем: cwd в sys.path нужен — импорт локальных модулей)
-    env['PYTHONIOENCODING'] = 'utf-8'
+    # п44 (как у shell): _run_env; -X utf8 в аргументах спавна — дубль
+    # на всякий случай (изолированный режим не включаем: cwd в
+    # sys.path нужен — импорт локальных модулей)
+    env = _run_env(chat_id)
     log = get_logger()
     sha = hashlib.sha256(code_bytes).hexdigest()[:12]
     flat = (code.replace('\r\n', '\n').replace('\r', '\n')
@@ -669,12 +682,8 @@ def python_run(arguments, workdir, chat_id=None):
             _live_unregister(proc)   # п50: из реестра живых
         if job is not None:
             _close_job(job)
-    rc = proc.returncode
-    output = _decode_shell_output(out or b'')
-    shown, full_path = _shell_preview(output)
+    text, rc, full_path = _run_result(proc, out)
     log.info('harness python: чат=%s sha256=%s (%d симв.) cwd=%s rc=%s%s',
              chat_id, sha, len(code), cwd, rc,
              f' вывод→{full_path}' if full_path else '')
-    head = f'exit code: {rc}'
-    body = shown if shown else '(no output)'
-    return f'{head}\n{body}'
+    return text

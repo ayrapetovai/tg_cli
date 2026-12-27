@@ -2306,6 +2306,88 @@ def _heading_line(line):
     return f'{_MD_HEADING_MARK[len(m.group(1))]} <b>{txt}</b>'
 
 
+def _md_cell_width(html, blocks):
+    """Ширина отображения ячейки: плейсхолдеры резолвятся, широкие
+    восточноазиатские/эмодзи — ширина 2. Перенос дословный из
+    md_to_html (_cell_width)."""
+    plain = re.sub(r'<[^>]+>', '',
+                   re.sub(r'\x00(\d+)\x00',
+                          lambda m: blocks[int(m.group(1))], html))
+    return sum(2 if unicodedata.east_asian_width(ch) in 'WF'
+               else 1 for ch in plain)
+
+
+def _md_table_cells(line):
+    """Ячейки строки таблицы: сплит по |, экранированные — не
+    разделитель. Перенос дословный из md_to_html (_table_cells)."""
+    s = line.strip()[1:-1].replace('\\|', '\x01')
+    return [c.replace('\x01', '|').strip() for c in s.split('|')]
+
+
+def _md_is_table_line(line):
+    """Похожа ли строка на строку таблицы (начинается и заканчивается
+    на |). Перенос дословный из md_to_html (_is_table_line)."""
+    s = line.strip()
+    return len(s) >= 2 and s.startswith('|') and s.endswith('|')
+
+
+def _md_table_html(block, blocks):
+    """Выровненный <pre>-блок из строк таблицы: колонки по ширине
+    отображения, шапка — жирным. Перенос дословный из md_to_html
+    (сборка таблицы, п94)."""
+    rows = [_md_table_cells(block[0])]
+    rows.extend(_md_table_cells(x) for x in block[2:])
+    n_cols = max(len(r) for r in rows)
+    widths = [max(_md_cell_width(r[c], blocks) for r in rows if c < len(r))
+              for c in range(n_cols)]
+    tbl = []
+    for k, r in enumerate(rows):
+        cells = []
+        for c in range(n_cols):
+            cell = r[c] if c < len(r) else ''
+            cells.append(cell
+                         + ' ' * max(widths[c] - _md_cell_width(cell, blocks),
+                                     0))
+        line = '| ' + ' | '.join(cells) + ' |'
+        tbl.append(('<b>' + line + '</b>') if k == 0 else line)
+    return '<pre>' + '\n'.join(tbl) + '</pre>'
+
+
+def _md_tables(text, blocks, stash):
+    """Обход строк текста: таблицы → выровненные <pre>-блоки
+    (_md_table_html), остальные строки → _heading_line. Перенос
+    дословный из md_to_html (п94: детект таблиц — подряд идущие
+    строки, начинающиеся и заканчивающиеся на |; вторая строка —
+    разделитель ячеек из тире). Возврат склеенного текста."""
+    lines = text.split('\n')
+    out = []
+    i = 0
+    while i < len(lines):
+        if not _md_is_table_line(lines[i]):
+            out.append(_heading_line(lines[i]))
+            i += 1
+            continue
+        block = []
+        j = i
+        while j < len(lines) and _md_is_table_line(lines[j]):
+            block.append(lines[j])
+            j += 1
+        sep = _md_table_cells(block[1]) if len(block) >= 2 else []
+        if len(block) < 2 or not sep or not all(
+                _MD_TABLE_SEP.match(c) for c in sep):
+            out.extend(block)   # не таблица — строки как есть
+            i = j
+            continue
+        html = _md_table_html(block, blocks)
+        # Плейсхолдеры внутри блока резолвим сразу: финальный
+        # возврат уже вставленное содержимое не пересканирует
+        html = re.sub(r'\x00(\d+)\x00',
+                      lambda m: blocks[int(m.group(1))], html)
+        out.append(stash(html))
+        i = j
+    return '\n'.join(out)
+
+
 def md_to_html(text):
     """markdown (разметка LLM) → HTML-сущности для Telegram.
 
@@ -2366,70 +2448,9 @@ def md_to_html(text):
                   r'<i>\1</i>', text)
     text = re.sub(r'~~(?=\S)(.+?)(?<=\S)~~', r'<s>\1</s>', text)
 
-    # Markdown-таблицы → моноширинный <pre> с выравниванием колонок
-    # (п94). Детект: подряд идущие строки, начинающиеся и
-    # заканчивающиеся на |; вторая строка — разделитель ячеек из
-    # тире (---, :--:, --:). Колонки выравниваются по ширине
-    # отображения (широкие восточноазиатские/эмодзи — ширина 2);
-    # шапка — жирным; инлайн-разметка в ячейках уже сконвертирована
-    # (плейсхолдеры резолвятся и для ширины, и для сборки блока).
-    def _cell_width(html):
-        plain = re.sub(r'<[^>]+>', '',
-                       re.sub(r'\x00(\d+)\x00',
-                              lambda m: blocks[int(m.group(1))], html))
-        return sum(2 if unicodedata.east_asian_width(ch) in 'WF'
-                   else 1 for ch in plain)
-
-    def _table_cells(line):
-        s = line.strip()[1:-1].replace('\\|', '\x01')
-        return [c.replace('\x01', '|').strip() for c in s.split('|')]
-
-    def _is_table_line(line):
-        s = line.strip()
-        return len(s) >= 2 and s.startswith('|') and s.endswith('|')
-
-    lines = text.split('\n')
-    out = []
-    i = 0
-    while i < len(lines):
-        if not _is_table_line(lines[i]):
-            out.append(_heading_line(lines[i]))
-            i += 1
-            continue
-        block = []
-        j = i
-        while j < len(lines) and _is_table_line(lines[j]):
-            block.append(lines[j])
-            j += 1
-        sep = _table_cells(block[1]) if len(block) >= 2 else []
-        if len(block) < 2 or not sep or not all(
-                _MD_TABLE_SEP.match(c) for c in sep):
-            out.extend(block)   # не таблица — строки как есть
-            i = j
-            continue
-        rows = [_table_cells(block[0])]
-        rows.extend(_table_cells(x) for x in block[2:])
-        n_cols = max(len(r) for r in rows)
-        widths = [max(_cell_width(r[c]) for r in rows if c < len(r))
-                  for c in range(n_cols)]
-        tbl = []
-        for k, r in enumerate(rows):
-            cells = []
-            for c in range(n_cols):
-                cell = r[c] if c < len(r) else ''
-                cells.append(cell
-                             + ' ' * max(widths[c] - _cell_width(cell),
-                                         0))
-            line = '| ' + ' | '.join(cells) + ' |'
-            tbl.append(('<b>' + line + '</b>') if k == 0 else line)
-        html = '<pre>' + '\n'.join(tbl) + '</pre>'
-        # Плейсхолдеры внутри блока резолвим сразу: финальный
-        # возврат уже вставленное содержимое не пересканирует
-        html = re.sub(r'\x00(\d+)\x00',
-                      lambda m: blocks[int(m.group(1))], html)
-        out.append(_stash(html))
-        i = j
-    text = '\n'.join(out)
+    # markdown-таблицы и заголовки строк — _md_tables
+    # (перенос дословный)
+    text = _md_tables(text, blocks, _stash)
 
     # Возврат кода на место (плейсхолдеры \x00N\x00 → собранный HTML)
     return re.sub(r'\x00(\d+)\x00', lambda m: blocks[int(m.group(1))], text)

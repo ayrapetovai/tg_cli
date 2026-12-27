@@ -1693,40 +1693,11 @@ class HarnessMixin:
         пропускаем, как раньше). Слитный ход п64 (sources): текст и
         картинки всех сообщений пачки — один ход модели.
         """
-        text = self._harness_input_text(d)
-        images, notes = self._harness_images(cid, d)
-        if notes:
-            text = (text + '\n' if text else '') + '\n'.join(notes)
-        if not text and images:
-            # картинка без текста: метка вложения — модель видит
-            # изображение частями запроса, в истории остаётся метка;
-            # метка номера сообщения — как у текста (mid для react;
-            # п101: в группах — с автором)
-            mid = d.get('message_id')
-            mark = (f'[сообщение #{mid}{self._author_tag(d)}] '
-                    if mid is not None else '')
-            text = mark + '[приложено изображение: ' + ', '.join(
-                im['name'] for im in images) + ']'
-        if not text:
+        turn = self._harness_turn_input(cid, d)
+        if turn is None:
             return
-        self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
-        # Ключ сессии хода (п101, изоляция в группах — решение
-        # владельца 2026-12-22): ход члена группы и ход владельца
-        # живут в РАЗНЫХ сессиях (истории не смешиваются: чужие
-        # тул-результаты и чужой текст не видны админ-ходу и
-        # наоборот). Личный чат — chat_id, как раньше (один
-        # участник). _harness_session/cd — про эту сессию
-        self._harness_session_key = cid
-        if d.get('chat_type') in ('group', 'supergroup'):
-            aid_s = d.get('author_id')
-            if aid_s is not None:
-                self._harness_session_key = f'{cid}:{aid_s}'
-        self._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
-        self._harness_msg = d       # п58.3: reply_to для save_media
-        n_src = len(d.get('sources') or ())
-        self.log.info('harness: запрос чат=%s сообщение=%s админ=%s%s',
-                      cid, d.get('message_id'), bool(d.get('admin')),
-                      f' слитно={n_src}' if n_src else '')
+        text, images = turn
+        self._harness_turn_context(cid, d)
         done = threading.Event()
         threading.Thread(target=self._harness_typing, args=(cid, done),
                          daemon=True).start()
@@ -1813,6 +1784,59 @@ class HarnessMixin:
                 'iterations': (r or {}).get('iterations'),
                 'usage': (r or {}).get('usage')}
             slot['done'].set()
+        self._harness_deliver(cid, d, r, answer, err)
+
+    def _harness_turn_input(self, cid, d):
+        """Текст хода + картинки: расшифровка/текст с контекстом ответа
+        (_harness_input_text), пометки о картинках (_harness_images),
+        картинка без текста — метка вложения. None — на что отвечать
+        не на что (молча пропускаем). Перенос дословный из
+        _harness_answer."""
+        text = self._harness_input_text(d)
+        images, notes = self._harness_images(cid, d)
+        if notes:
+            text = (text + '\n' if text else '') + '\n'.join(notes)
+        if not text and images:
+            # картинка без текста: метка вложения — модель видит
+            # изображение частями запроса, в истории остаётся метка;
+            # метка номера сообщения — как у текста (mid для react;
+            # п101: в группах — с автором)
+            mid = d.get('message_id')
+            mark = (f'[сообщение #{mid}{self._author_tag(d)}] '
+                    if mid is not None else '')
+            text = mark + '[приложено изображение: ' + ', '.join(
+                im['name'] for im in images) + ']'
+        if not text:
+            return None
+        return text, images
+
+    def _harness_turn_context(self, cid, d):
+        """Контекст хода перед запросом: чат для shell (TGCLI_CHAT_ID),
+        ключ сессии (п101: изоляция в группах), админ-флаг (п56),
+        запись хода (п58.3), лог запроса. Перенос дословный из
+        _harness_answer."""
+        self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
+        # Ключ сессии хода (п101, изоляция в группах — решение
+        # владельца 2026-12-22): ход члена группы и ход владельца
+        # живут в РАЗНЫХ сессиях (истории не смешиваются: чужие
+        # тул-результаты и чужой текст не видны админ-ходу и
+        # наоборот). Личный чат — chat_id, как раньше (один
+        # участник). _harness_session/cd — про эту сессию
+        self._harness_session_key = cid
+        if d.get('chat_type') in ('group', 'supergroup'):
+            aid_s = d.get('author_id')
+            if aid_s is not None:
+                self._harness_session_key = f'{cid}:{aid_s}'
+        self._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
+        self._harness_msg = d       # п58.3: reply_to для save_media
+        n_src = len(d.get('sources') or ())
+        self.log.info('harness: запрос чат=%s сообщение=%s админ=%s%s',
+                      cid, d.get('message_id'), bool(d.get('admin')),
+                      f' слитно={n_src}' if n_src else '')
+
+    def _harness_deliver(self, cid, d, r, answer, err):
+        """Доставка финального текста в чат + лог итога хода. Пустой
+        ответ — молча выход. Перенос дословный из _harness_answer."""
         if not answer:
             return
         # Доставка (п84, решение владельца 2026-12-21; п85 — стиль):
