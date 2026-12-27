@@ -112,5 +112,17 @@ class MockUserApiMediaMixin:
                     socket_timeout=None, allowed_updates=None):
         self._fire_read()
         # Дренаж накопившихся апдейтов (начальные + автоответы на отправку)
-        out, self._pending = self._pending, []
+        out, self._state.pending = self._state.pending, []
         return out[:limit]
+
+
+class _MockUserState:
+    """Счётчики и «прочтение» MockUserApi (п154 R0902); config-поля
+    и read_notify — прямыми."""
+
+    def __init__(self):
+        self.message_id = 900
+        self.reply_n = 0
+        self.read_pending = None    # (chat_id, message_id, когда прочтут)
+        self.read_delay = 2.0       # демо: «прочитано» через N секунд
+        self.pending = []

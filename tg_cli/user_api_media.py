@@ -47,14 +47,14 @@ class UserApiMediaMixin:
     def download_message(self, chat_id, message_id, dest_dir='.'):
         """Скачать медиа из сообщения чата (filemsg)."""
         entity = self._entity(chat_id)
-        msg = self._tl_call(lambda: self._client.get_messages(
+        msg = self._tl_call(lambda: self._rt.client.get_messages(
             entity, ids=int(message_id)))
         if msg is None:
             raise UserApiError(f'Сообщение {message_id} не найдено')
         # Telethon не создаёт папку назначения сам
         Path(dest_dir).mkdir(parents=True, exist_ok=True)
-        dest = self._tl_call(lambda: self._client.download_media(
-            msg, file=dest_dir), timeout=self.timeout * 4)
+        dest = self._tl_call(lambda: self._rt.client.download_media(
+            msg, file=dest_dir), timeout=self._cfg.timeout * 4)
         path = Path(str(dest))
         info = {'file_id': str(message_id),
                 'file_size': path.stat().st_size if path.exists() else 0}
@@ -69,12 +69,12 @@ class UserApiMediaMixin:
         файл на диске нужен (agent download, транскрипция голосовых).
         """
         entity = self._entity(chat_id)
-        msg = self._tl_call(lambda: self._client.get_messages(
+        msg = self._tl_call(lambda: self._rt.client.get_messages(
             entity, ids=int(message_id)))
         if msg is None:
             raise UserApiError(f'Сообщение {message_id} не найдено')
-        data = self._tl_call(lambda: self._client.download_media(
-            msg, bytes), timeout=self.timeout * 4)
+        data = self._tl_call(lambda: self._rt.client.download_media(
+            msg, bytes), timeout=self._cfg.timeout * 4)
         if data is None:
             raise UserApiError('В сообщении нет медиа для скачивания')
         return data
@@ -104,7 +104,7 @@ class UserApiMediaMixin:
         except (TypeError, ValueError):
             raise UserApiError(
                 f'message_id — целое число: {message_id!r}') from None
-        msg = self._tl_call(lambda: self._client.get_messages(
+        msg = self._tl_call(lambda: self._rt.client.get_messages(
             entity, ids=mid))
         if msg is None:
             raise UserApiError(f'Сообщение {mid} не найдено')
@@ -114,7 +114,7 @@ class UserApiMediaMixin:
             raise UserApiError(f'Сообщение {mid} — не опрос')
         req = functions.messages.GetPollResultsRequest(entity, mid,
                                                        poll.hash)
-        resp = self._tl_call(lambda: self._client(req))
+        resp = self._tl_call(lambda: self._rt.client(req))
         target = self._poll_find_target(resp, mid, entity)
         if target is None:
             # отказ с диагностикой: что реально вернул Telegram
@@ -161,11 +161,11 @@ class UserApiMediaMixin:
 
         async def _gather():
             res = []
-            async for m in self._client.iter_messages(entity, limit=limit):
+            async for m in self._rt.client.iter_messages(entity, limit=limit):
                 res.append(message_to_dict(m, entity))
             return res
 
-        dicts = self._tl_call(_gather, timeout=self.timeout * 4,
+        dicts = self._tl_call(_gather, timeout=self._cfg.timeout * 4,
                               retry_on_flood=True)
         out = []
         for d in dicts:
@@ -218,14 +218,14 @@ class UserApiMediaMixin:
         out = []
         try:
             if timeout:
-                out.append(self._queue.get(timeout=timeout))
+                out.append(self._rt.queue.get(timeout=timeout))
             else:
-                out.append(self._queue.get_nowait())
+                out.append(self._rt.queue.get_nowait())
         except queue.Empty:
             return []
         while len(out) < limit:
             try:
-                out.append(self._queue.get_nowait())
+                out.append(self._rt.queue.get_nowait())
             except queue.Empty:
                 break
         return out

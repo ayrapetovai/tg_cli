@@ -41,7 +41,7 @@ from .user_api_base import (UserApiError, _LoopThread,
                             message_to_dict, user_to_dict)
 from .user_api_media import UserApiMediaMixin
 from .user_api_mock import (MockUserApiCoreMixin,
-                            MockUserApiMediaMixin)
+                            MockUserApiMediaMixin, _MockUserState)
 
 
 class UserApiMessagesMixin:
@@ -51,21 +51,21 @@ class UserApiMessagesMixin:
 
     def get_me_quiet(self):
         try:
-            me = self._tl_call(self._client.get_me)
+            me = self._tl_call(self._rt.client.get_me)
             return user_to_dict(me) if me else None
         except UserApiError:
             return None
 
     # --- методы в стиле Bot API -------------------------------------------------
     def get_me(self):
-        return user_to_dict(self._tl_call(self._client.get_me))
+        return user_to_dict(self._tl_call(self._rt.client.get_me))
 
     def get_chat(self, chat_id):
         return chat_to_dict(self._entity(chat_id))
 
     def get_chat_member_count(self, chat_id):
         entity = self._entity(chat_id)
-        users = self._tl_call(lambda: self._client.get_participants(entity))
+        users = self._tl_call(lambda: self._rt.client.get_participants(entity))
         return len(users)
 
     def list_chat_members(self, chat_id, limit=20):
@@ -76,7 +76,7 @@ class UserApiMessagesMixin:
         """
         entity = self._entity(chat_id)
         self._throttle()
-        users = self._tl_call(lambda: list(self._client.get_participants(
+        users = self._tl_call(lambda: list(self._rt.client.get_participants(
             entity, limit=int(limit))), retry_on_flood=True)
         return [user_to_dict(u) for u in users]
 
@@ -97,7 +97,7 @@ class UserApiMessagesMixin:
 
         async def _gather():
             res = []
-            async for d in self._client.iter_dialogs(limit=limit):
+            async for d in self._rt.client.iter_dialogs(limit=limit):
                 try:
                     info = chat_to_dict(d.entity)
                 except Exception:
@@ -111,7 +111,7 @@ class UserApiMessagesMixin:
                             'unread': int(d.unread_count or 0)})
             return res
 
-        return self._tl_call(_gather, timeout=self.timeout * 4,
+        return self._tl_call(_gather, timeout=self._cfg.timeout * 4,
                              retry_on_flood=True)
 
     def get_contacts(self, limit=0):
@@ -131,7 +131,7 @@ class UserApiMessagesMixin:
         _, _, functions, _, _ = _telethon()
 
         async def _gather():
-            res = await self._client(
+            res = await self._rt.client(
                 functions.contacts.GetContactsRequest(0))
             users = list(getattr(res, 'users', None) or [])
             if limit > 0:
@@ -143,7 +143,7 @@ class UserApiMessagesMixin:
                      'phone': str(getattr(u, 'phone', None) or '')}
                     for u in users]
 
-        return self._tl_call(_gather, timeout=self.timeout * 4,
+        return self._tl_call(_gather, timeout=self._cfg.timeout * 4,
                              retry_on_flood=True)
 
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
@@ -152,7 +152,7 @@ class UserApiMessagesMixin:
         # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
         # сущности готовит md_to_html (команда agent send --md)
         parse_mode = {'HTML': 'html'}.get(extra.get('parse_mode'))
-        msg = self._tl_call(lambda: self._client.send_message(
+        msg = self._tl_call(lambda: self._rt.client.send_message(
             entity, text, reply_to=int(reply_to) if reply_to else None,
             parse_mode=parse_mode), retry_on_flood=True)
         return message_to_dict(msg, entity)
@@ -191,7 +191,7 @@ class UserApiMessagesMixin:
         }
         cls = actions.get(action, types.SendMessageTypingAction)
         return self._tl_call(
-            lambda: self._client(
+            lambda: self._rt.client(
                 functions.messages.SetTypingRequest(entity, cls())),
             retry_on_flood=True)
 
@@ -201,7 +201,7 @@ class UserApiMessagesMixin:
         # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
         # сущности готовит md_to_html (команда agent edit --md)
         parse_mode = {'HTML': 'html'}.get(extra.get('parse_mode'))
-        msg = self._tl_call(lambda: self._client.edit_message(
+        msg = self._tl_call(lambda: self._rt.client.edit_message(
             entity, int(message_id), text, parse_mode=parse_mode),
             retry_on_flood=True)
         return message_to_dict(msg, entity)
@@ -216,7 +216,7 @@ class UserApiMessagesMixin:
     def delete_message(self, chat_id, message_id):
         entity = self._entity(chat_id)
         self._throttle()
-        self._tl_call(lambda: self._client.delete_messages(
+        self._tl_call(lambda: self._rt.client.delete_messages(
             entity, [int(message_id)]), retry_on_flood=True)
         return True
 
@@ -227,7 +227,7 @@ class UserApiMessagesMixin:
         _, _, functions, types, _ = _telethon()
         entity = self._entity(chat_id)
         self._throttle()
-        self._tl_call(lambda: self._client(
+        self._tl_call(lambda: self._rt.client(
             functions.messages.SendReactionRequest(
                 peer=entity, msg_id=int(message_id),
                 reaction=[types.ReactionEmoji(emoticon=str(emoji))])),
@@ -237,7 +237,7 @@ class UserApiMessagesMixin:
     def forward_message(self, from_chat_id, chat_id, message_id):
         src, dst = self._entity(from_chat_id), self._entity(chat_id)
         self._throttle()
-        msgs = self._tl_call(lambda: self._client.forward_messages(
+        msgs = self._tl_call(lambda: self._rt.client.forward_messages(
             dst, [int(message_id)], from_peer=src), retry_on_flood=True)
         return message_to_dict(msgs[0], dst) if msgs else True
 
@@ -256,7 +256,7 @@ class UserApiMessagesMixin:
         сессии (вызывающий помечает «не определён»).
         """
         entity = self._entity(chat_id)
-        msgs = self._tl_call(lambda: self._client.get_messages(
+        msgs = self._tl_call(lambda: self._rt.client.get_messages(
             entity, ids=[int(message_id)], limit=1))
         m = None
         for x in (msgs or ()):
@@ -285,14 +285,14 @@ class UserApiMessagesMixin:
     def pin_chat_message(self, chat_id, message_id):
         entity = self._entity(chat_id)
         self._throttle()
-        self._tl_call(lambda: self._client.pin_message(
+        self._tl_call(lambda: self._rt.client.pin_message(
             entity, int(message_id)), retry_on_flood=True)
         return True
 
     def unpin_chat_message(self, chat_id, message_id=None):
         entity = self._entity(chat_id)
         self._throttle()
-        self._tl_call(lambda: self._client.unpin_message(
+        self._tl_call(lambda: self._rt.client.unpin_message(
             entity, int(message_id) if message_id else None),
             retry_on_flood=True)
         return True
@@ -304,9 +304,35 @@ class UserApiMessagesMixin:
             raise UserApiError('leave поддерживается только для каналов '
                                'и супергрупп')
         self._throttle()
-        self._tl_call(lambda: self._client(
+        self._tl_call(lambda: self._rt.client(
             functions.channels.LeaveChannelRequest(channel=entity)))
         return True
+
+
+class _UserCfg:
+    """Конфиг user-клиента (п154 R0902); policy-поля — прямыми
+    (внешняя запись из команд/демона)."""
+
+    def __init__(self, session_path, api_id, api_hash, timeout, notify):
+        self.session_path = session_path
+        self.api_id = api_id
+        self.api_hash = api_hash
+        self.timeout = timeout
+        self.notify = notify  # callback(текст) для сообщений анти-flood
+
+
+class _UserRT:
+    """Рантайм user-клиента (п154 R0902)."""
+
+    def __init__(self, entity_names=None):
+        self.runner = None
+        self.client = None
+        self.queue = queue.Queue()
+        self.entity_names = (entity_names if entity_names is not None
+                             else {})
+        self.update_id = 0
+        self.atexit_done = False
+        self.closing = False
 
 
 # ---- UserApi -------------------------------------------------------------------
@@ -326,66 +352,60 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
 
     def __init__(self, session_path, api_id, api_hash, timeout=30.0,
                  notify=None):
-        self.session_path = str(session_path)
-        self.api_id = int(api_id)
-        self.api_hash = str(api_hash)
-        self.timeout = timeout
-        self.notify = notify          # callback(текст) для сообщений анти-flood
+        # Группировка атрибутов (п154 R0902): конфиг → _cfg, рантайм →
+        # _rt; policy-поля — прямыми (внешняя запись из команд/демона).
+        # Значения и комментарии дословно (перенесены в холдеры).
+        self._cfg = _UserCfg(str(session_path), int(api_id),
+                             str(api_hash), timeout, notify)
         self.read_notify = None       # callback(chat_id, max_id): собеседник
         # прочитал твои сообщения (MTProto UpdateReadHistoryOutbox;
         # Bot API такого не передаёт — в bot-режиме колбэк не срабатывает)
         self.throttle_min = 0.0       # случайная пауза между записями, сек
         self.throttle_max = 0.0
         self.flood_wait_cap = 120.0   # макс. автосон FloodWait, сек
-        self._runner = None
-        self._client = None
-        self._queue = queue.Queue()
         # кэш имён для «голых» апдейтов: файл сессии (таблица entities
         # Telethon) + пополнение из событий с сущностями; см.
         # _load_entity_names/_remember_names (решение владельца 2026-12-20)
-        self._entity_names = _load_entity_names(session_path)
-        self._update_id = 0
-        self._atexit_done = False
-        self._closing = False
+        self._rt = _UserRT(_load_entity_names(session_path))
 
     # --- инфраструктура ------------------------------------------------------
     def _ensure_runner(self):
-        if self._runner is None:
-            self._runner = _LoopThread()
-            self._runner.start()
-        return self._runner
+        if self._rt.runner is None:
+            self._rt.runner = _LoopThread()
+            self._rt.runner.start()
+        return self._rt.runner
 
     def run(self, coro, timeout=None):
-        return self._ensure_runner().submit(coro, timeout or self.timeout)
+        return self._ensure_runner().submit(coro, timeout or self._cfg.timeout)
 
     def connect(self):
         """Создать клиент, подключиться, повесить обработчики событий.
 
         Возвращает True, если сессия уже авторизована.
         """
-        if self._client is not None:
+        if self._rt.client is not None:
             return self.is_authorized
         TelegramClient, events, _, _, _ = _telethon()
 
         async def _setup():
-            self._client = TelegramClient(self.session_path, self.api_id,
-                                          self.api_hash)
-            await self._client.connect()
-            self._client.add_event_handler(self._on_message,
+            self._rt.client = TelegramClient(self._cfg.session_path, self._cfg.api_id,
+                                          self._cfg.api_hash)
+            await self._rt.client.connect()
+            self._rt.client.add_event_handler(self._on_message,
                                            events.NewMessage())
-            self._client.add_event_handler(self._on_edit,
+            self._rt.client.add_event_handler(self._on_edit,
                                            events.MessageEdited())
-            self._client.add_event_handler(self._on_delete,
+            self._rt.client.add_event_handler(self._on_delete,
                                            events.MessageDeleted())
-            self._client.add_event_handler(self._on_read,
+            self._rt.client.add_event_handler(self._on_read,
                                            events.MessageRead())
-            self._client.add_event_handler(self._on_chat_action,
+            self._rt.client.add_event_handler(self._on_chat_action,
                                            events.ChatAction())
 
         try:
             # Telethon/sqlite не создают родительские папки — гарантируем
             # и сразу делаем каталог приватным (там лежат ключи сессии)
-            security.create_private_dir(Path(self.session_path).parent)
+            security.create_private_dir(Path(self._cfg.session_path).parent)
             self.run(_setup())
         except UserApiError:
             raise
@@ -394,15 +414,15 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
                 f'Не удалось подключиться к Telegram: '
                 f'{type(e).__name__}: {e}') from None
         self._harden_session_files()
-        if not self._atexit_done:
+        if not self._rt.atexit_done:
             atexit.register(self.close)
-            self._atexit_done = True
+            self._rt.atexit_done = True
         return self.is_authorized
 
     def _harden_session_files(self):
         """Файлы сессии (ключи MTProto) — права только владельца."""
         try:
-            base = Path(self.session_path)
+            base = Path(self._cfg.session_path)
             security.harden_dir(base.parent)
             for p in base.parent.glob(base.name + '*'):
                 security.harden_file(p)
@@ -411,27 +431,27 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
 
     @property
     def is_authorized(self):
-        if self._client is None:
+        if self._rt.client is None:
             return False
         try:
-            return bool(self.run(self._client.is_user_authorized()))
+            return bool(self.run(self._rt.client.is_user_authorized()))
         except Exception:
             return False
 
     def close(self):
         """Отключиться и остановить поток event loop (идемпотентно)."""
-        if self._client is not None and not self._closing:
-            self._closing = True
+        if self._rt.client is not None and not self._rt.closing:
+            self._rt.closing = True
             try:
                 async def _disc():
-                    await self._client.disconnect()
+                    await self._rt.client.disconnect()
                 self.run(_disc(), timeout=5)
             except Exception:
                 pass
-        if self._runner is not None:
-            self._runner.stop()
-            self._runner = None
-        self._client = None
+        if self._rt.runner is not None:
+            self._rt.runner.stop()
+            self._rt.runner = None
+        self._rt.client = None
 
     def drain_queue(self):
         """Вычерпать накопленные user-апдейты из очереди (список штук).
@@ -445,7 +465,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
         out = []
         try:
             while True:
-                out.append(self._queue.get_nowait())
+                out.append(self._rt.queue.get_nowait())
         except queue.Empty:
             pass
         return out
@@ -469,8 +489,8 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
                 seconds = int(getattr(e, 'seconds', 0) or 0)
                 if (retry_on_flood and attempt + 1 < attempts
                         and 0 < seconds <= self.flood_wait_cap):
-                    if self.notify:
-                        self.notify(f'Telegram просит подождать {seconds} '
+                    if self._cfg.notify:
+                        self._cfg.notify(f'Telegram просит подождать {seconds} '
                                     'сек (лимит частоты) — жду...')
                     time.sleep(seconds)
                     continue
@@ -497,8 +517,8 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
             return
         lo = max(0.0, min(self.throttle_min, hi))
         delay = random.uniform(lo, hi)
-        if delay >= 1.0 and self.notify:
-            self.notify(f'анти-flood пауза: {delay:.1f} сек')
+        if delay >= 1.0 and self._cfg.notify:
+            self._cfg.notify(f'анти-flood пауза: {delay:.1f} сек')
         if delay > 0:
             time.sleep(delay)
 
@@ -515,14 +535,14 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
     def _entity(self, chat_id):
         peer = self._peer(chat_id)
         try:
-            return self._tl_call(lambda: self._client.get_entity(peer))
+            return self._tl_call(lambda: self._rt.client.get_entity(peer))
         except UserApiError:
             raise UserApiError(f'Чат {chat_id} не найден или недоступен') from None
 
     # --- события (вызываются из loop-потока) ----------------------------------
     def _push(self, kind, payload):
-        self._update_id += 1
-        self._queue.put({'update_id': self._update_id,
+        self._rt.update_id += 1
+        self._rt.queue.put({'update_id': self._rt.update_id,
                          'date': int(time.time()), kind: payload})
 
     @staticmethod
@@ -544,7 +564,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
         группа — минус id, канал — «-100»-префикс. Сущности распознаются
         по имени класса (User/Channel/Chat) — импорт Telethon не нужен.
         """
-        names = self._entity_names
+        names = self._rt.entity_names
         for e in entities:
             if e is None:
                 continue
@@ -572,7 +592,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
         try:
             self._push('message', message_to_dict(
                 event.message, getattr(event, 'chat', None),
-                self._entity_names))
+                self._rt.entity_names))
             # кэш имён пополняется после пуша: ошибка обновления не
             # должна терять апдейт (сам _remember_names не бросает)
             self._remember_names(getattr(event, 'chat', None),
@@ -584,7 +604,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
         try:
             self._push('edited_message', message_to_dict(
                 event.message, getattr(event, 'chat', None),
-                self._entity_names))
+                self._rt.entity_names))
             self._remember_names(getattr(event, 'chat', None),
                                  self._safe_sender(event.message))
         except Exception:
@@ -633,7 +653,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
                 'chat_id': cid,
                 # имя — из кэша сущностей (marked id совпадает с
                 # ключами _remember_names), иначе — из события
-                'chat': (self._entity_names.get(cid)
+                'chat': (self._rt.entity_names.get(cid)
                          or event.new_title),
                 'user_ids': list(getattr(event, 'user_ids', None) or []),
                 'joined': bool(event.user_joined),
@@ -665,7 +685,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
             # сервер отвечал SESSION_PASSWORD_NEEDED, и верный
             # пароль трактовался как «неверный». Документированный
             # flow: вызов с одним password → CheckPasswordRequest.
-            self.run(self._client.sign_in(password=password))
+            self.run(self._rt.client.sign_in(password=password))
         except (tl_errors.SessionPasswordNeededError,
                 tl_errors.PasswordHashInvalidError):
             raise UserApiError('Неверный облачный пароль') from None
@@ -686,14 +706,14 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
             raise UserApiError('Телефон не указан: user login <+79991234567>')
         try:
             sent = self._tl_call(
-                lambda: self._client.send_code_request(phone))
+                lambda: self._rt.client.send_code_request(phone))
             code = (prompt_code(sent) or '').strip()
             code = code.replace(' ', '').replace('-', '')
             if not code:
                 raise UserApiError('Код не введён')
             _, _, _, _, tl_errors = _telethon()
             try:
-                self.run(self._client.sign_in(
+                self.run(self._rt.client.sign_in(
                     phone=phone, code=code,
                     phone_code_hash=sent.phone_code_hash))
             except tl_errors.SessionPasswordNeededError:
@@ -717,7 +737,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
             raise UserApiError('Не удалось войти: сессия не получена')
         # Свежий вход: файл сессии мог появиться после создания UserApi —
         # перечитать кэш имён (сущности наполнятся событиями далее)
-        self._entity_names = _load_entity_names(self.session_path)
+        self._rt.entity_names = _load_entity_names(self._cfg.session_path)
         return me
 
     def _send_media(self, chat_id, source, caption, force_document,
@@ -732,11 +752,11 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
         self._throttle()
         # silent для файлов в MTProto не применяется (у send_file нет такого
         # параметра); reply_to — поддерживается
-        msg = self._tl_call(lambda: self._client.send_file(
+        msg = self._tl_call(lambda: self._rt.client.send_file(
             entity, source, caption=caption,
             force_document=force_document or None,
             reply_to=int(reply_to) if reply_to else None),
-            timeout=self.timeout * 4, retry_on_flood=True)
+            timeout=self._cfg.timeout * 4, retry_on_flood=True)
         return message_to_dict(msg, entity)
 
     def _poll_find_target(self, resp, mid, entity):
@@ -764,7 +784,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
         if target is None:
             # фолбэк: сервер мог прикрепить результаты к сообщению
             # после запроса — повторный fetch (media.results)
-            msg2 = self._tl_call(lambda: self._client.get_messages(
+            msg2 = self._tl_call(lambda: self._rt.client.get_messages(
                 entity, ids=mid))
             m2media = (getattr(msg2, 'media', None)
                        if msg2 is not None else None)
@@ -814,7 +834,7 @@ class MockUserApiMessagesMixin:
         mid = self._next_id()
         self._schedule_reply(chat_id, text)
         # демо: сообщение будет «прочитано» через _read_delay секунд
-        self._read_pending = (chat_id, mid, time.time() + self._read_delay)
+        self._state.read_pending = (chat_id, mid, time.time() + self._state.read_delay)
         return {'message_id': mid, 'date': int(time.time()),
                 'chat': {'id': chat_id, 'type': 'private',
                          'first_name': f'Чат {chat_id}'}, 'text': text}
@@ -904,16 +924,15 @@ class MockUserApi(MockUserApiCoreMixin,
     """Демо: симуляция user-режима без сети и Telethon."""
 
     def __init__(self):
+        # Группировка атрибутов (п154 R0902): счётчики/«прочтение»/
+        # очередь → _state; config-поля и read_notify — прямыми.
         self.session_path = 'demo'
         self.api_id = 0
         self.api_hash = 'demo'
-        self._message_id = 900
-        self._reply_n = 0
         self.read_notify = None      # callback(chat_id, max_id) — как в UserApi
-        self._read_pending = None    # (chat_id, message_id, когда прочтут)
-        self._read_delay = 2.0       # демо: «прочитано» через N секунд
+        self._state = _MockUserState()
         now = int(time.time())
-        self._pending = [
+        self._state.pending = [
             {'update_id': 500, 'date': now, 'message': {
                 'message_id': 11, 'date': now,
                 'chat': {'id': 333333333, 'type': 'private',
@@ -939,8 +958,8 @@ class MockUserApi(MockUserApiCoreMixin,
 
     def _schedule_reply(self, chat_id, text):
         """Фейковый входящий ответ на отправку (для живого demo-chatting)."""
-        self._reply_n += 1
-        n = self._reply_n
+        self._state.reply_n += 1
+        n = self._state.reply_n
         cid = str(chat_id)
         if cid == '333333333':
             chat = {'id': 333333333, 'type': 'private',
@@ -953,7 +972,7 @@ class MockUserApi(MockUserApiCoreMixin,
             sender = {'id': 444444444, 'first_name': 'Аноним'}
         else:
             chat, sender = _demo_fallback_peer(cid)
-        self._pending.append({
+        self._state.pending.append({
             'update_id': 600 + n, 'date': int(time.time()),
             'message': {'message_id': 20 + n, 'date': int(time.time()),
                         'chat': chat, 'from': sender,
@@ -961,16 +980,18 @@ class MockUserApi(MockUserApiCoreMixin,
                                 'Продолжаем!'}})
 
     def _next_id(self):
-        self._message_id += 1
-        return self._message_id
+        self._state.message_id += 1
+        return self._state.message_id
 
     def _fire_read(self):
         """Срабатывает из get_updates: «прочтение» по истечении задержки."""
-        rp = self._read_pending
+        rp = self._state.read_pending
         if rp and time.time() >= rp[2]:
-            self._read_pending = None
+            self._state.read_pending = None
             if self.read_notify is not None:
                 try:
-                    self.read_notify(rp[0], rp[1])
+                    # rp — кортеж (габард выше); pylint выводит None из
+                    # холдера (кортеж присваивается в миксине)
+                    self.read_notify(rp[0], rp[1])  # pylint: disable=unsubscriptable-object
                 except Exception:
                     pass

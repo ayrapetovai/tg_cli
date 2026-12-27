@@ -398,7 +398,7 @@ def make_ua(client):
     ua = user_api.UserApi.__new__(user_api.UserApi)
     ua._entity = lambda chat_id: 'ENT'
     ua._tl_call = lambda fn, **kw: fn()
-    ua._client = client
+    ua._rt = SimpleNamespace(client=client)
     return ua
 
 

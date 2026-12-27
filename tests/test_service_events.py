@@ -262,9 +262,8 @@ class FakeDrain:
 
 # 3a. _on_chat_action: пуш только событий состава/создания
 obj = object.__new__(UserApi)
-obj._queue = _queue.Queue()
-obj._update_id = 0
-obj._entity_names = {-100222: 'Тестовая группа'}
+obj._rt = SimpleNamespace(queue=_queue.Queue(), update_id=0,
+                          entity_names={-100222: 'Тестовая группа'})
 
 
 def _ev(**kw):

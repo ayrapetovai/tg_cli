@@ -478,6 +478,18 @@ _FAKE_NOOP_METHODS = ('sendChatAction', 'deleteMessage', 'pinChatMessage',
                       'unpinAllChatMessages')
 
 
+class _MockApiState:
+    """Счётчики и очередь демо-апдейтов MockApi (п154 R0902);
+    token/base_url/timeout — прямыми (контракт TelegramApi)."""
+
+    def __init__(self):
+        self.message_id = 500
+        self.reply_id = 1000
+        self.update_id = 200
+        self.reply_n = 0
+        self.pending = []       # демо-апдейты (начальные — в MockApi.__init__)
+
+
 class MockApi(TelegramApi):
     """Демо-режим: все методы возвращают фейковые данные, сеть не трогается."""
 
@@ -493,12 +505,11 @@ class MockApi(TelegramApi):
         self.token = 'DEMO:123456789:abcdefghijklmnopqrstuvwxyz'
         self.base_url = 'https://demo.invalid'
         self.timeout = 5.0
-        self._message_id = 500
-        self._reply_id = 1000
-        self._update_id = 200
-        self._reply_n = 0
+        # Группировка атрибутов (п154 R0902): счётчики/очередь → _state;
+        # token/base_url/timeout — прямыми (контракт TelegramApi).
+        self._state = _MockApiState()
         now = int(time.time())
-        self._pending = [
+        self._state.pending = [
             {'update_id': 100, 'date': now, 'message': {
                 'message_id': 1, 'date': now,
                 'chat': {'id': 111111111, 'type': 'private',
@@ -527,9 +538,9 @@ class MockApi(TelegramApi):
 
     def _schedule_reply(self, chat_id, text):
         """Фейковый входящий ответ в чат (для живого демо-chatting)."""
-        self._reply_n += 1
-        self._reply_id += 1
-        self._update_id += 1
+        self._state.reply_n += 1
+        self._state.reply_id += 1
+        self._state.update_id += 1
         cid = str(chat_id)
         if cid == '111111111':
             chat = {'id': 111111111, 'type': 'private',
@@ -538,7 +549,7 @@ class MockApi(TelegramApi):
                       'username': 'alice_demo'}
         elif cid == '-1001234567890':
             # в группе отвечают по очереди Борис и Сара
-            boris = self._reply_n % 2 == 1
+            boris = self._state.reply_n % 2 == 1
             chat = {'id': -1001234567890, 'type': 'supergroup',
                     'title': 'Демо-группа'}
             sender = ({'id': 222222222, 'first_name': 'Борис'} if boris
@@ -546,12 +557,12 @@ class MockApi(TelegramApi):
                             'username': 'sara_demo'})
         else:
             chat, sender = _demo_fallback_peer(cid)
-        self._pending.append({
-            'update_id': self._update_id, 'date': int(time.time()),
+        self._state.pending.append({
+            'update_id': self._state.update_id, 'date': int(time.time()),
             'message': {
-                'message_id': self._reply_id, 'date': int(time.time()),
+                'message_id': self._state.reply_id, 'date': int(time.time()),
                 'chat': chat, 'from': sender,
-                'text': f'{self._DEMO_REPLIES[self._reply_n % 4]} '
+                'text': f'{self._DEMO_REPLIES[self._state.reply_n % 4]} '
                         f'→ «{str(text)[:40]}»'}})
 
     def call(self, method, socket_timeout=None, **params):
@@ -579,16 +590,16 @@ class MockApi(TelegramApi):
         sendVoice/sendSticker/sendPoll) — перенос дословный из _fake
         (диспетчер гарантирует, что method из _FAKE_SEND_METHODS)."""
         if method == 'sendMessage':
-            self._message_id += 1
+            self._state.message_id += 1
             self._schedule_reply(params.get('chat_id'),
                                  params.get('text', ''))
-            return {'message_id': self._message_id, 'date': int(time.time()),
+            return {'message_id': self._state.message_id, 'date': int(time.time()),
                     'chat': {'id': params.get('chat_id'), 'type': 'private',
                              'first_name': f'Чат {params.get("chat_id")}'},
                     'text': params.get('text', '')}
 
         if method in ('sendPhoto', 'sendDocument', 'sendVoice', 'sendSticker'):
-            self._message_id += 1
+            self._state.message_id += 1
             field = {'sendPhoto': 'photo', 'sendDocument': 'document',
                      'sendVoice': 'voice', 'sendSticker': 'sticker'}[method]
             if field == 'photo':
@@ -600,7 +611,7 @@ class MockApi(TelegramApi):
             else:  # sticker
                 media = {'file_id': 'DEMOMEDIA', 'emoji': '😀'}
             cid = params.get('chat_id')
-            out = {'message_id': self._message_id, 'date': int(time.time()),
+            out = {'message_id': self._state.message_id, 'date': int(time.time()),
                    'chat': {'id': cid, 'type': 'private',
                             'first_name': f'Чат {cid}'},
                    field: media}
@@ -612,7 +623,7 @@ class MockApi(TelegramApi):
         # п138/п140: нативный опрос — эхо вопроса/опций (options
         # приходит JSON-строкой — транспорт call; формат
         # InputPollOption — объекты {"text": ...}, строки — legacy)
-        self._message_id += 1
+        self._state.message_id += 1
         try:
             opts = json.loads(params.get('options') or '[]')
         except (TypeError, ValueError):
@@ -620,7 +631,7 @@ class MockApi(TelegramApi):
         cid = params.get('chat_id')
         texts = [o.get('text') if isinstance(o, dict) else str(o)
                  for o in opts]
-        return {'message_id': self._message_id, 'date': int(time.time()),
+        return {'message_id': self._state.message_id, 'date': int(time.time()),
                 'chat': {'id': cid, 'type': 'private',
                          'first_name': f'Чат {cid}'},
                 'poll': {'question': params.get('question'),
@@ -689,15 +700,15 @@ class MockApi(TelegramApi):
                     'chat': {'id': params.get('chat_id')}}
 
         if method == 'copyMessage':
-            self._message_id += 1
-            return {'message_id': self._message_id,
+            self._state.message_id += 1
+            return {'message_id': self._state.message_id,
                     'date': int(time.time()),
                     'chat': {'id': params.get('chat_id')},
                     'text': '(демо)'}
 
         # forwardMessage (остаток группы — дословно)
-        self._message_id += 1
-        return {'message_id': self._message_id, 'date': int(time.time()),
+        self._state.message_id += 1
+        return {'message_id': self._state.message_id, 'date': int(time.time()),
                 'forward_origin': {'type': 'hidden_user'},
                 'chat': {'id': params.get('chat_id')}, 'text': '(демо)'}
 
@@ -713,7 +724,7 @@ class MockApi(TelegramApi):
 
         if method == 'getUpdates':
             # Дренаж накопившихся апдейтов (начальные + автоответы)
-            out, self._pending = self._pending, []
+            out, self._state.pending = self._state.pending, []
             return out
 
         # getFile (остаток группы — дословно)

@@ -142,7 +142,7 @@ def _tl_call(fn, retry_on_flood=False):
 
 
 obj._tl_call = _tl_call
-obj._client = lambda r: ('client', r)
+obj._rt = SimpleNamespace(client=lambda r: ('client', r))
 
 
 def _call(action=None):

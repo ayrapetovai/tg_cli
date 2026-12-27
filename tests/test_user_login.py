@@ -218,8 +218,8 @@ finally:
 
 api = UserApi(str(TMP / 'sess.unit'), 1, 'hash')
 check('drain_queue: пустая очередь — []', api.drain_queue() == [])
-api._queue.put('a')
-api._queue.put('b')
+api._rt.queue.put('a')
+api._rt.queue.put('b')
 check('drain_queue: вычерпал всё', len(api.drain_queue()) == 2)
 
 agentd.UserApi = FakeUserApi
@@ -382,7 +382,7 @@ class _FakeClientForLogin:
 def _mk_login_api(fake):
     api = UserApi(str(TMP / 'sess.login'), 1, 'hash')
     api.connect = lambda: True      # без реальной сети
-    api._client = fake
+    api._rt.client = fake
     return api
 
 

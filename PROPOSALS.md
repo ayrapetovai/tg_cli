@@ -7420,3 +7420,53 @@ MockApi (api), MockUserApi и UserApi (user_api) + white-box-тесты
 прямые записи в test_service_events); батч 3 — Harness + демон-семья
 (~80 общих атрибутов, перекрёстные присваивания в 5 миксинах;
 AST-анализ всех ссылок до правок).
+
+## п154 (батч 2). R0902: too-many-instance-attributes — группировка в классы состояния _Member/MockApi/UserApi/MockUserApi (реализовано v1.48.301; батч 3 — в работе)
+
+Продолжение п154 (батч 1 — McpClient/McpManager, v1.48.300). Батчи
+выполняются по возрастанию риска (решение владельца 2026-12-27);
+правка тестов разрешена — white-box-ссылки обновлены на пути к
+холдерам, семантика и assertions сохранены.
+
+Батч 2 (4 цели; холдеры ≤7 полей — порог R0902):
+- _Member (jsonc.py, 12 атрибутов → 5): key/value/node остаются
+  прямыми; холдеры _MemberSpan (key_start/value_start/value_end/
+  comma_end — 4) и _MemberComments (key_line/indent/region_start/
+  region_end/inline — 5); __slots__ сохранены (хот-путь парсера);
+  сигнатура _Member.__init__ не изменена — место вызова в parse_obj
+  дословно. 33 переименования в Document (m./last. +
+  mems[idx-1].key_line).
+- MockApi (api.py, 8 → 4): token/base_url/timeout остаются прямыми
+  (контракт TelegramApi); холдер _MockApiState (message_id/reply_id/
+  update_id/reply_n/pending — 5). 20 переименований.
+- UserApi (user_api.py, 16 → 6): read_notify/throttle_min/
+  throttle_max/flood_wait_cap остаются прямыми — внешняя запись
+  (commands_common, commands_chatting, agentd) и тесты; холдеры
+  _UserCfg (session_path/api_id/api_hash/timeout/notify — 5),
+  _UserRT (runner/client/queue/entity_names/update_id/atexit_done/
+  closing — 7). 82 переименования (user_api.py: UserApi +
+  UserApiMessagesMixin; user_api_media.py).
+- MockUserApi (user_api.py, 9 → 5): config-поля и read_notify
+  остаются прямыми (hasattr-гейт commands_chatting); холдер
+  _MockUserState (message_id/reply_n/read_pending/read_delay/
+  pending — 5) — размещён в user_api_mock.py (user_api.py у предела
+  C0302: 997/1000). 11 переименований (user_api.py +
+  user_api_mock.py).
+
+Тесты: обновлены 6 файлов (white-box-ссылки → холдеры; для __new__-
+объектов — SimpleNamespace, конвенция тестов): test_user_chat_action,
+test_contacts, test_user_mirror, test_user_login, test_service_events,
+test_send_poll. FakeUserApi/FakeDrain — собственные фейки тестов,
+не тронуты.
+
+Проверки: pylint по 5 файлам — R0902 ×4 → 0. Один точечный disable:
+E1136 unsubscriptable-object в MockUserApi._fire_read (pylint выводит
+read_pending как None из холдера — кортеж присваивается в миксине;
+габард «if rp» выше гарантирует кортеж, тело дословно). Прочие
+предупреждения — прежний долг (сигнатуры/тела не менялись). Долг:
+104 → 100 (R0914×33, R0913×31 + R0917×31, R0902×5). Тесты: полная
+регрессия 71/71. Версия 1.48.300→1.48.301.
+
+Батч 3 (план разрешён владельцем): Harness (harness_core) + демон-
+семья (AgentDaemon + 4 миксина — ~80 общих атрибутов, перекрёстные
+присваивания) — AST-анализ всех ссылок до правок.

@@ -64,28 +64,47 @@ def _line_starts(s):
     return starts
 
 
+class _MemberSpan:
+    """Позиции члена в тексте (п154 R0902: группировка атрибутов
+    _Member)."""
+
+    __slots__ = ('key_start', 'value_start', 'value_end', 'comma_end')
+
+    def __init__(self, key_start, value_start, value_end, comma_end):
+        self.key_start = key_start
+        self.value_start = value_start
+        self.value_end = value_end
+        self.comma_end = comma_end  # символ ПОСЛЕ ',' или None
+
+
+class _MemberComments:
+    """Привязка комментариев члена (п154 R0902) — заполняется
+    пост-проходом Document._post."""
+
+    __slots__ = ('key_line', 'indent', 'region_start', 'region_end',
+                 'inline')
+
+    def __init__(self):
+        self.key_line = 0
+        self.indent = ''
+        self.region_start = 0       # удаление: от начала строки
+        self.region_end = 0         # комментария/строки поля (включая '\n')
+        self.inline = None          # (cs, ce, текст) — комментарий строки
+
+
 class _Member:
     """Член объекта: ключ + значение + позиции в тексте."""
 
-    __slots__ = ('key', 'value', 'node', 'key_start', 'value_start',
-                 'value_end', 'comma_end', 'key_line', 'indent',
-                 'region_start', 'region_end', 'inline')
+    __slots__ = ('key', 'value', 'node', '_span', '_cm')
 
     def __init__(self, key, value, node, key_start, value_start,
                  value_end, comma_end):
         self.key = key
         self.value = value
         self.node = node            # _Obj/_Arr для контейнеров, иначе None
-        self.key_start = key_start
-        self.value_start = value_start
-        self.value_end = value_end
-        self.comma_end = comma_end  # символ ПОСЛЕ ',' или None
-        # заполняется пост-проходом (привязка комментариев):
-        self.key_line = 0
-        self.indent = ''
-        self.region_start = 0       # удаление: от начала строки
-        self.region_end = 0         # комментария/строки поля (включая '\n')
-        self.inline = None          # (cs, ce, текст) — комментарий строки
+        self._span = _MemberSpan(key_start, value_start, value_end,
+                                 comma_end)
+        self._cm = _MemberComments()
 
 
 class _Obj:
@@ -347,33 +366,33 @@ class Document:
         def visit(obj):
             mems = obj.members
             for idx, m in enumerate(mems):
-                m.key_line = p.line_of(m.key_start)
-                m.indent = p.s[p.line_starts[m.key_line]:m.key_start]
-                ref_end = (m.comma_end if m.comma_end is not None
-                           else m.value_end)
+                m._cm.key_line = p.line_of(m._span.key_start)
+                m._cm.indent = p.s[p.line_starts[m._cm.key_line]:m._span.key_start]
+                ref_end = (m._span.comma_end if m._span.comma_end is not None
+                           else m._span.value_end)
                 ref_line = p.line_of(min(ref_end, max(p.n - 1, 0)))
                 # inline-комментарий: после значения, той же строки
-                m.inline = None
+                m._cm.inline = None
                 for c in p.comments:
-                    if c[0] > m.value_end and p.line_of(c[0]) == ref_line:
-                        m.inline = c          # последний побеждает
+                    if c[0] > m._span.value_end and p.line_of(c[0]) == ref_line:
+                        m._cm.inline = c          # последний побеждает
                 # pre-комментарии: сплошные comment-only строки над ключом
-                k = m.key_line - 1
-                first = m.key_line
+                k = m._cm.key_line - 1
+                first = m._cm.key_line
                 while k >= 0 and not p.blank(k) and p.comment_only(k):
                     first = k
                     k -= 1
-                m.region_start = p.line_starts[first]
+                m._cm.region_start = p.line_starts[first]
                 # конец строки удаления: inline-комментария или значения/запятой
                 last_line = ref_line
-                if m.inline is not None:
+                if m._cm.inline is not None:
                     last_line = p.line_of(
-                        min(max(m.inline[1] - 1, m.inline[0]),
+                        min(max(m._cm.inline[1] - 1, m._cm.inline[0]),
                             max(p.n - 1, 0)))
-                m.region_end = (p.line_starts[last_line + 1]
+                m._cm.region_end = (p.line_starts[last_line + 1]
                                 if last_line + 1 < len(p.line_starts)
                                 else p.n)
-                if idx and m.key_line == mems[idx - 1].key_line:
+                if idx and m._cm.key_line == mems[idx - 1]._cm.key_line:
                     obj.shared_line = True
                 if isinstance(m.node, _Obj):
                     visit(m.node)
@@ -414,13 +433,13 @@ class Document:
         """
         if survivors:
             last = survivors[-1]
-            indent = last.indent
+            indent = last._cm.indent
             # вставка: перед строкой «}» (pretty) либо перед самой
             # «}» на строке последнего члена ({"a": 1})
-            pos = min(last.region_end, obj.close_idx)
-            if last.comma_end is None:
+            pos = min(last._cm.region_end, obj.close_idx)
+            if last._span.comma_end is None:
                 # после последнего выжившего нужна запятая
-                self._edits.append((last.value_end, last.value_end,
+                self._edits.append((last._span.value_end, last._span.value_end,
                                     ','))
         else:
             open_line = self._p.line_of(obj.open_idx)
@@ -468,15 +487,15 @@ class Document:
             if m is None:
                 continue
             deleted.append(m)
-            self._edits.append((m.region_start, m.region_end, ''))
+            self._edits.append((m._cm.region_start, m._cm.region_end, ''))
             del obj.data[k]
         survivors = [m for m in obj.members if m not in deleted]
         for k, v in sets:
             m = self._find_member(obj, k)
             if m is None:
                 continue
-            self._edits.append((m.value_start, m.value_end,
-                                self._serialize(v, m.indent)))
+            self._edits.append((m._span.value_start, m._span.value_end,
+                                self._serialize(v, m._cm.indent)))
             obj.data[k] = v
         if adds:
             self._apply_adds(obj, survivors, adds)
@@ -484,8 +503,8 @@ class Document:
             # удаления без добавлений: последний выживший не должен
             # получить trailing-comma
             last = survivors[-1]
-            if last.comma_end is not None:
-                self._edits.append((last.comma_end - 1, last.comma_end,
+            if last._span.comma_end is not None:
+                self._edits.append((last._span.comma_end - 1, last._span.comma_end,
                                     ''))
 
     def delete(self, path):

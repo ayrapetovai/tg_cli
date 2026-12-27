@@ -235,19 +235,18 @@ class FakeRunner:
 
 
 u = UserApi.__new__(UserApi)
-u.timeout = 5.0
+u._cfg = SimpleNamespace(timeout=5.0, notify=None)
 u.throttle_min = 0.0
 u.throttle_max = 0.0
 u.flood_wait_cap = 0.0
-u.notify = None
-u._runner = FakeRunner()
+u._rt = SimpleNamespace(runner=FakeRunner())
 tl_users = [
     SimpleNamespace(id=101, first_name='Олег', last_name='Горностаев',
                     username='oleg_g', phone='+79001234567'),
     SimpleNamespace(id=202, first_name='Аноним', last_name=None,
                     username=None, phone=None),
 ]
-u._client = FakeTLClient(tl_users)
+u._rt.client = FakeTLClient(tl_users)
 res = u.get_contacts()
 check('UserApi.get_contacts: поля (id/имена/username/телефон)',
       len(res) == 2 and res[0]['id'] == 101
@@ -262,8 +261,8 @@ res = u.get_contacts(limit=1)
 check('UserApi.get_contacts: limit — срезка',
       len(res) == 1 and res[0]['id'] == 101)
 check('UserApi.get_contacts: вызван GetContactsRequest',
-      len(u._client.calls) == 2
-      and u._client.calls[0].__class__.__name__ == 'GetContactsRequest')
+      len(u._rt.client.calls) == 2
+      and u._rt.client.calls[0].__class__.__name__ == 'GetContactsRequest')
 
 
 # 7. MockUserApi: демо-контакты -----------------------------------------------------------

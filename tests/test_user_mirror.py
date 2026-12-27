@@ -126,14 +126,14 @@ def upd(mid=1, chat_id=716828753, title='Принц Кель',
 
 api = UserApi.__new__(UserApi)
 import queue as _queue
-api._queue = _queue.Queue()
+api._rt = SimpleNamespace(queue=_queue.Queue())
 check('drain_queue: пустая — список []', api.drain_queue() == [])
-api._queue.put({'update_id': 1, 'message': {}})
-api._queue.put({'update_id': 2, 'message': {}})
+api._rt.queue.put({'update_id': 1, 'message': {}})
+api._rt.queue.put({'update_id': 2, 'message': {}})
 _drained = api.drain_queue()
 check('drain_queue: вычерпал — список из 2',
       isinstance(_drained, list) and len(_drained) == 2)
-check('drain_queue: очередь пуста после дренажа', api._queue.empty())
+check('drain_queue: очередь пуста после дренажа', api._rt.queue.empty())
 
 
 # 2. Зеркало входящего ------------------------------------------------------------
@@ -437,7 +437,7 @@ check('неизвестный id: без имени (обратная совме
 # UserApi: bootstrap кэша в __init__
 api_n = UserApi(_sess, 1, 'hash')
 check('UserApi: __init__ загружает кэш из сессии',
-      api_n._entity_names == _names)
+      api_n._rt.entity_names == _names)
 
 
 # _remember_names: пополнение из сущностей (имена классов — как у Telethon)
@@ -463,10 +463,10 @@ class ChatForbidden:
 
 api_n._remember_names(User(), Channel(), Chat(), ChatForbidden(), None)
 check('_remember_names: user/channel/чат — marked id → имя',
-      api_n._entity_names.get(123456789) == 'Новый Контакт'
-      and api_n._entity_names.get(-(1000000000000 + 555)) == 'Канал'
-      and api_n._entity_names.get(-777) == 'Базовая группа'
-      and 888 not in api_n._entity_names)
+      api_n._rt.entity_names.get(123456789) == 'Новый Контакт'
+      and api_n._rt.entity_names.get(-(1000000000000 + 555)) == 'Канал'
+      and api_n._rt.entity_names.get(-777) == 'Базовая группа'
+      and 888 not in api_n._rt.entity_names)
 
 # e2e: голое событие (chat=None) → _on_message → очередь → зеркало → имя
 ev = SimpleNamespace(message=bare_msg(mid=35, chat_id=716828753),
