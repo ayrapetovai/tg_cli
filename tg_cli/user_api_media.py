@@ -8,6 +8,7 @@ import os
 import queue
 from pathlib import Path
 
+from .api import MediaOpts
 from .user_api_base import (UserApiError, _telethon, _tl_text,
                             message_to_dict)
 
@@ -19,20 +20,21 @@ class UserApiMediaMixin:
 
     def send_photo(self, chat_id, source, caption=None, reply_to=None,
                    silent=False):
-        return self._send_media(chat_id, source, caption, False,
-                                reply_to, silent)
+        return self._send_media(chat_id, source, False,
+                                MediaOpts(caption, reply_to, silent))
 
     def send_document(self, chat_id, doc, caption=None, reply_to=None,
                       silent=False):
-        return self._send_media(chat_id, doc, caption, True, reply_to, silent)
+        return self._send_media(chat_id, doc, True,
+                                MediaOpts(caption, reply_to, silent))
 
     def send_voice(self, chat_id, source, caption=None, reply_to=None,
                    silent=False):
         # user-режим: аудиофайл (Telethon сам определит тип; настоящая
         # голосовая-заметка в MTProto — отдельная тонкость, вне текущего
         # объёма)
-        return self._send_media(chat_id, source, caption, False,
-                                reply_to, silent)
+        return self._send_media(chat_id, source, False,
+                                MediaOpts(caption, reply_to, silent))
 
     def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
         # user-режим: только локальный .webp-файл; эмодзи/file_id — Bot API
@@ -41,8 +43,8 @@ class UserApiMediaMixin:
             raise UserApiError(
                 'стикер по эмодзи/file_id в user-режиме недоступен — '
                 'укажи путь к .webp-файлу')
-        return self._send_media(chat_id, sticker, None, False,
-                                reply_to, silent)
+        return self._send_media(chat_id, sticker, False,
+                                MediaOpts(None, reply_to, silent))
 
     def download_message(self, chat_id, message_id, dest_dir='.'):
         """Скачать медиа из сообщения чата (filemsg)."""

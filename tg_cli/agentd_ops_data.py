@@ -8,7 +8,7 @@ import re
 import time
 
 from . import chathistory
-from .api import TelegramError
+from .api import PollConfig, PollExtra, TelegramError
 from .commands import CommandError
 from .user_api import UserApiError
 from .agentd_util import (CHATS_DIALOGS_CAP, CONTACTS_CACHE_TTL,
@@ -62,15 +62,18 @@ class OpsDataMixin:
         reply_to = req.get('reply_to')
         msg = self.api.send_poll(
             chat, question, options,
-            is_anonymous=bool(req.get('is_anonymous', True)),
-            quiz=quiz, correct_option_ids=correct_ids,
-            open_period=open_period, close_date=close_date,
-            reply_to=reply_to, silent=bool(req.get('silent')),
-            multiple=multiple_flag,
-            shuffle=bool(req.get('shuffle_options')),
-            hide_results=bool(req.get('hide_results_until_closes')),
-            revote=None if revote is None else bool(revote),
-            explanation=explanation, description=description)
+            PollConfig(is_anonymous=bool(req.get('is_anonymous', True)),
+                       quiz=quiz, correct_option_ids=correct_ids,
+                       multiple=multiple_flag,
+                       shuffle=bool(req.get('shuffle_options')),
+                       hide_results=bool(
+                           req.get('hide_results_until_closes')),
+                       revote=None if revote is None else bool(revote)),
+            PollExtra(open_period=open_period, close_date=close_date,
+                      reply_to=reply_to,
+                      silent=bool(req.get('silent')),
+                      explanation=explanation,
+                      description=description))
         self._mark_sent()
         self._log_sent(chat, msg, f'[опрос] {question}', 'poll',
                        reply_to, media='poll', account='bot')

@@ -69,7 +69,8 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd  # noqa: E402
 from tg_cli import user_api  # noqa: E402
-from tg_cli.api import MockApi, TelegramApi  # noqa: E402
+from tg_cli.api import (MockApi, PollConfig, PollExtra,  # noqa: E402
+                        TelegramApi)
 from tg_cli.commands import CommandError, _agent_send_poll  # noqa: E402
 from tg_cli.config import Config  # noqa: E402
 from tg_cli.agentd_ops import OpsMixin  # noqa: E402
@@ -130,9 +131,10 @@ class CaptureApi(TelegramApi):
 
 
 cap = CaptureApi()
-msg = cap.send_poll(123, 'Вопрос?', ['A', 'Б'], is_anonymous=False,
-                    quiz=True, correct_option_ids=[1], open_period=60,
-                    reply_to=5, silent=True)
+msg = cap.send_poll(123, 'Вопрос?', ['A', 'Б'],
+                    PollConfig(is_anonymous=False, quiz=True,
+                               correct_option_ids=[1]),
+                    PollExtra(open_period=60, reply_to=5, silent=True))
 method, params = cap.calls[0]
 check('api: send_poll — метод sendPoll', method == 'sendPoll')
 check('api: options — InputPollOption JSON-строка (п140)',
@@ -148,9 +150,10 @@ check('api: is_anonymous/open_period/reply_parameters/silent (п140)',
       and params['disable_notification'] is True)
 
 cap2 = CaptureApi()
-cap2.send_poll(1, 'Q?', ['A', 'B'], multiple=True, shuffle=True,
-               hide_results=True, revote=False,
-               explanation='пояснение', description='описание')
+cap2.send_poll(1, 'Q?', ['A', 'B'],
+               PollConfig(multiple=True, shuffle=True, hide_results=True,
+                          revote=False),
+               PollExtra(explanation='пояснение', description='описание'))
 p2 = cap2.calls[0][1]
 check('api: regular по умолчанию; новые флаги Bot API 10.5 (п140)',
       p2['type'] == 'regular' and 'correct_option_ids' not in p2
@@ -172,7 +175,7 @@ check('api: пустые значения не шлются (п140: без reply
       and 'description' not in p3 and 'allows_revoting' not in p3)
 
 cap4 = CaptureApi()
-cap4.send_poll(1, 'Q?', ['A', 'B', 'C'], close_date=999)
+cap4.send_poll(1, 'Q?', ['A', 'B', 'C'], extra=PollExtra(close_date=999))
 p4 = cap4.calls[0][1]
 check('api: close_date — epoch-целое', p4['close_date'] == 999)
 
@@ -193,7 +196,7 @@ class FakeDaemon(OpsMixin):
 
     def __init__(self):
         self.api = SimpleNamespace(send_poll=self._send_poll)
-        self.polls = []       # (chat, question, options, kwargs)
+        self.polls = []       # (chat, question, options, poll, extra)
         self.lock = threading.Lock()
         self.inbox = []
         self.sent_lines = 0
@@ -202,8 +205,8 @@ class FakeDaemon(OpsMixin):
         self._user_state = ''
         self._chathistory = None
 
-    def _send_poll(self, chat, question, options, **kw):
-        self.polls.append((chat, question, options, kw))
+    def _send_poll(self, chat, question, options, poll=None, extra=None):
+        self.polls.append((chat, question, options, poll, extra))
         return {'message_id': 77, 'date': 5}
 
     def _route_user_api(self):
@@ -234,7 +237,7 @@ class FakeDaemon(OpsMixin):
 d = FakeDaemon()
 r = d.op_send_poll({'chat': 123, 'question': 'Что выбираем?',
                     'options': ['A', 'Б']})
-chat, question, options, kw = d.polls[0]
+chat, question, options, poll, extra = d.polls[0]
 check('op_send_poll: квитанция (message_id/options/account)',
       r['message_id'] == 77 and r['options'] == 2
       and r['account'] == 'bot' and r['chat_id'] == 123)
@@ -242,10 +245,10 @@ check('op_send_poll: параметры ушли в api (анонимно по �
       'п140 — дефолты пусты)',
       chat == 123 and question == 'Что выбираем?'
       and options == ['A', 'Б']
-      and kw['is_anonymous'] is True and kw['quiz'] is False
-      and kw['correct_option_ids'] is None and kw['multiple'] is False
-      and kw['explanation'] is None and kw['description'] is None
-      and kw['revote'] is None and kw['reply_to'] is None)
+      and poll.is_anonymous is True and poll.quiz is False
+      and poll.correct_option_ids is None and poll.multiple is False
+      and extra.explanation is None and extra.description is None
+      and poll.revote is None and extra.reply_to is None)
 check('op_send_poll: журнал — origin=poll, media=poll, текст [опрос]',
       d.sent_log and d.sent_log[0]['origin'] == 'poll'
       and d.sent_log[0]['media'] == 'poll'
@@ -320,14 +323,14 @@ d.op_send_poll({'chat': 1, 'question': 'Столица?',
 check('op_send_poll: викторина проходит — correct_option_ids '
       'отсортирован (2,0 → 0,2); несколько правильных — с '
       'allows_multiple_answers (п140 live-правило)',
-      d.polls and d.polls[0][3]['quiz'] is True
-      and d.polls[0][3]['correct_option_ids'] == [0, 2]
-      and d.polls[0][3]['multiple'] is True)
+      d.polls and d.polls[0][3].quiz is True
+      and d.polls[0][3].correct_option_ids == [0, 2]
+      and d.polls[0][3].multiple is True)
 d.polls.clear()
 d.op_send_poll({'chat': 1, 'question': 'Столица?', 'options': ['A', 'Б'],
                 'quiz': True, 'correct_option': 1})
 check('op_send_poll: legacy correct_option (одиночный индекс) → [1]',
-      d.polls and d.polls[0][3]['correct_option_ids'] == [1])
+      d.polls and d.polls[0][3].correct_option_ids == [1])
 
 # п140: новые параметры — passthrough в api
 d.polls.clear()
@@ -336,13 +339,13 @@ d.op_send_poll({'chat': 1, 'question': 'Q?', 'options': ['A', 'B', 'C'],
                 'hide_results_until_closes': True,
                 'allows_revoting': False, 'description': 'Описание',
                 'reply_to': 7, 'silent': True})
-kw = d.polls[0][3]
+pc, px = d.polls[0][3], d.polls[0][4]
 check('op_send_poll: п140 новые параметры → api (multiple/shuffle/'
       'hide/revote/description/reply_to/silent)',
-      kw['multiple'] is True and kw['shuffle'] is True
-      and kw['hide_results'] is True and kw['revote'] is False
-      and kw['description'] == 'Описание' and kw['reply_to'] == 7
-      and kw['silent'] is True)
+      pc.multiple is True and pc.shuffle is True
+      and pc.hide_results is True and pc.revote is False
+      and px.description == 'Описание' and px.reply_to == 7
+      and px.silent is True)
 
 # poll_results: маршрутизация
 try:
@@ -594,7 +597,7 @@ check('промпт админа: закрытие опроса (п139) — по
 class FakeAPI:
     def __init__(self):
         self.sent = []        # (chat, text, kwargs) — уведомления
-        self.polls = []       # (chat, question, options, kwargs)
+        self.polls = []       # (chat, question, options, poll, extra)
         self.chat_label = {'first_name': 'Цель', 'username': 'target'}
 
     def send_message(self, chat, text, **kw):
@@ -610,8 +613,8 @@ class FakeAPI:
     def edit_message_reply_markup(self, chat, message_id):
         return True
 
-    def send_poll(self, chat, question, options, **kw):
-        self.polls.append((chat, question, options, kw))
+    def send_poll(self, chat, question, options, poll=None, extra=None):
+        self.polls.append((chat, question, options, poll, extra))
         return {'message_id': 501, 'date': 1}
 
 

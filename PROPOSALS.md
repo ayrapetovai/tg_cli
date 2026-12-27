@@ -7596,3 +7596,48 @@ R0914 op_history (agentd_ops_data) углублён 24/15 → 26/15 (+2
 двойного инлайна; функция и так в глубоком долге R0914, категория
 вне скоупа п155). Долг: 89 → 83 (R0913×25, R0917×25, R0914×33).
 Тесты: полная регрессия 71/71. Версия 1.48.303→1.48.304.
+
+## п155 (батч 3). R0917: too-many-positional-arguments — группировка аргументов в объекты (API: send_poll, _send_media ×2) (реализовано v1.48.305)
+
+Батч 3 (API):
+- PollConfig (is_anonymous/quiz/correct_option_ids/multiple/shuffle/
+  hide_results/revote — 7 полей) + PollExtra (open_period/close_date/
+  reply_to/silent/explanation/description — 6 полей): группировка
+  13 хвостовых аргументов send_poll в пару объектов. Сигнатура:
+  send_poll(chat_id, question, options, poll=None, extra=None) — 3
+  позиционных обязательны, poll/extra=None → пустой холдер.
+  Расщепление — флаги (PollConfig) против время/доставка/тексты
+  (PollExtra); правило «холдеры ≤7 полей» (R0902: 7/6 полей — ровно
+  порог). dataclass: проверено пробой — сгенерированный __init__
+  (7 полей) не ловится R0913/R0917/R0902, а keyword-only __init__ с
+  7 параметрами ловится R0913 7/5 (R0917 — нет); прецедент — Command
+  (commands_core).
+- MediaOpts (caption/reply_to/silent — 3 поля; обычный класс,
+  __init__ 3 параметра): группировка хвоста _send_media.
+  TelegramApi._send_media(method, field, chat_id, source, opts) — 5
+  позиционных (было 7); UserApi._send_media(chat_id, source,
+  force_document, opts) — 4 (было 6; force_document — специфика
+  MTProto send_file, остался позиционным). Обёртки-вызывающие:
+  send_photo/send_document/send_voice/send_sticker обоих API.
+  MockApi наследует send_poll/_send_media от TelegramApi (перехват —
+  на транспорте _fake); публичные сигнатуры обёрток не менялись.
+- Вызывающий op_send_poll (agentd_ops_data): PollConfig/PollExtra
+  строятся один раз на вызов send_poll.
+- R0917: api.py 2 → 0, user_api.py 1 → 0; R0913/R0914 тех же
+  функций закрыты побочно (send_poll: было R0913 16/5 и R0914 17/15 —
+  аргументы R0914 считает как локальные, проверено пробой; после
+  группировки ≤5).
+
+Тесты: test_send_poll.py — 4 прямых вызова send_poll → пара
+холдеров + импорт; 2 фейка со старыми сигнатурами (white-box —
+семантика и сообщения проверок сохранены): FakeDaemon._send_poll и
+FakeAPI.send_poll (**kw → позиционные poll/extra; кортеж polls — 5
+элементов, проверки из атрибутов poll.*/extra.*); вызовы MockApi.
+send_poll и проверки гейта/CLI (только polls[0][0]) — без изменений.
+
+Проверки: pylint по изменённым — новых предупреждений нет; api.py —
+10.00/10 (было 9.86); остаточные R0914 в изменённых файлах —
+существующие (op_history 26/15 agentd_ops_data — зафиксирован в
+батче 2; poll_results 20/15 user_api_media — не тронут). Долг:
+83 → 76 (R0913×22, R0917×22, R0914×32). Тесты: полная регрессия
+71/71. Версия 1.48.304→1.48.305.

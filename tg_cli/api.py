@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 API_BASE = 'https://api.telegram.org'
@@ -80,6 +81,55 @@ def _retry_after(payload):
     if isinstance(ra, (int, float)) and ra > 0:
         return float(ra)
     return None
+
+
+class MediaOpts:
+    """Опции отправки медиа (п155 R0917): caption — подпись, reply_to —
+    номер сообщения-ответа, silent — без уведомления. Группировка
+    хвостовых аргументов _send_media (обёртки send_photo/send_
+    document/send_voice/send_sticker)."""
+
+    def __init__(self, caption=None, reply_to=None, silent=False):
+        self.caption = caption
+        self.reply_to = reply_to
+        self.silent = silent
+
+
+@dataclass
+class PollConfig:
+    """Флаги опроса send_poll (п155 R0917): is_anonymous — анонимно,
+    quiz — викторина (correct_option_ids — 0-based индексы
+    правильных), multiple — несколько ответов, shuffle — перемешивание
+    вариантов, hide_results — результаты только после закрытия,
+    revote — повторное голосование (None — не задан). dataclass —
+    полей больше пяти, __init__ генерируемый (прецедент — Command в
+    commands_core). Группировка хвоста send_poll в один объект;
+    время/доставка/тексты — PollExtra (второй объект пары)."""
+
+    is_anonymous: bool = True
+    quiz: bool = False
+    correct_option_ids: object = None
+    multiple: bool = False
+    shuffle: bool = False
+    hide_results: bool = False
+    revote: object = None
+
+
+@dataclass
+class PollExtra:
+    """Дополнительные параметры опроса send_poll (п155 R0917):
+    open_period/close_date — время жизни (секунды/epoch; лимиты
+    5–2628000 — валидация на вызывающем), reply_to — сообщение-
+    ответ, silent — без уведомления, explanation — пояснение
+    викторины, description — описание опроса. Второй объект пары
+    (флаги — PollConfig)."""
+
+    open_period: object = None
+    close_date: object = None
+    reply_to: object = None
+    silent: bool = False
+    explanation: object = None
+    description: object = None
 
 
 class ApiTransportMixin:
@@ -195,18 +245,18 @@ class ApiSendMixin:
 
     def send_photo(self, chat_id, photo, caption=None, reply_to=None,
                    silent=False):
-        return self._send_media('sendPhoto', 'photo', chat_id, photo, caption,
-                                reply_to, silent)
+        return self._send_media('sendPhoto', 'photo', chat_id, photo,
+                                MediaOpts(caption, reply_to, silent))
 
     def send_document(self, chat_id, doc, caption=None, reply_to=None,
                       silent=False):
         return self._send_media('sendDocument', 'document', chat_id, doc,
-                                caption, reply_to, silent)
+                                MediaOpts(caption, reply_to, silent))
 
     def send_voice(self, chat_id, voice, caption=None, reply_to=None,
                    silent=False):
-        return self._send_media('sendVoice', 'voice', chat_id, voice, caption,
-                                reply_to, silent)
+        return self._send_media('sendVoice', 'voice', chat_id, voice,
+                                MediaOpts(caption, reply_to, silent))
 
     def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
         # sticker: file_id или путь к .webp/.tgs/.webm. Эмодзи Bot API НЕ
@@ -219,49 +269,48 @@ class ApiSendMixin:
                 'Bot API не принимает эмодзи как стикер — укажи file_id '
                 'или путь к .webp-файлу')
         return self._send_media('sendSticker', 'sticker', chat_id, sticker,
-                                None, reply_to, silent)
+                                MediaOpts(None, reply_to, silent))
 
-    def send_poll(self, chat_id, question, options, is_anonymous=True,
-                  quiz=False, correct_option_ids=None, open_period=None,
-                  close_date=None, reply_to=None, silent=False,
-                  multiple=False, shuffle=False, hide_results=False,
-                  revote=None, explanation=None, description=None):
+    def send_poll(self, chat_id, question, options, poll=None, extra=None):
         # Нативный опрос Telegram (п138; п140 — актуализация под Bot API
-        # 10.5): options — формат InputPollOption ({"text": ...}; JSON-
-        # строка — транспорт call urlencode, как reply_markup); лимиты:
+        # 10.5): poll — PollConfig (флаги опроса), extra — PollExtra
+        # (время/доставка/тексты); options — формат InputPollOption ({"text": ...};
+        # JSON-строка — транспорт call urlencode, как reply_markup); лимиты:
         # вопрос ≤300, опций 1–12 по ≤100 символов, open_period/close_date
         # 5–2628000 с (валидация — на вызывающем: демон op_send_poll, CLI).
         # Пустые значения НЕ шлём (urlencode превращает None в «None» —
         # сервер терпел, но это мусор в запросе).
+        cfg = poll or PollConfig()
+        ext = extra or PollExtra()
         params = {'chat_id': chat_id, 'question': question,
                   'options': json.dumps([{'text': str(o)} for o in options],
                                         ensure_ascii=False),
-                  'is_anonymous': bool(is_anonymous),
-                  'type': 'quiz' if quiz else 'regular'}
-        if reply_to is not None:
+                  'is_anonymous': bool(cfg.is_anonymous),
+                  'type': 'quiz' if cfg.quiz else 'regular'}
+        if ext.reply_to is not None:
             params['reply_parameters'] = json.dumps(
-                {'message_id': int(reply_to)})
-        if silent:
+                {'message_id': int(ext.reply_to)})
+        if ext.silent:
             params['disable_notification'] = True
-        if correct_option_ids:
+        if cfg.correct_option_ids:
             params['correct_option_ids'] = json.dumps(
-                sorted(int(i) for i in correct_option_ids))
-        if open_period is not None:
-            params['open_period'] = int(open_period)
-        if close_date is not None:
-            params['close_date'] = int(close_date)
-        if multiple:
+                sorted(int(i) for i in cfg.correct_option_ids))
+        if ext.open_period is not None:
+            params['open_period'] = int(ext.open_period)
+        if ext.close_date is not None:
+            params['close_date'] = int(ext.close_date)
+        if cfg.multiple:
             params['allows_multiple_answers'] = True
-        if shuffle:
+        if cfg.shuffle:
             params['shuffle_options'] = True
-        if hide_results:
+        if cfg.hide_results:
             params['hide_results_until_closes'] = True
-        if revote is not None:
-            params['allows_revoting'] = bool(revote)
-        if explanation:
-            params['explanation'] = str(explanation)
-        if description:
-            params['description'] = str(description)
+        if cfg.revote is not None:
+            params['allows_revoting'] = bool(cfg.revote)
+        if ext.explanation:
+            params['explanation'] = str(ext.explanation)
+        if ext.description:
+            params['description'] = str(ext.description)
         return self.call('sendPoll', **params)
 
     def edit_message_text(self, chat_id, message_id, text, **extra):
@@ -434,20 +483,20 @@ class TelegramApi(ApiTransportMixin, ApiSendMixin,
             raise err
         return payload.get('result')
 
-    def _send_media(self, method, field, chat_id, source, caption,
-                    reply_to=None, silent=False):
-        """source: URL, file_id или локальный путь (тогда загружаем байты)."""
-        extra = {'reply_to_message_id': reply_to,
-                 'disable_notification': bool(silent) or None}
+    def _send_media(self, method, field, chat_id, source, opts):
+        """source: URL, file_id или локальный путь (тогда загружаем
+        байты); opts — MediaOpts (подпись/ответ/тишина)."""
+        extra = {'reply_to_message_id': opts.reply_to,
+                 'disable_notification': bool(opts.silent) or None}
         source = str(source)
         if os.path.exists(source):
             content = Path(source).read_bytes()
             return self.call_multipart(
                 method,
-                {'chat_id': chat_id, 'caption': caption, **extra},
+                {'chat_id': chat_id, 'caption': opts.caption, **extra},
                 {field: (Path(source).name, content, _guess_type(source))})
         return self.call(method, chat_id=chat_id, **{field: source},
-                         caption=caption, **extra)
+                         caption=opts.caption, **extra)
 
 
 def _demo_fallback_peer(cid):
