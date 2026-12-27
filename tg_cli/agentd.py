@@ -143,6 +143,20 @@ def detached():
     return consume_detached()
 
 
+class StartOpts:
+    """Опции старта демона (п155 R0917): offset — явный offset
+    апдейтов (приоритетнее реестра runtime.db), restart_report_from —
+    pid старого демона для отчёта о перезапуске (п104),
+    restart_continue_chat — ключ сессии продолжения (п73.1/п104′).
+    Группировка хвостовых аргументов AgentDaemon.__init__ (6→4)."""
+
+    def __init__(self, offset=None, restart_report_from=None,
+                 restart_continue_chat=None):
+        self.offset = offset
+        self.restart_report_from = restart_report_from
+        self.restart_continue_chat = restart_continue_chat
+
+
 # ---- демон --------------------------------------------------------------------
 
 class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMixin, OpsMixin):
@@ -178,8 +192,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
     _store: _Store
     _ui: _Ui
 
-    def __init__(self, ctx, filt_allow, mode, offset=None,
-                 restart_report_from=None, restart_continue_chat=None):
+    def __init__(self, ctx, filt_allow, mode, start=None):
         self.ctx = ctx
         self.cfg = ctx.config
         # Токен и харнес-конфиг: отказ старта с понятной причиной —
@@ -201,9 +214,11 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # п109 — имя owner_id)
         self._run.owner_id = self.cfg.owner_id
         self.log = _get_log()
+        # Опции старта (п155 R0917): offset/перезапуск — в StartOpts
+        st = start or StartOpts()
         # Offset апдейтов из реестра (или явный аргумент): перенос
         # дословный в _init_offset
-        self._init_offset(offset)
+        self._init_offset(st.offset)
         # п73.1 (п135 — dual-режим): отправка с аккаунта без throttle
         # — риск ограничений аккаунта: warning на старте (дефолт с
         # v1.48.113 — 3/10; 0/0 — только явная настройка
@@ -220,7 +235,8 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         self.stop_event = threading.Event()
         # Состояние остановки/перезапуска (причина, дренаж, замена,
         # отчёт, ключ продолжения): перенос дословный в _init_restart
-        self._init_restart(restart_report_from, restart_continue_chat)
+        self._init_restart(st.restart_report_from,
+                           st.restart_continue_chat)
         # Состояние хода харнеса (steering, жёсткое прерывание):
         # перенос дословный в _init_steering
         self._init_steering()

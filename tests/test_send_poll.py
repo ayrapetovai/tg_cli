@@ -220,16 +220,16 @@ class FakeDaemon(OpsMixin):
         with self.lock:
             self.sent_lines = len(self.inbox)
 
-    def _log_sent(self, chat, msg, text, origin, reply_to=None,
-                  media=None, account=None):
+    def _log_sent(self, chat, msg, text, origin, extra=None):
         rec = {'chat_id': chat,
                'message_id': (msg or {}).get('message_id'),
                'date': (msg or {}).get('date'), 'text': text,
                'origin': origin}
-        if account:
-            rec['account'] = account
-        if media:
-            rec['media'] = media
+        if extra is not None:
+            if extra.account:
+                rec['account'] = extra.account
+            if extra.media:
+                rec['media'] = extra.media
         with self.lock:
             self.sent_log.append(rec)
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from . import (chathistory, file_snapshots, harness_tools,
                scheduler as scheduler_mod)
 from . import __version__
+from .agentd_interaction import SentExtra
 from .agentd_tools import HARNESS_TOOL_SCHEMAS
 from .agentd_util import (AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
                           ALLOWED_UPDATES, FORWARD_MIRROR_SEARCH_LIMIT,
@@ -850,7 +851,8 @@ class LifecycleMixin:
                                             **rec.get('kwargs', {}))
                 done.add(id(rec))
                 self._log_sent(rec['chat'], msg, rec['text'], 'queue',
-                               (rec.get('kwargs') or {}).get('reply_to'))
+                               SentExtra(reply_to=(rec.get('kwargs')
+                                                   or {}).get('reply_to')))
             except TelegramError as e:
                 if _chat_not_found(e) and not rec.get('gone'):
                     # п102 (решение владельца 2026-12-25): отдельная

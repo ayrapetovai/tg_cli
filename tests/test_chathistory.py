@@ -49,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import agentd, security
+from tg_cli.agentd_interaction import SentExtra
 from tg_cli.chathistory import ChatHistoryStore, SearchExtra, SearchFilter
 from tg_cli.config import Config
 from tg_cli import secrets_store  # noqa: E402
@@ -689,7 +690,7 @@ class FakeAPIMedia(FakeAPI):
 d12 = agentd.AgentDaemon(SimpleNamespace(config=cfg12, api=FakeAPIMedia()),
                          None, 'allow')
 d12._log_sent(100, {'message_id': 10, 'date': 1700000900}, 'цитата',
-              'send', reply_to=1037)
+              'send', SentExtra(reply_to=1037))
 rs = rows(TMP / 'd12' / 'chat_history.db')
 check('исх.: reply_to — в записи истории',
       json.loads(rs[0][3]).get('reply_to') == 1037)

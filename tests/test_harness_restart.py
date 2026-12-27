@@ -720,7 +720,7 @@ class _ReportCtx:
 
 
 d18 = agentd.AgentDaemon(_ReportCtx(), None, 'allow',
-                         restart_report_from='111')
+                         start=agentd.StartOpts(restart_report_from='111'))
 d18._report_restart()
 check('отчёт: ушёл в чат админа',
       len(d18.ctx.api.sent) == 1
@@ -746,7 +746,7 @@ h18 = _Capture18()
 log18.addHandler(h18)
 try:
     d18c = agentd.AgentDaemon(_ReportCtx(boom=True), None, 'allow',
-                              restart_report_from='111')
+                              start=agentd.StartOpts(restart_report_from='111'))
     d18c._report_restart()
     raised18 = False
 except Exception:
@@ -786,9 +786,10 @@ finally:
     os.environ.pop(agentd.RESTART_REPORT_ENV, None)
     agentd.wait_port_free = real_wait18
     agentd.AgentDaemon = real_daemon_cls18
+st18 = FakeDaemonCls18.kw.get('start')
 check('отчёт: _agent_serve передаёт флаг демону '
       '(restart_report_from)',
-      FakeDaemonCls18.kw.get('restart_report_from') == '111')
+      st18 is not None and st18.restart_report_from == '111')
 check('отчёт: флаг потреблён из environ', consumed18 is True)
 
 # 19. п105 (решение владельца 2026-12-24): handshake перед стопом
@@ -1116,9 +1117,10 @@ finally:
     os.environ.pop(agentd.RESTART_CONT_ENV, None)
     agentd.wait_port_free = real_wait
     agentd.AgentDaemon = real_daemon_cls20
+st20 = FakeDaemonCls20.kw.get('start')
 check('п104′: _agent_serve передаёт флаг демону '
       '(restart_continue_chat)',
-      FakeDaemonCls20.kw.get('restart_continue_chat') == '555')
+      st20 is not None and st20.restart_continue_chat == '555')
 check('п104′: флаг потреблён из environ', consumed20 is True)
 
 # 20.8 Схема тула: continue — булев и ОБЯЗАТЕЛЬНЫЙ (п141:

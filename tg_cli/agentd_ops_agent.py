@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .api import TelegramError
 from .commands import CommandError, default_download_dir
+from .agentd_interaction import SentExtra
 from .agentd_updates import _agent_msg
 from .agentd_util import (ASK_TIMEOUT_DEFAULT, ASK_TIMEOUT_MAX,
                           BATCH_CAP, BATCH_OPS, RAW_RING)
@@ -420,7 +421,8 @@ class OpsAgentMixin:
                 chat=chat, account_pref=account_pref)
         self._mark_sent()
         self._log_sent(chat, msg, req['text'], 'send',
-                       kwargs.get('reply_to'), account=account)
+                       SentExtra(reply_to=kwargs.get('reply_to'),
+                                 account=account))
         if buttons:
             # п119: реестр опросных клавиатур — нажатие погасит
             # кнопки (_drop_poll_kbd в потоке опроса)
@@ -496,7 +498,7 @@ class OpsAgentMixin:
                                                 account_pref=account_pref)
         resp = resp if isinstance(resp, dict) else {}
         self._log_sent(to, resp, f'({mode} {frm}:{mid})', 'forward',
-                       account=account)
+                       SentExtra(account=account))
         return {'mode': mode, 'chat_id': to,
                 'message_id': resp.get('message_id'),
                 'date': resp.get('date'),
@@ -695,7 +697,8 @@ class OpsAgentMixin:
                 account_pref=account_pref)
         self._mark_sent()
         self._log_sent(chat, msg, caption or f'[{kind}]', 'media',
-                       reply_id, media=kind, account=account)
+                       SentExtra(reply_to=reply_id, media=kind,
+                                 account=account))
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date'),

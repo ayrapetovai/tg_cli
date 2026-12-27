@@ -665,8 +665,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                 'адресует; нужен id чата')
         return chat
 
-    def _chat_history_live(self, chat, query, author, since, until,
-                           limit):
+    def _chat_history_live(self, filt, limit):
         """Live-ветка chat_history: история с аккаунта владельца
         (UserApi.export_history, §5.2 rev — одни тулзы, источник
         выбирает демон).
@@ -674,23 +673,23 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         Активируется вызывающим: явный чат, в сторе бота записей нет.
         user-клиент не подключён — None (вернётся пустой стор-
         результат как есть). Ошибка выгрузки (чат не найден/сеть) →
-        CommandError честным текстом. Фильтры повторяются
-        клиентски: query (подстрока, регистр не важен), author
-        (имя или ID), since/until (unix-время). При фильтрах
-        выгружаем окно limit*4 (свежие сообщения могли не сматчиться)
-        и обрезаем до limit."""
+        CommandError честным текстом. Фильтры (SearchFilter — п155
+        R0917) повторяются клиентски: query (подстрока, регистр не
+        важен), author (имя или ID), since/until (unix-время). При
+        фильтрах выгружаем окно limit*4 (свежие сообщения могли не
+        сматчиться) и обрезаем до limit."""
         uapi = self._route_user_api()
         if uapi is None:
             return None
-        filtered = bool(query or author or since is not None
-                        or until is not None)
+        filtered = bool(filt.query or filt.author
+                        or filt.since is not None or filt.until is not None)
         fetch = limit * 4 if filtered else limit
         try:
-            msgs = uapi.export_history(chat, limit=fetch)
+            msgs = uapi.export_history(filt.chat, limit=fetch)
         except UserApiError as e:
             raise CommandError(f'chat_history: {e}') from None
-        q = str(query).lower() if query else None
-        a = str(author).lower() if author else None
+        q = str(filt.query).lower() if filt.query else None
+        a = str(filt.author).lower() if filt.author else None
         rows = []
         for m in msgs:
             text = str(m.get('text') or '')
@@ -705,32 +704,32 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                 date = float(m.get('date') or 0)
             except (TypeError, ValueError):
                 date = 0.0
-            if since is not None and date < float(since):
+            if filt.since is not None and date < float(filt.since):
                 continue
-            if until is not None and date > float(until):
+            if filt.until is not None and date > float(filt.until):
                 continue
             rows.append(m)
             if len(rows) >= limit:
                 break
-        return self._format_account_history(rows, query, author, chat,
-                                            limit, filtered)
+        return self._format_account_history(rows, filt, limit, filtered)
 
-    def _format_account_history(self, rows, query, author, chat, limit,
+    def _format_account_history(self, rows, filt, limit,
                                 truncated_window=False):
         """Live-история → текст построчно; формат как у
         _format_chathistory (дата | чат | автор | #mid, затем текст),
         заголовок честно помечает источник (аккаунт владельца, не
-        стор). truncated_window — фильтры сужали окно выгрузки:
-        футер предупреждает, что старое не проверялось. Пустая
-        выдача — подсказка про поиск без chat (чат всегда явный)."""
+        стор). Фильтры заголовка — SearchFilter (п155 R0917).
+        truncated_window — фильтры сужали окно выгрузки: футер
+        предупреждает, что старое не проверялось. Пустая выдача —
+        подсказка про поиск без chat (чат всегда явный)."""
         head = (f'chat_history: записей {len(rows)} '
                 '(источник: аккаунт владельца — live-выгрузка)')
         filters = []
-        if query:
-            filters.append(f'query="{query}"')
-        if author:
-            filters.append(f'author="{author}"')
-        filters.append(f'chat={chat}')
+        if filt.query:
+            filters.append(f'query="{filt.query}"')
+        if filt.author:
+            filters.append(f'author="{filt.author}"')
+        filters.append(f'chat={filt.chat}')
         head += ' [' + ', '.join(filters) + ']'
         lines = [head]
         if not rows:
@@ -741,7 +740,8 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                 who = str(m.get('author') or m.get('author_id') or '?')
                 if m.get('out'):
                     who += ' [исх.]'
-                lines.append(f'{_fmt_unix(m.get("date"))} | чат {chat} | '
+                lines.append(f'{_fmt_unix(m.get("date"))} | '
+                             f'чат {filt.chat} | '
                              f'{who} | #{m.get("message_id")}')
                 text = str(m.get('text') or '')
                 media = m.get('media')
@@ -773,19 +773,19 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                 f'{prefix}: limit — целое число') from None
         return group_by, chat, since, until, max(1, limit)
 
-    def _format_chathistory_stats(self, groups, group_by, chat, since,
-                                  until, limit):
+    def _format_chathistory_stats(self, groups, filt, group_by, limit):
         """Агрегаты → таблица построчно (для модели). Заголовок —
-        группировка и фильтры; на группу — «ключ: N записей, X
-        симв., Y слов»; при упоре в limit — намёк сузить фильтр."""
+        группировка и фильтры (SearchFilter — п155 R0917); на группу —
+        «ключ: N записей, X симв., Y слов»; при упоре в limit —
+        намёк сузить фильтр."""
         head = f'chat_stats: групп {len(groups)} ({group_by})'
         filters = []
-        if chat is not None and str(chat) != '':
-            filters.append(f'chat={chat}')
-        if since is not None:
-            filters.append(f'since={since}')
-        if until is not None:
-            filters.append(f'until={until}')
+        if filt.chat is not None and str(filt.chat) != '':
+            filters.append(f'chat={filt.chat}')
+        if filt.since is not None:
+            filters.append(f'since={filt.since}')
+        if filt.until is not None:
+            filters.append(f'until={filt.until}')
         if filters:
             head += ' [' + ', '.join(filters) + ']'
         lines = [head]
@@ -841,40 +841,41 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                 + ', '.join(CHAT_HISTORY_MEDIA_TYPES))
         return mv
 
-    def _format_chathistory(self, rows, query, chat, author, limit,
-                            reply_to=None, media=None, before_id=None,
-                            regex=None):
+    def _format_chathistory(self, rows, filt, extra, limit):
         """Результаты поиска → текст построчно (для модели). Заголовок:
-        число записей и фильтры; на запись — «дата | чат | автор |
-        #mid», затем текст (усечён), удалённым — «[удалено: время]».
-        Выдача упёрлась в limit — футер с курсором следующей
-        страницы: before_id = внутренний id самой старой записи
-        выдачи (пагинация по внутреннему id, LLM-ревью 2026-12-20 —
-        message_id уникален только внутри чата). regex — паттерн
-        (не None): режим регулярного выражения; на записи — метка
-        «[match→поля]», какие значимые поля сматчил regex (LLM-
-        ревью #1082 — иначе тихий матч по автору/цитате был бы
-        unexpected)."""
+        число записей и фильтры (SearchFilter/SearchExtra — п155
+        R0917); на запись — «дата | чат | автор | #mid», затем текст
+        (усечён), удалённым — «[удалено: время]». Выдача упёрлась в
+        limit — футер с курсором следующей страницы: before_id =
+        внутренний id самой старой записи выдачи (пагинация по
+        внутреннему id, LLM-ревью 2026-12-20 — message_id уникален
+        только внутри чата). regex — флаг (extra.regex): query —
+        паттерн (регистр не важен); на записи — метка «[match→поля]»,
+        какие значимые поля сматчил regex (LLM-ревью #1082 — иначе
+        тихий матч по автору/цитате был бы unexpected)."""
         head = f'chat_history: записей {len(rows)}'
         if len(rows) >= limit:
             head += f' (показано {limit} — возможно, есть ещё)'
         # фильтры — условия перенесены в comprehension-фильтр
         # (ветки if не на считаются); порядок проверок сохранён
+        pat = filt.query if extra.regex else None
         filters = [label for cond, label in (
-            (query, f'query="{query}"'),
-            (regex, 'regex'),
-            (chat is not None and str(chat) != '', f'chat={chat}'),
-            (author, f'author="{author}"'),
-            (reply_to is not None, f'reply_to={reply_to}'),
-            (media, f'media={media}'),
-            (before_id is not None, f'before_id={before_id}'),
+            (filt.query, f'query="{filt.query}"'),
+            (pat, 'regex'),
+            (filt.chat is not None and str(filt.chat) != '',
+             f'chat={filt.chat}'),
+            (filt.author, f'author="{filt.author}"'),
+            (extra.reply_to is not None, f'reply_to={extra.reply_to}'),
+            (extra.media, f'media={extra.media}'),
+            (extra.before_id is not None,
+             f'before_id={extra.before_id}'),
         ) if cond]
         if filters:
             head += ' [' + ', '.join(filters) + ']'
         lines = [head]
         if not rows:
             lines.append('Ничего не найдено.')
-            if chat is not None and str(chat) != '':
+            if filt.chat is not None and str(filt.chat) != '':
                 lines.append(CHATHISTORY_NO_MATCH_HINT)
             return '\n'.join(lines)
         for date, cid, mid, auth, deleted_at, raw, _ in rows:
@@ -887,8 +888,8 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                 who += ' [исх.]'
             line = (f'{_fmt_unix(date)} | чат {cid} | {who} | '
                     f'#{mid}')
-            if regex:
-                fields = _regex_matched_fields(rec, regex)
+            if pat:
+                fields = _regex_matched_fields(rec, pat)
                 if fields:
                     line += f' [match→{",".join(fields)}]'
             lines.append(line)

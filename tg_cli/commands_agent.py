@@ -649,8 +649,9 @@ def _agent_serve(ctx, args, ui):
         _serve_restart_wait(ctx, restart_wait)
     try:
         agentd.AgentDaemon(ctx, filt_allow, mode,
-                           restart_report_from=restart_report,
-                           restart_continue_chat=restart_cont).run()
+                           start=agentd.StartOpts(
+                               restart_report_from=restart_report,
+                               restart_continue_chat=restart_cont)).run()
     except Exception:
         # Сбой до главного цикла: у detached-дочки (и замены после
         # restart) stdio — /dev/null, traceback иначе теряется —

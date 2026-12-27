@@ -8,6 +8,7 @@ import re
 import time
 
 from . import chathistory
+from .agentd_interaction import SentExtra
 from .api import PollConfig, PollExtra, TelegramError
 from .commands import CommandError
 from .user_api import UserApiError
@@ -76,7 +77,8 @@ class OpsDataMixin:
                       description=description))
         self._mark_sent()
         self._log_sent(chat, msg, f'[опрос] {question}', 'poll',
-                       reply_to, media='poll', account='bot')
+                       SentExtra(reply_to=reply_to, media='poll',
+                                 account='bot'))
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date'),
@@ -137,7 +139,8 @@ class OpsDataMixin:
 
         msg, account = self._bot_else_user('edit', bot_call, user_call,
                                            chat=chat)
-        self._log_sent(chat, msg, req['text'], 'edit', account=account)
+        self._log_sent(chat, msg, req['text'], 'edit',
+                       SentExtra(account=account))
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id', mid),
                 'date': (msg or {}).get('date'),
@@ -576,13 +579,20 @@ class OpsDataMixin:
         query = str(query) if query is not None else None
         author = req.get('author')
         author = str(author) if author is not None else None
-        since = self._chathistory_arg_time(req, 'since')
-        until = self._chathistory_arg_time(req, 'until')
-        reply_to = self._chathistory_arg_int(req, 'reply_to')
-        before_id = self._chathistory_arg_int(req, 'before_id')
-        media = self._chathistory_arg_media(req)
-        regex = bool(req.get('regex'))
-        if regex and query:
+        # Критерии/доп. параметры — SearchFilter/SearchExtra (п155
+        # R0917): строятся один раз на поиск, live-ветку и формат;
+        # разбор аргументов (время/целое/медиа) в конструировании —
+        # валидация и порядок отказов те же
+        filt = chathistory.SearchFilter(
+            query=query, chat=req.get('chat'), author=author,
+            since=self._chathistory_arg_time(req, 'since'),
+            until=self._chathistory_arg_time(req, 'until'))
+        extra = chathistory.SearchExtra(
+            reply_to=self._chathistory_arg_int(req, 'reply_to'),
+            before_id=self._chathistory_arg_int(req, 'before_id'),
+            media=self._chathistory_arg_media(req),
+            regex=bool(req.get('regex')))
+        if extra.regex and query:
             try:
                 re.compile(query)
             except re.error as e:
@@ -595,14 +605,8 @@ class OpsDataMixin:
                 'chat_history: limit — целое число') from None
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
         try:
-            rows = self._store._chathistory.search(
-                chathistory.SearchFilter(
-                    query=query, chat=req.get('chat'), author=author,
-                    since=since, until=until),
-                chathistory.SearchExtra(reply_to=reply_to, media=media,
-                                        before_id=before_id,
-                                        regex=regex),
-                limit=limit)
+            rows = self._store._chathistory.search(filt, extra,
+                                                   limit=limit)
         except (chathistory.RegexTimeout,
                 chathistory.RegexTooComplex):
             # ReDoS-страховка: модель видит отказ (тайм-аут или
@@ -621,19 +625,15 @@ class OpsDataMixin:
         # персистентного стора, при них live не подключаем.
         # Условие вынесено в имя (п149): длинный BoolOp в тесте if —
         # R0916; поведение идентично (and-короткое замыкание).
-        can_attach_live = (not rows and req.get('chat') is not None
-                           and not regex and before_id is None
-                           and reply_to is None and media is None)
+        can_attach_live = (not rows and filt.chat is not None
+                           and not extra.regex and extra.before_id is None
+                           and extra.reply_to is None
+                           and extra.media is None)
         if can_attach_live:
-            live = self._chat_history_live(req.get('chat'), query,
-                                           author, since, until, limit)
+            live = self._chat_history_live(filt, limit)
             if live is not None:
                 return live
-        return self._format_chathistory(rows, query, req.get('chat'),
-                                        author, limit,
-                                        reply_to=reply_to, media=media,
-                                        before_id=before_id,
-                                        regex=query if regex else None)
+        return self._format_chathistory(rows, filt, extra, limit)
 
     def op_stats(self, req):
         """Агрегаты истории чата (сокет-оп — CLI agent chat-stats):
@@ -668,5 +668,7 @@ class OpsDataMixin:
         groups = self._store._chathistory.stats(group_by=group_by, chat=chat,
                                          since=since, until=until,
                                          limit=limit)
-        return self._format_chathistory_stats(groups, group_by, chat,
-                                              since, until, limit)
+        return self._format_chathistory_stats(
+            groups, chathistory.SearchFilter(chat=chat, since=since,
+                                             until=until),
+            group_by, limit)

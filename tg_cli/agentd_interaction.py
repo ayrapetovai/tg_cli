@@ -49,6 +49,18 @@ DAEMON_COMMANDS = {
 }
 
 
+class SentExtra:
+    """Хвост журнала исходящих (п155 R0917): reply_to — номер
+    цитируемого сообщения, media — тип медиа исходящей записи,
+    account — кто отправил ('bot'|'user'). Группировка хвостовых
+    аргументов _log_sent/_chathistory_record_out (7→5)."""
+
+    def __init__(self, reply_to=None, media=None, account=None):
+        self.reply_to = reply_to
+        self.media = media
+        self.account = account
+
+
 class InteractionMixin:
     """Миксин AgentDaemon: методы работают с состоянием демона через self."""
 
@@ -561,13 +573,13 @@ class InteractionMixin:
         with self.lock:
             self._inbox.sent_lines = len(self._inbox.inbox)
 
-    def _log_sent(self, chat, msg, text, origin, reply_to=None,
-                  media=None, account=None):
+    def _log_sent(self, chat, msg, text, origin, extra=None):
         """Журнал исходящих (п43): запись при каждой УСПЕШНОЙ
         отправке; deque — старые записи вытесняются. origin — путь
         отправки (SENT_ORIGINS): по нему видно, КАК ушло сообщение.
         Текст усечён SENT_TEXT_CAP с пометкой многоточия (как у
-        REPLY_TEXT_LIMIT — видно, что хвост обрезан).
+        REPLY_TEXT_LIMIT — видно, что хвост обрезан). Хвост
+        (reply_to/media/account) — SentExtra (п155 R0917).
 
         reply_to — номер цитируемого сообщения (отправка с ответ-
         цитатой); уходит в запись истории (решение владельца
@@ -600,6 +612,7 @@ class InteractionMixin:
                'date': (msg or {}).get('date') or int(time.time()),
                'text': text,
                'origin': origin}
+        account = extra.account if extra else None
         if account:
             rec['account'] = account
         with self.lock:
@@ -608,16 +621,15 @@ class InteractionMixin:
         # паттерн shutdown() (_mcp); у реального демона атрибут
         # всегда есть (__init__)
         if getattr(self._store, '_chathistory', None) is not None:
-            self._chathistory_record_out(chat, msg, full, origin,
-                                         reply_to, media,
-                                         account=account)
+            self._chathistory_record_out(chat, msg, full, origin, extra)
 
     def _chathistory_record_out(self, chat, msg, text, origin,
-                                reply_to=None, media=None, account=None):
+                                extra=None):
         """Исходящее сообщение → история чата (фаза 3). Запись —
         форма входящей (record() не меняется): автор — бот, маркер
         out: true, origin — путь отправки. Правка (origin='edit') —
-        с меткой edited, как входящие правки (_agent_msg).
+        с меткой edited, как входящие правки (_agent_msg). Хвост
+        (reply_to/media/account) — SentExtra (п155 R0917).
         reply_to — номер цитируемого сообщения (отправка с ответ-
         цитатой, решение владельца 2026-12-20): в записи поле
         reply_to; без цитаты поля нет (не None — как у входящих,
@@ -634,6 +646,9 @@ class InteractionMixin:
         может прийти числом, bot_id — число из getMe.
         Гейт (_chathistory is not None) — на вызывающем."""
         msg = msg if isinstance(msg, dict) else {}
+        reply_to = extra.reply_to if extra else None
+        media = extra.media if extra else None
+        account = extra.account if extra else None
         try:
             date = float(msg.get('date') or 0)
         except (TypeError, ValueError):

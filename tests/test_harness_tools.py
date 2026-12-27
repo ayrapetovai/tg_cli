@@ -246,8 +246,9 @@ except CommandError:
 cfg_data = {'token': 'x', 'owner_id': ADMIN_ID}
 p = TMP / 'cfg_off.json'
 p.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding='utf-8')
-d_off = agentd.AgentDaemon(SimpleNamespace(config=Config(p), api=FakeAPI()),
-                           None, None, 'open')
+d_off = agentd.AgentDaemon(
+    SimpleNamespace(config=Config(p), api=FakeAPI()), None, None,
+    agentd.StartOpts(offset='open'))
 try:
     d_off.op_sessions({})
     check('выключен: sessions — ошибка', False)

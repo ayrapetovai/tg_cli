@@ -7641,3 +7641,52 @@ send_poll и проверки гейта/CLI (только polls[0][0]) — бе
 батче 2; poll_results 20/15 user_api_media — не тронут). Долг:
 83 → 76 (R0913×22, R0917×22, R0914×32). Тесты: полная регрессия
 71/71. Версия 1.48.304→1.48.305.
+
+## п155 (батч 4). R0917: too-many-positional-arguments — группировка аргументов в объекты (демон-семья) (реализовано v1.48.306)
+
+Батч 4 (демон-семья):
+- AgentDaemon.__init__: хвост (offset/restart_report_from/
+  restart_continue_chat) → StartOpts (agentd.py, 3 поля):
+  __init__(ctx, filt_allow, mode, start=None) — 4 позиционных (было
+  6). Вызывающий: commands_agent (_agent_serve — start=StartOpts).
+- _log_sent/_chathistory_record_out (agentd_interaction): хвост
+  (reply_to/media/account) → SentExtra (3 поля): _log_sent(chat,
+  msg, text, origin, extra=None), _chathistory_record_out(chat,
+  msg, text, origin, extra=None) — по 5 позиционных (было 7).
+  Вызывающие: agentd_ops_data (op_send_poll — media='poll'/
+  account='bot'; op_edit — account), agentd_ops_agent (send/
+  forward/media), agentd_lifecycle (queue — reply_to);
+  _chathistory_record_out вызывается только из _log_sent (extra
+  переносится).
+- agentd_ops_main ×4 (chat_history/chat_stats):
+  _chat_history_live(filt, limit) и _format_account_history(rows,
+  filt, limit, truncated_window) — переиспользование SearchFilter
+  (батч 2); _format_chathistory(rows, filt, extra, limit) —
+  SearchFilter/SearchExtra (паттерн regex: pat = filt.query if
+  extra.regex else None — дословно прежнему `query if regex else
+  None` вызывающего); _format_chathistory_stats(groups, filt,
+  group_by, limit) — SearchFilter (chat/since/until). op_chat_
+  history: filt/extra строятся один раз на поиск + live-ветку +
+  формат; разбор аргументов (время/целое/медиа) инлайн в
+  конструирование холдеров — порядок отказов валидации тот же,
+  op_chat_history остался чист по R0914.
+- R0917: демон-семья 7 → 0 (agentd ×1, interaction ×2, ops_main
+  ×4); R0913 тех же семи функций закрыт побочно.
+
+Тесты: white-box — test_send_poll (FakeDaemon._log_sent — атрибуты
+extra в rec, проверки без изменений), test_chathistory (вызов с
+reply_to → SentExtra + импорт; остальные 9 вызовов — без хвоста,
+не менялись), test_agentd (make_off — offset через StartOpts;
+вызов с 4-м аргументом None совместим — start=None), test_harness_
+restart (d18/d18c — start=StartOpts; FakeDaemonCls18/20 —
+проверки из атрибутов kw['start']), test_harness_tools (d_off —
+4-й позиционный 'open' теперь offset → StartOpts(offset='open')).
+
+Проверки: pylint по изменённым — новых предупреждений нет; R0914
+двух функций мельче, но всё ещё >15: _chat_history_live 20/15 →
+16/15, _format_chathistory 24/15 → 20/15 (R0914 — вне скоупа
+п155, отдельный проход; остаточные R0914 в файлах — существующие:
+op_history 26/15 — зафиксирован в батче 2, interaction 16/15,
+lifecycle 18/15, ops_main 19/15). Долг: 76 → 62 (R0913×15,
+R0917×15, R0914×32). Тесты: полная регрессия 71/71. Версия
+1.48.305→1.48.306.

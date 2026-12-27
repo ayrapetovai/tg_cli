@@ -2135,7 +2135,8 @@ def make_off(name, offset_arg=None, pre_offset=None, raw_value=None):
         st.set_agentd_offset(pre_offset)
     ctx = SimpleNamespace(config=Config(str(p)), api=FakeApi())
     d = (agentd.AgentDaemon(ctx, None, 'open') if offset_arg is None
-         else agentd.AgentDaemon(ctx, None, 'open', offset_arg))
+         else agentd.AgentDaemon(ctx, None, 'open',
+                                 agentd.StartOpts(offset=offset_arg)))
     return d, st
 
 
