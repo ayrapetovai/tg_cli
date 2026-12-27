@@ -62,7 +62,8 @@ from .agentd_updates import (REPLY_TEXT_LIMIT, _agent_msg, _answer_cb,
                              _service_event)
 from .agentd_util import (AGENT_BACKOFF_BASE, AGENT_BACKOFF_CAP,
                           AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
-                          ALLOWED_UPDATES, ASK_TIMEOUT_DEFAULT,
+                          ALLOWED_UPDATES, ANSWER_CHUNK_PAUSE,
+                          ASK_TIMEOUT_DEFAULT,
                           ASK_TIMEOUT_MAX, BATCH_OPS, CONFIRM_CANCEL_DATA,
                           CONFIRM_OK_DATA, CONFIRM_PREFIX,
                           CONFIRM_PREVIEW_CHARS, CONTACTS_CACHE_TTL,
@@ -119,7 +120,8 @@ from .agentd_state import (_Core, _Counters, _Guards, _Inbox, _Restart, _Run,
 # списком (best practice ре-экспорта).
 # Собственное API модуля в список не входит.
 __all__ = [
-     'AGENT_TYPING_CAP', 'AGENT_TYPING_REFRESH', 'ALLOWED_UPDATES', 'ASK_TIMEOUT_DEFAULT', 'ASK_TIMEOUT_MAX',
+     'AGENT_TYPING_CAP', 'AGENT_TYPING_REFRESH', 'ALLOWED_UPDATES', 'ANSWER_CHUNK_PAUSE',
+     'ASK_TIMEOUT_DEFAULT', 'ASK_TIMEOUT_MAX',
      'BATCH_OPS', 'BIND_RETRY_SEC', 'BIND_RETRY_STEP', 'BOT_ADMIN_CHAT_COMMANDS', 'BOT_ADMIN_COMMANDS',
      'CHAT_HISTORY_MEDIA_TYPES', 'CONFIRM_CANCEL_DATA', 'CONFIRM_OK_DATA', 'CONFIRM_PREFIX',
      'CONFIRM_PREVIEW_CHARS', 'CONTACTS_CACHE_TTL', 'CONTACTS_LIMIT_CAP', 'DAEMON_COMMANDS',

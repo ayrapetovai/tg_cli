@@ -13,9 +13,9 @@ from collections import deque
 from .agentd_harness import (_TURN_SUMMARY_ARROW, _TURN_SUMMARY_DELIVERY,
                              _TURN_SUMMARY_TOTAL_CAP, _split_tg_text,
                              _turn_summary_line)
-from .agentd_util import (HARNESS_ERROR_TEXT, HARNESS_MERGE_HARD_CAP,
-                          HARNESS_MERGE_MAX, HARNESS_SEND_RETRIES,
-                          HARNESS_SEND_RETRY_DELAY,
+from .agentd_util import (ANSWER_CHUNK_PAUSE, HARNESS_ERROR_TEXT,
+                          HARNESS_MERGE_HARD_CAP, HARNESS_MERGE_MAX,
+                          HARNESS_SEND_RETRIES, HARNESS_SEND_RETRY_DELAY,
                           HARNESS_TYPING_SAFETY_CAP, HARNESS_VISION_MIME,
                           _agent_image_info, _chat_not_found,
                           _harness_ask_slots, _msg_plural)
@@ -326,7 +326,9 @@ class HarnessTurnMixin:
         лимит sendMessage Telegram) делится на части по границам строк
         (_split_tg_text, п147 — инцидент 2026-12-27: постоянный отказ
         «message is too long» ретраи не лечат): каждая часть — своё
-        сообщение со своим ретраем; недоставленный остаток (начиная
+        сообщение со своим ретраем; между частями — пауза
+        ANSWER_CHUNK_PAUSE (п158 — ботный лимит ~1 сообщение/сек в
+        чат, части не пачкой); недоставленный остаток (начиная
         с не ушедшей части) уходит в очередь отложенной отправки
         отдельными записями —
         ответ не теряется молча, очередь сама дошлёт через минуту или
@@ -376,6 +378,10 @@ class HarnessTurnMixin:
             return False
 
         for idx, chunk in enumerate(chunks):
+            if idx > 0:
+                # п158 (решение владельца 2026-12-27, вариант A): пауза
+                # между частями — ботный лимит ~1 сообщение/сек в чат
+                time.sleep(ANSWER_CHUNK_PAUSE)
             if _send_chunk(chunk, idx):
                 continue
             # Часть не ушла (попытки исчерпаны) — остаток (с этой) в

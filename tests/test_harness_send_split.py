@@ -13,7 +13,8 @@ message is too long» ретраилось как сетевой сбой, от�
 Проверяется: сплиттер (границы строк, жёсткий разрез слишком длинной
 строки, теги не рвутся, <pre>-блок самодостаточен, plain-режим) и интеграция
 _send_answer (части ≤ cap, очередь остатка, короткие ответы —
-прежнее поведение).
+прежнее поведение, пауза между частями п158 — по паузе на границу,
+первая часть сразу).
 
 Запуск: python test_harness_send_split.py (cwd не важен).
 """
@@ -209,6 +210,10 @@ try:
     check('интеграция: склейка частей == текст',
           ''.join(t for _c, t, _k in api.sent) == text)
     check('интеграция: очередь пуста после успеха', d._run.queue == [])
+    # п158: пауза на каждую границу частей (первая часть — сразу:
+    # в журнале нет паузы перед ней)
+    check('п158: пауза между частями — по паузе на границу',
+          slept == [agentd.ANSWER_CHUNK_PAUSE] * (len(api.sent) - 1))
 
     # B2. Вторая часть отклонена — остаток в очереди (без дублей)
     api = FailAtAPI(fail_calls={2, 3, 4})
@@ -235,8 +240,10 @@ try:
     ok = d._send_answer('100', text)
     check('интеграция: транзиентный сбой — ретрай, все части доставлены',
           ok is True and len(api.sent) >= 2)
-    check('интеграция: транзиентный сбой — пауза ретрая',
-          slept == [agentd.HARNESS_SEND_RETRY_DELAY])
+    # п158: пауза ретрая + пауза на каждую границу частей
+    check('интеграция: транзиентный сбой — пауза ретрая и паузы частей',
+          slept == ([agentd.HARNESS_SEND_RETRY_DELAY]
+                    + [agentd.ANSWER_CHUNK_PAUSE] * (len(api.sent) - 1)))
 
     # B4. Короткий ответ — прежнее поведение (одно сообщение/запись)
     slept.clear()
@@ -247,6 +254,11 @@ try:
           ok is False and api.calls == agentd.HARNESS_SEND_RETRIES
           and len(d._run.queue) == 1
           and d._run.queue[0]['text'] == 'короткий ответ')
+    # п158: одна часть — паузы между частями нет (на месте паузы
+    # ретрая с backoff: 5, 10)
+    check('п158: одна часть — паузы между частями нет',
+          slept == [agentd.HARNESS_SEND_RETRY_DELAY,
+                    agentd.HARNESS_SEND_RETRY_DELAY * 2])
 finally:
     time.sleep = _real_sleep
 
