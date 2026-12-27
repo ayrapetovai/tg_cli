@@ -46,14 +46,17 @@ class _LoopThread:
         self.loop.run_forever()
 
     def start(self):
+        """start: запустить поток event loop."""
         self._thread.start()
         self._ready.wait(5)
 
     def submit(self, coro, timeout=None):
+        """submit: корутина в loop из чужого потока (future с таймаутом)."""
         fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
         return fut.result(timeout)
 
     def stop(self):
+        """stop: остановить поток event loop (идемпотентно)."""
         try:
             self.loop.call_soon_threadsafe(self.loop.stop)
             self._thread.join(timeout=3)
@@ -63,6 +66,7 @@ class _LoopThread:
 
 # ---- конвертеры Telethon → словари Bot API (для ui.render_*) -------------------
 def user_to_dict(u):
+    """user_to_dict: Telethon-пользователь → dict в стиле Bot API."""
     return {
         'id': int(u.id),
         'first_name': u.first_name or '',
@@ -73,6 +77,7 @@ def user_to_dict(u):
 
 
 def chat_to_dict(c):
+    """chat_to_dict: Telethon-чат → dict в стиле Bot API."""
     _, _, _, types, _ = _telethon()
     d = {'id': int(c.id)}
     if isinstance(c, types.User):

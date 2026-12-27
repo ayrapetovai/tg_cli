@@ -39,11 +39,13 @@ class UserApiMediaMixin:
 
     def send_photo(self, chat_id, source, caption=None, reply_to=None,
                    silent=False):
+        """send_photo: отправить фото (user-режим)."""
         return self._send_media(chat_id, source, False,
                                 MediaOpts(caption, reply_to, silent))
 
     def send_document(self, chat_id, doc, caption=None, reply_to=None,
                       silent=False):
+        """send_document: отправить документ (user-режим)."""
         return self._send_media(chat_id, doc, True,
                                 MediaOpts(caption, reply_to, silent))
 
@@ -52,11 +54,13 @@ class UserApiMediaMixin:
         # user-режим: аудиофайл (Telethon сам определит тип; настоящая
         # голосовая-заметка в MTProto — отдельная тонкость, вне текущего
         # объёма)
+        """send_voice: отправить аудио (Telethon определит тип)."""
         return self._send_media(chat_id, source, False,
                                 MediaOpts(caption, reply_to, silent))
 
     def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
         # user-режим: только локальный .webp-файл; эмодзи/file_id — Bot API
+        """send_sticker: отправить .webp-стикер (локальный файл)."""
         sticker = str(sticker)
         if not os.path.exists(sticker):
             raise UserApiError(
@@ -158,6 +162,72 @@ class UserApiMediaMixin:
             getattr(getattr(target, 'media', None), 'results', None))
         return out
 
+    # _poll_find_target/_poll_fill_results — перенесены из UserApi
+    # (user_api.py, C0302) к poll_results: вызов через self не меняется
+    def _poll_find_target(self, resp, mid, entity):
+        """Сообщение с результатами опроса в ответе (перенос дословный
+        из poll_results). Ответ — семейство Updates
+        (Updates/UpdatesCombined/...): у Telethon Updates НЕ имеет
+        вектора messages — обновлённое сообщение приезжает в
+        updates[].message (UpdateNewMessage/UpdateEditMessage/
+        UpdateNewChannelMessage/...; у UpdateShort* поля message нет —
+        строка, отсеивается). Ветка messages — на всякий случай (иные
+        формы ответа). Фолбэк: сервер мог прикрепить результаты к
+        сообщению после запроса — повторный fetch (media.results).
+        None — не найдено."""
+        target = None
+        for m in (getattr(resp, 'messages', None) or []):
+            if getattr(m, 'id', None) == mid:
+                target = m
+                break
+        if target is None:
+            for u in (getattr(resp, 'updates', None) or []):
+                m = getattr(u, 'message', None)
+                if m is not None and getattr(m, 'id', None) == mid:
+                    target = m
+                    break
+        if target is None:
+            # фолбэк: сервер мог прикрепить результаты к сообщению
+            # после запроса — повторный fetch (media.results)
+            msg2 = self._tl_call(lambda: self._rt.client.get_messages(
+                entity, ids=mid))
+            m2media = (getattr(msg2, 'media', None)
+                       if msg2 is not None else None)
+            if (m2media is not None
+                    and getattr(m2media, 'results', None) is not None):
+                target = msg2
+        return target
+
+    def _poll_fill_results(self, out, answers, tresults):
+        """Счётчики голосов опроса в out (перенос дословный из
+        poll_results): PollAnswerVoters.option — bytes текста опции;
+        сопоставление по опции (порядок Telegram не гарантируем).
+        Результаты ещё недоступны — note в out."""
+        if tresults is not None and getattr(tresults, 'results', None):
+            # PollAnswerVoters.option — bytes текста опции; сопоставление
+            # по опции (порядок Telegram не гарантируем)
+            by_option = {}
+            for v in tresults.results:
+                key = getattr(v, 'option', None)
+                if isinstance(key, str):
+                    key = key.encode('utf-8', 'replace')
+                by_option[bytes(key or b'')] = int(
+                    getattr(v, 'voters', 0) or 0)
+            votes = []
+            for a in answers:
+                key = getattr(a, 'option', None)
+                if isinstance(key, str):
+                    key = key.encode('utf-8', 'replace')
+                votes.append(by_option.get(bytes(key or b''), 0))
+            out['votes'] = votes
+            out['total_voters'] = getattr(tresults, 'total_voters', None)
+            solution = getattr(tresults, 'solution', None)
+            if solution:
+                out['solution'] = str(solution)
+        else:
+            out['note'] = ('Результаты ещё недоступны: опрос не закрыт '
+                           'или статистика скрыта (can_view_stats)')
+
     def export_history(self, chat_id, limit=None):
         """Полная история чата (user-режим): Telethon iter_messages.
 
@@ -208,10 +278,12 @@ class UserApiMediaMixin:
         return out
 
     def set_my_commands(self, commands):
+        """set_my_commands: только Bot API — в user-режиме UserApiError."""
         raise UserApiError('set_my_commands доступен только в режиме '
                            'Bot API')
 
     def download_file(self, file_id, dest_dir='.'):
+        """download_file: file_id — сущность Bot API — в user-режиме ошибка."""
         raise UserApiError('file_id — сущность Bot API. В user-режиме: '
                            'filemsg <chat_id> <message_id>')
 

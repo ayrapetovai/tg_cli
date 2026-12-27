@@ -21,6 +21,7 @@ from .commands_core import CHAT_ACTIONS, command, resolve_chat_ref
          'владельца (owner_id)',
          aliases=('msg',))
 def cmd_send(ctx, args, ui):
+    """send: отправить сообщение (--silent — без уведомления)."""
     args, silent = _pop_flag(args, ('--silent', '-s'))
     chat, rest = _chat_and_rest(ctx, args)
     text = ' '.join(rest)
@@ -34,6 +35,7 @@ def cmd_send(ctx, args, ui):
 @command('reply', 'reply <chat_id> <message_id> <текст...>',
          'Ответить на сообщение (reply_to_message_id)')
 def cmd_reply(ctx, args, ui):
+    """reply: ответ на сообщение (reply_to)."""
     if len(args) < 3:
         raise CommandError('Использование: reply <chat_id> <message_id> <текст...>')
     chat, mid_s = args[0], args[1]
@@ -81,6 +83,7 @@ def _send_media_cmd(ctx, args, ui, spec):
 @command('photo', 'photo <chat_id> <url|file_id|путь> [подпись...]',
          'Отправить фото (URL, file_id или локальный файл)')
 def cmd_photo(ctx, args, ui):
+    """photo: отправить фото."""
     _send_media_cmd(ctx, args, ui,
                     MediaCmdSpec('send_photo', 'photo', 'Фото отправлено',
                                  'photo <chat_id> <url|file_id|путь> '
@@ -91,6 +94,7 @@ def cmd_photo(ctx, args, ui):
          'Отправить документ (локальный файл загружается multipart)',
          aliases=('document', 'upload'))
 def cmd_doc(ctx, args, ui):
+    """doc: отправить документ."""
     _send_media_cmd(ctx, args, ui,
                     MediaCmdSpec('send_document', 'document',
                                  'Документ отправлен',
@@ -101,6 +105,7 @@ def cmd_doc(ctx, args, ui):
 @command('forward', 'forward <откуда_chat_id> <куда_chat_id> <message_id>',
          'Переслать сообщение')
 def cmd_forward(ctx, args, ui):
+    """forward: переслать сообщение."""
     if len(args) < 3:
         raise CommandError('Использование: forward <откуда> <куда> <message_id>')
     msg = ctx.api.forward_message(args[0], args[1], _int_arg(args, 2, 'message_id'))
@@ -110,6 +115,7 @@ def cmd_forward(ctx, args, ui):
 @command('edit', 'edit <chat_id> <message_id> <новый текст...>',
          'Редактировать текст сообщения')
 def cmd_edit(ctx, args, ui):
+    """edit: отредактировать текст сообщения."""
     if len(args) < 3:
         raise CommandError('Использование: edit <chat_id> <message_id> <текст...>')
     mid = _int_arg(args, 1, 'message_id')
@@ -120,6 +126,7 @@ def cmd_edit(ctx, args, ui):
 @command('delete', 'delete <chat_id> <message_id>', 'Удалить сообщение',
          aliases=('rm', 'del'))
 def cmd_delete(ctx, args, ui):
+    """delete: удалить сообщение."""
     if len(args) < 2:
         raise CommandError('Использование: delete <chat_id> <message_id>')
     ctx.api.delete_message(args[0], _int_arg(args, 1, 'message_id'))
@@ -128,6 +135,7 @@ def cmd_delete(ctx, args, ui):
 
 @command('pin', 'pin <chat_id> <message_id>', 'Закрепить сообщение')
 def cmd_pin(ctx, args, ui):
+    """pin: закрепить сообщение."""
     if len(args) < 2:
         raise CommandError('Использование: pin <chat_id> <message_id>')
     ctx.api.pin_chat_message(args[0], _int_arg(args, 1, 'message_id'))
@@ -137,6 +145,7 @@ def cmd_pin(ctx, args, ui):
 @command('unpin', 'unpin [chat_id] [message_id]',
          'Открепить сообщение (без message_id — последнее закреплённое)')
 def cmd_unpin(ctx, args, ui):
+    """unpin: снять закрепление."""
     chat, rest = _chat_and_rest(ctx, args)
     mid = _int_arg(rest, 0, 'message_id', default=None) if rest else None
     ctx.api.unpin_chat_message(chat, mid)
@@ -170,6 +179,7 @@ def _remember_chat_photo(ctx, info):
 @command('chat', 'chat <chat_id>',
          'Информация о чате (getChat); фото чата запоминается для file')
 def cmd_chat(ctx, args, ui):
+    """chat: информация о чате (getChat; фото чата — в реестр для file)."""
     if not args:
         raise CommandError('Использование: chat <chat_id>')
     info = ctx.api.get_chat(args[0])
@@ -181,6 +191,7 @@ def cmd_chat(ctx, args, ui):
          'Участники чата: число + список (до N человек, по умолчанию 20; '
          'список есть в user-режиме)')
 def cmd_members(ctx, args, ui):
+    """members: участники чата (число + список до N)."""
     if not args:
         raise CommandError('Использование: members <chat_id> [N]')
     limit = _int_arg(args, 1, 'N', default=20)
@@ -192,6 +203,7 @@ def cmd_members(ctx, args, ui):
 @command('typing', 'typing <chat_id> [действие]',
          'Показать статус в чате (typing, record_voice, upload_photo, ...)')
 def cmd_typing(ctx, args, ui):
+    """typing: показать статус в чате (typing/record_voice/...)."""
     if not args:
         raise CommandError('Использование: typing <chat_id> [действие]')
     action = args[1] if len(args) > 1 else 'typing'
@@ -204,6 +216,7 @@ def cmd_typing(ctx, args, ui):
 
 @command('leave', 'leave <chat_id>', 'Покинуть чат (бот выходит из группы)')
 def cmd_leave(ctx, args, ui):
+    """leave: покинуть чат (бот выходит из группы)."""
     if not args:
         raise CommandError('Использование: leave <chat_id>')
     ctx.api.leave_chat(args[0])
@@ -214,6 +227,7 @@ def cmd_leave(ctx, args, ui):
          'Фото профиля пользователя (getUserProfilePhotos, Bot API): '
          'id фото уходят в реестр для команды file')
 def cmd_userphoto(ctx, args, ui):
+    """userphoto: фото профиля пользователя (id — в реестр для file)."""
     if not args:
         raise CommandError('Использование: userphoto <chat_id>')
     if not hasattr(ctx.api, 'get_user_profile_photos'):
@@ -247,6 +261,7 @@ def cmd_userphoto(ctx, args, ui):
 @command('files', 'files', 'Список знакомых файлов (для Tab у команды file)',
          aliases=('lsf',))
 def cmd_files(ctx, args, ui):
+    """files: знакомые файлы (реестр: имя/file_id)."""
     files = ctx.config.runtime.get_files()
     if not files:
         ui.warn('Пока нет знакомых файлов — копятся из updates/watch/'
@@ -260,6 +275,7 @@ def cmd_files(ctx, args, ui):
 @command('chats', 'chats', 'Список знакомых чатов (из полученных updates)',
          aliases=('ls',))
 def cmd_chats(ctx, args, ui):
+    """chats: знакомые чаты (реестр)."""
     chats = ctx.config.runtime.get_chats()
     if not chats:
         ui.warn('Пока нет знакомых чатов — выполни "updates" или "watch"')
@@ -278,6 +294,7 @@ def cmd_chats(ctx, args, ui):
 @command('updates', 'updates [limit]',
          'Показать новые апдейты (без потребления offset)', aliases=('inbox',))
 def cmd_updates(ctx, args, ui):
+    """updates: новые апдейты без потребления offset (alias: inbox)."""
     limit = _int_arg(args, 0, 'limit', default=20)
     updates = ctx.api.get_updates(offset=None, timeout=0, limit=limit)
     if not updates:
@@ -295,6 +312,7 @@ def cmd_updates(ctx, args, ui):
          'сразу; поллинг дробится на чанки ≤2 сек)',
          aliases=('listen',))
 def cmd_watch(ctx, args, ui):
+    """watch: поллинг апдейтов в реальном времени (Ctrl+C — стоп)."""
     interval = max(1, min(_int_arg(args, 0, 'interval', default=2), 60))
     # Короткие чанки: блокирующий recv короче 2 сек → Ctrl+C interrupt'ит
     # интерпретатор между чанками почти мгновенно.
@@ -458,6 +476,7 @@ def default_download_dir():
          'без папки — системный Downloads; Tab дополняет знакомые файлы: '
          'имя_файла/file_id')
 def cmd_file(ctx, args, ui):
+    """file: скачать файл по file_id (лимит Bot API ~20 МБ)."""
     if not args:
         raise CommandError(
             'Использование: file <file_id> [папка]. Знакомые файлы (Tab) '
@@ -473,6 +492,7 @@ def cmd_file(ctx, args, ui):
          'Скачать медиа из сообщения чата (user-режим)',
          aliases=('dl',))
 def cmd_filemsg(ctx, args, ui):
+    """filemsg: скачать медиа из сообщения чата (user-режим)."""
     if len(args) < 2:
         raise CommandError(
             'Использование: filemsg <chat_id> <message_id> [папка]')
@@ -492,6 +512,7 @@ def cmd_filemsg(ctx, args, ui):
          'в <каталог конфига>/models; по умолчанию small. Удалить модель: '
          'voice remove [модель]')
 def cmd_voice(ctx, args, ui):
+    """voice: распознать речь в текст (setup/remove — управление моделью)."""
     from . import voice as voice_mod
     if args and args[0].lower() == 'setup':
         model = args[1] if len(args) > 1 else None
@@ -565,6 +586,7 @@ def _tts_remove(ctx, ui, args):
          'в <каталог конфига>/models (по умолчанию ru_RU-dmitri-medium); '
          'список голосов: tts voices. Удалить: tts remove [голос]')
 def cmd_tts(ctx, args, ui):
+    """tts: синтез речи (Piper; setup/voices/remove — управление голосом)."""
     from . import tts as tts_mod
     sub = args[0].lower() if args else ''
     if sub == 'setup':

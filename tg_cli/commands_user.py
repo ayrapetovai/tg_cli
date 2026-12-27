@@ -7,8 +7,7 @@ _user_*-хелперы. Слои: common, core. Ре-экспорт — commands
 import sys
 
 from .api import TelegramApi, TelegramError, sanitize_secret
-from .commands_common import (CommandError, _new_user_api,
-                              _user_session_busy_error)
+from .commands_common import CommandError, _user_session_busy_error
 from .commands_core import command
 from .config import is_placeholder, mask_token
 from .secrets_store import SecretError
@@ -20,6 +19,7 @@ from .secrets_store import SecretError
          'уровень 1)',
          aliases=('set-token',))
 def cmd_login(ctx, args, ui):
+    """login: сохранить токен бота в keyring (скрытый ввод)."""
     import getpass
 
     if args:
@@ -76,6 +76,7 @@ def cmd_login(ctx, args, ui):
 
 @command('logout', 'logout', 'Удалить сохранённый токен из keyring')
 def cmd_logout(ctx, args, ui):
+    """logout: удалить токен из keyring."""
     if not ctx.config.token_source:
         ui.warn('Токен и так не задан')
         return
@@ -103,6 +104,7 @@ def _secrets_list(ctx, ui, secret_fields):
          'delete <поле> — удалить. Легаси-поля старых конфигов '
          'игнорируются')
 def cmd_secrets(ctx, args, ui):
+    """secrets: list|set|delete — секреты keyring (скрытый ввод)."""
     import getpass
 
     from .secrets_store import FIELD_NAMES, SECRET_FIELDS, VISIBLE_FIELDS
@@ -157,6 +159,7 @@ def cmd_secrets(ctx, args, ui):
 
 @command('status', 'status', 'Текущие настройки сессии')
 def cmd_status(ctx, args, ui):
+    """status: состояние сессии (токен маскируется, бэкенд виден)."""
     token = ctx.config.token
     src = ctx.config.token_source
     backend = 'user (MTProto/Telethon)' if ctx.backend == 'user' \
@@ -174,6 +177,7 @@ def cmd_status(ctx, args, ui):
 @command('demo', 'demo [on|off]',
          'Демо-режим: офлайн-симуляция API без токена и сети')
 def cmd_demo(ctx, args, ui):
+    """demo: офлайн-симуляция on|off."""
     if not args:
         ui.print(f'Демо-режим: {"включён" if ctx.demo else "выключен"}')
         return
@@ -427,6 +431,7 @@ _USER_SUBS = {
          'отправками',
          aliases=('acct',))
 def cmd_user(ctx, args, ui):
+    """user: подкоманды user-режима (status/api/login/logout/on/off/throttle)."""
     sub = (args[0] if args else 'status').lower()
 
     if sub in ('on', 'вкл', 'true', '1'):
@@ -450,5 +455,6 @@ def cmd_user(ctx, args, ui):
 # ---- команды: бот ----------------------------------------------------------------
 @command('whoami', 'whoami', 'Информация о боте (getMe)', aliases=('me',))
 def cmd_whoami(ctx, args, ui):
+    """whoami: кто я (getMe)."""
     me = ctx.api.get_me()
     ui.print(ui.render_user(me))

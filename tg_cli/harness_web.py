@@ -90,6 +90,7 @@ class _HtmlToText(HTMLParser):
             self._parts.append(data)
 
     def text(self):
+        """text: собранный простой текст страницы."""
         raw = ''.join(self._parts)
         lines = [re.sub(r'[ \t\r\f\v]+', ' ', ln).strip()
                  for ln in raw.splitlines()]

@@ -70,6 +70,25 @@ from .harness_web import (WEB_FETCH_DEFAULT_CHARS, WEB_FETCH_MAX_BYTES,
                           WebOpts, web_execute, web_fetch, web_search)
 from .logging_setup import get_logger
 
+# __all__ — список ре-экспорта (фасад): эти имена
+# импортируются потребителями из данного модуля (тесты, mcp, agentd_*);
+# внутри модуля не используются — unused-import закрыт
+# списком (best practice ре-экспорта).
+# Собственное API модуля в список не входит.
+__all__ = [
+     'CODE_MAX_BYTES', 'CODE_PREVIEW_CHARS', 'SHELL_DEFAULT_TIMEOUT', 'SHELL_KILL_GRACE', 'SHELL_MAX_TIMEOUT',
+     'SHELL_PREVIEW_LINES', 'WEB_FETCH_DEFAULT_CHARS', 'WEB_FETCH_MAX_BYTES', 'WEB_FETCH_TIMEOUT',
+     'WEB_FETCH_USER_AGENT', 'WEB_SEARCH_DEFAULT_RESULTS', 'WEB_SEARCH_MAX_RESULTS',
+     'WEB_SEARCH_SNIPPET_LIMIT', 'WEB_SEARCH_TIMEOUT', 'WEB_SEARCH_URL', 'WEB_TOOL_NAMES', 'WebOpts',
+     '_HtmlToText', '_LIVE_LOCK', '_LIVE_PROCS', '_NO_WINDOW', '_PS_KNOWN_PATHS', '_PS_UTF8_PREFIX',
+     '_RedirectRecorder', '_SHELL_SPAWN_CACHE', '_SsrfBlocked', '_WEBSEARCH_PROVIDERS', '_addr_is_public',
+     '_assign_to_job', '_check_url_ssrf', '_close_job', '_cp_garbage_score', '_decode_shell_output',
+     '_http_error_text', '_kill_tree', '_live_register', '_live_unregister', '_new_kill_job',
+     '_open_with_chain_fix', '_resolve_host_addrs', '_resolve_ps_spawn', '_shell_preview', '_shell_spawn',
+     '_tavily_search', '_win_cps', 'file_snapshots', 'kill_live_procs', 'prime_shell', 'system_chain',
+     'web_execute', 'web_fetch', 'web_search',
+]
+
 # Дефолтный лимит поиска glob/grep — как DEFAULT_SEARCH_LIMIT у
 # opencode (packages/core/src/filesystem.ts)
 DEFAULT_SEARCH_LIMIT = 100

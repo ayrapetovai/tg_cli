@@ -12,7 +12,7 @@ from collections import deque
 
 from .agentd_harness import (_TURN_SUMMARY_ARROW, _TURN_SUMMARY_DELIVERY,
                              _TURN_SUMMARY_TOTAL_CAP, _split_tg_text,
-                             _turn_summary_line, _turn_summary_tools)
+                             _turn_summary_line)
 from .agentd_util import (HARNESS_ERROR_TEXT, HARNESS_MERGE_HARD_CAP,
                           HARNESS_MERGE_MAX, HARNESS_SEND_RETRIES,
                           HARNESS_SEND_RETRY_DELAY,

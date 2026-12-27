@@ -24,6 +24,7 @@ class OpsAgentMixin:
     Перенос из OpsMixin (R0904 — п150); приватные хелперы — в OpsMixin."""
 
     def op_status(self, req):
+        """op_status: состояние демона (счётчики, сессии, токен) — под локом."""
         with self.lock:
             unread = max(0, len(self._inbox.inbox)
                          - min(self._inbox.cursor, len(self._inbox.inbox)))
@@ -229,6 +230,7 @@ class OpsAgentMixin:
         return {'count': len(results), 'results': results}
 
     def op_poll(self, req):
+        """op_poll: выборка апдейтов из очереди демона — под локом."""
         with self.lock:
             read = min(self._inbox.cursor, len(self._inbox.inbox))
             fresh = self._inbox.inbox[read:]
@@ -366,6 +368,7 @@ class OpsAgentMixin:
                 'usage': result.get('usage')}
 
     def op_send(self, req):
+        """op_send: отправка сообщения в чат (команда agent send)."""
         chat = req['chat']
         account_pref = self._account_pref(req, 'send')
         # п119: кнопки-опрос — валидация + inline-клавиатура; гейт
@@ -582,6 +585,7 @@ class OpsAgentMixin:
                            'author': d.get('author')}}
 
     def op_send_later(self, req):
+        """op_send_later: отложенная отправка (send_at — в расписание)."""
         rec = {'send_at': req['send_at'], 'chat': req['chat'],
                'text': req['text'], 'kwargs': req.get('kwargs') or {},
                'tries': 0}
@@ -635,15 +639,18 @@ class OpsAgentMixin:
         return self._schedule_add(sch, req)
 
     def op_skip(self, req):
+        """op_skip: пропустить отложенную отправку (пометить отправленной)."""
         self._mark_sent()
         return {}
 
     def op_typing(self, req):
+        """op_typing: индикатор «печатает…» в чат."""
         chat = req['chat']
         self.api.send_chat_action(chat)
         return {'chat_id': chat, 'action': 'typing'}
 
     def op_send_media(self, req):
+        """op_send_media: отправка медиа-сообщения (kind — тип медиа)."""
         kind = req.get('kind')
         chat = req['chat']
         src = req['source']

@@ -22,7 +22,7 @@ from .harness_logic import (BG_JOIN_TIMEOUT, BUDGET_TEXT, CHECKPOINT_FORMAT,
                             _est_image_tokens, _est_msg_tokens, _est_msgs,
                             _est_tokens, _has_heading, _is_context_overflow,
                             _render_history, _shrink_transcript, _sum_usage,
-                            _summary_prompt, _tool_cancelled, _tool_content,
+                            _summary_prompt, _tool_cancelled,
                             _tool_failed, _tool_result_content, _turn_msgs,
                             collect_instructions, system_prompt)
 from .harness_session import SessionStore

@@ -89,4 +89,30 @@ from .harness_prompts import (SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER,
                               _ADMIN_CHAT_HEAD, _ADMIN_DELIVERY_REPORT,
                               _ADMIN_TOOLS_TAIL)
 
+# __all__ — список ре-экспорта (фасад): эти имена
+# импортируются потребителями из данного модуля (агент-демон и тесты);
+# внутри модуля не используются — unused-import закрыт
+# списком (best practice ре-экспорта).
+__all__ = [
+     'AGENTS_MD_MAX_BYTES', 'AGENTS_MD_NAME', 'BG_JOIN_TIMEOUT', 'BUDGET_TEXT', 'CHECKPOINT_FORMAT',
+     'CHECKPOINT_MARK', 'ClientOpts', 'CompactOpts', 'CtxOpts', 'DEFAULT_TIMEOUT', 'HandleHooks',
+     'HandleOpts', 'Harness', 'INTERRUPT_TEXT', 'InstrOpts', 'LLMAbort', 'LLMClient', 'LLMError', 'LoopOpts',
+     'NUDGE', 'PRECOMPUTED_TAIL_SHARE', 'PRECOMPUTE_LEAD', 'PRECOMPUTE_MAX_FAILURES', 'RENDER_TOOL_CAP',
+     'RETRY_AFTER_MAX', 'RETRY_ATTEMPTS', 'RETRY_DELAYS', 'RunOpts', 'START_COMMANDS', 'START_PROMPT',
+     'SUMMARY_END', 'SUMMARY_FRAME_PRIMARY', 'SUMMARY_FRAME_UPDATE', 'SUMMARY_RULES', 'SUMMARY_TEMPLATE',
+     'SUMMARY_VOLUME', 'SYSTEM_PROMPT_ADMIN', 'SYSTEM_PROMPT_USER', 'Session', 'SessionStore',
+     'TOKEN_CHAR_RATIO', 'TokenBudget', 'TurnInterrupted', 'WIPE_COMMANDS', 'WIPE_TEXT_DONE',
+     'WIPE_TEXT_EMPTY', 'WRAP_UP_NOTE', 'WebSearchBudget', '_ADMIN_CHAT_HEAD', '_ADMIN_DELIVERY_REPORT',
+     '_ADMIN_TOOLS_TAIL', '_AGENTS_CACHE', '_AGENTS_CACHE_LOCK', '_CLEANUP_INTERVAL', '_CLEANUP_OVERHEAD',
+     '_CLEANUP_ROW_OVERHEAD', '_DELIVERY_TOOLS', '_HISTORY_ROLES', '_OVERFLOW_MARKERS', '_SUMMARY_HEADINGS',
+     '_TOOL_CANCELLED_PREFIX', '_TOOL_ERROR_PREFIX', '_TOOL_NO_EXECUTOR', '_TRANSCRIPT_CLIP',
+     '_TRANSCRIPT_LEVELS', '_agents_md_key', '_agents_md_read', '_agents_md_sources', '_agents_md_workdir',
+     '_cached_tokens', '_chat_context', '_clip', '_est_image_tokens', '_est_msg_tokens', '_est_msgs',
+     '_est_tokens', '_has_heading', '_http_error_text', '_http_transport', '_interrupt_where',
+     '_is_context_overflow', '_render_history', '_render_level', '_retry_after_seconds', '_shrink_transcript',
+     '_sum_usage', '_summary_prompt', '_today', '_tool_cancelled', '_tool_content', '_tool_failed',
+     '_turn_msgs', '_usage_int', '_with_images', '_with_tool_images', 'build_messages',
+     'collect_instructions', 'interrupt_text', 'system_prompt',
+]
+
 _log = get_logger()

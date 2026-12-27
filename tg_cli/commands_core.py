@@ -33,15 +33,18 @@ class Registry:
         self.aliases = {}   # alias -> Command
 
     def add(self, cmd):
+        """add: зарегистрировать команду (ключ — имя в нижнем регистре)."""
         self.commands[cmd.name.lower()] = cmd
         for alias in cmd.aliases:
             self.aliases[alias.lower()] = cmd
 
     def get(self, name):
+        """get: найти команду по имени (регистр не важен; None — нет)."""
         key = name.lower()
         return self.commands.get(key) or self.aliases.get(key)
 
     def visible(self):
+        """visible: видимые команды (скрытые отсеются), по алфавиту."""
         return sorted((c for c in self.commands.values() if not c.hidden),
                       key=lambda c: c.name)
 
@@ -50,6 +53,7 @@ registry = Registry()
 
 
 def command(name, usage='', description='', aliases=(), hidden=False):
+    """@command: декоратор регистрации обработчика в реестре."""
     def deco(fn):
         registry.add(Command(name, fn, usage, description, tuple(aliases), hidden))
         return fn
@@ -69,6 +73,7 @@ class Context:
 
     @property
     def api(self):
+        """api: ленивый клиент (demo → Mock, user → UserApi, bot → TelegramApi)."""
         if self._api is None:
             if self.demo:
                 self._api = (MockUserApi() if self.backend == 'user'
@@ -128,6 +133,7 @@ class Context:
         self.config.set_backend(backend)
 
     def use_demo(self, on):
+        """use_demo: включить/выключить офлайн-симуляцию (demo)."""
         self.demo = bool(on)
         self._api = None
 
@@ -191,6 +197,7 @@ BOT_ADMIN_CHAT_COMMANDS = (_CMD_STATUS, _CMD_STOP, _CMD_WIPE)
          'красное; без аргумента — текущее состояние',
          aliases=('clr',))
 def cmd_colors(ctx, args, ui):
+    """colors: цветной вывод on|off."""
     arg = args[0].lower() if args else ''
     if not arg:
         state = ('включена (зелёный/красный)'
@@ -212,11 +219,13 @@ def cmd_colors(ctx, args, ui):
 
 @command('clear', 'clear', 'Очистить экран', aliases=('cls',), hidden=True)
 def cmd_clear(ctx, args, ui):
+    """clear: очистить экран (cls/clear)."""
     os.system('cls' if os.name == 'nt' else 'clear')
 
 
 @command('help', 'help [команда]', 'Справка по командам', aliases=('h', '?'))
 def cmd_help(ctx, args, ui):
+    """help: справка по командам (без аргументов — список)."""
     if args:
         cmd = registry.get(args[0])
         if cmd is None:
@@ -238,6 +247,7 @@ def cmd_help(ctx, args, ui):
 
 @command('exit', 'exit', 'Выход из REPL', aliases=('quit', 'q'), hidden=True)
 def cmd_exit(ctx, args, ui):
+    """exit: выход из REPL."""
     ui.print('Пока!')
     return False
 

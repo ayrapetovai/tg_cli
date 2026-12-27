@@ -79,6 +79,7 @@ class _MemHistory:
         return len(str((entry or {}).get('line') or '').encode('utf-8'))
 
     def append(self, entry):
+        """append: запись в deque сессии с обрезкой по лимитам (шт/МБ)."""
         self.dq.append(entry)
         self.bytes += self._size(entry)
         while len(self.dq) > 1 and (
@@ -659,6 +660,7 @@ def _chatting_loop(ses, flow, out, hist, thread):
 def cmd_chatting(ctx, args, ui):
     # Сессия: чат + название + свой id — _chatting_session (перенос
     # дословный)
+    """chatting: инчат-сессия — приём/слив сообщений, /-команды чата."""
     chat, title, my_id = _chatting_session(ctx, args)
     api = ctx.api
 

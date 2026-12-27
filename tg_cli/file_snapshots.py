@@ -32,7 +32,6 @@ cleanup на старте).
 шлют в один ключ (последний снимок — последний writer); для v1
 достаточно, задокументировано.
 """
-import hashlib
 import json
 import os
 import time

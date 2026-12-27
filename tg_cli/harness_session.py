@@ -20,8 +20,8 @@ from . import security
 from .logging_setup import get_logger
 # _CLEANUP_INTERVAL — реэкспорт для harness.py (прецедент п82.2):
 # интервал чистки живёт в sqlite_util (CleanupMixin)
-from .sqlite_util import (CleanupMixin, _CLEANUP_INTERVAL, commit_vacuum,
-                          run_cleanup)
+from .sqlite_util import _CLEANUP_INTERVAL  # noqa: F401  # pylint: disable=unused-import
+from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup
 
 _log = get_logger()
 
@@ -82,6 +82,7 @@ class SessionStore(CleanupMixin):
             self._maybe_cleanup(force=True)   # стартап: чистим сразу
 
     def get(self, chat_id):
+        """get: сессия чата (нет — создать новую)."""
         s = self._sessions.get(chat_id)
         if s is None:
             s = Session()

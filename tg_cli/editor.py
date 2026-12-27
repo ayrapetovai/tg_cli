@@ -352,6 +352,7 @@ class MsvcrtEditor:
 
     def read_line(self, prompt, completer=None, history=None, pending=None,
                   erase_on_enter=False):
+        """read_line: строка ввода Windows (msvcrt): Tab, история, pending."""
         import msvcrt
 
         b = _EditBuffer(history)

@@ -323,7 +323,7 @@ def _doctor_local_checks(ctx):
     except Exception:
         voice_ok = False
     try:
-        import av            # PyAV: кодирование Opus для TTS
+        import av  # PyAV: кодирование Opus для TTS (проба наличия)  # pylint: disable=unused-import
         av_ok = True
     except ImportError:
         av_ok = False

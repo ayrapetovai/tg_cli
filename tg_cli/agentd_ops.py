@@ -14,3 +14,11 @@ agentd_ops_data.py (OpsDataMixin), agentd_ops_main.py (OpsMixin
 from .agentd_ops_agent import OpsAgentMixin  # noqa: F401
 from .agentd_ops_data import OpsDataMixin  # noqa: F401
 from .agentd_ops_main import OpsMixin  # noqa: F401
+
+# __all__ — список ре-экспорта (фасад): эти имена
+# импортируются потребителями из данного модуля (agentd.py, тесты);
+# внутри модуля не используются — unused-import закрыт
+# списком (best practice ре-экспорта).
+__all__ = [
+     'OpsAgentMixin', 'OpsDataMixin', 'OpsMixin',
+]

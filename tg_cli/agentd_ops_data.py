@@ -147,6 +147,7 @@ class OpsDataMixin:
                 'account': account}
 
     def op_delete(self, req):
+        """op_delete: удалить сообщение (chat, mid)."""
         chat, mid = req['chat'], req['mid']
         # Авто-маршрутизация (§5.2 rev): нет прав бота (400/403 — чужое
         # сообщение в группе без админки) — фолбэк на аккаунт владельца
@@ -167,6 +168,7 @@ class OpsDataMixin:
         return {'chat_id': chat, 'message_id': mid, 'account': account}
 
     def op_react(self, req):
+        """op_react: реакция-эмодзи на сообщение."""
         chat, mid, emoji = req['chat'], req['mid'], req['emoji']
         # Авто-маршрутизация (§5.2 rev): 400/403 — фолбэк на аккаунт
         _, account = self._bot_else_user(
@@ -217,6 +219,7 @@ class OpsDataMixin:
         return {'flagged': author, 'reason': reason}
 
     def op_allow_stranger(self, req):
+        """op_allow_stranger: добавить незнакомца в белый список."""
         author = str(req.get('author') or '').strip()
         if not author:
             raise CommandError('не указан автор')
@@ -264,6 +267,7 @@ class OpsDataMixin:
                 'allow': snapshot}
 
     def op_strangers(self, req):
+        """op_strangers: список незнакомцев (под локом)."""
         with self.lock:
             return {'strangers': [{'author_id': a, 'name': e['name'],
                                    'first_seen': e['first_seen']}
@@ -362,6 +366,7 @@ class OpsDataMixin:
         return out
 
     def op_export_records(self, req):
+        """op_export_records: выгрузка записей истории чата."""
         chat = str(req.get('chat'))
         with self.lock:
             recs = [d for d in self._inbox.inbox

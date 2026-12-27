@@ -81,6 +81,7 @@ class UI:
 
     # ---- базовый вывод ---------------------------------------------------
     def print(self, text='', *codes):  # pylint: disable=keyword-arg-before-vararg
+        """print: строка с кодами цвета (под локом — вывод не рвётся)."""
         with self._lock:
             if codes and self.color:
                 print(''.join(codes) + str(text) + Colors.RESET)
@@ -88,6 +89,7 @@ class UI:
                 print(text)
 
     def bold(self, text):
+        """bold: жирный текст (без цвета — как есть)."""
         return Colors.BOLD + str(text) + Colors.RESET if self.color else str(text)
 
     def paint(self, text, color, msg_color=False):
@@ -103,18 +105,23 @@ class UI:
         return color + text + Colors.RESET
 
     def info(self, text):
+        """info: информационная строка (голубая)."""
         self.print(text, Colors.CYAN)
 
     def success(self, text):
+        """success: строка успеха (зелёная)."""
         self.print(text, Colors.GREEN)
 
     def warn(self, text):
+        """warn: предупреждение (жёлтая)."""
         self.print(text, Colors.YELLOW)
 
     def dim(self, text):
+        """dim: приглушённая строка (серая)."""
         self.print(text, Colors.GRAY)
 
     def error(self, text):
+        """error: строка ошибки («ошибка: …», красная)."""
         line = 'ошибка: ' + str(text)
         with self._lock:
             if self.color:
@@ -124,6 +131,7 @@ class UI:
                 print(line, file=sys.stderr)
 
     def header(self, text):
+        """header: заголовок (жирный пурпурный)."""
         self.print(text, Colors.BOLD, Colors.MAGENTA)
 
     def table(self, headers, rows, max_width=64):
@@ -154,6 +162,7 @@ class UI:
 
     # ---- форматирование данных Telegram -----------------------------------
     def render_update(self, update):
+        """render_update: апдейт Telegram → человекочитаемые строки."""
         ts = time.strftime('%H:%M:%S', time.localtime(_update_date(update)))
         uid = update.get('update_id', '?')
         if 'message' in update:
@@ -272,6 +281,7 @@ class UI:
         return result
 
     def render_user(self, u):
+        """render_user: пользователь → строки для вывода."""
         lines = [
             f'ID:       {u.get("id")}',
             f'Имя:      {(u.get("first_name") or "") + (" " + u["last_name"] if u.get("last_name") else "")}'.rstrip(),
@@ -288,6 +298,7 @@ class UI:
         return '\n'.join(lines)
 
     def render_chat(self, c):
+        """render_chat: чат → строки для вывода."""
         lines = [
             f'ID:        {c.get("id")}',
             f'Тип:       {c.get("type", "?")}',
@@ -310,6 +321,7 @@ class UI:
         return '\n'.join(lines)
 
     def render_file(self, f):
+        """render_file: файл → строки для вывода."""
         lines = [
             f'File ID:   {f.get("file_id")}',
             f'Размер:    {f.get("file_size", "?")} байт',

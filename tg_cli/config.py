@@ -22,7 +22,6 @@
 
 import copy
 import json
-import os
 import re
 import secrets
 from pathlib import Path
@@ -315,6 +314,7 @@ class ConfigCoreMixin:
 
     # ---- чтение/запись ----------------------------------------------------
     def load(self):
+        """load: чтение JSONC-конфига (нет/битый — дефолты, клиент не падает)."""
         try:
             # utf-8-sig: терпим BOM (файл мог быть сохранён Блокнотом/
             # PowerShell); newline='': CRLF/LF сохраняются как есть
@@ -339,6 +339,7 @@ class ConfigCoreMixin:
         # Файл отсутствует/не разобран (или точечная правка недоступна —
         # несколько полей в строке) — полная перезапись json.dump.
         # Без изменений файл не трогается.
+        """save: хирургическая запись JSONC с сохранением комментариев (п122)."""
         security.create_private_dir(self.path.parent)
         raw = None
         new_text = None
@@ -369,10 +370,12 @@ class ConfigCoreMixin:
     # игнорируется.
     @property
     def token(self):
+        """token: токен бота из keyring."""
         return self._secret_get('token')
 
     @property
     def token_source(self):
+        """token_source: источник токена ('keyring' или None — для status)."""
         try:
             if self._secrets.has('token') and self._secrets.get('token'):
                 return 'keyring'
@@ -427,14 +430,17 @@ class ConfigUserModeMixin:
     # ---- бэкенд и user-режим -------------------------------------------------
     @property
     def backend(self):
+        """backend: бэкенд ('bot'|'user'; дефолт — bot)."""
         return self.data.get('backend') or 'bot'
 
     def set_backend(self, backend):
+        """set_backend: сменить бэкенд ('bot'|'user')."""
         self.data['backend'] = backend
         self.save()
 
     @property
     def user_api_id(self):
+        """user_api_id: api_id user-режима (keyring, int)."""
         v = self._secret_get('user_api_id')
         if v is None:
             return None
@@ -445,6 +451,7 @@ class ConfigUserModeMixin:
 
     @property
     def user_api_hash(self):
+        """user_api_hash: api_hash user-режима (keyring)."""
         return self._secret_get('user_api_hash')
 
     def set_user_api(self, api_id, api_hash):
@@ -456,6 +463,7 @@ class ConfigUserModeMixin:
 
     @property
     def user_phone(self):
+        """user_phone: телефон user-режима (keyring)."""
         return self._secret_get('user_phone')
 
     def set_user_phone(self, phone):

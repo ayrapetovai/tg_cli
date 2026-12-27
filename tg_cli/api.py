@@ -179,6 +179,7 @@ class ApiTransportMixin:
         return self._parse(self._open(req))
 
     def get_file(self, file_id):
+        """getFile: метаданные файла по file_id."""
         return self.call('getFile', file_id=file_id)
 
     def download_file(self, file_id, dest_dir='.'):
@@ -228,6 +229,7 @@ class ApiSendMixin:
     Перенос из TelegramApi (R0904 — п150)."""
 
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
+        """sendMessage: отправка текстового сообщения."""
         return self.call('sendMessage', chat_id=chat_id, text=text,
                          reply_to_message_id=reply_to,
                          disable_notification=silent or None, **extra)
@@ -235,26 +237,31 @@ class ApiSendMixin:
     def send_chat_action(self, chat_id, action='typing'):
         # sendChatAction: индикатор «печатает…» виден ~5 секунд;
         # обновление — повторным вызовом (команда agent typing)
+        """sendChatAction: индикатор действия («печатает…» и т.п.)."""
         return self.call('sendChatAction', chat_id=chat_id, action=action)
 
     def answer_callback_query(self, callback_query_id, text=None):
         # Нажатие inline-кнопки «погашается» (убирается крутилка);
         # text — всплывающее уведомление нажатому (необязательно)
+        """answerCallbackQuery: погасить нажатие inline-кнопки."""
         return self.call('answerCallbackQuery',
                          callback_query_id=callback_query_id, text=text)
 
     def send_photo(self, chat_id, photo, caption=None, reply_to=None,
                    silent=False):
+        """sendPhoto: отправка фото."""
         return self._send_media('sendPhoto', 'photo', chat_id, photo,
                                 MediaOpts(caption, reply_to, silent))
 
     def send_document(self, chat_id, doc, caption=None, reply_to=None,
                       silent=False):
+        """sendDocument: отправка документа."""
         return self._send_media('sendDocument', 'document', chat_id, doc,
                                 MediaOpts(caption, reply_to, silent))
 
     def send_voice(self, chat_id, voice, caption=None, reply_to=None,
                    silent=False):
+        """sendVoice: отправка голосовой заметки."""
         return self._send_media('sendVoice', 'voice', chat_id, voice,
                                 MediaOpts(caption, reply_to, silent))
 
@@ -263,6 +270,7 @@ class ApiSendMixin:
         # принимает (sticker — только file_id/URL/загрузка): не-ASCII
         # строка — эмодзи, отказываем понятно, а не «wrong remote file
         # identifier» от Telegram.
+        """sendSticker: отправка стикера (file_id/URL/локальный .webp)."""
         sticker = str(sticker)
         if not os.path.exists(sticker) and not sticker.isascii():
             raise TelegramError(
@@ -280,6 +288,7 @@ class ApiSendMixin:
         # 5–2628000 с (валидация — на вызывающем: демон op_send_poll, CLI).
         # Пустые значения НЕ шлём (urlencode превращает None в «None» —
         # сервер терпел, но это мусор в запросе).
+        """sendPoll: нативный опрос Telegram (PollConfig/PollExtra)."""
         cfg = poll or PollConfig()
         ext = extra or PollExtra()
         params = {'chat_id': chat_id, 'question': question,
@@ -315,15 +324,18 @@ class ApiSendMixin:
 
     def edit_message_text(self, chat_id, message_id, text, **extra):
         # extra: parse_mode (Bot API) — для разметки markdown-редактора
+        """editMessageText: правка текста сообщения."""
         return self.call('editMessageText', chat_id=chat_id,
                          message_id=message_id, text=text, **extra)
 
     def edit_message_caption(self, chat_id, message_id, caption, **extra):
         # подпись медиа-сообщения (фото/видео/документ); extra: parse_mode
+        """editMessageCaption: правка подписи медиа-сообщения."""
         return self.call('editMessageCaption', chat_id=chat_id,
                          message_id=message_id, caption=caption, **extra)
 
     def delete_message(self, chat_id, message_id):
+        """deleteMessage: удаление сообщения."""
         return self.call('deleteMessage', chat_id=chat_id, message_id=message_id)
 
     def edit_message_reply_markup(self, chat_id, message_id):
@@ -331,6 +343,7 @@ class ApiSendMixin:
         # сообщения, текст остаётся (запрос владельца 2026-12-22:
         # кнопки запроса на подтверждение исчезают после нажатия
         # текстом/кнопкой и по таймауту)
+        """editMessageReplyMarkup: снять inline-кнопки (пустая клавиатура)."""
         return self.call('editMessageReplyMarkup', chat_id=chat_id,
                          message_id=message_id,
                          reply_markup='{"inline_keyboard": []}')
@@ -342,12 +355,14 @@ class ApiSendMixin:
         # пустой список reaction принят API (тоже True, там же тест) —
         # в тулз react пока не выведено. Ошибки Bot API (права,
         # удалённое сообщение) — наверх как есть.
+        """set_message_reaction: реакция-эмодзи на сообщение."""
         reaction = json.dumps([{'type': 'emoji', 'emoji': str(emoji)}],
                               ensure_ascii=False)
         return self.call('setMessageReaction', chat_id=chat_id,
                          message_id=message_id, reaction=reaction)
 
     def forward_message(self, from_chat_id, chat_id, message_id):
+        """forwardMessage: пересылка сообщения из чата в чат."""
         return self.call('forwardMessage', from_chat_id=from_chat_id,
                          chat_id=chat_id, message_id=message_id)
 
@@ -362,17 +377,20 @@ class ApiSendMixin:
     def pin_chat_message(self, chat_id, message_id, silent=False):
         # личка: закрепление без прав (проверено живьём 2026-12-19);
         # группа/supergroup: нужны права «закрепление сообщений»
+        """pinChatMessage: закрепить сообщение."""
         return self.call('pinChatMessage', chat_id=chat_id,
                          message_id=message_id,
                          disable_notification=bool(silent) or None)
 
     def unpin_chat_message(self, chat_id, message_id=None):
+        """unpinChatMessage: снять закрепление сообщения."""
         params = {'chat_id': chat_id}
         if message_id is not None:
             params['message_id'] = message_id
         return self.call('unpinChatMessage', **params)
 
     def unpin_all_chat_messages(self, chat_id):
+        """unpinAllChatMessages: снять все закрепления чата."""
         return self.call('unpinAllChatMessages', chat_id=chat_id)
 
 
@@ -383,12 +401,14 @@ class ApiChatsMixin:
 
     # ---- методы Bot API ------------------------------------------------------
     def get_me(self):
+        """getMe: данные бота."""
         return self.call('getMe')
 
     def get_updates(self, offset=None, timeout=0, limit=100,
                     socket_timeout=None, allowed_updates=None):
         # allowed_updates: список типов апдейтов (JSON-строкой — Telegram
         # принимает её в form-теле); message_reaction нужен явный список
+        """getUpdates: получение апдейтов (long polling, offset/allowed_updates)."""
         if allowed_updates is not None:
             allowed_updates = json.dumps(allowed_updates)
         return self.call('getUpdates', offset=offset,
@@ -397,15 +417,19 @@ class ApiChatsMixin:
                          allowed_updates=allowed_updates)
 
     def get_chat(self, chat_id):
+        """getChat: информация о чате."""
         return self.call('getChat', chat_id=chat_id)
 
     def get_chat_member_count(self, chat_id):
+        """getChatMemberCount: число участников чата."""
         return self.call('getChatMemberCount', chat_id=chat_id)
 
     def leave_chat(self, chat_id):
+        """leaveChat: выход из чата."""
         return self.call('leaveChat', chat_id=chat_id)
 
     def get_user_profile_photos(self, user_id, offset=None, limit=100):
+        """getUserProfilePhotos: фотографии профиля пользователя."""
         params = {'user_id': user_id, 'limit': limit}
         if offset is not None:
             params['offset'] = offset

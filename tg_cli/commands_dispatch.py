@@ -210,6 +210,7 @@ def _agent_dispatch(ctx, sub, rest, ui):
           'Ответы — JSON '
          '{"ok": ...}')
 def cmd_agent(ctx, args, ui):
+    """agent: диспетчер подкоманд демона (_AGENT_SUBS)."""
     try:
         if not args:
             raise CommandError(

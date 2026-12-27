@@ -10,24 +10,17 @@ import os
 import json
 import re
 import time
-import threading
-import base64
-import queue
-from collections import deque
 
 from . import harness_tools
 from . import scheduler as scheduler_mod
-from .api import TelegramError
 from .commands import CommandError
-from .harness import LLMError, TurnInterrupted, interrupt_text
 from .mcp import MCP_TOOL_PREFIX
-from .agentd_util import (AGENT_TYPING_REFRESH, HARNESS_ERROR_TEXT,
-                          HARNESS_MERGE_HARD_CAP, HARNESS_MERGE_MAX,
-                          HARNESS_SEND_RETRIES, HARNESS_SEND_RETRY_DELAY,
-                          HARNESS_TYPING_SAFETY_CAP,
-                          HARNESS_VISION_MAX_BYTES, HARNESS_VISION_MIME,
-                          TG_TEXT_CAP,
-                          _agent_image_info, _chat_not_found, _msg_plural)
+# AGENT_TYPING_REFRESH — ре-экспорт: agentd_harness_turn.py читает
+# agentd_harness.AGENT_TYPING_REFRESH (тест test_harness_typing мутирует
+# атрибут этого модуля); внутри модуля не используется
+from .agentd_util import AGENT_TYPING_REFRESH  # noqa: F401  # pylint: disable=unused-import
+from .agentd_util import (HARNESS_VISION_MAX_BYTES, TG_TEXT_CAP,
+                          _agent_image_info)
 from .agentd_tools import HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS
 from .harness_proc import shell_tool_name
 

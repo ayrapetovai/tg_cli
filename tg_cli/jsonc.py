@@ -153,6 +153,7 @@ class _P:
 
     # ---- позиции ----------------------------------------------------------
     def line_of(self, off):
+        """line_of: номер строки по смещению в тексте."""
         return bisect_right(self.line_starts, off) - 1
 
     def _content_end(self, k):
@@ -164,6 +165,7 @@ class _P:
         return e
 
     def err(self, msg, pos=None):
+        """err: JsoncError с позицией (текущей или указанной)."""
         pos = self.i if pos is None else pos
         raise JsoncError(msg, self.line_of(min(pos, self.n - 1)) + 1
                          if self.n else 1)
@@ -232,6 +234,7 @@ class _P:
 
     # ---- значения -----------------------------------------------------------
     def parse_string(self):  # pylint: disable=inconsistent-return-statements
+        """parse_string: строковое значение с экранированиями."""
         s, n = self.s, self.n
         i = self.i + 1
         while i < n:
@@ -277,6 +280,7 @@ class _P:
             self.err(f'недопустимое значение: {tok!r}', start)
 
     def parse_obj(self):
+        """parse_obj: объект — значения + позиции ключей (хирургия п122)."""
         open_idx = self.i
         self.i += 1                       # '{'
         members = []
@@ -319,6 +323,7 @@ class _P:
                     open_idx, close)
 
     def parse_arr(self):
+        """parse_arr: массив — значения + позиции элементов."""
         open_idx = self.i
         self.i += 1                       # '['
         data = []

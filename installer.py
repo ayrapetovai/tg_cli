@@ -76,8 +76,6 @@ uninstall:
 """
 import argparse
 import importlib.util
-import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -86,8 +84,11 @@ REPO_DIR = Path(__file__).resolve().parent
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from tg_cli import __version__, agentd, console, jsonc, security  # noqa: E402  # pylint: disable=wrong-import-position
-from tg_cli.commands import CommandError  # noqa: E402  # pylint: disable=wrong-import-position
+from tg_cli import __version__, console, jsonc, security  # noqa: E402  # pylint: disable=wrong-import-position
+# agentd/CommandError — привязки для тестов: test_installer мутирует
+# installer.agentd.client_call и поднимает installer.CommandError
+from tg_cli import agentd  # noqa: E402  # pylint: disable=wrong-import-position,unused-import
+from tg_cli.commands import CommandError  # noqa: E402  # pylint: disable=wrong-import-position,unused-import
 from tg_cli.config import (DEFAULT_PATH, HARNESS_DEFAULTS, Config,  # pylint: disable=wrong-import-position
                            find_placeholders, harness_config_error)
 
@@ -857,6 +858,7 @@ def do_install(config_dir, repo_dir=REPO_DIR, dry_run=False, no_auth=False):
 
 def main(argv=None):
     # Стабильный UTF-8 вывод в консолях Windows (как в cli.main)
+    """Точка входа установщика: install|uninstall и их опции."""
     console.force_utf8_streams()
     p = argparse.ArgumentParser(
         prog='installer.py',

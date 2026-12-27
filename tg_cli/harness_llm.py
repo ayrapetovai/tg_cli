@@ -95,16 +95,20 @@ class LLMAbort:
         self._close = None
 
     def reset(self):
+        """reset: сброс ручки прерывания (в начале хода)."""
         self.fired = False
         self._close = None
 
     def register(self, close_fn):
+        """register: привязать close-функцию транспорта."""
         self._close = close_fn
 
     def unregister(self):
+        """unregister: отвязать close-функцию транспорта."""
         self._close = None
 
     def fire(self):
+        """fire: прерывание — флаг fired + закрытие транспорта."""
         self.fired = True
         fn = self._close
         if fn is not None:

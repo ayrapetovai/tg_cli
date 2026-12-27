@@ -74,4 +74,40 @@ from .commands_user import (_user_api_cmd, _user_login_cmd, _user_logout_cmd,
 # буфер сессии) перенесён в commands_chatting.py (п82.3). Голый импорт
 # внизу связывает модуль, не читая его атрибутов, поэтому цикл
 # commands <-> commands_chatting безопасен в любом порядке импорта.
-from . import commands_chatting  # noqa: F401,E402  # pylint: disable=wrong-import-position
+from . import commands_chatting  # noqa: F401,E402  # pylint: disable=wrong-import-position,unused-import
+
+# __all__ — список ре-экспорта (фасад): эти имена
+# импортируются потребителями из данного модуля (cli, repl, agentd*, backup, mcp, commands_chatting, тесты);
+# внутри модуля не используются — unused-import закрыт
+# списком (best practice ре-экспорта).
+__all__ = [
+     'BOT_ADMIN_CHAT_COMMANDS', 'BOT_ADMIN_COMMANDS', 'CHAT_ACTIONS', 'CHAT_ARG_CMDS', 'CHAT_SECOND_ARG_CMDS',
+     'Command', 'CommandError', 'Context', 'FILE_ARG_CMDS', 'Registry', '_AGENT_SUBS', '_CMD_STATUS',
+     '_CMD_STOP', '_CMD_WIPE', '_FILE_LABELS', '_MD_HEADING', '_MD_HEADING_MARK', '_MD_LANG', '_MD_TABLE_SEP',
+     '_MD_URL', '_MEDIA_LIMITS', '_agent_allow_stranger', '_agent_ask', '_agent_backup', '_agent_batch',
+     '_agent_chat_stats', '_agent_chats', '_agent_dispatch', '_agent_doctor', '_agent_download',
+     '_agent_export', '_agent_flag', '_agent_forward', '_agent_history', '_agent_msg_op', '_agent_out',
+     '_agent_pin', '_agent_poll', '_agent_restart', '_agent_restore', '_agent_schedule', '_agent_search',
+     '_agent_send', '_agent_send_later', '_agent_send_media', '_agent_send_poll', '_agent_sent',
+     '_agent_serve', '_agent_skip', '_agent_status', '_agent_stop', '_agent_strangers', '_agent_tail',
+     '_agent_typing', '_agent_wait', '_agent_whitelist', '_chat_and_rest', '_chat_display_name',
+     '_downloads_from_registry', '_downloads_from_xdg', '_export_md', '_file_display_name', '_fmt_member',
+     '_heading_line', '_hist_float_arg', '_hist_group_by', '_hist_int_arg', '_hist_media', '_hist_str_arg',
+     '_int_arg', '_looks_like_chat', '_md_cell_width', '_md_is_table_line', '_md_table_cells',
+     '_md_table_html', '_md_tables', '_members_report', '_new_user_api', '_parse_buttons', '_parse_delay',
+     '_parse_reply_buttons', '_pop_flag', '_pop_opt', '_remember_chat_photo', '_remember_chats',
+     '_remember_files', '_schedule_add_cmd', '_schedule_add_spec', '_schedule_del_cmd', '_schedule_flag',
+     '_schedule_list_cmd', '_send_kwargs', '_send_media_cmd', '_send_media_kind', '_send_media_source',
+     '_sender_name', '_sendpoll_close_ts', '_sendpoll_correct_ids', '_sendpoll_correct_idx',
+     '_sendpoll_options', '_sendpoll_question', '_sendpoll_texts', '_serve_detached', '_serve_filt_allow',
+     '_serve_restart_wait', '_strip_quotes', '_upd_msg', '_user_api_cmd', '_user_login_cmd',
+     '_user_logout_cmd', '_user_session_busy_error', '_user_status_cmd', '_user_throttle_cmd',
+     'all_command_names', 'chat_completions', 'cmd_agent', 'cmd_chat', 'cmd_chats', 'cmd_clear', 'cmd_colors',
+     'cmd_delete', 'cmd_demo', 'cmd_doc', 'cmd_edit', 'cmd_exit', 'cmd_file', 'cmd_filemsg', 'cmd_files',
+     'cmd_forward', 'cmd_help', 'cmd_leave', 'cmd_login', 'cmd_logout', 'cmd_members', 'cmd_photo', 'cmd_pin',
+     'cmd_reply', 'cmd_secrets', 'cmd_send', 'cmd_status', 'cmd_tts', 'cmd_typing', 'cmd_unpin',
+     'cmd_updates', 'cmd_user', 'cmd_userphoto', 'cmd_voice', 'cmd_watch', 'cmd_whoami', 'command',
+     'complete_chat_arg', 'complete_command_arg', 'complete_command_prefix', 'default_download_dir',
+     'execute', 'file_completions', 'md_to_html', 'registry', 'resolve_chat_ref', 'resolve_command',
+     'resolve_file_ref', 'tokenize',
+]

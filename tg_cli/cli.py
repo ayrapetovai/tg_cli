@@ -12,6 +12,7 @@ from .ui import UI
 
 
 def build_parser():
+    """Построение argparse-парсера CLI (аргументы и режимы)."""
     p = argparse.ArgumentParser(
         prog='tg-cli',
         description='Консольный клиент Telegram (Bot API). '
@@ -32,6 +33,7 @@ def build_parser():
 
 
 def main(argv=None):
+    """Точка входа CLI: разбор argv и запуск команды."""
     argv = list(sys.argv[1:] if argv is None else argv)
 
     # Стабильный UTF-8 вывод в консолях Windows

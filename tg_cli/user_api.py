@@ -17,27 +17,21 @@ MockUserApi остаются здесь — тест test_user_chat_action па�
 меняются.
 """
 
-import asyncio
 import atexit
 import os
 import queue
 import random
-import sqlite3
-import threading
 import time
 from pathlib import Path
 
 from . import security
-from .api import TelegramError, _demo_fallback_peer
+from .api import _demo_fallback_peer
 
 # Ре-экспорт из подмодулей (разделение выше): сохраняет
 # исходную поверхность импорта модуля.
 from .user_api_base import (UserApiError, _LoopThread,
-                            _bare_chat_dict, _FWD_HEADER_FIELDS,
-                            _FWD_PEER_FIELDS, _fwd_header_result,
-                            _fwd_peer_id, _telethon, _tl_text,
-                            _load_entity_names, _message_media,
-                            _message_sender, chat_to_dict,
+                            _fwd_header_result, _telethon,
+                            _load_entity_names, chat_to_dict,
                             message_to_dict, user_to_dict)
 from .user_api_media import UserApiMediaMixin
 from .user_api_mock import (MockUserApiCoreMixin,
@@ -50,6 +44,7 @@ class UserApiMessagesMixin:
     Перенос из UserApi (R0904 — п150)."""
 
     def get_me_quiet(self):
+        """get_me_quiet: данные бота или None (ошибка — без исключения)."""
         try:
             me = self._tl_call(self._rt.client.get_me)
             return user_to_dict(me) if me else None
@@ -58,12 +53,15 @@ class UserApiMessagesMixin:
 
     # --- методы в стиле Bot API -------------------------------------------------
     def get_me(self):
+        """get_me: данные бота (dict в стиле Bot API)."""
         return user_to_dict(self._tl_call(self._rt.client.get_me))
 
     def get_chat(self, chat_id):
+        """get_chat: чат (dict в стиле Bot API)."""
         return chat_to_dict(self._entity(chat_id))
 
     def get_chat_member_count(self, chat_id):
+        """get_chat_member_count: число участников (get_participants)."""
         entity = self._entity(chat_id)
         users = self._tl_call(lambda: self._rt.client.get_participants(entity))
         return len(users)
@@ -147,6 +145,7 @@ class UserApiMessagesMixin:
                              retry_on_flood=True)
 
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
+        """send_message: отправить текстовое сообщение (user-режим)."""
         entity = self._entity(chat_id)
         self._throttle()
         # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
@@ -196,6 +195,7 @@ class UserApiMessagesMixin:
             retry_on_flood=True)
 
     def edit_message_text(self, chat_id, message_id, text, **extra):
+        """edit_message_text: отредактировать текст сообщения."""
         entity = self._entity(chat_id)
         self._throttle()
         # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
@@ -210,10 +210,12 @@ class UserApiMessagesMixin:
         # Telethon правит подпись медиа тем же edit_message (message —
         # новый текст/подпись). В живом тесте не проверено (Telethon в
         # тестовом окружении отсутствует) — как у соседей.
+        """edit_message_caption: правка подписи (Telethon: тот же edit_message)."""
         return self.edit_message_text(chat_id, message_id, caption,
                                       **extra)
 
     def delete_message(self, chat_id, message_id):
+        """delete_message: удалить сообщение."""
         entity = self._entity(chat_id)
         self._throttle()
         self._tl_call(lambda: self._rt.client.delete_messages(
@@ -224,6 +226,7 @@ class UserApiMessagesMixin:
         # MTProto: messages.sendReaction с ReactionEmoji(emoticon=...).
         # Доступно не всем чатам (в каналах/группах — зависит от прав и
         # доступных реакций); ошибка Telethon пройдёт как UserApiError.
+        """set_message_reaction: реакция-эмодзи (messages.sendReaction)."""
         _, _, functions, types, _ = _telethon()
         entity = self._entity(chat_id)
         self._throttle()
@@ -235,6 +238,7 @@ class UserApiMessagesMixin:
         return True
 
     def forward_message(self, from_chat_id, chat_id, message_id):
+        """forward_message: переслать сообщение (из чата в чат)."""
         src, dst = self._entity(from_chat_id), self._entity(chat_id)
         self._throttle()
         msgs = self._tl_call(lambda: self._rt.client.forward_messages(
@@ -278,11 +282,13 @@ class UserApiMessagesMixin:
 
     def copy_message(self, from_chat_id, chat_id, message_id,
                      silent=False):
+        """copy_message: не поддерживается в user-режиме — UserApiError."""
         raise UserApiError(
             'копия в user-режиме недоступна — copyMessage это метод '
             'Bot API; используй forward')
 
     def pin_chat_message(self, chat_id, message_id):
+        """pin_chat_message: закрепить сообщение."""
         entity = self._entity(chat_id)
         self._throttle()
         self._tl_call(lambda: self._rt.client.pin_message(
@@ -290,6 +296,7 @@ class UserApiMessagesMixin:
         return True
 
     def unpin_chat_message(self, chat_id, message_id=None):
+        """unpin_chat_message: снять закрепление."""
         entity = self._entity(chat_id)
         self._throttle()
         self._tl_call(lambda: self._rt.client.unpin_message(
@@ -298,6 +305,7 @@ class UserApiMessagesMixin:
         return True
 
     def leave_chat(self, chat_id):
+        """leave_chat: покинуть чат."""
         entity = self._entity(chat_id)
         _, _, functions, types, _ = _telethon()
         if not isinstance(entity, types.Channel):
@@ -376,6 +384,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
         return self._rt.runner
 
     def run(self, coro, timeout=None):
+        """run: корутина в потоке event loop (таймаут — аргумент или конфиг)."""
         return self._ensure_runner().submit(coro, timeout or self._cfg.timeout)
 
     def connect(self):
@@ -431,6 +440,7 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
 
     @property
     def is_authorized(self):
+        """is_authorized: авторизован ли Telethon-клиент (ошибка — False)."""
         if self._rt.client is None:
             return False
         try:
@@ -760,70 +770,6 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
             timeout=self._cfg.timeout * 4, retry_on_flood=True)
         return message_to_dict(msg, entity)
 
-    def _poll_find_target(self, resp, mid, entity):
-        """Сообщение с результатами опроса в ответе (перенос дословный
-        из poll_results). Ответ — семейство Updates
-        (Updates/UpdatesCombined/...): у Telethon Updates НЕ имеет
-        вектора messages — обновлённое сообщение приезжает в
-        updates[].message (UpdateNewMessage/UpdateEditMessage/
-        UpdateNewChannelMessage/...; у UpdateShort* поля message нет —
-        строка, отсеивается). Ветка messages — на всякий случай (иные
-        формы ответа). Фолбэк: сервер мог прикрепить результаты к
-        сообщению после запроса — повторный fetch (media.results).
-        None — не найдено."""
-        target = None
-        for m in (getattr(resp, 'messages', None) or []):
-            if getattr(m, 'id', None) == mid:
-                target = m
-                break
-        if target is None:
-            for u in (getattr(resp, 'updates', None) or []):
-                m = getattr(u, 'message', None)
-                if m is not None and getattr(m, 'id', None) == mid:
-                    target = m
-                    break
-        if target is None:
-            # фолбэк: сервер мог прикрепить результаты к сообщению
-            # после запроса — повторный fetch (media.results)
-            msg2 = self._tl_call(lambda: self._rt.client.get_messages(
-                entity, ids=mid))
-            m2media = (getattr(msg2, 'media', None)
-                       if msg2 is not None else None)
-            if (m2media is not None
-                    and getattr(m2media, 'results', None) is not None):
-                target = msg2
-        return target
-
-    def _poll_fill_results(self, out, answers, tresults):
-        """Счётчики голосов опроса в out (перенос дословный из
-        poll_results): PollAnswerVoters.option — bytes текста опции;
-        сопоставление по опции (порядок Telegram не гарантируем).
-        Результаты ещё недоступны — note в out."""
-        if tresults is not None and getattr(tresults, 'results', None):
-            # PollAnswerVoters.option — bytes текста опции; сопоставление
-            # по опции (порядок Telegram не гарантируем)
-            by_option = {}
-            for v in tresults.results:
-                key = getattr(v, 'option', None)
-                if isinstance(key, str):
-                    key = key.encode('utf-8', 'replace')
-                by_option[bytes(key or b'')] = int(
-                    getattr(v, 'voters', 0) or 0)
-            votes = []
-            for a in answers:
-                key = getattr(a, 'option', None)
-                if isinstance(key, str):
-                    key = key.encode('utf-8', 'replace')
-                votes.append(by_option.get(bytes(key or b''), 0))
-            out['votes'] = votes
-            out['total_voters'] = getattr(tresults, 'total_voters', None)
-            solution = getattr(tresults, 'solution', None)
-            if solution:
-                out['solution'] = str(solution)
-        else:
-            out['note'] = ('Результаты ещё недоступны: опрос не закрыт '
-                           'или статистика скрыта (can_view_stats)')
-
 
 class MockUserApiMessagesMixin:
     """Мок-операции сообщений: чаты, диалоги, контакты, отправка/правка/закрепление.
@@ -832,6 +778,7 @@ class MockUserApiMessagesMixin:
 
     def send_message(self, chat_id, text, reply_to=None, silent=False,
                      **extra):
+        """Демо: send_message — фейковая квитанция отправки."""
         mid = self._next_id()
         self._schedule_reply(chat_id, text)
         # демо: сообщение будет «прочитано» через _read_delay секунд
@@ -841,6 +788,7 @@ class MockUserApiMessagesMixin:
                          'first_name': f'Чат {chat_id}'}, 'text': text}
 
     def get_chat(self, chat_id):
+        """Демо: get_chat — карточка чата из демо-данных."""
         s = str(chat_id)
         if s == '333333333':
             return {'id': 333333333, 'type': 'private',
@@ -852,9 +800,11 @@ class MockUserApiMessagesMixin:
                 'first_name': f'Чат {chat_id}'}
 
     def get_chat_member_count(self, chat_id):
+        """Демо: get_chat_member_count — фиксированное число участников."""
         return 7
 
     def list_chat_members(self, chat_id, limit=20):
+        """Демо: list_chat_members — участники из демо-данных."""
         demo = [
             {'id': 333333333, 'first_name': 'Демо-друг', 'last_name': '',
              'username': 'demo_friend', 'is_bot': False},
@@ -866,6 +816,7 @@ class MockUserApiMessagesMixin:
         return demo[:max(0, limit)]
 
     def get_dialogs(self, limit=50):
+        """Демо: get_dialogs — диалоги из демо-данных."""
         demo = [
             {'id': 333333333, 'title': 'Демо-друг', 'type': 'private',
              'username': 'demo_friend', 'unread': 2},
@@ -875,6 +826,7 @@ class MockUserApiMessagesMixin:
         return demo[:limit] if limit and limit > 0 else demo
 
     def get_contacts(self, limit=0):
+        """Демо: get_contacts — контакты из демо-данных."""
         demo = [
             {'id': 333333333, 'first_name': 'Демо-друг', 'last_name': '',
              'username': 'demo_friend', 'phone': ''},
@@ -884,37 +836,47 @@ class MockUserApiMessagesMixin:
         return demo[:limit] if limit and limit > 0 else demo
 
     def edit_message_text(self, chat_id, message_id, text, **extra):
+        """Демо: edit_message_text — фейковая правка текста."""
         return {'message_id': message_id, 'chat': {'id': chat_id},
                 'text': text}
 
     def edit_message_caption(self, chat_id, message_id, caption, **extra):
+        """Демо: edit_message_caption — фейковая правка подписи."""
         return {'message_id': message_id, 'chat': {'id': chat_id},
                 'caption': caption}
 
     def forward_message(self, from_chat_id, chat_id, message_id):
+        """Демо: forward_message — фейковая пересылка."""
         return {'message_id': self._next_id(), 'chat': {'id': chat_id},
                 'text': '(демо, переслано)'}
 
     def copy_message(self, from_chat_id, chat_id, message_id, **kw):
+        """Демо: copy_message — фейковое копирование."""
         return {'message_id': self._next_id(), 'chat': {'id': chat_id},
                 'text': '(демо, скопировано)'}
 
     def send_chat_action(self, chat_id, action='typing'):
+        """Демо: send_chat_action — no-op (True)."""
         return True
 
     def delete_message(self, chat_id, message_id):
+        """Демо: delete_message — no-op (True)."""
         return True
 
     def set_message_reaction(self, chat_id, message_id, emoji):
+        """Демо: set_message_reaction — no-op (True)."""
         return True
 
     def pin_chat_message(self, chat_id, message_id):
+        """Демо: pin_chat_message — no-op (True)."""
         return True
 
     def unpin_chat_message(self, chat_id, message_id=None):
+        """Демо: unpin_chat_message — no-op (True)."""
         return True
 
     def leave_chat(self, chat_id):
+        """Демо: leave_chat — no-op (True)."""
         return True
 
 

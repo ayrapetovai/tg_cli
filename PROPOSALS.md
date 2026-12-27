@@ -7967,3 +7967,42 @@ test_secrets_store.py. Исторические записи реестра (п1
 п143 и др.) не менялись. Проверки: pylint по изменённым файлам
 продуктового кода — 10.00/10; полная регрессия — зелёная.
 Версия 1.48.312→1.48.313.
+
+## Закрытие долга линтера: докстринги и ре-экспорты (указание владельца, 2026-12-27)
+
+После закрытия R0914 из .pylintrc возвращены в работу категории
+missing-function-docstring и unused-import (613 сообщений).
+Обработка (указание владельца: «как принято по лучшей практике»;
+мёртвые импорты удалять, сверяясь с платформами Linux/macOS):
+
+- Фасады — __all__ как маркер ре-экспорта (pylint 4.2.1 probe:
+  __all__ подавляет unused-import, redundant alias — нет):
+  commands.py (162), harness.py (99), agentd.py (74),
+  harness_tools.py (52), agentd_ops.py (3). Сайд-эффект-импорт
+  commands_chatting (commands.py) — строочный pragma, не __all__.
+- Мёртвые импорты удалены (0 потребителей во всём репо, универсальная
+  stdlib — мертвы на всех платформах): installer.py (os, shutil),
+  agentd_harness.py (17: threading, base64, queue, deque,
+  TelegramError, LLMError, TurnInterrupted, interrupt_text и
+  константы/хелперы agentd_util), agentd_harness_turn.py
+  (_turn_summary_tools), commands_user.py (_new_user_api — ленивый
+  ребаинд п55.1 не тронут), harness_core.py (_tool_content),
+  user_api.py (asyncio, sqlite3, threading, TelegramError и 7
+  хелперов user_api_base), config.py (os), file_snapshots.py
+  (hashlib).
+- Keep-импорты — строочные pragma с комментарием: AGENT_TYPING_REFRESH
+  (agentd_harness.py; читается agentd_harness_turn, патчится
+  test_harness_typing), agentd/CommandError (installer.py; привязки
+  test_installer), _CLEANUP_INTERVAL (harness_session.py; ре-экспорт
+  для harness.py, прецедент п82.2), import av (commands_history.py;
+  availability-проба PyAV для agent doctor).
+- 182 однострочных докстринга (русский, стиль проекта) в 24 файлах.
+- user_api.py: _poll_find_target/_poll_fill_results перенесены из
+  UserApi в UserApiMediaMixin (user_api_media.py) — C0302 после
+  вставки докстрингов (1024→960; media 248→314); вызов через self,
+  MRO-семантика не меняется, контракт test_user_chat_action
+  (единственность send_chat_action) соблюдён.
+
+Проверки: pylint (tg_cli, installer.py, main.py) — 0 сообщений;
+полная регрессия — 70/70. Версия 1.48.313→1.48.314.
+

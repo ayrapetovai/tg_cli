@@ -23,11 +23,6 @@
 #    роняет сессию», backoff и повтор), честные пути ошибок by design;
 #  - cyclic-import — re-export-цепочки (agentd реэкспортирует
 #    agentd_spawn/agentd_ops) by design;
-#  - missing-function-docstring — докстринги сложившаяся практика
-#    публичного API; приватные хелперы и вложенные функции — без них;
-#    чистка отдельной задачей, после неё категорию вернуть;
-#  - unused-import — смесь re-export'ов и мёртвых импортов; та же
-#    чистка, после неё вернуть;
 #  - unused-argument — интерфейсно-совместимые сигнатуры (обработчики
 #    op_*, стабы, хуки) by design;
 #  - protected-access — подчёркивание внутри пакета значит «внутреннее»,
@@ -38,6 +33,11 @@
 #    константные классы (_JOB_*), MAX_* внутри функций;
 #  - too-few-public-methods — конфиг/дата-классы с 0-1 публичными
 #    методами легитимны.
+# Возвращены в работу по указанию владельца 2026-12-27 (долг должен
+# быть виден; чистка — отдельной задачей):
+#  - missing-function-docstring — докстринги сложившаяся практика
+#    публичного API; приватные хелперы и вложенные функции — без них;
+#  - unused-import — смесь re-export'ов и мёртвых импортов.
 # Сохранено осознанно (реальный сигнал): no-member, raise-missing-from,
 # missing-final-newline, missing-class-docstring, line-too-long и все
 # ошибки/предупреждения по умолчанию.
@@ -54,8 +54,6 @@ disable=raw-checker-failed,
         import-outside-toplevel,
         broad-exception-caught,
         cyclic-import,
-        missing-function-docstring,
-        unused-import,
         unused-argument,
         protected-access,
         invalid-name,

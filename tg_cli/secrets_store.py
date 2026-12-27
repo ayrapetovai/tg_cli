@@ -71,15 +71,19 @@ class MemoryStore:
         self._data = {}
 
     def has(self, name):
+        """has: секрет задан (в памяти)."""
         return name in self._data
 
     def get(self, name):
+        """get: значение секрета из памяти (None — нет)."""
         return self._data.get(name)
 
     def set(self, name, value):
+        """set: записать секрет в память."""
         self._data[name] = str(value)
 
     def delete(self, name):
+        """delete: удалить секрет из памяти."""
         self._data.pop(name, None)
 
     def purge(self):
@@ -119,6 +123,7 @@ class KeyringStore:
             'хранилища секретов ОС (pip install keyring при отсутствии)')
 
     def has(self, name):
+        """has: секрет задан в keyring (сбой хранилища — SecretError)."""
         try:
             return self._mod().get_password(self.service, name) is not None
         except SecretError:
@@ -127,6 +132,7 @@ class KeyringStore:
             raise self._fail(name, e) from None
 
     def get(self, name):
+        """get: значение секрета из keyring (None — не задан)."""
         try:
             return self._mod().get_password(self.service, name)
         except SecretError:
@@ -135,6 +141,7 @@ class KeyringStore:
             raise self._fail(name, e) from None
 
     def set(self, name, value):
+        """set: записать секрет в keyring (сервис tg-harness)."""
         try:
             self._mod().set_password(self.service, name, str(value))
         except SecretError:
@@ -143,6 +150,7 @@ class KeyringStore:
             raise self._fail(name, e) from None
 
     def delete(self, name):
+        """delete: удалить секрет из keyring."""
         try:
             self._mod().delete_password(self.service, name)
         except SecretError:

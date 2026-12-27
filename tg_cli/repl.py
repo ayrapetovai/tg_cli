@@ -210,6 +210,7 @@ def _mask_readline_history(readline, line):
 
 
 def run_repl(ctx, ui):
+    """run_repl: цикл REPL — баннер, строка ввода, выполнение команд."""
     ui.print(BANNER.format(version=__version__), Colors.CYAN, Colors.BOLD)
     mode = 'демо (офлайн)' if ctx.demo else 'боевой'
     backend = 'user (MTProto)' if ctx.backend == 'user' else 'bot (Bot API)'

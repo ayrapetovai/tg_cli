@@ -113,6 +113,29 @@ from .agentd_ops import OpsMixin
 from .agentd_state import (_Core, _Counters, _Guards, _Inbox, _Restart, _Run,
                             _Store, _Turn, _TurnCtx, _Ui, _User, _init_state)
 
+# __all__ — список ре-экспорта (фасад): эти имена
+# импортируются потребителями из данного модуля (тесты читают/мутируют agentd.X);
+# внутри модуля не используются — unused-import закрыт
+# списком (best practice ре-экспорта).
+# Собственное API модуля в список не входит.
+__all__ = [
+     'AGENT_TYPING_CAP', 'AGENT_TYPING_REFRESH', 'ALLOWED_UPDATES', 'ASK_TIMEOUT_DEFAULT', 'ASK_TIMEOUT_MAX',
+     'BATCH_OPS', 'BIND_RETRY_SEC', 'BIND_RETRY_STEP', 'BOT_ADMIN_CHAT_COMMANDS', 'BOT_ADMIN_COMMANDS',
+     'CHAT_HISTORY_MEDIA_TYPES', 'CONFIRM_CANCEL_DATA', 'CONFIRM_OK_DATA', 'CONFIRM_PREFIX',
+     'CONFIRM_PREVIEW_CHARS', 'CONTACTS_CACHE_TTL', 'CONTACTS_LIMIT_CAP', 'DAEMON_COMMANDS',
+     'FORWARD_MIRROR_SEARCH_LIMIT', 'FORWARD_MIRROR_WINDOW_SEC', 'HARNESS_ERROR_TEXT', 'HARNESS_MERGE_MAX',
+     'HARNESS_SEND_RETRIES', 'HARNESS_SEND_RETRY_DELAY', 'HARNESS_TOOL_NAMES', 'HARNESS_TOOL_OP_ALIAS',
+     'HARNESS_TOOL_SCHEMAS', 'HARNESS_TYPING_SAFETY_CAP', 'HARNESS_VISION_MAX_BYTES', 'Harness', 'LLMClient',
+     'McpManager', 'RAW_RING', 'REPLY_TEXT_LIMIT', 'RESTART_CONT_ENV', 'RESTART_CONT_MARK',
+     'RESTART_DRAIN_TIMEOUT', 'RESTART_HANDSHAKE_GRACE', 'RESTART_PORT_MARGIN', 'RESTART_PORT_WAIT',
+     'RESTART_REPORT_ENV', 'RESTART_WAIT_ENV', 'SCHED_TASK_MARK', 'SCHED_TEXT_MARK', 'SENT_LOG_CAP',
+     'SENT_ORIGINS', 'SENT_TEXT_CAP', 'STOP_COMMANDS', 'SessionNotRunning', 'SessionStore', 'TokenBudget',
+     'UserApiError', 'WebSearchBudget', '_agent_image_info', '_agent_out', '_agent_voice_transcript',
+     '_bot_cannot', '_chat_not_found', '_fmt_uptime', '_msg_plural', '_rank_contacts', '_reply_fragment',
+     'chathistory', 'client_call', 'deque', 'file_snapshots', 'harness_config_error', 'queue',
+     'scheduler_mod', 'server_socket', 'spawn_detached', 'sys', 'token_error', 'wait_port_free',
+]
+
 # ---- флаг detached-дочки (кеш и чтение; спавн — agentd_spawn.py) ------
 
 # Кеш флага detached-дочки: consume_detached потребляет его один раз
@@ -935,6 +958,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             conn.close()
 
     def op_stop(self, req):
+        """op_stop: остановка демона по команде (stop_reason + graceful)."""
         self._restart._stop_reason = 'команда stop'
         self.stop_event.set()
         return {'stopping': True, 'pid': os.getpid()}
