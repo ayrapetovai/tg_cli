@@ -525,95 +525,10 @@ def mask_secret_line(text):
 # скрипт migrate_secrets.py).
 
 
-class Config:
-    """Конфигурация tg-cli: файл настроек и доступ к секретам."""
+class ConfigCoreMixin:
+    """Файл конфигурации (чтение/запись), токен бота, секреты (keyring).
 
-    def __init__(self, path=None, secrets=None):  # pylint: disable=redefined-outer-name
-        self.path = Path(path) if path else DEFAULT_PATH
-        # Хранилище секретов (п103 уровень 1, решение владельца
-        # 2026-12-23): keyring по умолчанию (MemoryStore — хук
-        # окружения TG_CLI_SECRETS_MEMORY); инъекция Config(secrets=…)
-        # — для юнит-тестов и демо
-        self._secrets = secrets if secrets is not None else default_store()
-        # Секретных полей в схеме нет (п106): токен, user_api_id,
-        # user_api_hash, user_phone, agent_auth, harness.api_key,
-        # harness.websearch_api_key — только keyring. Легаси-ключи
-        # старых конфигов load() игнорирует (фильтр по self.data).
-        self.data = {
-            'files_retention_days': 30,  # TTL реестра файлов, дни (п108,
-                                         # владелец 2026-12-25: «по
-                                         # времени, как у Telegram»;
-                                         # ≤0 — без чистки)
-            'backend': 'bot',       # 'bot' | 'user' — активный бэкенд
-            'user_throttle_min': 3,   # анти-flood: мин. пауза между отправками,
-                                      # сек (дефолт 3–10: п73.1 аудит ToS —
-                                      # отправка на машинной скорости главный
-                                      # вектор ограничений аккаунта)
-            'user_throttle_max': 10,  # анти-flood: макс. пауза (0 — выключено)
-            'user_login_enabled': False,  # dual-режим демона (USER_ASISTANCE.md
-                                          # §9): демон стартует с постоянным
-                                          # user-клиентом (Telethon) в
-                                          # дополнение к боту
-            'msg_colors': True,      # текст сообщений: собеседник зелёный,
-                                     # своё красным (команда colors)
-            'tts_voice': None,       # голос Piper для синтеза речи (tts setup)
-            # Распознавание речи (читает voice.py; п137 — ключи в схеме,
-            # иначе load() отбрасывает их из файла как «неизвестные»):
-            # модель — имя faster-whisper (None — small); язык — явный
-            # (None — ru, пустая строка — авто-определение)
-            'voice_model': None,
-            'voice_language': None,
-            # Лимиты историй (≤0 — соответствующий лимит выключен):
-            'history_max_mb': 100,        # история REPL (chatting), МБ
-            'history_max_messages': 10000,  # ... сообщений
-            'inbox_max_mb': 100,          # inbox агент-сессии, МБ
-            'inbox_max_messages': 10000,  # ... сообщений
-            'agent_allow': None,       # белый список агент-сессии: ID
-                                       # АВТОРОВ (чат-записи двери не
-                                       # открывают — 2026-12-19)
-            'agent_port': 8765,        # порт сокета агент-демона
-                                       # (TCP 127.0.0.1, loopback)
-                                       # auth-токен — в keyring (п106:
-                                       # генерится при первом запуске
-                                       # agent serve)
-            'owner_id': None,           # владелец (п107 — одно значение;
-                                        # п109 — имя owner_id): ID
-                                        # пользователя (строка), ЧЬИ
-                                        # КОМАНДЫ можно исполнять на
-                                        # компьютере; None — не задан;
-                                        # остальным — только ответ в
-                                        # переписке. Легаси-список admins
-                                        # и прежнее имя admin_user_id
-                                        # игнорируются
-            'hack_ban_threshold': 3,   # попыток промпт-хака до бана:
-                                       # бан при ПРЕВЫШЕНИИ порога
-                                       # (count > порог); ≤0 — бан выключен
-            'ban_log_messages': 10,    # последних сообщений автора писать
-                                       # в лог при бане (logs.jsonl);
-                                       # ≤0 — без сообщений (только события)
-            'spam_max_per_min': 60,    # п20: лимит входящих сообщений от
-                                       # одного автора в минуту (окно 60 с);
-                                       # сверх — отбрасываются со счётчиком
-                                       # в agent status (spam_drops);
-                                       # админам не применяется (сообщения
-                                       # владельца — не спам); ≤0 — выключен
-            'log_max_mb': 5,           # общий лог logs.jsonl: ротация
-                                       # по размеру (МБ на файл)
-            'log_backups': 3,          # сколько ротационных файлов держать
-            'send_md': True,           # отправка с markdown-разметкой по
-                                       # умолчанию (конвертация в HTML);
-                                       # false — текст «как есть»
-            # Харнес: LLM-ассистент внутри демона (HARNESS.md); нет
-            # секции — дефолты (enabled=false); CLI харнес-конфиг не
-            # валидирует (валидация — на старте демона)
-            'harness': copy.deepcopy(HARNESS_DEFAULTS),
-        }
-        # п108: рантайм-данные — в реестре (runtime.db), не в конфиге;
-        # легаси-ключи (files/chats/last_offset) в схеме нет —
-        # игнорируются (код миграции удалён по решению владельца
-        # 2026-12-25: перенос на живой машине завершён)
-        self._runtime = None
-        self.load()
+    Перенос из Config (R0904 — п150)."""
 
     # ---- чтение/запись ----------------------------------------------------
     def load(self):
@@ -695,19 +610,6 @@ class Config:
         if self._secrets.has('token'):
             self._secrets.delete('token')
 
-    # ---- секреты: только keyring (п103 уровень 1, п106) ---------------------
-    def _secret_get(self, name):
-        """Прочитать секрет из keyring. None — не задан. Ошибка
-        keyring'а чтение не роняет."""
-        try:
-            if self._secrets.has(name):
-                v = self._secrets.get(name)
-                if v:
-                    return str(v).strip()
-        except SecretError:
-            pass
-        return None
-
     def set_secret(self, name, value):
         """Записать секрет по имени поля (команда secrets): только
         keyring. SecretError — keyring недоступен (вызывающий
@@ -732,6 +634,12 @@ class Config:
         except SecretError:
             pass
         return None
+
+
+class ConfigUserModeMixin:
+    """Бэкенд, user-режим (API-реквизиты, телефон), лимиты, анти-flood.
+
+    Перенос из Config (R0904 — п150)."""
 
     # ---- бэкенд и user-режим -------------------------------------------------
     @property
@@ -792,16 +700,6 @@ class Config:
         user-клиент (Telethon) вместе с ботом. Дефолт False."""
         return bool(self.data.get('user_login_enabled'))
 
-    # ---- лимиты историй -------------------------------------------------------
-    @staticmethod
-    def _limit(data, key, default):
-        """Целое значение лимита; мусорное/отрицательное — default."""
-        try:
-            v = int(data.get(key, default))
-        except (TypeError, ValueError):
-            return default
-        return v if v > 0 else 0
-
     @property
     def history_max_messages(self):
         """Лимит сообщений истории REPL (chatting); 0 — без лимита."""
@@ -829,6 +727,12 @@ class Config:
         except (TypeError, ValueError):
             return 100.0
         return v if v > 0 else 0.0
+
+
+class ConfigAgentMixin:
+    """Агент-демон: белый список, сокет, владелец, порог бана, логи, реестр рантайма.
+
+    Перенос из Config (R0904 — п150)."""
 
     # ---- белый список агент-сессии -------------------------------------------
     @property
@@ -906,6 +810,111 @@ class Config:
             self._secrets.set('agent_auth', secrets.token_hex(16))
         return self.agent_auth
 
+    # ---- ID владельца (п107: одно значение; п109: owner_id) -------------------
+    @property
+    def owner_id(self):
+        """ID владельца (строка); None — не задан (ключа нет, пустой
+        или не строка). Обратной совместимости нет (п107/п109):
+        легаси-список admins и прежнее имя admin_user_id старых
+        конфигов игнорируются."""
+        v = self.data.get('owner_id')
+        if not isinstance(v, str):
+            return None
+        return v.strip() or None
+
+    # ---- порог бана за промпт-хаки -------------------------------------------
+    @property
+    def hack_ban_threshold(self):
+        """Лимит попыток промпт-хака: бан при ПРЕВЫШЕНИИ (count > порог).
+        None — бан выключен (≤0 в конфиге или мусор)."""
+        try:
+            v = int(self.data.get('hack_ban_threshold', 3))
+        except (TypeError, ValueError):
+            return 3
+        return v if v > 0 else None
+
+    @property
+    def ban_log_messages(self):
+        """Сколько последних сообщений автора писать в лог при бане
+        (logs.jsonl); 0 — без сообщений (только события)."""
+        try:
+            v = int(self.data.get('ban_log_messages', 10))
+        except (TypeError, ValueError):
+            return 10
+        return v if v > 0 else 0
+
+    @property
+    def spam_max_per_min(self):
+        """Лимит входящих сообщений от одного автора в минуту (п20);
+        None — лимит выключен (≤0 в конфиге или мусор)."""
+        try:
+            v = int(self.data.get('spam_max_per_min', 60))
+        except (TypeError, ValueError):
+            return 60
+        return v if v > 0 else None
+
+    @property
+    def log_max_mb(self):
+        """Размер одного файла лога logs.jsonl в МБ (по умолчанию 5)."""
+        try:
+            v = float(self.data.get('log_max_mb', 5))
+        except (TypeError, ValueError):
+            return 5.0
+        return v if v > 0 else 5.0
+
+    @property
+    def log_backups(self):
+        """Сколько ротационных файлов лога держать (по умолчанию 3)."""
+        try:
+            v = int(self.data.get('log_backups', 3))
+        except (TypeError, ValueError):
+            return 3
+        return v if v >= 0 else 3
+
+    @property
+    def send_md(self):
+        """Отправка с markdown по умолчанию (конвертация в HTML).
+        None/мусор — дефолт True; строки 'false'/'0'/'no'/'off' — False."""
+        v = self.data.get('send_md', True)
+        if v is None:
+            return True
+        if isinstance(v, str):
+            return v.strip().lower() not in ('false', '0', 'no', 'off', '')
+        return bool(v)
+
+    # ---- прочее ---------------------------------------------------------------
+    @property
+    def runtime(self):
+        """Реестр рантайм-данных (п108, решение владельца 2026-12-24):
+        SQLite runtime.db рядом с конфигом — знакомые файлы/чаты и
+        offset поллинга (конфиг — только статические настройки).
+        Ленивое создание."""
+        if self._runtime is None:
+            self._runtime = runtime_store.RuntimeErrorStore(
+                self.path.parent / 'runtime.db',
+                retention_days=self.data.get('files_retention_days'))
+        return self._runtime
+
+    @property
+    def last_offset(self):
+        """Offset поллинга getUpdates (watch) — реестр (п108)."""
+        return self.runtime.get_last_offset()
+
+    def set_last_offset(self, value):
+        """Сохранить offset поллинга (реестр — п108)."""
+        self.runtime.set_last_offset(value)
+
+    def remember_chat(self, chat_id, title):
+        """Запомнить чат из обновления (реестр — п108).
+        Возвращает True, если были изменения."""
+        return self.runtime.remember_chat(chat_id, title)
+
+
+class ConfigHarnessCoreMixin:
+    """Харнес: endpoint, модель, контекст, компактификация, генерация.
+
+    Перенос из Config (R0904 — п150)."""
+
     # ---- харнес (LLM-ассистент внутри демона, HARNESS.md) -------------------
     @property
     def harness(self):
@@ -943,14 +952,6 @@ class Config:
         """Имя модели (строка; None — не задана)."""
         s = str(self.harness.get('model') or '').strip()
         return s or None
-
-    def _harness_num(self, key, minimum=0):
-        """Целочисленный ключ harness: мусор/ниже minimum — дефолт ключа."""
-        try:
-            v = int(self.harness.get(key, HARNESS_DEFAULTS[key]))
-        except (TypeError, ValueError):
-            return HARNESS_DEFAULTS[key]
-        return v if v >= minimum else HARNESS_DEFAULTS[key]
 
     @property
     def harness_context_tokens_user(self):
@@ -1020,6 +1021,12 @@ class Config:
         жёсткий отказ старта при enabled — harness_config_error."""
         return _harness_reasoning_effort(
             self.harness.get('reasoning_effort'))
+
+
+class ConfigHarnessBehaviorMixin:
+    """Поведение хода харнеса: промпты, AGENTS.md, инструменты, подтверждения, зеркалирование.
+
+    Перенос из Config (R0904 — п150)."""
 
     @property
     def harness_verbosity(self):
@@ -1097,15 +1104,6 @@ class Config:
             return []
         return [str(x).strip() for x in v if str(x or '').strip()]
 
-    def _harness_float(self, key, minimum=0):
-        """Числовой ключ harness (float): мусор/ниже minimum — дефолт
-        ключа (стиль _harness_num)."""
-        try:
-            v = float(self.harness.get(key, HARNESS_DEFAULTS[key]))
-        except (TypeError, ValueError):
-            return float(HARNESS_DEFAULTS[key])
-        return v if v >= minimum else float(HARNESS_DEFAULTS[key])
-
     @property
     def harness_read_line_limit(self):
         """Потолок длины строки в инструменте read (символы; 0 — без
@@ -1172,6 +1170,12 @@ class Config:
         """Строк контекста вокруг изменения в diff (0 — только
         изменённые); мусор/ниже 0 — дефолт."""
         return self._harness_num('edit_diff_context')
+
+
+class ConfigHarnessDataMixin:
+    """Данные и инструменты харнеса: сессии, история чата, websearch/webfetch, MCP.
+
+    Перенос из Config (R0904 — п150)."""
 
     @property
     def harness_session_max_mb(self):
@@ -1286,101 +1290,138 @@ class Config:
         мусор/ниже 0 — дефолт."""
         return self._harness_num('mcp_call_timeout')
 
-    # ---- ID владельца (п107: одно значение; п109: owner_id) -------------------
-    @property
-    def owner_id(self):
-        """ID владельца (строка); None — не задан (ключа нет, пустой
-        или не строка). Обратной совместимости нет (п107/п109):
-        легаси-список admins и прежнее имя admin_user_id старых
-        конфигов игнорируются."""
-        v = self.data.get('owner_id')
-        if not isinstance(v, str):
-            return None
-        return v.strip() or None
 
-    # ---- порог бана за промпт-хаки -------------------------------------------
-    @property
-    def hack_ban_threshold(self):
-        """Лимит попыток промпт-хака: бан при ПРЕВЫШЕНИИ (count > порог).
-        None — бан выключен (≤0 в конфиге или мусор)."""
-        try:
-            v = int(self.data.get('hack_ban_threshold', 3))
-        except (TypeError, ValueError):
-            return 3
-        return v if v > 0 else None
+class Config(ConfigCoreMixin,
+             ConfigUserModeMixin,
+             ConfigAgentMixin,
+             ConfigHarnessCoreMixin,
+             ConfigHarnessBehaviorMixin,
+             ConfigHarnessDataMixin):
+    """Конфигурация tg-cli: файл настроек и доступ к секретам."""
 
-    @property
-    def ban_log_messages(self):
-        """Сколько последних сообщений автора писать в лог при бане
-        (logs.jsonl); 0 — без сообщений (только события)."""
+    def __init__(self, path=None, secrets=None):  # pylint: disable=redefined-outer-name
+        self.path = Path(path) if path else DEFAULT_PATH
+        # Хранилище секретов (п103 уровень 1, решение владельца
+        # 2026-12-23): keyring по умолчанию (MemoryStore — хук
+        # окружения TG_CLI_SECRETS_MEMORY); инъекция Config(secrets=…)
+        # — для юнит-тестов и демо
+        self._secrets = secrets if secrets is not None else default_store()
+        # Секретных полей в схеме нет (п106): токен, user_api_id,
+        # user_api_hash, user_phone, agent_auth, harness.api_key,
+        # harness.websearch_api_key — только keyring. Легаси-ключи
+        # старых конфигов load() игнорирует (фильтр по self.data).
+        self.data = {
+            'files_retention_days': 30,  # TTL реестра файлов, дни (п108,
+                                         # владелец 2026-12-25: «по
+                                         # времени, как у Telegram»;
+                                         # ≤0 — без чистки)
+            'backend': 'bot',       # 'bot' | 'user' — активный бэкенд
+            'user_throttle_min': 3,   # анти-flood: мин. пауза между отправками,
+                                      # сек (дефолт 3–10: п73.1 аудит ToS —
+                                      # отправка на машинной скорости главный
+                                      # вектор ограничений аккаунта)
+            'user_throttle_max': 10,  # анти-flood: макс. пауза (0 — выключено)
+            'user_login_enabled': False,  # dual-режим демона (USER_ASISTANCE.md
+                                          # §9): демон стартует с постоянным
+                                          # user-клиентом (Telethon) в
+                                          # дополнение к боту
+            'msg_colors': True,      # текст сообщений: собеседник зелёный,
+                                     # своё красным (команда colors)
+            'tts_voice': None,       # голос Piper для синтеза речи (tts setup)
+            # Распознавание речи (читает voice.py; п137 — ключи в схеме,
+            # иначе load() отбрасывает их из файла как «неизвестные»):
+            # модель — имя faster-whisper (None — small); язык — явный
+            # (None — ru, пустая строка — авто-определение)
+            'voice_model': None,
+            'voice_language': None,
+            # Лимиты историй (≤0 — соответствующий лимит выключен):
+            'history_max_mb': 100,        # история REPL (chatting), МБ
+            'history_max_messages': 10000,  # ... сообщений
+            'inbox_max_mb': 100,          # inbox агент-сессии, МБ
+            'inbox_max_messages': 10000,  # ... сообщений
+            'agent_allow': None,       # белый список агент-сессии: ID
+                                       # АВТОРОВ (чат-записи двери не
+                                       # открывают — 2026-12-19)
+            'agent_port': 8765,        # порт сокета агент-демона
+                                       # (TCP 127.0.0.1, loopback)
+                                       # auth-токен — в keyring (п106:
+                                       # генерится при первом запуске
+                                       # agent serve)
+            'owner_id': None,           # владелец (п107 — одно значение;
+                                        # п109 — имя owner_id): ID
+                                        # пользователя (строка), ЧЬИ
+                                        # КОМАНДЫ можно исполнять на
+                                        # компьютере; None — не задан;
+                                        # остальным — только ответ в
+                                        # переписке. Легаси-список admins
+                                        # и прежнее имя admin_user_id
+                                        # игнорируются
+            'hack_ban_threshold': 3,   # попыток промпт-хака до бана:
+                                       # бан при ПРЕВЫШЕНИИ порога
+                                       # (count > порог); ≤0 — бан выключен
+            'ban_log_messages': 10,    # последних сообщений автора писать
+                                       # в лог при бане (logs.jsonl);
+                                       # ≤0 — без сообщений (только события)
+            'spam_max_per_min': 60,    # п20: лимит входящих сообщений от
+                                       # одного автора в минуту (окно 60 с);
+                                       # сверх — отбрасываются со счётчиком
+                                       # в agent status (spam_drops);
+                                       # админам не применяется (сообщения
+                                       # владельца — не спам); ≤0 — выключен
+            'log_max_mb': 5,           # общий лог logs.jsonl: ротация
+                                       # по размеру (МБ на файл)
+            'log_backups': 3,          # сколько ротационных файлов держать
+            'send_md': True,           # отправка с markdown-разметкой по
+                                       # умолчанию (конвертация в HTML);
+                                       # false — текст «как есть»
+            # Харнес: LLM-ассистент внутри демона (HARNESS.md); нет
+            # секции — дефолты (enabled=false); CLI харнес-конфиг не
+            # валидирует (валидация — на старте демона)
+            'harness': copy.deepcopy(HARNESS_DEFAULTS),
+        }
+        # п108: рантайм-данные — в реестре (runtime.db), не в конфиге;
+        # легаси-ключи (files/chats/last_offset) в схеме нет —
+        # игнорируются (код миграции удалён по решению владельца
+        # 2026-12-25: перенос на живой машине завершён)
+        self._runtime = None
+        self.load()
+
+    # ---- секреты: только keyring (п103 уровень 1, п106) ---------------------
+    def _secret_get(self, name):
+        """Прочитать секрет из keyring. None — не задан. Ошибка
+        keyring'а чтение не роняет."""
         try:
-            v = int(self.data.get('ban_log_messages', 10))
+            if self._secrets.has(name):
+                v = self._secrets.get(name)
+                if v:
+                    return str(v).strip()
+        except SecretError:
+            pass
+        return None
+
+    # ---- лимиты историй -------------------------------------------------------
+    @staticmethod
+    def _limit(data, key, default):
+        """Целое значение лимита; мусорное/отрицательное — default."""
+        try:
+            v = int(data.get(key, default))
         except (TypeError, ValueError):
-            return 10
+            return default
         return v if v > 0 else 0
 
-    @property
-    def spam_max_per_min(self):
-        """Лимит входящих сообщений от одного автора в минуту (п20);
-        None — лимит выключен (≤0 в конфиге или мусор)."""
+    def _harness_num(self, key, minimum=0):
+        """Целочисленный ключ harness: мусор/ниже minimum — дефолт ключа."""
         try:
-            v = int(self.data.get('spam_max_per_min', 60))
+            v = int(self.harness.get(key, HARNESS_DEFAULTS[key]))
         except (TypeError, ValueError):
-            return 60
-        return v if v > 0 else None
+            return HARNESS_DEFAULTS[key]
+        return v if v >= minimum else HARNESS_DEFAULTS[key]
 
-    @property
-    def log_max_mb(self):
-        """Размер одного файла лога logs.jsonl в МБ (по умолчанию 5)."""
+    def _harness_float(self, key, minimum=0):
+        """Числовой ключ harness (float): мусор/ниже minimum — дефолт
+        ключа (стиль _harness_num)."""
         try:
-            v = float(self.data.get('log_max_mb', 5))
+            v = float(self.harness.get(key, HARNESS_DEFAULTS[key]))
         except (TypeError, ValueError):
-            return 5.0
-        return v if v > 0 else 5.0
-
-    @property
-    def log_backups(self):
-        """Сколько ротационных файлов лога держать (по умолчанию 3)."""
-        try:
-            v = int(self.data.get('log_backups', 3))
-        except (TypeError, ValueError):
-            return 3
-        return v if v >= 0 else 3
-
-    @property
-    def send_md(self):
-        """Отправка с markdown по умолчанию (конвертация в HTML).
-        None/мусор — дефолт True; строки 'false'/'0'/'no'/'off' — False."""
-        v = self.data.get('send_md', True)
-        if v is None:
-            return True
-        if isinstance(v, str):
-            return v.strip().lower() not in ('false', '0', 'no', 'off', '')
-        return bool(v)
-
-    # ---- прочее ---------------------------------------------------------------
-    @property
-    def runtime(self):
-        """Реестр рантайм-данных (п108, решение владельца 2026-12-24):
-        SQLite runtime.db рядом с конфигом — знакомые файлы/чаты и
-        offset поллинга (конфиг — только статические настройки).
-        Ленивое создание."""
-        if self._runtime is None:
-            self._runtime = runtime_store.RuntimeErrorStore(
-                self.path.parent / 'runtime.db',
-                retention_days=self.data.get('files_retention_days'))
-        return self._runtime
-
-    @property
-    def last_offset(self):
-        """Offset поллинга getUpdates (watch) — реестр (п108)."""
-        return self.runtime.get_last_offset()
-
-    def set_last_offset(self, value):
-        """Сохранить offset поллинга (реестр — п108)."""
-        self.runtime.set_last_offset(value)
-
-    def remember_chat(self, chat_id, title):
-        """Запомнить чат из обновления (реестр — п108).
-        Возвращает True, если были изменения."""
-        return self.runtime.remember_chat(chat_id, title)
+            return float(HARNESS_DEFAULTS[key])
+        return v if v >= minimum else float(HARNESS_DEFAULTS[key])

@@ -352,8 +352,492 @@ def message_to_dict(m, chat=None, names=None):
     return d
 
 
+class UserApiMessagesMixin:
+    """Методы аккаунта в стиле Bot API: чаты, диалоги, контакты, сообщения, пересылка, закрепление.
+
+    Перенос из UserApi (R0904 — п150)."""
+
+    def get_me_quiet(self):
+        try:
+            me = self._tl_call(self._client.get_me)
+            return user_to_dict(me) if me else None
+        except UserApiError:
+            return None
+
+    # --- методы в стиле Bot API -------------------------------------------------
+    def get_me(self):
+        return user_to_dict(self._tl_call(self._client.get_me))
+
+    def get_chat(self, chat_id):
+        return chat_to_dict(self._entity(chat_id))
+
+    def get_chat_member_count(self, chat_id):
+        entity = self._entity(chat_id)
+        users = self._tl_call(lambda: self._client.get_participants(entity))
+        return len(users)
+
+    def list_chat_members(self, chat_id, limit=20):
+        """Список участников (Telethon get_participants) до limit человек.
+
+        limit — защита от тяжёлых запросов к большим группам; FloodWait
+        при перечислении отрабатывается как на отправке (retry_on_flood).
+        """
+        entity = self._entity(chat_id)
+        self._throttle()
+        users = self._tl_call(lambda: list(self._client.get_participants(
+            entity, limit=int(limit))), retry_on_flood=True)
+        return [user_to_dict(u) for u in users]
+
+    def get_dialogs(self, limit=50):
+        """Список диалогов аккаунта (dual-режим, §5.2 rev): Telethon
+        iter_dialogs — свежие сверху.
+
+        Запись: {id, title (имя/название), type (private/group/
+        supergroup/channel/unknown), username, unread}. limit —
+        потолок (<=0 — 100, защита от разбора всего аккаунта;
+        FloodWait отрабатывается как на отправке).
+        """
+        limit = int(limit or 0)
+        if limit <= 0:
+            limit = 100
+        limit = min(limit, 500)
+        self._throttle()
+
+        async def _gather():
+            res = []
+            async for d in self._client.iter_dialogs(limit=limit):
+                try:
+                    info = chat_to_dict(d.entity)
+                except Exception:
+                    info = {}
+                res.append({'id': int(d.id),
+                            'title': (info.get('title')
+                                      or info.get('first_name')
+                                      or d.name or ''),
+                            'type': info.get('type', 'unknown'),
+                            'username': info.get('username') or '',
+                            'unread': int(d.unread_count or 0)})
+            return res
+
+        return self._tl_call(_gather, timeout=self.timeout * 4,
+                             retry_on_flood=True)
+
+    def get_contacts(self, limit=0):
+        """Адресная книга аккаунта (срез «контакты», одобрение
+        владельца 2026-12-20).
+
+        Готового метода списка у Telethon нет — прямой вызов
+        contacts.GetContactsRequest (hash 0 — полная книга; так же
+        делает сам Telethon в _get_entity_from_string).
+
+        Запись: {id, first_name, last_name, username, phone}. limit —
+        потолок (<=0 — без потолка); FloodWait отрабатывается как на
+        отправке.
+        """
+        limit = int(limit or 0)
+        self._throttle()
+        _, _, functions, _, _ = _telethon()
+
+        async def _gather():
+            res = await self._client(
+                functions.contacts.GetContactsRequest(0))
+            users = list(getattr(res, 'users', None) or [])
+            if limit > 0:
+                users = users[:limit]
+            return [{'id': int(u.id),
+                     'first_name': u.first_name or '',
+                     'last_name': u.last_name or '',
+                     'username': u.username or '',
+                     'phone': str(getattr(u, 'phone', None) or '')}
+                    for u in users]
+
+        return self._tl_call(_gather, timeout=self.timeout * 4,
+                             retry_on_flood=True)
+
+    def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
+        entity = self._entity(chat_id)
+        self._throttle()
+        # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
+        # сущности готовит md_to_html (команда agent send --md)
+        parse_mode = {'HTML': 'html'}.get(extra.get('parse_mode'))
+        msg = self._tl_call(lambda: self._client.send_message(
+            entity, text, reply_to=int(reply_to) if reply_to else None,
+            parse_mode=parse_mode), retry_on_flood=True)
+        return message_to_dict(msg, entity)
+
+    def send_chat_action(self, chat_id, action='typing'):
+        """Индикатор «печатает…» (user-режим): разовый SetTypingRequest.
+
+        Индикатор виден несколько секунд (зависит от клиента); продлить —
+        повторным вызовом. Семантика: вызывается при взятии сообщения в
+        работу (команда agent typing), wait/poll его не поднимают.
+        'cancel' гасит индикатор; остальные действия — карта ниже;
+        неизвестное действие — откат на 'typing'. Имена классов действий
+        сверены с Telethon 1.46 (все — types.SendMessage*Action; слияние
+        дублей п55.1: у старой карты upload_*/record_* имена
+        functions.messages.* не существуют — вызов падал AttributeError);
+        record_voice/upload_voice — аудио-действия (отдельного voice в
+        схеме нет), video_note — «round». Вживую не проверено (Telethon
+        в тестах только стабами).
+        """
+        _, _, functions, types, _ = _telethon()
+        entity = self._entity(chat_id)
+        self._throttle()
+        actions = {
+            'typing': types.SendMessageTypingAction,
+            'cancel': types.SendMessageCancelAction,
+            'upload_photo': types.SendMessageUploadPhotoAction,
+            'record_video': types.SendMessageRecordVideoAction,
+            'upload_video': types.SendMessageUploadVideoAction,
+            'record_voice': types.SendMessageRecordAudioAction,
+            'upload_voice': types.SendMessageUploadAudioAction,
+            'upload_document': types.SendMessageUploadDocumentAction,
+            'choose_sticker': types.SendMessageChooseStickerAction,
+            'find_location': types.SendMessageGeoLocationAction,
+            'record_video_note': types.SendMessageRecordRoundAction,
+            'upload_video_note': types.SendMessageUploadRoundAction,
+        }
+        cls = actions.get(action, types.SendMessageTypingAction)
+        return self._tl_call(
+            lambda: self._client(
+                functions.messages.SetTypingRequest(entity, cls())),
+            retry_on_flood=True)
+
+    def edit_message_text(self, chat_id, message_id, text, **extra):
+        entity = self._entity(chat_id)
+        self._throttle()
+        # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
+        # сущности готовит md_to_html (команда agent edit --md)
+        parse_mode = {'HTML': 'html'}.get(extra.get('parse_mode'))
+        msg = self._tl_call(lambda: self._client.edit_message(
+            entity, int(message_id), text, parse_mode=parse_mode),
+            retry_on_flood=True)
+        return message_to_dict(msg, entity)
+
+    def edit_message_caption(self, chat_id, message_id, caption, **extra):
+        # Telethon правит подпись медиа тем же edit_message (message —
+        # новый текст/подпись). В живом тесте не проверено (Telethon в
+        # тестовом окружении отсутствует) — как у соседей.
+        return self.edit_message_text(chat_id, message_id, caption,
+                                      **extra)
+
+    def delete_message(self, chat_id, message_id):
+        entity = self._entity(chat_id)
+        self._throttle()
+        self._tl_call(lambda: self._client.delete_messages(
+            entity, [int(message_id)]), retry_on_flood=True)
+        return True
+
+    def set_message_reaction(self, chat_id, message_id, emoji):
+        # MTProto: messages.sendReaction с ReactionEmoji(emoticon=...).
+        # Доступно не всем чатам (в каналах/группах — зависит от прав и
+        # доступных реакций); ошибка Telethon пройдёт как UserApiError.
+        _, _, functions, types, _ = _telethon()
+        entity = self._entity(chat_id)
+        self._throttle()
+        self._tl_call(lambda: self._client(
+            functions.messages.SendReactionRequest(
+                peer=entity, msg_id=int(message_id),
+                reaction=[types.ReactionEmoji(emoticon=str(emoji))])),
+            retry_on_flood=True)
+        return True
+
+    def forward_message(self, from_chat_id, chat_id, message_id):
+        src, dst = self._entity(from_chat_id), self._entity(chat_id)
+        self._throttle()
+        msgs = self._tl_call(lambda: self._client.forward_messages(
+            dst, [int(message_id)], from_peer=src), retry_on_flood=True)
+        return message_to_dict(msgs[0], dst) if msgs else True
+
+    def resolve_forward(self, chat_id, message_id):
+        """Заголовок пересылки сообщения (MTProto) — откуда переслано.
+
+        Bot API для user-пересылок источник не отдаёт (чат/номер
+        оригинала несут только пересылки из каналов; часто и скрытый
+        источник — forward_origin 'hidden_user') — user-сессия видит
+        полный messageFwdHeader (запрос владельца 2026-12-22; фикс
+        извлечения 2026-12-22 — см. _fwd_header_result). Возвращает
+        словарь {'chat_id': str|None, 'message_id': int|None,
+        'detail': {...}} — detail: непустые поля заголовка для лога;
+        поля None — чат/номер неизвестны (автор-пользователь без
+        Избранного, анонимные пересылки). Исключение — нет доступа/
+        сессии (вызывающий помечает «не определён»).
+        """
+        entity = self._entity(chat_id)
+        msgs = self._tl_call(lambda: self._client.get_messages(
+            entity, ids=[int(message_id)], limit=1))
+        m = None
+        for x in (msgs or ()):
+            if x is not None:
+                m = x
+                break
+        if m is None:
+            return {'chat_id': None, 'message_id': None,
+                    'detail': {'reason': 'сообщение не найдено'}}
+        try:
+            fw = m.forward    # ленивое свойство: на голом peer может пасть
+        except Exception:
+            fw = None
+        if fw is None:
+            return {'chat_id': None, 'message_id': None,
+                    'detail': {'reason': 'заголовок отсутствует'}}
+        orig = getattr(fw, 'original_fwd', fw)
+        return _fwd_header_result(orig)
+
+    def copy_message(self, from_chat_id, chat_id, message_id,
+                     silent=False):
+        raise UserApiError(
+            'копия в user-режиме недоступна — copyMessage это метод '
+            'Bot API; используй forward')
+
+    def pin_chat_message(self, chat_id, message_id):
+        entity = self._entity(chat_id)
+        self._throttle()
+        self._tl_call(lambda: self._client.pin_message(
+            entity, int(message_id)), retry_on_flood=True)
+        return True
+
+    def unpin_chat_message(self, chat_id, message_id=None):
+        entity = self._entity(chat_id)
+        self._throttle()
+        self._tl_call(lambda: self._client.unpin_message(
+            entity, int(message_id) if message_id else None),
+            retry_on_flood=True)
+        return True
+
+    def leave_chat(self, chat_id):
+        entity = self._entity(chat_id)
+        _, _, functions, types, _ = _telethon()
+        if not isinstance(entity, types.Channel):
+            raise UserApiError('leave поддерживается только для каналов '
+                               'и супергрупп')
+        self._throttle()
+        self._tl_call(lambda: self._client(
+            functions.channels.LeaveChannelRequest(channel=entity)))
+        return True
+
+
+class UserApiMediaMixin:
+    """Медиа (отправка/скачивание), результаты опросов, экспорт истории, меню команд, очередь апдейтов.
+
+    Перенос из UserApi (R0904 — п150)."""
+
+    def send_photo(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        return self._send_media(chat_id, source, caption, False,
+                                reply_to, silent)
+
+    def send_document(self, chat_id, doc, caption=None, reply_to=None,
+                      silent=False):
+        return self._send_media(chat_id, doc, caption, True, reply_to, silent)
+
+    def send_voice(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        # user-режим: аудиофайл (Telethon сам определит тип; настоящая
+        # голосовая-заметка в MTProto — отдельная тонкость, вне текущего
+        # объёма)
+        return self._send_media(chat_id, source, caption, False,
+                                reply_to, silent)
+
+    def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
+        # user-режим: только локальный .webp-файл; эмодзи/file_id — Bot API
+        sticker = str(sticker)
+        if not os.path.exists(sticker):
+            raise UserApiError(
+                'стикер по эмодзи/file_id в user-режиме недоступен — '
+                'укажи путь к .webp-файлу')
+        return self._send_media(chat_id, sticker, None, False,
+                                reply_to, silent)
+
+    def download_message(self, chat_id, message_id, dest_dir='.'):
+        """Скачать медиа из сообщения чата (filemsg)."""
+        entity = self._entity(chat_id)
+        msg = self._tl_call(lambda: self._client.get_messages(
+            entity, ids=int(message_id)))
+        if msg is None:
+            raise UserApiError(f'Сообщение {message_id} не найдено')
+        # Telethon не создаёт папку назначения сам
+        Path(dest_dir).mkdir(parents=True, exist_ok=True)
+        dest = self._tl_call(lambda: self._client.download_media(
+            msg, file=dest_dir), timeout=self.timeout * 4)
+        path = Path(str(dest))
+        info = {'file_id': str(message_id),
+                'file_size': path.stat().st_size if path.exists() else 0}
+        return path, info
+
+    def fetch_message(self, chat_id, message_id):
+        """Скачать медиа из сообщения чата В ПАМЯТЬ (без диска): bytes.
+
+        Для vision харнеса (п58.1): байтовый режим Telethon
+        (download_media(msg, bytes) — in-memory download; докстринг
+        Telethon 1.46). download_message оставлен для случаев, когда
+        файл на диске нужен (agent download, транскрипция голосовых).
+        """
+        entity = self._entity(chat_id)
+        msg = self._tl_call(lambda: self._client.get_messages(
+            entity, ids=int(message_id)))
+        if msg is None:
+            raise UserApiError(f'Сообщение {message_id} не найдено')
+        data = self._tl_call(lambda: self._client.download_media(
+            msg, bytes), timeout=self.timeout * 4)
+        if data is None:
+            raise UserApiError('В сообщении нет медиа для скачивания')
+        return data
+
+    def poll_results(self, chat_id, message_id):
+        """Результаты опроса через аккаунт (MTProto GetPollResults) — п138.
+
+        Bot API не доставляет боту голоса (опросы односторонние); в
+        dual-режиме результаты читает аккаунт владельца:
+        get_messages → media.poll (Poll: question/answers/hash) →
+        GetPollResultsRequest(peer, msg_id, hash) → ответ — семейство
+        Updates (у Telethon Updates НЕ имеет вектора messages):
+        обновлённое сообщение приезжает в updates[].message
+        (UpdateNewMessage/UpdateEditMessage/...). Фолбэк: если в
+        ответе сообщения нет — повторный fetch (сервер мог прикрепить
+        results к сообщению после запроса); нет и там — отказ
+        с диагностикой формы ответа. Возврат — словарь для LLM:
+        question, options, votes (счётчики по опциям), total_voters,
+        closed, public_voters, quiz, solution (викторина). Результаты
+        ещё недоступны (опрос не закрыт / статистика скрыта) —
+        votes=None и note.
+        """
+        _, _, functions, _, _ = _telethon()
+        entity = self._entity(chat_id)
+        try:
+            mid = int(message_id)
+        except (TypeError, ValueError):
+            raise UserApiError(
+                f'message_id — целое число: {message_id!r}') from None
+        msg = self._tl_call(lambda: self._client.get_messages(
+            entity, ids=mid))
+        if msg is None:
+            raise UserApiError(f'Сообщение {mid} не найдено')
+        media = getattr(msg, 'media', None)
+        poll = getattr(media, 'poll', None) if media is not None else None
+        if poll is None:
+            raise UserApiError(f'Сообщение {mid} — не опрос')
+        req = functions.messages.GetPollResultsRequest(entity, mid,
+                                                       poll.hash)
+        resp = self._tl_call(lambda: self._client(req))
+        target = self._poll_find_target(resp, mid, entity)
+        if target is None:
+            # отказ с диагностикой: что реально вернул Telegram
+            # (тип ответа + длины/состав векторов)
+            bits = [type(resp).__name__]
+            ups = getattr(resp, 'updates', None)
+            if ups is not None:
+                names = ', '.join(type(x).__name__ for x in ups[:5])
+                bits.append(f'updates={len(ups)}'
+                            + (f' [{names}]' if names else ''))
+            rmsg = getattr(resp, 'messages', None)
+            if rmsg is not None:
+                bits.append(f'messages={len(rmsg)}')
+            raise UserApiError(
+                f'Telegram не вернул сообщение с результатами '
+                f'опроса #{mid} (ответ: {"; ".join(bits)})')
+        tmedia = getattr(target, 'media', None)
+        tresults = (getattr(tmedia, 'results', None)
+                    if tmedia is not None else None)
+        answers = list(getattr(poll, 'answers', None) or [])
+        out = {'question': _tl_text(getattr(poll, 'question', None)),
+               'options': [_tl_text(getattr(a, 'text', None))
+                           for a in answers],
+               'votes': None,
+               'total_voters': None,
+               'closed': bool(getattr(poll, 'closed', False)),
+               'public_voters': bool(getattr(poll, 'public_voters',
+                                              False)),
+               'quiz': bool(getattr(poll, 'quiz', False))}
+        self._poll_fill_results(out, answers, tresults)
+        return out
+
+    def export_history(self, chat_id, limit=None):
+        """Полная история чата (user-режим): Telethon iter_messages.
+
+        Возвращает список записей в формате inbox: message_id, date
+        (epoch), out, author, author_id, text, media, file_name,
+        reply_to. limit=None — вся история (итерация идёт порциями,
+        FloodWait при длинной выгрузке отрабатывается как на отправке).
+        Вживую не проверено (Telethon в тестовом окружении отсутствует).
+        """
+        entity = self._entity(chat_id)
+        self._throttle()
+
+        async def _gather():
+            res = []
+            async for m in self._client.iter_messages(entity, limit=limit):
+                res.append(message_to_dict(m, entity))
+            return res
+
+        dicts = self._tl_call(_gather, timeout=self.timeout * 4,
+                              retry_on_flood=True)
+        out = []
+        for d in dicts:
+            sender = d.get('from') or {}
+            media = file_name = None
+            for key in ('photo', 'document', 'video_note', 'video',
+                        'voice', 'audio', 'animation', 'sticker'):
+                if key in d:
+                    media = key
+                    v = d[key]
+                    if isinstance(v, dict) and v.get('file_name'):
+                        file_name = v['file_name']
+                    break
+            out.append({
+                'message_id': d.get('message_id'),
+                'date': d.get('date'),
+                'out': bool(d.get('out')),
+                'author': (' '.join(x for x in (sender.get('first_name'),
+                                                sender.get('last_name'))
+                                    if x)
+                           or sender.get('username')),
+                'author_id': sender.get('id'),
+                'text': d.get('text') or d.get('caption') or '',
+                'media': media,
+                'file_name': file_name,
+                'reply_to': (d.get('reply_to_message') or {}).get(
+                    'message_id'),
+            })
+        return out
+
+    def set_my_commands(self, commands):
+        raise UserApiError('set_my_commands доступен только в режиме '
+                           'Bot API')
+
+    def download_file(self, file_id, dest_dir='.'):
+        raise UserApiError('file_id — сущность Bot API. В user-режиме: '
+                           'filemsg <chat_id> <message_id>')
+
+    def get_updates(self, offset=None, timeout=0, limit=100,
+                    socket_timeout=None, allowed_updates=None):
+        """Забрать апдейты из очереди событий.
+
+        MTProto пушит события сам (реальное время), offset не нужен;
+        allowed_updates игнорируется (фильтр на стороне Telegram —
+        MTProto отдаёт всё).
+        timeout>0 — ждать первое событие не дольше timeout секунд
+        (используется watch для отзывчивого Ctrl+C).
+        """
+        self.connect()
+        out = []
+        try:
+            if timeout:
+                out.append(self._queue.get(timeout=timeout))
+            else:
+                out.append(self._queue.get_nowait())
+        except queue.Empty:
+            return []
+        while len(out) < limit:
+            try:
+                out.append(self._queue.get_nowait())
+            except queue.Empty:
+                break
+        return out
+
+
 # ---- UserApi -------------------------------------------------------------------
-class UserApi:
+class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
     """Синхронный фасад над Telethon: методы в стиле Bot API.
 
     session_path — файл сессии Telethon (лежит на диске, повторный вход
@@ -763,265 +1247,6 @@ class UserApi:
         self._entity_names = _load_entity_names(self.session_path)
         return me
 
-    def get_me_quiet(self):
-        try:
-            me = self._tl_call(self._client.get_me)
-            return user_to_dict(me) if me else None
-        except UserApiError:
-            return None
-
-    # --- методы в стиле Bot API -------------------------------------------------
-    def get_me(self):
-        return user_to_dict(self._tl_call(self._client.get_me))
-
-    def get_chat(self, chat_id):
-        return chat_to_dict(self._entity(chat_id))
-
-    def get_chat_member_count(self, chat_id):
-        entity = self._entity(chat_id)
-        users = self._tl_call(lambda: self._client.get_participants(entity))
-        return len(users)
-
-    def list_chat_members(self, chat_id, limit=20):
-        """Список участников (Telethon get_participants) до limit человек.
-
-        limit — защита от тяжёлых запросов к большим группам; FloodWait
-        при перечислении отрабатывается как на отправке (retry_on_flood).
-        """
-        entity = self._entity(chat_id)
-        self._throttle()
-        users = self._tl_call(lambda: list(self._client.get_participants(
-            entity, limit=int(limit))), retry_on_flood=True)
-        return [user_to_dict(u) for u in users]
-
-    def get_dialogs(self, limit=50):
-        """Список диалогов аккаунта (dual-режим, §5.2 rev): Telethon
-        iter_dialogs — свежие сверху.
-
-        Запись: {id, title (имя/название), type (private/group/
-        supergroup/channel/unknown), username, unread}. limit —
-        потолок (<=0 — 100, защита от разбора всего аккаунта;
-        FloodWait отрабатывается как на отправке).
-        """
-        limit = int(limit or 0)
-        if limit <= 0:
-            limit = 100
-        limit = min(limit, 500)
-        self._throttle()
-
-        async def _gather():
-            res = []
-            async for d in self._client.iter_dialogs(limit=limit):
-                try:
-                    info = chat_to_dict(d.entity)
-                except Exception:
-                    info = {}
-                res.append({'id': int(d.id),
-                            'title': (info.get('title')
-                                      or info.get('first_name')
-                                      or d.name or ''),
-                            'type': info.get('type', 'unknown'),
-                            'username': info.get('username') or '',
-                            'unread': int(d.unread_count or 0)})
-            return res
-
-        return self._tl_call(_gather, timeout=self.timeout * 4,
-                             retry_on_flood=True)
-
-    def get_contacts(self, limit=0):
-        """Адресная книга аккаунта (срез «контакты», одобрение
-        владельца 2026-12-20).
-
-        Готового метода списка у Telethon нет — прямой вызов
-        contacts.GetContactsRequest (hash 0 — полная книга; так же
-        делает сам Telethon в _get_entity_from_string).
-
-        Запись: {id, first_name, last_name, username, phone}. limit —
-        потолок (<=0 — без потолка); FloodWait отрабатывается как на
-        отправке.
-        """
-        limit = int(limit or 0)
-        self._throttle()
-        _, _, functions, _, _ = _telethon()
-
-        async def _gather():
-            res = await self._client(
-                functions.contacts.GetContactsRequest(0))
-            users = list(getattr(res, 'users', None) or [])
-            if limit > 0:
-                users = users[:limit]
-            return [{'id': int(u.id),
-                     'first_name': u.first_name or '',
-                     'last_name': u.last_name or '',
-                     'username': u.username or '',
-                     'phone': str(getattr(u, 'phone', None) or '')}
-                    for u in users]
-
-        return self._tl_call(_gather, timeout=self.timeout * 4,
-                             retry_on_flood=True)
-
-    def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
-        entity = self._entity(chat_id)
-        self._throttle()
-        # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
-        # сущности готовит md_to_html (команда agent send --md)
-        parse_mode = {'HTML': 'html'}.get(extra.get('parse_mode'))
-        msg = self._tl_call(lambda: self._client.send_message(
-            entity, text, reply_to=int(reply_to) if reply_to else None,
-            parse_mode=parse_mode), retry_on_flood=True)
-        return message_to_dict(msg, entity)
-
-    def send_chat_action(self, chat_id, action='typing'):
-        """Индикатор «печатает…» (user-режим): разовый SetTypingRequest.
-
-        Индикатор виден несколько секунд (зависит от клиента); продлить —
-        повторным вызовом. Семантика: вызывается при взятии сообщения в
-        работу (команда agent typing), wait/poll его не поднимают.
-        'cancel' гасит индикатор; остальные действия — карта ниже;
-        неизвестное действие — откат на 'typing'. Имена классов действий
-        сверены с Telethon 1.46 (все — types.SendMessage*Action; слияние
-        дублей п55.1: у старой карты upload_*/record_* имена
-        functions.messages.* не существуют — вызов падал AttributeError);
-        record_voice/upload_voice — аудио-действия (отдельного voice в
-        схеме нет), video_note — «round». Вживую не проверено (Telethon
-        в тестах только стабами).
-        """
-        _, _, functions, types, _ = _telethon()
-        entity = self._entity(chat_id)
-        self._throttle()
-        actions = {
-            'typing': types.SendMessageTypingAction,
-            'cancel': types.SendMessageCancelAction,
-            'upload_photo': types.SendMessageUploadPhotoAction,
-            'record_video': types.SendMessageRecordVideoAction,
-            'upload_video': types.SendMessageUploadVideoAction,
-            'record_voice': types.SendMessageRecordAudioAction,
-            'upload_voice': types.SendMessageUploadAudioAction,
-            'upload_document': types.SendMessageUploadDocumentAction,
-            'choose_sticker': types.SendMessageChooseStickerAction,
-            'find_location': types.SendMessageGeoLocationAction,
-            'record_video_note': types.SendMessageRecordRoundAction,
-            'upload_video_note': types.SendMessageUploadRoundAction,
-        }
-        cls = actions.get(action, types.SendMessageTypingAction)
-        return self._tl_call(
-            lambda: self._client(
-                functions.messages.SetTypingRequest(entity, cls())),
-            retry_on_flood=True)
-
-    def edit_message_text(self, chat_id, message_id, text, **extra):
-        entity = self._entity(chat_id)
-        self._throttle()
-        # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
-        # сущности готовит md_to_html (команда agent edit --md)
-        parse_mode = {'HTML': 'html'}.get(extra.get('parse_mode'))
-        msg = self._tl_call(lambda: self._client.edit_message(
-            entity, int(message_id), text, parse_mode=parse_mode),
-            retry_on_flood=True)
-        return message_to_dict(msg, entity)
-
-    def edit_message_caption(self, chat_id, message_id, caption, **extra):
-        # Telethon правит подпись медиа тем же edit_message (message —
-        # новый текст/подпись). В живом тесте не проверено (Telethon в
-        # тестовом окружении отсутствует) — как у соседей.
-        return self.edit_message_text(chat_id, message_id, caption,
-                                      **extra)
-
-    def delete_message(self, chat_id, message_id):
-        entity = self._entity(chat_id)
-        self._throttle()
-        self._tl_call(lambda: self._client.delete_messages(
-            entity, [int(message_id)]), retry_on_flood=True)
-        return True
-
-    def set_message_reaction(self, chat_id, message_id, emoji):
-        # MTProto: messages.sendReaction с ReactionEmoji(emoticon=...).
-        # Доступно не всем чатам (в каналах/группах — зависит от прав и
-        # доступных реакций); ошибка Telethon пройдёт как UserApiError.
-        _, _, functions, types, _ = _telethon()
-        entity = self._entity(chat_id)
-        self._throttle()
-        self._tl_call(lambda: self._client(
-            functions.messages.SendReactionRequest(
-                peer=entity, msg_id=int(message_id),
-                reaction=[types.ReactionEmoji(emoticon=str(emoji))])),
-            retry_on_flood=True)
-        return True
-
-    def forward_message(self, from_chat_id, chat_id, message_id):
-        src, dst = self._entity(from_chat_id), self._entity(chat_id)
-        self._throttle()
-        msgs = self._tl_call(lambda: self._client.forward_messages(
-            dst, [int(message_id)], from_peer=src), retry_on_flood=True)
-        return message_to_dict(msgs[0], dst) if msgs else True
-
-    def resolve_forward(self, chat_id, message_id):
-        """Заголовок пересылки сообщения (MTProto) — откуда переслано.
-
-        Bot API для user-пересылок источник не отдаёт (чат/номер
-        оригинала несут только пересылки из каналов; часто и скрытый
-        источник — forward_origin 'hidden_user') — user-сессия видит
-        полный messageFwdHeader (запрос владельца 2026-12-22; фикс
-        извлечения 2026-12-22 — см. _fwd_header_result). Возвращает
-        словарь {'chat_id': str|None, 'message_id': int|None,
-        'detail': {...}} — detail: непустые поля заголовка для лога;
-        поля None — чат/номер неизвестны (автор-пользователь без
-        Избранного, анонимные пересылки). Исключение — нет доступа/
-        сессии (вызывающий помечает «не определён»).
-        """
-        entity = self._entity(chat_id)
-        msgs = self._tl_call(lambda: self._client.get_messages(
-            entity, ids=[int(message_id)], limit=1))
-        m = None
-        for x in (msgs or ()):
-            if x is not None:
-                m = x
-                break
-        if m is None:
-            return {'chat_id': None, 'message_id': None,
-                    'detail': {'reason': 'сообщение не найдено'}}
-        try:
-            fw = m.forward    # ленивое свойство: на голом peer может пасть
-        except Exception:
-            fw = None
-        if fw is None:
-            return {'chat_id': None, 'message_id': None,
-                    'detail': {'reason': 'заголовок отсутствует'}}
-        orig = getattr(fw, 'original_fwd', fw)
-        return _fwd_header_result(orig)
-
-    def copy_message(self, from_chat_id, chat_id, message_id,
-                     silent=False):
-        raise UserApiError(
-            'копия в user-режиме недоступна — copyMessage это метод '
-            'Bot API; используй forward')
-
-    def pin_chat_message(self, chat_id, message_id):
-        entity = self._entity(chat_id)
-        self._throttle()
-        self._tl_call(lambda: self._client.pin_message(
-            entity, int(message_id)), retry_on_flood=True)
-        return True
-
-    def unpin_chat_message(self, chat_id, message_id=None):
-        entity = self._entity(chat_id)
-        self._throttle()
-        self._tl_call(lambda: self._client.unpin_message(
-            entity, int(message_id) if message_id else None),
-            retry_on_flood=True)
-        return True
-
-    def leave_chat(self, chat_id):
-        entity = self._entity(chat_id)
-        _, _, functions, types, _ = _telethon()
-        if not isinstance(entity, types.Channel):
-            raise UserApiError('leave поддерживается только для каналов '
-                               'и супергрупп')
-        self._throttle()
-        self._tl_call(lambda: self._client(
-            functions.channels.LeaveChannelRequest(channel=entity)))
-        return True
-
     def _send_media(self, chat_id, source, caption, force_document,
                     reply_to=None, silent=False):
         source = str(source)
@@ -1040,68 +1265,6 @@ class UserApi:
             reply_to=int(reply_to) if reply_to else None),
             timeout=self.timeout * 4, retry_on_flood=True)
         return message_to_dict(msg, entity)
-
-    def send_photo(self, chat_id, source, caption=None, reply_to=None,
-                   silent=False):
-        return self._send_media(chat_id, source, caption, False,
-                                reply_to, silent)
-
-    def send_document(self, chat_id, doc, caption=None, reply_to=None,
-                      silent=False):
-        return self._send_media(chat_id, doc, caption, True, reply_to, silent)
-
-    def send_voice(self, chat_id, source, caption=None, reply_to=None,
-                   silent=False):
-        # user-режим: аудиофайл (Telethon сам определит тип; настоящая
-        # голосовая-заметка в MTProto — отдельная тонкость, вне текущего
-        # объёма)
-        return self._send_media(chat_id, source, caption, False,
-                                reply_to, silent)
-
-    def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
-        # user-режим: только локальный .webp-файл; эмодзи/file_id — Bot API
-        sticker = str(sticker)
-        if not os.path.exists(sticker):
-            raise UserApiError(
-                'стикер по эмодзи/file_id в user-режиме недоступен — '
-                'укажи путь к .webp-файлу')
-        return self._send_media(chat_id, sticker, None, False,
-                                reply_to, silent)
-
-    def download_message(self, chat_id, message_id, dest_dir='.'):
-        """Скачать медиа из сообщения чата (filemsg)."""
-        entity = self._entity(chat_id)
-        msg = self._tl_call(lambda: self._client.get_messages(
-            entity, ids=int(message_id)))
-        if msg is None:
-            raise UserApiError(f'Сообщение {message_id} не найдено')
-        # Telethon не создаёт папку назначения сам
-        Path(dest_dir).mkdir(parents=True, exist_ok=True)
-        dest = self._tl_call(lambda: self._client.download_media(
-            msg, file=dest_dir), timeout=self.timeout * 4)
-        path = Path(str(dest))
-        info = {'file_id': str(message_id),
-                'file_size': path.stat().st_size if path.exists() else 0}
-        return path, info
-
-    def fetch_message(self, chat_id, message_id):
-        """Скачать медиа из сообщения чата В ПАМЯТЬ (без диска): bytes.
-
-        Для vision харнеса (п58.1): байтовый режим Telethon
-        (download_media(msg, bytes) — in-memory download; докстринг
-        Telethon 1.46). download_message оставлен для случаев, когда
-        файл на диске нужен (agent download, транскрипция голосовых).
-        """
-        entity = self._entity(chat_id)
-        msg = self._tl_call(lambda: self._client.get_messages(
-            entity, ids=int(message_id)))
-        if msg is None:
-            raise UserApiError(f'Сообщение {message_id} не найдено')
-        data = self._tl_call(lambda: self._client.download_media(
-            msg, bytes), timeout=self.timeout * 4)
-        if data is None:
-            raise UserApiError('В сообщении нет медиа для скачивания')
-        return data
 
     def _poll_find_target(self, resp, mid, entity):
         """Сообщение с результатами опроса в ответе (перенос дословный
@@ -1167,122 +1330,187 @@ class UserApi:
             out['note'] = ('Результаты ещё недоступны: опрос не закрыт '
                            'или статистика скрыта (can_view_stats)')
 
-    def poll_results(self, chat_id, message_id):
-        """Результаты опроса через аккаунт (MTProto GetPollResults) — п138.
 
-        Bot API не доставляет боту голоса (опросы односторонние); в
-        dual-режиме результаты читает аккаунт владельца:
-        get_messages → media.poll (Poll: question/answers/hash) →
-        GetPollResultsRequest(peer, msg_id, hash) → ответ — семейство
-        Updates (у Telethon Updates НЕ имеет вектора messages):
-        обновлённое сообщение приезжает в updates[].message
-        (UpdateNewMessage/UpdateEditMessage/...). Фолбэк: если в
-        ответе сообщения нет — повторный fetch (сервер мог прикрепить
-        results к сообщению после запроса); нет и там — отказ
-        с диагностикой формы ответа. Возврат — словарь для LLM:
-        question, options, votes (счётчики по опциям), total_voters,
-        closed, public_voters, quiz, solution (викторина). Результаты
-        ещё недоступны (опрос не закрыт / статистика скрыта) —
-        votes=None и note.
-        """
-        _, _, functions, _, _ = _telethon()
-        entity = self._entity(chat_id)
-        try:
-            mid = int(message_id)
-        except (TypeError, ValueError):
-            raise UserApiError(
-                f'message_id — целое число: {message_id!r}') from None
-        msg = self._tl_call(lambda: self._client.get_messages(
-            entity, ids=mid))
-        if msg is None:
-            raise UserApiError(f'Сообщение {mid} не найдено')
-        media = getattr(msg, 'media', None)
-        poll = getattr(media, 'poll', None) if media is not None else None
-        if poll is None:
-            raise UserApiError(f'Сообщение {mid} — не опрос')
-        req = functions.messages.GetPollResultsRequest(entity, mid,
-                                                       poll.hash)
-        resp = self._tl_call(lambda: self._client(req))
-        target = self._poll_find_target(resp, mid, entity)
-        if target is None:
-            # отказ с диагностикой: что реально вернул Telegram
-            # (тип ответа + длины/состав векторов)
-            bits = [type(resp).__name__]
-            ups = getattr(resp, 'updates', None)
-            if ups is not None:
-                names = ', '.join(type(x).__name__ for x in ups[:5])
-                bits.append(f'updates={len(ups)}'
-                            + (f' [{names}]' if names else ''))
-            rmsg = getattr(resp, 'messages', None)
-            if rmsg is not None:
-                bits.append(f'messages={len(rmsg)}')
-            raise UserApiError(
-                f'Telegram не вернул сообщение с результатами '
-                f'опроса #{mid} (ответ: {"; ".join(bits)})')
-        tmedia = getattr(target, 'media', None)
-        tresults = (getattr(tmedia, 'results', None)
-                    if tmedia is not None else None)
-        answers = list(getattr(poll, 'answers', None) or [])
-        out = {'question': _tl_text(getattr(poll, 'question', None)),
-               'options': [_tl_text(getattr(a, 'text', None))
-                           for a in answers],
-               'votes': None,
-               'total_voters': None,
-               'closed': bool(getattr(poll, 'closed', False)),
-               'public_voters': bool(getattr(poll, 'public_voters',
-                                              False)),
-               'quiz': bool(getattr(poll, 'quiz', False))}
-        self._poll_fill_results(out, answers, tresults)
-        return out
+class MockUserApiCoreMixin:
+    """Идентичность и жизненный цикл мока: is_authorized, getMe, close.
+
+    Перенос из MockUserApi (R0904 — п150)."""
+
+    @property
+    def is_authorized(self):
+        return True
+
+    def get_me(self):
+        return {'id': 555000111, 'first_name': 'Демо',
+                'last_name': 'Пользователь', 'username': 'demo_user',
+                'is_bot': False}
+
+    def get_me_quiet(self):
+        return self.get_me()
+
+    def close(self):
+        pass
+
+
+class MockUserApiMessagesMixin:
+    """Мок-операции сообщений: чаты, диалоги, контакты, отправка/правка/закрепление.
+
+    Перенос из MockUserApi (R0904 — п150)."""
+
+    def send_message(self, chat_id, text, reply_to=None, silent=False,
+                     **extra):
+        mid = self._next_id()
+        self._schedule_reply(chat_id, text)
+        # демо: сообщение будет «прочитано» через _read_delay секунд
+        self._read_pending = (chat_id, mid, time.time() + self._read_delay)
+        return {'message_id': mid, 'date': int(time.time()),
+                'chat': {'id': chat_id, 'type': 'private',
+                         'first_name': f'Чат {chat_id}'}, 'text': text}
+
+    def get_chat(self, chat_id):
+        s = str(chat_id)
+        if s == '333333333':
+            return {'id': 333333333, 'type': 'private',
+                    'first_name': 'Демо-друг'}
+        if s == '-1009876543210':
+            return {'id': -1009876543210, 'type': 'supergroup',
+                    'title': 'Демо-канал'}
+        return {'id': chat_id, 'type': 'private',
+                'first_name': f'Чат {chat_id}'}
+
+    def get_chat_member_count(self, chat_id):
+        return 7
+
+    def list_chat_members(self, chat_id, limit=20):
+        demo = [
+            {'id': 333333333, 'first_name': 'Демо-друг', 'last_name': '',
+             'username': 'demo_friend', 'is_bot': False},
+            {'id': 444444444, 'first_name': 'Аноним', 'last_name': '',
+             'username': '', 'is_bot': False},
+            {'id': 555000222, 'first_name': 'Демо', 'last_name': 'Бот',
+             'username': 'demo_bot', 'is_bot': True},
+        ]
+        return demo[:max(0, limit)]
+
+    def get_dialogs(self, limit=50):
+        demo = [
+            {'id': 333333333, 'title': 'Демо-друг', 'type': 'private',
+             'username': 'demo_friend', 'unread': 2},
+            {'id': -1009876543210, 'title': 'Демо-канал',
+             'type': 'supergroup', 'username': '', 'unread': 0},
+        ]
+        return demo[:limit] if limit and limit > 0 else demo
+
+    def get_contacts(self, limit=0):
+        demo = [
+            {'id': 333333333, 'first_name': 'Демо-друг', 'last_name': '',
+             'username': 'demo_friend', 'phone': ''},
+            {'id': 444444444, 'first_name': 'Аноним', 'last_name': '',
+             'username': '', 'phone': ''},
+        ]
+        return demo[:limit] if limit and limit > 0 else demo
+
+    def edit_message_text(self, chat_id, message_id, text, **extra):
+        return {'message_id': message_id, 'chat': {'id': chat_id},
+                'text': text}
+
+    def edit_message_caption(self, chat_id, message_id, caption, **extra):
+        return {'message_id': message_id, 'chat': {'id': chat_id},
+                'caption': caption}
+
+    def forward_message(self, from_chat_id, chat_id, message_id):
+        return {'message_id': self._next_id(), 'chat': {'id': chat_id},
+                'text': '(демо, переслано)'}
+
+    def copy_message(self, from_chat_id, chat_id, message_id, **kw):
+        return {'message_id': self._next_id(), 'chat': {'id': chat_id},
+                'text': '(демо, скопировано)'}
+
+    def send_chat_action(self, chat_id, action='typing'):
+        return True
+
+    def delete_message(self, chat_id, message_id):
+        return True
+
+    def set_message_reaction(self, chat_id, message_id, emoji):
+        return True
+
+    def pin_chat_message(self, chat_id, message_id):
+        return True
+
+    def unpin_chat_message(self, chat_id, message_id=None):
+        return True
+
+    def leave_chat(self, chat_id):
+        return True
+
+
+class MockUserApiMediaMixin:
+    """Мок медиа, опросов, истории, меню команд, очереди апдейтов.
+
+    Перенос из MockUserApi (R0904 — п150)."""
+
+    def send_photo(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        return {'message_id': self._next_id(), 'date': int(time.time()),
+                'chat': {'id': chat_id}, 'photo': [{'file_id': 'demo'}],
+                'caption': caption}
+
+    def send_document(self, chat_id, source, caption=None, reply_to=None,
+                      silent=False):
+        return {'message_id': self._next_id(), 'date': int(time.time()),
+                'chat': {'id': chat_id},
+                'document': {'file_id': 'demo', 'file_name': 'demo'},
+                'caption': caption}
+
+    def send_voice(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        return {'message_id': self._next_id(), 'date': int(time.time()),
+                'chat': {'id': chat_id}, 'voice': {'file_id': 'demo'},
+                'caption': caption}
+
+    def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
+        return {'message_id': self._next_id(), 'date': int(time.time()),
+                'chat': {'id': chat_id},
+                'sticker': {'file_id': 'demo', 'emoji': '😀'}}
+
+    def download_message(self, chat_id, message_id, dest_dir='.'):
+        dest = Path(dest_dir) / f'demo_msg_{message_id}.txt'
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text('Демо-медиа из user-режима.\n', encoding='utf-8')
+        return dest, {'file_id': str(message_id),
+                      'file_size': dest.stat().st_size}
+
+    def fetch_message(self, chat_id, message_id):
+        # демо-режим: байты без сети и диска (п58.1)
+        return (f'DEMO-IMAGE: медиа сообщения {message_id} '
+                '(user-режим, демо).').encode('utf-8')
+
+    def poll_results(self, chat_id, message_id):
+        # демо-режим: результаты опроса без сети (п138)
+        return {'question': f'Демо-опрос #{message_id}',
+                'options': ['Вариант A', 'Вариант B', 'Вариант C'],
+                'votes': [5, 2, 1], 'total_voters': 8,
+                'closed': False, 'public_voters': False, 'quiz': False,
+                'note': 'Демо: результаты условные'}
 
     def export_history(self, chat_id, limit=None):
-        """Полная история чата (user-режим): Telethon iter_messages.
-
-        Возвращает список записей в формате inbox: message_id, date
-        (epoch), out, author, author_id, text, media, file_name,
-        reply_to. limit=None — вся история (итерация идёт порциями,
-        FloodWait при длинной выгрузке отрабатывается как на отправке).
-        Вживую не проверено (Telethon в тестовом окружении отсутствует).
-        """
-        entity = self._entity(chat_id)
-        self._throttle()
-
-        async def _gather():
-            res = []
-            async for m in self._client.iter_messages(entity, limit=limit):
-                res.append(message_to_dict(m, entity))
-            return res
-
-        dicts = self._tl_call(_gather, timeout=self.timeout * 4,
-                              retry_on_flood=True)
-        out = []
-        for d in dicts:
-            sender = d.get('from') or {}
-            media = file_name = None
-            for key in ('photo', 'document', 'video_note', 'video',
-                        'voice', 'audio', 'animation', 'sticker'):
-                if key in d:
-                    media = key
-                    v = d[key]
-                    if isinstance(v, dict) and v.get('file_name'):
-                        file_name = v['file_name']
-                    break
-            out.append({
-                'message_id': d.get('message_id'),
-                'date': d.get('date'),
-                'out': bool(d.get('out')),
-                'author': (' '.join(x for x in (sender.get('first_name'),
-                                                sender.get('last_name'))
-                                    if x)
-                           or sender.get('username')),
-                'author_id': sender.get('id'),
-                'text': d.get('text') or d.get('caption') or '',
-                'media': media,
-                'file_name': file_name,
-                'reply_to': (d.get('reply_to_message') or {}).get(
-                    'message_id'),
-            })
-        return out
+        now = int(time.time())
+        demo = [
+            {'message_id': 1, 'date': now - 3600, 'out': False,
+             'author': 'Демо-друг', 'author_id': 333333333,
+             'text': 'Первое демо-сообщение (история user-режима)',
+             'media': None, 'file_name': None, 'reply_to': None},
+            {'message_id': 2, 'date': now - 1800, 'out': True,
+             'author': 'Демо', 'author_id': 555000111,
+             'text': 'Мой ответ (демо)', 'media': None,
+             'file_name': None, 'reply_to': 1},
+            {'message_id': 3, 'date': now - 60, 'out': False,
+             'author': 'Демо-друг', 'author_id': 333333333,
+             'text': '', 'media': 'photo', 'file_name': None,
+             'reply_to': None},
+        ]
+        return demo[:limit] if limit else demo
 
     def set_my_commands(self, commands):
         raise UserApiError('set_my_commands доступен только в режиме '
@@ -1294,33 +1522,16 @@ class UserApi:
 
     def get_updates(self, offset=None, timeout=0, limit=100,
                     socket_timeout=None, allowed_updates=None):
-        """Забрать апдейты из очереди событий.
-
-        MTProto пушит события сам (реальное время), offset не нужен;
-        allowed_updates игнорируется (фильтр на стороне Telegram —
-        MTProto отдаёт всё).
-        timeout>0 — ждать первое событие не дольше timeout секунд
-        (используется watch для отзывчивого Ctrl+C).
-        """
-        self.connect()
-        out = []
-        try:
-            if timeout:
-                out.append(self._queue.get(timeout=timeout))
-            else:
-                out.append(self._queue.get_nowait())
-        except queue.Empty:
-            return []
-        while len(out) < limit:
-            try:
-                out.append(self._queue.get_nowait())
-            except queue.Empty:
-                break
-        return out
+        self._fire_read()
+        # Дренаж накопившихся апдейтов (начальные + автоответы на отправку)
+        out, self._pending = self._pending, []
+        return out[:limit]
 
 
 # ---- демо-режим user API --------------------------------------------------------
-class MockUserApi:
+class MockUserApi(MockUserApiCoreMixin,
+                  MockUserApiMessagesMixin,
+                  MockUserApiMediaMixin):
     """Демо: симуляция user-режима без сети и Telethon."""
 
     def __init__(self):
@@ -1380,31 +1591,9 @@ class MockUserApi:
                         'text': f'(демо-ответ на «{str(text)[:40]}») '
                                 'Продолжаем!'}})
 
-    @property
-    def is_authorized(self):
-        return True
-
-    def get_me(self):
-        return {'id': 555000111, 'first_name': 'Демо',
-                'last_name': 'Пользователь', 'username': 'demo_user',
-                'is_bot': False}
-
-    def get_me_quiet(self):
-        return self.get_me()
-
     def _next_id(self):
         self._message_id += 1
         return self._message_id
-
-    def send_message(self, chat_id, text, reply_to=None, silent=False,
-                     **extra):
-        mid = self._next_id()
-        self._schedule_reply(chat_id, text)
-        # демо: сообщение будет «прочитано» через _read_delay секунд
-        self._read_pending = (chat_id, mid, time.time() + self._read_delay)
-        return {'message_id': mid, 'date': int(time.time()),
-                'chat': {'id': chat_id, 'type': 'private',
-                         'first_name': f'Чат {chat_id}'}, 'text': text}
 
     def _fire_read(self):
         """Срабатывает из get_updates: «прочтение» по истечении задержки."""
@@ -1416,160 +1605,3 @@ class MockUserApi:
                     self.read_notify(rp[0], rp[1])
                 except Exception:
                     pass
-
-    def get_chat(self, chat_id):
-        s = str(chat_id)
-        if s == '333333333':
-            return {'id': 333333333, 'type': 'private',
-                    'first_name': 'Демо-друг'}
-        if s == '-1009876543210':
-            return {'id': -1009876543210, 'type': 'supergroup',
-                    'title': 'Демо-канал'}
-        return {'id': chat_id, 'type': 'private',
-                'first_name': f'Чат {chat_id}'}
-
-    def get_chat_member_count(self, chat_id):
-        return 7
-
-    def list_chat_members(self, chat_id, limit=20):
-        demo = [
-            {'id': 333333333, 'first_name': 'Демо-друг', 'last_name': '',
-             'username': 'demo_friend', 'is_bot': False},
-            {'id': 444444444, 'first_name': 'Аноним', 'last_name': '',
-             'username': '', 'is_bot': False},
-            {'id': 555000222, 'first_name': 'Демо', 'last_name': 'Бот',
-             'username': 'demo_bot', 'is_bot': True},
-        ]
-        return demo[:max(0, limit)]
-
-    def get_dialogs(self, limit=50):
-        demo = [
-            {'id': 333333333, 'title': 'Демо-друг', 'type': 'private',
-             'username': 'demo_friend', 'unread': 2},
-            {'id': -1009876543210, 'title': 'Демо-канал',
-             'type': 'supergroup', 'username': '', 'unread': 0},
-        ]
-        return demo[:limit] if limit and limit > 0 else demo
-
-    def get_contacts(self, limit=0):
-        demo = [
-            {'id': 333333333, 'first_name': 'Демо-друг', 'last_name': '',
-             'username': 'demo_friend', 'phone': ''},
-            {'id': 444444444, 'first_name': 'Аноним', 'last_name': '',
-             'username': '', 'phone': ''},
-        ]
-        return demo[:limit] if limit and limit > 0 else demo
-
-    def send_photo(self, chat_id, source, caption=None, reply_to=None,
-                   silent=False):
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id}, 'photo': [{'file_id': 'demo'}],
-                'caption': caption}
-
-    def send_document(self, chat_id, source, caption=None, reply_to=None,
-                      silent=False):
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id},
-                'document': {'file_id': 'demo', 'file_name': 'demo'},
-                'caption': caption}
-
-    def send_voice(self, chat_id, source, caption=None, reply_to=None,
-                   silent=False):
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id}, 'voice': {'file_id': 'demo'},
-                'caption': caption}
-
-    def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id},
-                'sticker': {'file_id': 'demo', 'emoji': '😀'}}
-
-    def edit_message_text(self, chat_id, message_id, text, **extra):
-        return {'message_id': message_id, 'chat': {'id': chat_id},
-                'text': text}
-
-    def edit_message_caption(self, chat_id, message_id, caption, **extra):
-        return {'message_id': message_id, 'chat': {'id': chat_id},
-                'caption': caption}
-
-    def forward_message(self, from_chat_id, chat_id, message_id):
-        return {'message_id': self._next_id(), 'chat': {'id': chat_id},
-                'text': '(демо, переслано)'}
-
-    def copy_message(self, from_chat_id, chat_id, message_id, **kw):
-        return {'message_id': self._next_id(), 'chat': {'id': chat_id},
-                'text': '(демо, скопировано)'}
-
-    def send_chat_action(self, chat_id, action='typing'):
-        return True
-
-    def delete_message(self, chat_id, message_id):
-        return True
-
-    def set_message_reaction(self, chat_id, message_id, emoji):
-        return True
-
-    def pin_chat_message(self, chat_id, message_id):
-        return True
-
-    def unpin_chat_message(self, chat_id, message_id=None):
-        return True
-
-    def leave_chat(self, chat_id):
-        return True
-
-    def download_message(self, chat_id, message_id, dest_dir='.'):
-        dest = Path(dest_dir) / f'demo_msg_{message_id}.txt'
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text('Демо-медиа из user-режима.\n', encoding='utf-8')
-        return dest, {'file_id': str(message_id),
-                      'file_size': dest.stat().st_size}
-
-    def fetch_message(self, chat_id, message_id):
-        # демо-режим: байты без сети и диска (п58.1)
-        return (f'DEMO-IMAGE: медиа сообщения {message_id} '
-                '(user-режим, демо).').encode('utf-8')
-
-    def poll_results(self, chat_id, message_id):
-        # демо-режим: результаты опроса без сети (п138)
-        return {'question': f'Демо-опрос #{message_id}',
-                'options': ['Вариант A', 'Вариант B', 'Вариант C'],
-                'votes': [5, 2, 1], 'total_voters': 8,
-                'closed': False, 'public_voters': False, 'quiz': False,
-                'note': 'Демо: результаты условные'}
-
-    def export_history(self, chat_id, limit=None):
-        now = int(time.time())
-        demo = [
-            {'message_id': 1, 'date': now - 3600, 'out': False,
-             'author': 'Демо-друг', 'author_id': 333333333,
-             'text': 'Первое демо-сообщение (история user-режима)',
-             'media': None, 'file_name': None, 'reply_to': None},
-            {'message_id': 2, 'date': now - 1800, 'out': True,
-             'author': 'Демо', 'author_id': 555000111,
-             'text': 'Мой ответ (демо)', 'media': None,
-             'file_name': None, 'reply_to': 1},
-            {'message_id': 3, 'date': now - 60, 'out': False,
-             'author': 'Демо-друг', 'author_id': 333333333,
-             'text': '', 'media': 'photo', 'file_name': None,
-             'reply_to': None},
-        ]
-        return demo[:limit] if limit else demo
-
-    def set_my_commands(self, commands):
-        raise UserApiError('set_my_commands доступен только в режиме '
-                           'Bot API')
-
-    def download_file(self, file_id, dest_dir='.'):
-        raise UserApiError('file_id — сущность Bot API. В user-режиме: '
-                           'filemsg <chat_id> <message_id>')
-
-    def get_updates(self, offset=None, timeout=0, limit=100,
-                    socket_timeout=None, allowed_updates=None):
-        self._fire_read()
-        # Дренаж накопившихся апдейтов (начальные + автоответы на отправку)
-        out, self._pending = self._pending, []
-        return out[:limit]
-
-    def close(self):
-        pass

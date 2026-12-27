@@ -59,7 +59,120 @@ _log = logging.getLogger('tg_cli.runtime')
 DEFAULT_RETENTION_DAYS = 30
 
 
-class RuntimeErrorStore(CleanupMixin):
+class JobsMixin:
+    """Задания расписания планировщика (п54).
+
+    Перенос из RuntimeErrorStore (R0904 — п150)."""
+
+    def job_put(self, job_id, job):
+        """Upsert задания расписания (JSON). True — сохранено. Ошибка
+        — warning, False."""
+        if not self._path or not job_id:
+            return False
+        try:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    'INSERT OR REPLACE INTO schedule (job_id, job) '
+                    'VALUES (?, ?)',
+                    (str(job_id), json.dumps(job, ensure_ascii=False)))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+            _log.warning('runtime: задание расписания не сохранено '
+                         '(%s): %s', job_id, e)
+            return False
+        return True
+
+    def job_del(self, job_id):
+        """Удалить задание расписания. True — удалено (или не было)."""
+        if not self._path or not job_id:
+            return False
+        try:
+            conn = self._connect()
+            try:
+                conn.execute('DELETE FROM schedule WHERE job_id = ?',
+                             (str(job_id),))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: задание расписания не удалено '
+                         '(%s): %s', job_id, e)
+            return False
+        return True
+
+    def jobs_all(self):
+        """{job_id: задание} — все задания расписания. Ошибка — {}.
+        Файла нет — пусто (чтение не создаёт файл, прецедент:
+        last_offset)."""
+        out = {}
+        if not self._path or not os.path.exists(self._path):
+            return out
+        try:
+            conn = self._connect()
+            try:
+                for jid, raw in conn.execute(
+                        'SELECT job_id, job FROM schedule ORDER BY rowid'):
+                    try:
+                        job = json.loads(raw)
+                    except ValueError:
+                        continue    # битая запись — пропускаем
+                    if isinstance(job, dict):
+                        out[str(jid)] = job
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: расписание не прочитано: %s', e)
+            return {}
+        return out
+
+
+class ReplHistoryMixin:
+    """История команд REPL (п108.2).
+
+    Перенос из RuntimeErrorStore (R0904 — п150)."""
+
+    def history_all(self):
+        """Список команд истории REPL (старые первыми, seq). Ошибка —
+        []. Файла нет — пусто (чтение не создаёт файл, прецедент:
+        last_offset)."""
+        if not self._path or not os.path.exists(self._path):
+            return []
+        try:
+            conn = self._connect()
+            try:
+                return [cmd for (cmd,) in conn.execute(
+                    'SELECT cmd FROM repl_history ORDER BY seq')]
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: история REPL не прочитана: %s', e)
+            return []
+
+    def history_sync(self, commands):
+        """Полная синхронизация таблицы repl_history (REPL — писатель:
+        при выходе пишет весь список; строки маскируются на стороне
+        вызывающего — п103 уровень 0, п. г). Ошибка — warning."""
+        if not self._path:
+            return
+        try:
+            conn = self._connect()
+            try:
+                conn.execute('DELETE FROM repl_history')
+                for cmd in commands or ():
+                    conn.execute('INSERT INTO repl_history (cmd) '
+                                 'VALUES (?)', (str(cmd),))
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
+            _log.warning('runtime: история REPL не сохранена: %s', e)
+
+
+class RuntimeErrorStore(CleanupMixin, JobsMixin,
+                        ReplHistoryMixin):
     """files/chats/last_offset: SQLite рядом с конфигом.
 
     path=None — no-op (страховка: реестр не обязателен для жизни
@@ -503,108 +616,8 @@ class RuntimeErrorStore(CleanupMixin):
 
     # ---- расписание заданий (писатели — CLI и демон, п108.2) -------------------
 
-    def job_put(self, job_id, job):
-        """Upsert задания расписания (JSON). True — сохранено. Ошибка
-        — warning, False."""
-        if not self._path or not job_id:
-            return False
-        try:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    'INSERT OR REPLACE INTO schedule (job_id, job) '
-                    'VALUES (?, ?)',
-                    (str(job_id), json.dumps(job, ensure_ascii=False)))
-                conn.commit()
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
-            _log.warning('runtime: задание расписания не сохранено '
-                         '(%s): %s', job_id, e)
-            return False
-        return True
-
-    def job_del(self, job_id):
-        """Удалить задание расписания. True — удалено (или не было)."""
-        if not self._path or not job_id:
-            return False
-        try:
-            conn = self._connect()
-            try:
-                conn.execute('DELETE FROM schedule WHERE job_id = ?',
-                             (str(job_id),))
-                conn.commit()
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('runtime: задание расписания не удалено '
-                         '(%s): %s', job_id, e)
-            return False
-        return True
-
-    def jobs_all(self):
-        """{job_id: задание} — все задания расписания. Ошибка — {}.
-        Файла нет — пусто (чтение не создаёт файл, прецедент:
-        last_offset)."""
-        out = {}
-        if not self._path or not os.path.exists(self._path):
-            return out
-        try:
-            conn = self._connect()
-            try:
-                for jid, raw in conn.execute(
-                        'SELECT job_id, job FROM schedule ORDER BY rowid'):
-                    try:
-                        job = json.loads(raw)
-                    except ValueError:
-                        continue    # битая запись — пропускаем
-                    if isinstance(job, dict):
-                        out[str(jid)] = job
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('runtime: расписание не прочитано: %s', e)
-            return {}
-        return out
-
     # ---- история команд REPL (писатель — клиент, п108.2/решение
     # владельца 2026-12-25: history.txt упразднён) -------------------------------
-
-    def history_all(self):
-        """Список команд истории REPL (старые первыми, seq). Ошибка —
-        []. Файла нет — пусто (чтение не создаёт файл, прецедент:
-        last_offset)."""
-        if not self._path or not os.path.exists(self._path):
-            return []
-        try:
-            conn = self._connect()
-            try:
-                return [cmd for (cmd,) in conn.execute(
-                    'SELECT cmd FROM repl_history ORDER BY seq')]
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('runtime: история REPL не прочитана: %s', e)
-            return []
-
-    def history_sync(self, commands):
-        """Полная синхронизация таблицы repl_history (REPL — писатель:
-        при выходе пишет весь список; строки маскируются на стороне
-        вызывающего — п103 уровень 0, п. г). Ошибка — warning."""
-        if not self._path:
-            return
-        try:
-            conn = self._connect()
-            try:
-                conn.execute('DELETE FROM repl_history')
-                for cmd in commands or ():
-                    conn.execute('INSERT INTO repl_history (cmd) '
-                                 'VALUES (?)', (str(cmd),))
-                conn.commit()
-            finally:
-                conn.close()
-        except (sqlite3.Error, OSError, TypeError, ValueError) as e:
-            _log.warning('runtime: история REPL не сохранена: %s', e)
 
     # ---- схема ------------------------------------------------------------------
 

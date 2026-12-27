@@ -82,16 +82,10 @@ def _retry_after(payload):
     return None
 
 
-class TelegramApi:
-    """Тонкая обёртка над Bot API: call() + удобные методы."""
+class ApiTransportMixin:
+    """Транспорт: вызовы методов API (form-data/multipart) и скачивание файлов.
 
-    def __init__(self, token, timeout=30.0):
-        token = sanitize_secret(token)   # остатки ввода — чистим здесь
-        if not token:
-            raise TelegramError('Пустой токен бота')
-        self.token = token
-        self.timeout = timeout
-        self.base_url = f'{API_BASE}/bot{token}'
+    Перенос из TelegramApi (R0904 — п150)."""
 
     # ---- транспорт ---------------------------------------------------------
     def call(self, method, socket_timeout=None, **params):
@@ -134,60 +128,54 @@ class TelegramApi:
         req.add_header('User-Agent', USER_AGENT)
         return self._parse(self._open(req))
 
-    def _open(self, req, socket_timeout=None):
-        timeout = self.timeout if socket_timeout is None else socket_timeout
+    def get_file(self, file_id):
+        return self.call('getFile', file_id=file_id)
+
+    def download_file(self, file_id, dest_dir='.'):
+        """getFile + скачивание по file_path. Возвращает (Path, info)."""
+        info = self.get_file(file_id)
+        url = f"{API_BASE}/file/bot{self.token}/{info['file_path']}"
+        req = urllib.request.Request(url)
+        req.add_header('User-Agent', USER_AGENT)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode('utf-8'))
-        except http.client.InvalidURL as e:
-            # Страховка: токен чистится в __init__ — URL всегда чистый;
-            # ловушка на случай прочих источников битого URL (баг-репорт
-            # установки: InvalidURL ронял вызов вместо понятной ошибки)
-            raise TelegramError(f'Некорректный URL запроса: {e}') from None
+            with urllib.request.urlopen(req, timeout=self.timeout * 2) as resp:
+                content = resp.read()
         except urllib.error.HTTPError as e:
-            raw = e.read().decode('utf-8', 'replace')
-            try:
-                payload = json.loads(raw)
-            except (json.JSONDecodeError, ValueError):
-                raise TelegramError(f'HTTP {e.code}: {raw[:200]}') from None
-            err = TelegramError(payload.get('description', raw[:200]),
-                                payload.get('error_code'))
-            # 429: серверная пауза — ретраи её уважают (п73.3)
-            err.retry_after = _retry_after(payload)
-            raise err from None
+            raise TelegramError(f'Не удалось скачать файл: HTTP {e.code}') from None
         except urllib.error.URLError as e:
-            err = TelegramError(f'Ошибка сети: {e.reason}')
-            err.is_timeout = isinstance(getattr(e, 'reason', None), TimeoutError)
-            raise err from None
-        except (TimeoutError, OSError) as e:
-            err = TelegramError(f'Таймаут/сбой соединения: {e}')
-            err.is_timeout = True
-            raise err from None
+            raise TelegramError(f'Ошибка сети: {e.reason}') from None
+        dest = Path(dest_dir) / Path(info['file_path']).name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+        return dest, info
 
-    def _parse(self, payload):
-        if not payload.get('ok'):
-            err = TelegramError(payload.get('description', 'Неизвестная ошибка'),
-                                payload.get('error_code'))
-            # 429 может прийти и с HTTP 200 (ok=false) — паузу тоже
-            # читаем (п73.3)
-            err.retry_after = _retry_after(payload)
-            raise err
-        return payload.get('result')
+    def fetch_file(self, file_id):
+        """getFile + скачивание В ПАМЯТЬ (без диска): bytes по file_id.
 
-    # ---- методы Bot API ------------------------------------------------------
-    def get_me(self):
-        return self.call('getMe')
+        Для vision харнеса (п58.1): картинка уходит модели data-URL —
+        файл на диске не нужен (чувствительные образы не должны
+        оставлять следов; уборка temp-каталога при жёстком убийстве
+        процесса — best effort). download_file оставлен для случаев,
+        когда файл на диске нужен (agent download, транскрипция
+        голосовых — движку нужен путь). Ошибки — TelegramError, как у
+        download_file."""
+        info = self.get_file(file_id)
+        url = f"{API_BASE}/file/bot{self.token}/{info['file_path']}"
+        req = urllib.request.Request(url)
+        req.add_header('User-Agent', USER_AGENT)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout * 2) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            raise TelegramError(f'Не удалось скачать файл: HTTP {e.code}') from None
+        except urllib.error.URLError as e:
+            raise TelegramError(f'Ошибка сети: {e.reason}') from None
 
-    def get_updates(self, offset=None, timeout=0, limit=100,
-                    socket_timeout=None, allowed_updates=None):
-        # allowed_updates: список типов апдейтов (JSON-строкой — Telegram
-        # принимает её в form-теле); message_reaction нужен явный список
-        if allowed_updates is not None:
-            allowed_updates = json.dumps(allowed_updates)
-        return self.call('getUpdates', offset=offset,
-                         timeout=timeout or None, limit=limit,
-                         socket_timeout=socket_timeout,
-                         allowed_updates=allowed_updates)
+
+class ApiSendMixin:
+    """Отправка, правка, удаление, закрепление, реакции, пересылка сообщений.
+
+    Перенос из TelegramApi (R0904 — п150)."""
 
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
         return self.call('sendMessage', chat_id=chat_id, text=text,
@@ -276,21 +264,6 @@ class TelegramApi:
             params['description'] = str(description)
         return self.call('sendPoll', **params)
 
-    def _send_media(self, method, field, chat_id, source, caption,
-                    reply_to=None, silent=False):
-        """source: URL, file_id или локальный путь (тогда загружаем байты)."""
-        extra = {'reply_to_message_id': reply_to,
-                 'disable_notification': bool(silent) or None}
-        source = str(source)
-        if os.path.exists(source):
-            content = Path(source).read_bytes()
-            return self.call_multipart(
-                method,
-                {'chat_id': chat_id, 'caption': caption, **extra},
-                {field: (Path(source).name, content, _guess_type(source))})
-        return self.call(method, chat_id=chat_id, **{field: source},
-                         caption=caption, **extra)
-
     def edit_message_text(self, chat_id, message_id, text, **extra):
         # extra: parse_mode (Bot API) — для разметки markdown-редактора
         return self.call('editMessageText', chat_id=chat_id,
@@ -353,6 +326,27 @@ class TelegramApi:
     def unpin_all_chat_messages(self, chat_id):
         return self.call('unpinAllChatMessages', chat_id=chat_id)
 
+
+class ApiChatsMixin:
+    """Аккаунт и чаты: getMe/getUpdates, сведения о чате, меню команд.
+
+    Перенос из TelegramApi (R0904 — п150)."""
+
+    # ---- методы Bot API ------------------------------------------------------
+    def get_me(self):
+        return self.call('getMe')
+
+    def get_updates(self, offset=None, timeout=0, limit=100,
+                    socket_timeout=None, allowed_updates=None):
+        # allowed_updates: список типов апдейтов (JSON-строкой — Telegram
+        # принимает её в form-теле); message_reaction нужен явный список
+        if allowed_updates is not None:
+            allowed_updates = json.dumps(allowed_updates)
+        return self.call('getUpdates', offset=offset,
+                         timeout=timeout or None, limit=limit,
+                         socket_timeout=socket_timeout,
+                         allowed_updates=allowed_updates)
+
     def get_chat(self, chat_id):
         return self.call('getChat', chat_id=chat_id)
 
@@ -367,9 +361,6 @@ class TelegramApi:
         if offset is not None:
             params['offset'] = offset
         return self.call('getUserProfilePhotos', **params)
-
-    def get_file(self, file_id):
-        return self.call('getFile', file_id=file_id)
 
     def set_my_commands(self, commands, scope=None, language_code=None):
         """Меню команд бота (setMyCommands). scope — тип чатов
@@ -390,45 +381,73 @@ class TelegramApi:
             params['language_code'] = language_code
         return self.call('setMyCommands', **params)
 
-    def download_file(self, file_id, dest_dir='.'):
-        """getFile + скачивание по file_path. Возвращает (Path, info)."""
-        info = self.get_file(file_id)
-        url = f"{API_BASE}/file/bot{self.token}/{info['file_path']}"
-        req = urllib.request.Request(url)
-        req.add_header('User-Agent', USER_AGENT)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout * 2) as resp:
-                content = resp.read()
-        except urllib.error.HTTPError as e:
-            raise TelegramError(f'Не удалось скачать файл: HTTP {e.code}') from None
-        except urllib.error.URLError as e:
-            raise TelegramError(f'Ошибка сети: {e.reason}') from None
-        dest = Path(dest_dir) / Path(info['file_path']).name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(content)
-        return dest, info
 
-    def fetch_file(self, file_id):
-        """getFile + скачивание В ПАМЯТЬ (без диска): bytes по file_id.
+class TelegramApi(ApiTransportMixin, ApiSendMixin,
+                  ApiChatsMixin):
+    """Тонкая обёртка над Bot API: call() + удобные методы."""
 
-        Для vision харнеса (п58.1): картинка уходит модели data-URL —
-        файл на диске не нужен (чувствительные образы не должны
-        оставлять следов; уборка temp-каталога при жёстком убийстве
-        процесса — best effort). download_file оставлен для случаев,
-        когда файл на диске нужен (agent download, транскрипция
-        голосовых — движку нужен путь). Ошибки — TelegramError, как у
-        download_file."""
-        info = self.get_file(file_id)
-        url = f"{API_BASE}/file/bot{self.token}/{info['file_path']}"
-        req = urllib.request.Request(url)
-        req.add_header('User-Agent', USER_AGENT)
+    def __init__(self, token, timeout=30.0):
+        token = sanitize_secret(token)   # остатки ввода — чистим здесь
+        if not token:
+            raise TelegramError('Пустой токен бота')
+        self.token = token
+        self.timeout = timeout
+        self.base_url = f'{API_BASE}/bot{token}'
+
+    def _open(self, req, socket_timeout=None):
+        timeout = self.timeout if socket_timeout is None else socket_timeout
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout * 2) as resp:
-                return resp.read()
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode('utf-8'))
+        except http.client.InvalidURL as e:
+            # Страховка: токен чистится в __init__ — URL всегда чистый;
+            # ловушка на случай прочих источников битого URL (баг-репорт
+            # установки: InvalidURL ронял вызов вместо понятной ошибки)
+            raise TelegramError(f'Некорректный URL запроса: {e}') from None
         except urllib.error.HTTPError as e:
-            raise TelegramError(f'Не удалось скачать файл: HTTP {e.code}') from None
+            raw = e.read().decode('utf-8', 'replace')
+            try:
+                payload = json.loads(raw)
+            except (json.JSONDecodeError, ValueError):
+                raise TelegramError(f'HTTP {e.code}: {raw[:200]}') from None
+            err = TelegramError(payload.get('description', raw[:200]),
+                                payload.get('error_code'))
+            # 429: серверная пауза — ретраи её уважают (п73.3)
+            err.retry_after = _retry_after(payload)
+            raise err from None
         except urllib.error.URLError as e:
-            raise TelegramError(f'Ошибка сети: {e.reason}') from None
+            err = TelegramError(f'Ошибка сети: {e.reason}')
+            err.is_timeout = isinstance(getattr(e, 'reason', None), TimeoutError)
+            raise err from None
+        except (TimeoutError, OSError) as e:
+            err = TelegramError(f'Таймаут/сбой соединения: {e}')
+            err.is_timeout = True
+            raise err from None
+
+    def _parse(self, payload):
+        if not payload.get('ok'):
+            err = TelegramError(payload.get('description', 'Неизвестная ошибка'),
+                                payload.get('error_code'))
+            # 429 может прийти и с HTTP 200 (ok=false) — паузу тоже
+            # читаем (п73.3)
+            err.retry_after = _retry_after(payload)
+            raise err
+        return payload.get('result')
+
+    def _send_media(self, method, field, chat_id, source, caption,
+                    reply_to=None, silent=False):
+        """source: URL, file_id или локальный путь (тогда загружаем байты)."""
+        extra = {'reply_to_message_id': reply_to,
+                 'disable_notification': bool(silent) or None}
+        source = str(source)
+        if os.path.exists(source):
+            content = Path(source).read_bytes()
+            return self.call_multipart(
+                method,
+                {'chat_id': chat_id, 'caption': caption, **extra},
+                {field: (Path(source).name, content, _guess_type(source))})
+        return self.call(method, chat_id=chat_id, **{field: source},
+                         caption=caption, **extra)
 
 
 def _demo_fallback_peer(cid):

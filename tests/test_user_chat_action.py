@@ -13,7 +13,8 @@ cancel + retry + карта с реальными именами types.SendMessa
 
 Проверяет (стабы, без сети и Telethon-клиента):
   * AST: send_chat_action единственно в UserApi / MockUserApi /
-    TelegramApi;
+    TelegramApi (п150: метод переехал в мантию того же модуля —
+    единственность считается по классу и его базам из этого файла);
   * все CHAT_ACTIONS CLI + 'cancel' доходят до SetTypingRequest с
     верным классом действия и сущностью;
   * неизвестное действие — откат на 'typing';
@@ -68,15 +69,32 @@ def check(name, cond):
 HERE = Path(__file__).resolve().parents[1]
 
 
-# 1. AST: единственное определение на класс
+# 1. AST: единственное определение в цепочке класса (п150: тело метода
+# живёт в мантии того же модуля — считаем по классу и его базам из
+# этого же файла; дубль где-либо в цепочке по-прежнему валят)
 def _defs_count(path, cls_name):
     tree = ast.parse(Path(path).read_text(encoding='utf-8'))
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == cls_name:
-            return sum(1 for n in node.body
-                       if isinstance(n, ast.FunctionDef)
-                       and n.name == 'send_chat_action')
-    return -1
+    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+    if cls_name not in classes:
+        return -1
+    total = 0
+    stack = [cls_name]
+    seen = set()
+    while stack:
+        name = stack.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        node = classes.get(name)
+        if node is None:
+            continue        # база из другого модуля — вне интереса
+        total += sum(1 for n in node.body
+                     if isinstance(n, ast.FunctionDef)
+                     and n.name == 'send_chat_action')
+        for base in node.bases:
+            if isinstance(base, ast.Name):
+                stack.append(base.id)
+    return total
 
 
 n_user = _defs_count(HERE / 'tg_cli' / 'user_api.py', 'UserApi')
