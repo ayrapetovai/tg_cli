@@ -7170,3 +7170,72 @@ agentd_harness 1897, commands 4036 — батч 3, R0901 вариант B).
 
 Поведение идентично — перезапуск демона не срочный; применение
 в проде и пуш — по команде владельца.
+
+## п152 (батч 2, commands). C0302: разделение commands.py на подмодули (реализовано v1.48.297; закрыто)
+
+Продолжение п152 (батч 2 — harness.py, v1.48.296). Разрешение
+владельца 2026-12-27: резать команды. commands.py 4036→77 (фасад)
++ 8 подмодулей (тела перенесены дословно — порядок, комментарии,
+docstring; EOL CRLF по образцу исходника; мёртвый импорт queue —
+ноль использований, AST-проверка — не перенесён):
+  * commands_common.py (393): хелперы (CommandError, _new_user_api,
+    _user_session_busy_error, _int_arg, _chat_id_arg, _upd_msg,
+    _sender_name, _remember_chats/_remember_files, _agent_out,
+    _pop_*) + md→HTML (_MD_*, md_to_html). Нижний слой
+    (api/user_api/stdlib).
+  * commands_core.py (442): Command/Registry/command, Context,
+    CHAT_*/FILE_ARG_CMDS, REPL-команды (colors/clear/help/exit),
+    токенизация, автодополнение, execute. Слой: common.
+  * commands_user.py (452): login/logout/secrets/status/demo/user/
+    whoami + _user_*-хелперы. Слои: common, core.
+  * commands_send.py (585): send/reply/photo/doc/forward/edit/.../
+    watch + file/filemsg/voice/tts + отчёт участников и каталог
+    загрузок. Слои: common, core.
+  * commands_agent.py (810): флаг/белый список, schedule,
+    poll/wait/ask, serve/status/tail/download/chats/stop/restart.
+    Слой: common.
+  * commands_history.py (364): search/sent, _hist_*-парсеры,
+    history/chat_stats/batch/doctor. Слой: common.
+  * commands_agent_send.py (821): typing/skip, кнопки/задержка,
+    send/forward/pin/send-later, export/backup/restore, media,
+    send-poll, msg-op. Слой: common.
+  * commands_dispatch.py (260): _AGENT_SUBS, _agent_dispatch,
+    cmd_agent. Слои: common, core, agent, agent_send, history.
+  * commands.py (77, фасад): docstring + ре-экспорт всех 162 имён
+    + хвостовой импорт commands_chatting (цикл сохранён дословно).
+    Пути импорта потребителей (cli, repl, agentd*, backup, mcp,
+    commands_chatting, тесты) не меняются; регистрация @command —
+    импортом доменных модулей фасадом (порядок на поведение не
+    влияет: Registry.visible/resolve_command сортируют по имени).
+
+Ловушка п55.1 (патч атрибутов фасада): test_user_login патчит
+commands._new_user_api, test_whitelist — commands._agent_out; после
+резки функции-потребники (_user_login_cmd, _agent_whitelist) в
+подмодулях резолвят хелперы из своего модуля — патч фасада не
+долетает (в HEAD всё было в одном модуле). Минимальная правка
+(решение владельца 2026-12-27): ленивый from . import commands +
+локальный алиас внутри этих двух функций — места вызова дословны.
+
+Дедуп R0801 (решение владельца 2026-12-27, вариант б): резка
+разнесла в commands_agent (_agent_download) и commands_agent_send
+(_agent_msg_op) два блока парсинга chat_id (в HEAD оба в одном
+commands.py — внутрифайловый дубль R0801 не флагует, межфайловый
+сработал). Заведён хелпер commands_common._chat_id_arg (текст
+ошибки и from None — дословно как в блоках), оба блока заменены на
+вызов. Поведение идентично (смоук: текст ошибки, парсинг,
+suppress_context). _int_arg не подошёл — иной текст ошибки.
+
+Проверки: pylint vs HEAD — C0302 ушёл, остаточный долг переехал
+дословно (мультимножество (код, def): 12→11, единственное отличие
+C0302; R0911 cmd_user, R0913/R0917 _send_media_cmd, R0914×8).
+Смоук: реестр 55 имён/алиасов, публичная поверхность (45 внешних
+имён), идентичности, потребители (cli/repl/chatting/agentd/backup),
+resolve/help сортировка. Тесты: полная регрессия 71/71. Скан
+диффа: чист.
+
+Долг после батча 2 (репозиторий): 116 — R0914×32, R0913×31
+(+R0917×31), R0911×11, R0902×9, C0302×2 (agentd 2562,
+agentd_harness 1897 — батч 3, R0901 вариант B).
+
+Поведение идентично — перезапуск демона не срочный; применение
+в проде и пуш — по команде владельца.

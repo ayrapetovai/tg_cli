@@ -1,0 +1,393 @@
+"""Общие хелперы команд (п152, C0302: дословный перенос из
+commands.py): разбор аргументов, знакомые чаты/файлы, отправитель,
+md→HTML. Нижний слой (api/user_api/stdlib). Ре-экспорт наружу —
+commands.py (фасад).
+"""
+
+import json
+import re
+import unicodedata
+
+from .user_api import UserApi
+
+class CommandError(Exception):
+    """Понятная ошибка пользователя (не баг)."""
+
+
+def _new_user_api(ctx, notify=None):
+    """UserApi с анти-flood настройками из конфига (user throttle)."""
+    session = ctx.config.path.parent / 'user.session'
+    api = UserApi(session, ctx.config.user_api_id,
+                  ctx.config.user_api_hash, notify=notify)
+    api.throttle_min, api.throttle_max = ctx.config.throttle
+    return api
+
+
+def _user_session_busy_error(ctx):
+    """Инвариант одного владельца user.session (USER_ASISTANCE.md §9.1).
+
+    Демон с user_login_enabled открывает/создаёт session-файл (Telethon
+    пишет схему при инициализации) — логин/логаут из CLI гнался бы с ним.
+    Демон не запущен (или запущен без user-логина) — файл свободен.
+    Возвращает текст отказа или None.
+    """
+    if not ctx.config.user_login_enabled:
+        return None
+    from . import agentd
+    try:
+        agentd.client_call(ctx.config, 'status', timeout=5.0)
+    except agentd.SessionNotRunning:
+        return None
+    except Exception:
+        # Демон не отвечает (таймаут/протокол) — считаем файл свободным:
+        # странный сбой не должен блокировать легальный логин
+        return None
+    return ('демон работает с user_login_enabled — он владелец user.session: '
+            'останови демона (agent stop), выполни команду, затем agent start')
+
+
+# ---- вспомогательные функции -------------------------------------------------
+def _int_arg(args, pos, name, default=None):
+    if pos >= len(args):
+        if default is not None:
+            return default
+        raise CommandError(f'Не указан аргумент: {name}')
+    try:
+        return int(args[pos])
+    except ValueError:
+        raise CommandError(f'{name} должен быть целым числом, '
+                           f'получено: {args[pos]!r}') from None
+
+
+def _chat_id_arg(args):
+    """chat_id из args[0] (п152 дедуп: парсинг в _agent_download /
+    _agent_msg_op; текст ошибки и from None — дословно как в блоках)."""
+    try:
+        return int(args[0])
+    except ValueError:
+        raise CommandError(f'chat_id должен быть целым числом: '
+                           f'{args[0]!r}') from None
+
+
+def _looks_like_chat(token):
+    t = token.lstrip('-')
+    return t.isdigit() or token.startswith('@')
+
+
+def _chat_and_rest(ctx, args):
+    """Отделить chat_id от остального; fallback — ID владельца
+    (п109: default_chat/setchat удалены, по умолчанию — личка
+    владельца)."""
+    if args and _looks_like_chat(args[0]):
+        return args[0], args[1:]
+    owner = ctx.config.owner_id
+    if owner is not None:
+        return owner, args
+    raise CommandError(
+        'Не понятен chat_id: укажи его первым аргументом или задай '
+        'owner_id в конфиге (по умолчанию — личка владельца)')
+
+
+def _pop_flag(args, names):
+    found = False
+    rest = []
+    for a in args:
+        if a in names:
+            found = True
+        else:
+            rest.append(a)
+    return rest, found
+
+
+def _upd_msg(u):
+    """Сообщение из апдейта (message/edited_message/channel_post) или {}.
+
+    Единая точка разбора типа апдейта: все, кому нужно само сообщение
+    (реестр чатов/файлов, агентный inbox), берут его отсюда.
+    """
+    return (u.get('message') or u.get('edited_message')
+            or u.get('channel_post') or {})
+
+
+def _sender_name(s):
+    """Имя отправителя: «Имя Фамилия», иначе @username (иначе None)."""
+    s = s or {}
+    return (' '.join(x for x in (s.get('first_name'), s.get('last_name'))
+                     if x)
+            or s.get('username'))
+
+
+def _remember_chats(ctx, updates):
+    for u in updates:
+        m = _upd_msg(u)
+        chat = m.get('chat') or {}
+        if 'id' in chat:
+            title = (chat.get('title') or chat.get('first_name')
+                     or chat.get('username') or str(chat['id']))
+            ctx.config.remember_chat(chat['id'], title)
+
+
+# Подсказки для автодополнения file_id по типу медиа
+_FILE_LABELS = {'video': 'видео', 'video_note': 'видеокружок',
+                'voice': 'голосовое', 'audio': 'аудио',
+                'animation': 'гифка', 'sticker': 'стикер'}
+
+
+def _remember_files(ctx, updates):
+    """Запомнить file_id из сообщений (для дополнения команды file).
+
+    Подсказка: имя файла (документы) или тип медиа; при наличии — обрезанный
+    caption, чтобы различать похожие файлы. file_unique_id (п108) —
+    перманентный идентификатор: если Telegram перевыпустит file_id
+    того же файла, запись реестра получит новый file_id. Реестр
+    (SQLite) пишет себя сам — config.save() не нужен.
+    """
+    store = ctx.config.runtime
+    for u in updates:
+        m = _upd_msg(u)
+        caption = (m.get('caption') or '').strip()[:40]
+        doc = m.get('document')
+        if isinstance(doc, dict) and doc.get('file_id'):
+            hint = doc.get('file_name') or 'документ'
+            if caption:
+                hint += f' — {caption}'
+            store.remember_file(doc['file_id'],
+                                doc.get('file_unique_id'), hint)
+        photo = m.get('photo')
+        if isinstance(photo, list) and photo:
+            biggest = photo[-1] if isinstance(photo[-1], dict) else None
+            if biggest and biggest.get('file_id'):
+                hint = 'фото' + (f' — {caption}' if caption else '')
+                store.remember_file(biggest['file_id'],
+                                    biggest.get('file_unique_id'), hint)
+        for key, label in _FILE_LABELS.items():
+            media = m.get(key)
+            if isinstance(media, dict) and media.get('file_id'):
+                hint = label + (f' — {caption}' if caption else '')
+                store.remember_file(media['file_id'],
+                                    media.get('file_unique_id'), hint)
+
+
+# ---- режим agent: постоянная сессия в чате для LLM и скриптов ---------------------
+# Архитектура (решение владельца, 2026-12-17): сессия — detached-демон
+# (модуль agentd): опрос Telegram, ВЕСЁ состояние (inbox, cursor, метка
+# ответа, очередь отложенной отправки, hacks/баны, незнакомцы) — В ПАМЯТИ.
+# Команды agent poll/wait/send/... — тонкие СОКЕТ-клиенты демона
+# (TCP 127.0.0.1, loopback): адрес — в конфиге (agent_port), auth —
+# в keyring (agent_auth, п106); точки встречи (serve.json) нет,
+# данные сообщений через файлы не ходят. Живость — по факту
+# подключения: отказ = сессия не запущена, таймаут = демон не
+# отвечает. Offset у сессии свой —
+# updates/watch/chatting не затрагиваются. Каждый ответ команд — один
+# JSON-конверт {"ok": true, ...} / {"ok": false, "error": ...} (при
+# ошибке код возврата 1). Свои эхо user-режима в inbox не попадают.
+# REPL для человека — как был.
+
+
+def _agent_out(obj):
+    """Один JSON-документ в stdout (компактно, кириллица читаемой)."""
+    print(json.dumps(obj, ensure_ascii=False, separators=(',', ':')))
+
+
+def _pop_opt(args, name, default=None):
+    """Забрать из args опцию с значением: --name val или --name=val."""
+    val, rest = default, []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == name and i + 1 < len(args):
+            val, i = args[i + 1], i + 2
+            continue
+        if a.startswith(name + '='):
+            val, i = a.split('=', 1)[1], i + 1
+            continue
+        if a == name:
+            raise CommandError(f'Для {name} нужно значение')
+        rest.append(a)
+        i += 1
+    return rest, val
+
+
+# --md (agent send): markdown → HTML-сущности Telegram.
+# LLM по природе выдаёт markdown, а чат показывает его как есть
+# (звёздочки и скобки). Конвертация консервативная: сначала экранируем
+# весь текст, потом заменяем разметку — вставленные теги не экранируются
+# повторно. Небалансные маркеры остаются как есть; ссылка конвертируется
+# только со схемой http/https/tg (остальные остаются литералами).
+_MD_URL = r'(?:https?://|tg://)[^\s)]+'
+_MD_LANG = re.compile(r'^[A-Za-z0-9_+-]{1,20}$')
+# Ячейка-разделитель markdown-таблицы (---, :--:, --:; п94)
+_MD_TABLE_SEP = re.compile(r'^:?-+:?$')
+# Заголовок markdown: #…###### + пробел + текст (п148)
+_MD_HEADING = re.compile(r'^(#{1,6})\s+(.+)$')
+# Маркер уровня заголовка (п148): Unicode small caps H + надстрочная
+# цифра уровня — выглядит «мелким»; размер шрифта Telegram не меняет.
+_MD_HEADING_MARK = {1: 'ʜ¹', 2: 'ʜ²', 3: 'ʜ³',
+                    4: 'ʜ⁴', 5: 'ʜ⁵', 6: 'ʜ⁶'}
+
+
+def _heading_line(line):
+    """Строка-заголовок (#…###### + пробел) → маркер уровня ʜ¹-ʜ⁶ в
+    начале строки + <b>текст</b> (п148; положение маркера — решение
+    владельца 2026-12-27, сначала был в конце). В Telegram нативных
+    заголовков нет, ближайший аналог — жирный. Если модель сама
+    завернула текст в **жирный**, одинарная оболочка <b>…</b> снимается
+    (без вложенных <b>). Не-заголовки — строка как есть."""
+    m = _MD_HEADING.match(line)
+    if not m:
+        return line
+    txt = m.group(2).strip()
+    if (txt.startswith('<b>') and txt.endswith('</b>')
+            and '</b>' not in txt[3:-4]):
+        txt = txt[3:-4]
+    return f'{_MD_HEADING_MARK[len(m.group(1))]} <b>{txt}</b>'
+
+
+def _md_cell_width(html, blocks):
+    """Ширина отображения ячейки: плейсхолдеры резолвятся, широкие
+    восточноазиатские/эмодзи — ширина 2. Перенос дословный из
+    md_to_html (_cell_width)."""
+    plain = re.sub(r'<[^>]+>', '',
+                   re.sub(r'\x00(\d+)\x00',
+                          lambda m: blocks[int(m.group(1))], html))
+    return sum(2 if unicodedata.east_asian_width(ch) in 'WF'
+               else 1 for ch in plain)
+
+
+def _md_table_cells(line):
+    """Ячейки строки таблицы: сплит по |, экранированные — не
+    разделитель. Перенос дословный из md_to_html (_table_cells)."""
+    s = line.strip()[1:-1].replace('\\|', '\x01')
+    return [c.replace('\x01', '|').strip() for c in s.split('|')]
+
+
+def _md_is_table_line(line):
+    """Похожа ли строка на строку таблицы (начинается и заканчивается
+    на |). Перенос дословный из md_to_html (_is_table_line)."""
+    s = line.strip()
+    return len(s) >= 2 and s.startswith('|') and s.endswith('|')
+
+
+def _md_table_html(block, blocks):
+    """Выровненный <pre>-блок из строк таблицы: колонки по ширине
+    отображения, шапка — жирным. Перенос дословный из md_to_html
+    (сборка таблицы, п94)."""
+    rows = [_md_table_cells(block[0])]
+    rows.extend(_md_table_cells(x) for x in block[2:])
+    n_cols = max(len(r) for r in rows)
+    widths = [max(_md_cell_width(r[c], blocks) for r in rows if c < len(r))
+              for c in range(n_cols)]
+    tbl = []
+    for k, r in enumerate(rows):
+        cells = []
+        for c in range(n_cols):
+            cell = r[c] if c < len(r) else ''
+            cells.append(cell
+                         + ' ' * max(widths[c] - _md_cell_width(cell, blocks),
+                                     0))
+        line = '| ' + ' | '.join(cells) + ' |'
+        tbl.append(('<b>' + line + '</b>') if k == 0 else line)
+    return '<pre>' + '\n'.join(tbl) + '</pre>'
+
+
+def _md_tables(text, blocks, stash):
+    """Обход строк текста: таблицы → выровненные <pre>-блоки
+    (_md_table_html), остальные строки → _heading_line. Перенос
+    дословный из md_to_html (п94: детект таблиц — подряд идущие
+    строки, начинающиеся и заканчивающиеся на |; вторая строка —
+    разделитель ячеек из тире). Возврат склеенного текста."""
+    lines = text.split('\n')
+    out = []
+    i = 0
+    while i < len(lines):
+        if not _md_is_table_line(lines[i]):
+            out.append(_heading_line(lines[i]))
+            i += 1
+            continue
+        block = []
+        j = i
+        while j < len(lines) and _md_is_table_line(lines[j]):
+            block.append(lines[j])
+            j += 1
+        sep = _md_table_cells(block[1]) if len(block) >= 2 else []
+        if len(block) < 2 or not sep or not all(
+                _MD_TABLE_SEP.match(c) for c in sep):
+            out.extend(block)   # не таблица — строки как есть
+            i = j
+            continue
+        html = _md_table_html(block, blocks)
+        # Плейсхолдеры внутри блока резолвим сразу: финальный
+        # возврат уже вставленное содержимое не пересканирует
+        html = re.sub(r'\x00(\d+)\x00',
+                      lambda m: blocks[int(m.group(1))], html)
+        out.append(stash(html))
+        i = j
+    return '\n'.join(out)
+
+
+def md_to_html(text):
+    """markdown (разметка LLM) → HTML-сущности для Telegram.
+
+    Поддерживается: **жирный**, __жирный__, *курсив*, _курсив_,
+    ~~зачёркнутый~~, `код`, ```блоки```, [текст](url). Жирный/курсив —
+    однострочные; вложенность не поддерживается (частный случай LLM-
+    вывода). Язык в ```блоке``` становится class="language-XX" (п67):
+    Telegram подсвечивает поддерживаемые языки, неподдерживаемые
+    молча игнорирует (обычный моноширинный блок).
+    Блоки кода и инлайн-код прячутся в плейсхолдеры до остальной
+    конвертации — разметка внутри кода остаётся литералом.
+    Markdown-таблицы (шапка + разделитель |---| + строки) рисуются
+    моноширинным <pre>-блоком с выравниванием колонок (заголовок —
+    жирным): в Telegram нативных таблиц нет, а пейпы без выравнивания
+    «разъезжаются» в пропорциональном шрифте (п94).
+    Заголовки #…###### → маркер уровня ʜ¹-ʜ⁶ в начале строки + <b>текст</b>
+    (п148): нативных заголовков в Telegram нет, ближайший аналог —
+    жирный; размер шрифта не меняется, маркер уровня — Unicode small caps.
+    """
+    text = (text.replace('&', '&amp;')
+                .replace('<', '&lt;')
+                .replace('>', '&gt;'))
+    blocks = []
+
+    def _stash(html):
+        blocks.append(html)
+        return f'\x00{len(blocks) - 1}\x00'
+
+    def _pre(m):
+        body = m.group(1).strip('\n')
+        lines = body.split('\n')
+        # Первая строка-«язык» (если строк >= 2 и она похожа на
+        # идентификатор) — класс для подсветки Telegram (п67):
+        # <pre><code class="language-XX">. Неподдерживаемые языки
+        # Telegram молча игнорирует (блок останется моноширинным);
+        # строки-языка нет — обычный <pre>. _MD_LANG гарантирует
+        # безопасные для атрибута символы.
+        lang = None
+        if len(lines) >= 2 and _MD_LANG.match(lines[0].strip()):
+            lang = lines[0].strip()
+            body = '\n'.join(lines[1:])
+        if lang:
+            return _stash('<pre><code class="language-' + lang
+                          + '">' + body + '</code></pre>')
+        return _stash('<pre>' + body + '</pre>')
+
+    text = re.sub(r'```(.*?)```', _pre, text, flags=re.DOTALL)
+    text = re.sub(r'`([^`\n]+)`',
+                  lambda m: _stash('<code>' + m.group(1) + '</code>'), text)
+    text = re.sub(r'\[([^\]\n]+)\]\((' + _MD_URL + r')\)',
+                  r'<a href="\2">\1</a>', text)
+    text = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'<b>\1</b>', text)
+    text = re.sub(r'__(?=\S)(.+?)(?<=\S)__', r'<b>\1</b>', text)
+    text = re.sub(r'(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)',
+                  r'<i>\1</i>', text)
+    # Курсив через _: границы — не между буквами/цифрами (snake_case не трогаем)
+    text = re.sub(r'(?<!\w)_(?!\s)([^_\n]+?)(?<!\s)_(?!\w)',
+                  r'<i>\1</i>', text)
+    text = re.sub(r'~~(?=\S)(.+?)(?<=\S)~~', r'<s>\1</s>', text)
+
+    # markdown-таблицы и заголовки строк — _md_tables
+    # (перенос дословный)
+    text = _md_tables(text, blocks, _stash)
+
+    # Возврат кода на место (плейсхолдеры \x00N\x00 → собранный HTML)
+    return re.sub(r'\x00(\d+)\x00', lambda m: blocks[int(m.group(1))], text)
