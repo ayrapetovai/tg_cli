@@ -135,7 +135,7 @@ day.day = '2026-12-19'
 check('смена даты: счётчик сброшен', budget.spent('author-1') == 0)
 llm2 = FakeLLM(resp_text('снова ок', 5))
 h2 = Harness(llm2, budget=TokenBudget(10, day_fn=day))
-h2.budget.add('author-1', 9)
+h2._usage.budget.add('author-1', 9)
 r = h2.handle(4, 'новый день', author_id='author-1')
 check('смена даты: вызов снова разрешён', r['text'] == 'снова ок')
 
@@ -179,7 +179,7 @@ class FakeAPI:
 api = FakeAPI()
 ctx = SimpleNamespace(config=cfg, api=api)
 d = agentd.AgentDaemon(ctx, None, 'open')
-d.harness.client = FakeLLM(resp_text('первый ответ', 15))
+d._core.harness._llm.client = FakeLLM(resp_text('первый ответ', 15))
 threading.Thread(target=d._harness_loop, daemon=True).start()
 
 
@@ -203,7 +203,7 @@ while time.time() - t0 < 5 and len(api.sent) < 2:
 check('демон: при лимите — честный ответ в чат',
       len(api.sent) == 2 and api.sent[1][1] == BUDGET_TEXT)
 check('демон: бюджет демона привязан к конфиг-ключу',
-      d.harness.budget.cap == 10)
+      d._core.harness._usage.budget.cap == 10)
 # Админ под потолок не подпадает даже на уровне демона
 d._process_updates([upd(3, 'от админа', author='888')])
 t0 = time.time()
@@ -224,7 +224,7 @@ api2 = FakeAPI()
 d2 = agentd.AgentDaemon(SimpleNamespace(config=Config(p2), api=api2),
                         None, 'open')
 llm2 = FakeLLM(resp_text('ответ модели', 15))
-d2.harness.client = llm2
+d2._core.harness._llm.client = llm2
 threading.Thread(target=d2._harness_loop, daemon=True).start()
 d2._process_updates([upd(1, 'первое')])
 t0 = time.time()

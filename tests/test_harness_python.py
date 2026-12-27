@@ -340,7 +340,7 @@ check('схема python: required=code, свойства code/workdir/timeout',
       schema['function']['parameters']['required'] == ['code']
       and set(schema['function']['parameters']['properties'])
       == {'code', 'workdir', 'timeout'})
-d._harness_chat = '99'
+d._turn_ctx._harness_chat = '99'
 r = d._harness_tool('python', {'code':
                              'import os; print(os.environ.get('
                              '"TGCLI_CHAT_ID"))'})

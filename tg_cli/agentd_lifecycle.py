@@ -43,14 +43,14 @@ class LifecycleMixin:
         не отказываем. Подключение — в фоне (run → _user_login_start):
         сеть не блокирует запуск бота. Перенос дословный из
         __init__."""
-        self.user_api = None
+        self._user.user_api = None
         # disabled|connecting|connected|awaiting_login|error
-        self._user_state = 'disabled'
-        self._user_info = None      # {'id', 'first_name', 'username'}
-        self._user_me = None        # get_me аккаунта (автор исход. от аккаунта)
-        self._user_error = None     # текст последней ошибки (состояние error)
-        self._user_drained = 0      # вычерпано user-апдейтов (дренаж, §5.1)
-        self._user_thread = None
+        self._user._user_state = 'disabled'
+        self._user._user_info = None      # {'id', 'first_name', 'username'}
+        self._user._user_me = None        # get_me аккаунта (автор исход. от аккаунта)
+        self._user._user_error = None     # текст последней ошибки (состояние error)
+        self._user._user_drained = 0      # вычерпано user-апдейтов (дренаж, §5.1)
+        self._user._user_thread = None
         if self.cfg.user_login_enabled:
             if not (self.cfg.user_api_id and self.cfg.user_api_hash):
                 err = ('user_login_enabled задан, но нет api_id/api_hash: '
@@ -63,7 +63,7 @@ class LifecycleMixin:
                 self.log.info('демон: user login — демо-режим, '
                               'user-клиент не поднимается')
             else:
-                self._user_state = 'connecting'
+                self._user._user_state = 'connecting'
 
     def _init_harness(self):
         """Конструкция харнеса при enabled: workdir, файл сессий,
@@ -93,7 +93,7 @@ class LifecycleMixin:
         # фаза 3) — менеджер MCP добавляет свои схемы в копию
         # на месте (sink); модульный HARNESS_TOOL_SCHEMAS не
         # мутируем — тесты его импортируют
-        self._tool_schemas = list(HARNESS_TOOL_SCHEMAS)
+        self._core._tool_schemas = list(HARNESS_TOOL_SCHEMAS)
         # Модель суммаризации (фаза 5): второй клиент тем же
         # endpoint; не задана — None (фолбэк на клиент сессии)
         _summary_client = None
@@ -109,8 +109,8 @@ class LifecycleMixin:
             self.cfg.harness_base_url, self.cfg.harness_api_key,
             self.cfg.harness_model,
             temperature=self.cfg.harness_temperature)
-        self._harness_abort = _llm_client.abort
-        self.harness = Harness(
+        self._turn._harness_abort = _llm_client.abort
+        self._core.harness = Harness(
             _llm_client,
             sessions=SessionStore(
                 Path(session_file),
@@ -138,7 +138,7 @@ class LifecycleMixin:
             compact_buffer=self.cfg.harness_compact_buffer,
             summary_client=_summary_client,
             executor=self._harness_tool,
-            tool_schemas=self._tool_schemas,
+            tool_schemas=self._core._tool_schemas,
             # Счётчики токенов выживают рестарт (п92 → реестр:
             # решение владельца 2026-12-25, файл harness.usage.json
             # упразднён): meta harness_usage в runtime.db рядом с
@@ -157,21 +157,21 @@ class LifecycleMixin:
         # Отложенные тулзы: mcp-config.jsonc рядом с конфигом
         # (JSONC; п124 2026-12-26 — переименование из
         # harness.mcp.json, миграция при старте; TTL 30 дней)
-        self._mcp = McpManager(
+        self._core._mcp = McpManager(
             self.cfg.harness_mcp,
             call_timeout=self.cfg.harness_mcp_call_timeout,
             workdir=self.cfg.harness_workdir,
-            base_schemas=self._tool_schemas,
-            sink=self._tool_schemas,
+            base_schemas=self._core._tool_schemas,
+            sink=self._core._tool_schemas,
             retained_path=(Path(self.cfg.path).parent
                            / 'mcp-config.jsonc'))
-        self._mcp.start_all()
+        self._core._mcp.start_all()
         # Дневной потолок websearch (п48): счётчик в памяти,
         # сброс при рестарте — как TokenBudget; инструменты
         # только у админа — по-user счётчик не нужен
-        self._web_search_budget = WebSearchBudget(
+        self._core._web_search_budget = WebSearchBudget(
             self.cfg.harness_websearch_max_per_day)
-        self._harness_q = queue.Queue()
+        self._turn._harness_q = queue.Queue()
 
     def _init_token_check(self):
         """Отказ старта с понятной причиной: токен не задан (keyring
@@ -211,12 +211,12 @@ class LifecycleMixin:
         # повторной доставки обработанных апдейтов. Битый/
         # отсутствующий снимок — фолбэк 0. Явный offset (аргумент)
         # приоритетнее реестра (тесты)
-        self.offset = (self._load_offset() if offset is None
+        self._counters.offset = (self._load_offset() if offset is None
                        else offset)
         # Первая запись за жизнь демона — info-строка в журнал
         # (владелец 2026-12-22): наблюдаемость персиста; последующие
         # записи молчат (каждая пачка — было бы спамом)
-        self._offset_logged = False
+        self._counters._offset_logged = False
 
     def _init_restart(self, restart_report_from, restart_continue_chat):
         """Состояние остановки/перезапуска демона: причина, дренаж,
@@ -226,26 +226,26 @@ class LifecycleMixin:
         # 2026-12-25): ставит триггер (команда stop / дренаж
         # перезапуска / Ctrl+C / конец демо); строка «стоп» в
         # журнале — с причиной
-        self._stop_reason = ''
-        self._restarting = False    # перезапуск запрошен (оп restart)
-        self._restart_deadline = None  # момент форс-стопа дренажа (п46:
+        self._restart._stop_reason = ''
+        self._restart._restarting = False    # перезапуск запрошен (оп restart)
+        self._restart._restart_deadline = None  # момент форс-стопа дренажа (п46:
                                        # подсказка при повторном restart)
         # Замена демона из spawn_detached (п105, решение владельца
         # 2026-12-24): _restart_stop после дренажа проверяет её
         # состояние (handshake) — умерла: перезапуск отменяется,
         # старый демон продолжает работу. None — проверки нет
         # (перезапуск не запрашивался; стабы тестов без poll())
-        self._restart_proc = None
-        self._restart_handshake_grace = RESTART_HANDSHAKE_GRACE
+        self._restart._restart_proc = None
+        self._restart._restart_handshake_grace = RESTART_HANDSHAKE_GRACE
         # Pid старого демона для отчёта о перезапуске (фича 2026-12-22):
         # ставит дочка перезапуска (флаг RESTART_REPORT_ENV, _agent_serve);
         # None — отчёт не нужен (обычный старт)
-        self._restart_report_from = restart_report_from
+        self._restart._restart_report_from = restart_report_from
         # Ключ сессии для продолжения после перезапуска (п104′): ставит
         # дочка перезапуска (флаг RESTART_CONT_ENV, _agent_serve); новый
         # демон на старте инжектит в её очередь «продолжай работу»
         # (_inject_continuation). None — обычный старт/тихий перезапуск
-        self._restart_continue_chat = restart_continue_chat
+        self._restart._restart_continue_chat = restart_continue_chat
         # Потолок дренажа (п46): конфиг harness.restart_drain_timeout
         # (мусор/отсутствие — дефолт RESTART_DRAIN_TIMEOUT внутри
         # свойства); дочка перезапуска ждёт порт на этот потолок + запас.
@@ -253,25 +253,25 @@ class LifecycleMixin:
         # берёт БОЛЬШИЙ таймаут — max(конфиг, SHELL_MAX_TIMEOUT): ход
         # с длинной shell/code-командой (до 600 с) доедет, а не будет
         # форс-стоплен посреди команды
-        self._drain_timeout = max(
+        self._run._drain_timeout = max(
             float(self.cfg.harness_restart_drain_timeout),
             float(harness_tools.SHELL_MAX_TIMEOUT))
 
     def _init_steering(self):
         """Состояние хода харнеса: занятость воркера, steering-inbox,
         жёсткое прерывание. Перенос дословный из __init__."""
-        self._harness_busy = False  # worker отвечает прямо сейчас
+        self._turn._harness_busy = False  # worker отвечает прямо сейчас
         # Steering (HARNESS.md «Steering: сообщения во время хода — в
         # LLM», план 2026-12-20): чей ход активен (воркер внутри
         # _harness_answer) и inbox сообщений, пришедших во время хода
         # — внедряются в текущий ход на границе шага (opencode).
         # Под self.lock: поток опроса пишет, воркер читает
-        self._harness_turn_chat = None
+        self._turn._harness_turn_chat = None
         # гейт steering по автору (п101, решение владельца
         # 2026-12-22): в активный ход внедряются сообщения ТОГО ЖЕ
         # автора — чужое сообщение чата уходит в очередь (свой ход)
-        self._harness_turn_author = None
-        self._harness_steer = {}
+        self._turn._harness_turn_author = None
+        self._turn._harness_steer = {}
         # Жёсткое прерывание хода харнеса (п50, решение владельца
         # 2026-12-21): /stop админа из чата АКТИВНОГО хода — событие
         # chat-scoped (ставит поток опроса в _check_interrupt,
@@ -279,37 +279,37 @@ class LifecycleMixin:
         # сброс — в начале каждого хода _harness_turn). Ручка
         # LLMAbort — разрыв блокирующего вызова модели (транспорт
         # http.client закрывает сокет); ставится при старте харнеса
-        self._harness_stop = threading.Event()
-        self._harness_abort = None
+        self._turn._harness_stop = threading.Event()
+        self._turn._harness_abort = None
 
     def _init_counters(self):
         """Счётчики и буферы в памяти: inbox, Ring, лимиты, баны,
         медиа-индекс. Перенос дословный из __init__."""
-        self.inbox = []             # принятые сообщения (list, порядок)
-        self.cursor = 0             # позиция прочитанного (двигают poll/
+        self._inbox.inbox = []             # принятые сообщения (list, порядок)
+        self._inbox.cursor = 0             # позиция прочитанного (двигают poll/
                                     # wait и харнес по завершённым ходам,
                                     # п100 — «прочитано» = обработано)
-        self.sent_lines = 0         # метка ответа (send/skip)
-        self.inbox_bytes = 0        # приблизительный объём inbox (байты)
-        self.received = 0
-        self.dropped = 0
-        self.harness_dropped = 0  # п52: отброшено переполненной
+        self._inbox.sent_lines = 0         # метка ответа (send/skip)
+        self._inbox.inbox_bytes = 0        # приблизительный объём inbox (байты)
+        self._inbox.received = 0
+        self._inbox.dropped = 0
+        self._inbox.harness_dropped = 0  # п52: отброшено переполненной
                                   # очереди харнеса (счётчик — agent
                                   # status; уведомление — в чат)
-        self.fails = 0
-        self.raw_ring = deque(maxlen=RAW_RING)   # сырые апдейты (tail)
-        self.last_error = None
-        self.empty = 0              # подряд пустых опросов (демо-останов)
-        self.hacks = {}             # author_id → число попыток
-        self.banned = set()         # author_id, превысившие порог
-        self.spam_windows = {}      # п20: author_id → deque меток (окно 60 с)
-        self.spam_drops = {}        # п20: author_id → число отброшенных лимитом
-        self.strangers = {}         # author_id → {'name', 'first_seen'}
-        self.stranger_ok = set()    # временно разрешённые писать
-        self.media_index = {}       # «chat:message_id» → file_id (download)
-        self.sent_log = deque(maxlen=SENT_LOG_CAP)  # исходящие (п43)
-        self.interrupt = False      # флаг прерывания (стоп-слово админа)
-        self.interrupt_info = None  # подробности последнего прерывания
+        self._counters.fails = 0
+        self._counters.raw_ring = deque(maxlen=RAW_RING)   # сырые апдейты (tail)
+        self._counters.last_error = None
+        self._counters.empty = 0              # подряд пустых опросов (демо-останов)
+        self._guards.hacks = {}             # author_id → число попыток
+        self._guards.banned = set()         # author_id, превысившие порог
+        self._guards.spam_windows = {}      # п20: author_id → deque меток (окно 60 с)
+        self._guards.spam_drops = {}        # п20: author_id → число отброшенных лимитом
+        self._guards.strangers = {}         # author_id → {'name', 'first_seen'}
+        self._guards.stranger_ok = set()    # временно разрешённые писать
+        self._counters.media_index = {}       # «chat:message_id» → file_id (download)
+        self._store.sent_log = deque(maxlen=SENT_LOG_CAP)  # исходящие (п43)
+        self._ui.interrupt = False      # флаг прерывания (стоп-слово админа)
+        self._ui.interrupt_info = None  # подробности последнего прерывания
 
     def _init_persistence(self):
         """Персистентное хранилище: снимки файлов, история чата,
@@ -319,7 +319,7 @@ class LifecycleMixin:
         # write/edit фиксируют прежнюю версию, snapshots/revert —
         # инструменты модели. Чистка TTL — на старте (снимки на диске
         # переживают рестарт; harness выключен — хранилище не нужно).
-        self.snapshots = None
+        self._store.snapshots = None
         # История чата (HARNESS.md «Персистентная история чата»,
         # решение владельца 2026-12-19): SQLite-аудит переписки рядом
         # с конфигом (прецедент harness.session); запись — в
@@ -328,28 +328,28 @@ class LifecycleMixin:
         # собственные сообщения); читатель — LLM (инструмент
         # chat_history, фаза 2). None — харнес выключен (гейт
         # harness_enabled: пишем только когда есть читатель)
-        self._chathistory = None
+        self._store._chathistory = None
         # Планировщик заданий (п29 v1): персистентное хранилище —
         # таблица schedule в реестре runtime.db (п108.2); _schedule_tick
         # в главном цикле отправляет наступившие тексты в чат. Задания
         # создаются CLI (agent schedule); действие «задача для харнеса»
         # — v2 (план HARNESS.md).
-        self.scheduler = None
+        self._store.scheduler = None
         if self.cfg.harness_enabled:
-            self.snapshots = file_snapshots.make_store(self.cfg)
+            self._store.snapshots = file_snapshots.make_store(self.cfg)
             try:
-                self.snapshots.cleanup()
+                self._store.snapshots.cleanup()
             except Exception as e:      # страховка: чистка не роняет старт
                 self.log.warning('снимки: чистка при старте не удалась: %s',
                                  e)
-            self.scheduler = scheduler_mod.make_scheduler(self.cfg)
+            self._store.scheduler = scheduler_mod.make_scheduler(self.cfg)
             # Файл истории: chat_history_path из конфига или дефолт
             # рядом с конфигом (относительный путь разрешается от
             # каталога конфига — Config.harness_chat_history_path)
             ch_file = (self.cfg.harness_chat_history_path
                        or str(Path(self.cfg.path).parent
                               / 'chat_history.db'))
-            self._chathistory = chathistory.ChatHistoryStore(
+            self._store._chathistory = chathistory.ChatHistoryStore(
                 ch_file,
                 per_chat_limit=self.cfg.harness_chat_history_limit,
                 max_bytes=self.cfg.harness_chat_history_max_mb * 1024
@@ -365,37 +365,37 @@ class LifecycleMixin:
         # последовательная — порядок сообщений чата важен). Сессии
         # персистентны: файл harness.session рядом с конфигом — история
         # переживает рестарт (фазы 14–15, дополнение 4 HARNESS.md).
-        self.harness = None
-        self._harness_q = None
+        self._core.harness = None
+        self._turn._harness_q = None
         # Voice-воркер (п55.4, решение владельца 2026-12-26): очередь +
         # поток (стартует в run()): распознавание голосовых — вне
         # главного цикла опроса; очередь живёт столько же, сколько демон
-        self._voice_q = queue.Queue()
+        self._core._voice_q = queue.Queue()
         # Счётчики токенов (п92 → реестр: meta harness_usage в
         # runtime.db): момент последнего периодического сохранения
         # (первый тик — через интервал)
-        self._last_counter_save = time.time()
+        self._store._last_counter_save = time.time()
         # MCP (HARNESS.md «MCP: план поддержки», фаза 3): менеджер
         # настроенных stdio-серверов; None — харнес выключен или
         # серверов нет
-        self._mcp = None
+        self._core._mcp = None
         # Картинки текущего хода (п58.2): [{'name', 'mime', 'data',
         # 'message_id'}] — байты в памяти для save_media; на диск
         # автоматически ничего не пишется (п58.1), запись — только по
         # явному вызову модели. Сброс — в начале каждого хода
         # (_harness_images) и после хода (_harness_answer).
-        self._harness_media = []
+        self._turn_ctx._harness_media = []
         # Запись текущего хода (п58.3): для save_media — цель ответа
         # (reply_to): админ присылает картинку в одном сообщении, а
         # «сохрани на диск» отвечает на него отдельным.
-        self._harness_msg = None
+        self._turn_ctx._harness_msg = None
         # Имена бота для гейта адресации в группах (п68): кешируются
         # при первом групповом сообщении (getMe); None — ещё не
         # получены (сбой — повторная попытка на следующем сообщении)
-        self._bot_names_cache = None
+        self._core._bot_names_cache = None
         # Ответ getMe для истории исходящих (фаза 3): id + имя
         # автора; None — ещё не получен (сбой — повтор на отправке)
-        self._bot_me = None
+        self._core._bot_me = None
 
     def _init_runtime(self):
         """Реестр рантайм-данных (п108.2): восстановление банов/
@@ -419,7 +419,7 @@ class LifecycleMixin:
         продолжаем сидеть). Перенос дословный из run. Возврат
         (ups, err)."""
         try:
-            return self.api.get_updates(offset=self.offset, timeout=2,
+            return self.api.get_updates(offset=self._counters.offset, timeout=2,
                                         limit=100, socket_timeout=5,
                                         allowed_updates=ALLOWED_UPDATES), None
         except TelegramError as e:
@@ -432,11 +432,11 @@ class LifecycleMixin:
         перенос дословный из run. Возврат True — демо остановлено
         (break из цикла)."""
         if new:
-            self.empty = 0
+            self._counters.empty = 0
             return False
-        self.empty += 1
-        if self.ctx.demo and self.empty >= 2:
-            self._stop_reason = 'демо: апдейты закончились'
+        self._counters.empty += 1
+        if self.ctx.demo and self._counters.empty >= 2:
+            self._restart._stop_reason = 'демо: апдейты закончились'
             return True
         return False
 
@@ -462,9 +462,9 @@ class LifecycleMixin:
         from . import agentd
         detached = agentd.detached
         server_socket = agentd.server_socket
-        self._server = server_socket(self.cfg)
+        self._run._server = server_socket(self.cfg)
         threading.Thread(target=self._accept_loop, daemon=True).start()
-        if self.harness is not None:
+        if self._core.harness is not None:
             threading.Thread(target=self._harness_loop, daemon=True).start()
             self.log.info('harness: включён модель=%s лимит_итераций=%s',
                           self.cfg.harness_model, self.cfg.harness_max_iters)
@@ -475,33 +475,33 @@ class LifecycleMixin:
         # опроса не блокируется)
         threading.Thread(target=self._voice_transcript_loop,
                          daemon=True).start()
-        if self._user_state == 'connecting':
+        if self._user._user_state == 'connecting':
             # Dual-режим (USER_ASISTANCE.md §9): user-клиент в фоне —
             # сеть не блокирует запуск бота
-            self._user_thread = threading.Thread(
+            self._user._user_thread = threading.Thread(
                 target=self._user_login_start, daemon=True)
-            self._user_thread.start()
+            self._user._user_thread.start()
         receipt = {'ok': True, 'serving': True, 'pid': os.getpid(),
-                   'mode': self.mode,
+                   'mode': self._run.mode,
                    'detached': detached(), 'port': self.cfg.agent_port}
-        if self.filt_allow:
-            receipt['allow'] = sorted(self.filt_allow)
-        if self.owner_id:
-            receipt['owner_id'] = self.owner_id
+        if self._run.filt_allow:
+            receipt['allow'] = sorted(self._run.filt_allow)
+        if self._run.owner_id:
+            receipt['owner_id'] = self._run.owner_id
         _agent_out(receipt)
         sys.stdout.flush()
         self.log.info('демон: старт pid=%s v%s тип=%s mode=%s allow=%s '
                       'owner_id=%s порт=%s', os.getpid(), __version__,
-                      'перезапуск (замена)' if self._restart_report_from
+                      'перезапуск (замена)' if self._restart._restart_report_from
                       else 'запуск',
-                      self.mode, receipt.get('allow'),
-                      self.owner_id, self.cfg.agent_port)
+                      self._run.mode, receipt.get('allow'),
+                      self._run.owner_id, self.cfg.agent_port)
         # Меню команд бота (решение владельца 2026-12-22: ручной
         # setcommands удалён — меню пушится автоматически на каждом
         # старте); в фоне — сеть не блокирует старт (прецедент
         # _report_restart ниже)
         threading.Thread(target=self._push_bot_menu, daemon=True).start()
-        if self._restart_report_from:
+        if self._restart._restart_report_from:
             # Отчёт о перезапуске (фича 2026-12-22): в фоне — сеть не
             # блокирует старт главного цикла; сбой — warning в лог
             threading.Thread(target=self._report_restart,
@@ -525,7 +525,7 @@ class LifecycleMixin:
                 if ups is not None:
                     try:
                         new = self._process_updates(ups)
-                        self.fails, self.last_error = 0, None
+                        self._counters.fails, self._counters.last_error = 0, None
                         if self._poll_count_empty(new):
                             break  # демо: апдейты закончились
                         continue
@@ -535,26 +535,26 @@ class LifecycleMixin:
                 # backoff и повтор; состояние отказа видно в agent status
                 self._fail(err)
         except KeyboardInterrupt:
-            self._stop_reason = 'Ctrl+C'
+            self._restart._stop_reason = 'Ctrl+C'
         finally:
             self.shutdown()
-        _agent_out({'ok': True, 'stopped': True, 'received': self.received,
-                    'dropped': self.dropped,
-                    'harness_dropped': self.harness_dropped,
-                    'strangers': len(self.strangers)})
+        _agent_out({'ok': True, 'stopped': True, 'received': self._inbox.received,
+                    'dropped': self._inbox.dropped,
+                    'harness_dropped': self._inbox.harness_dropped,
+                    'strangers': len(self._guards.strangers)})
 
     def shutdown(self, reason=None):
         """Закрыть сокет демона (файлов сессии больше нет).
         reason — причина для журнала (по умолчанию — поставленная
         триггером: команда stop / дренаж перезапуска / Ctrl+C /
         конец демо; пустая — «причина не указана»)."""
-        reason = reason or getattr(self, '_stop_reason', '') \
+        reason = reason or getattr(self._restart, '_stop_reason', '') \
             or 'причина не указана'
         self.stop_event.set()
         # Счётчики токенов (п92, владелец 2026-12-22): сохранить при
         # выключении (помимо периодического _counter_tick) — иначе
         # расход с последнего сохранения терялся бы
-        h = getattr(self, 'harness', None)
+        h = getattr(self._core, 'harness', None)
         if h is not None:
             h.persist_usage()
         # Offset апдейтов (п53 ч.2): сохранить при выключении (помимо
@@ -564,13 +564,13 @@ class LifecycleMixin:
         # MCP-дочки (HARNESS.md «MCP: план поддержки», фазы 3-4):
         # останавливаем до выхода — иначе сироты при дренаже/
         # рестарте (паттерн — как у shell-инструмента)
-        mcp = getattr(self, '_mcp', None)
+        mcp = getattr(self._core, '_mcp', None)
         if mcp is not None:
             mcp.stop_all()
         # Dual-режим (USER_ASISTANCE.md §9): закрыть user-клиент — сессия
         # персистится, session-файл освобождён (инвариант одного
         # владельца: CLI user login/logout — при остановленном демоне)
-        uapi = getattr(self, 'user_api', None)
+        uapi = getattr(self._user, 'user_api', None)
         if uapi is not None:
             try:
                 uapi.close()
@@ -578,14 +578,14 @@ class LifecycleMixin:
                 pass    # остановка не должна падать
             self.log.info('демон: user-клиент закрыт')
         try:
-            if self._server is not None:
-                self._server.close()
+            if self._run._server is not None:
+                self._run._server.close()
         except OSError:
             pass
         self.log.info('демон: стоп причина=%s received=%s dropped=%s '
                       'harness_dropped=%s strangers=%s', reason,
-                      self.received, self.dropped, self.harness_dropped,
-                      len(self.strangers))
+                      self._inbox.received, self._inbox.dropped, self._inbox.harness_dropped,
+                      len(self._guards.strangers))
 
     def _resolve_forward_source(self, d):
         """Источник пересылки (запрос владельца 2026-12-22; фикс
@@ -610,7 +610,7 @@ class LifecycleMixin:
         if d.get('chat_type') == 'private':
             self._resolve_forward_private_mirror(d)
             return
-        api = self.user_api
+        api = self._user.user_api
         if api is None:
             d['forward_source'] = 'не определён'
             return
@@ -664,7 +664,7 @@ class LifecycleMixin:
         угадывает). Успех: forward_chat/forward_mid; автор — из записи
         зеркала (автор ОРИГИНАЛА; Bot API forward_author при hidden_user
         недостоверен — показывал имя переславшего), перезаписывает его."""
-        store = getattr(self, '_chathistory', None)
+        store = getattr(self._store, '_chathistory', None)
         fdate = d.get('forward_date')
         text = d.get('text')
         media = d.get('media')
@@ -734,11 +734,11 @@ class LifecycleMixin:
         if not (cnt_lim or mb_lim):
             return True
         if cnt_lim:
-            unread = max(0, len(self.inbox)
-                         - min(self.cursor, len(self.inbox)))
+            unread = max(0, len(self._inbox.inbox)
+                         - min(self._inbox.cursor, len(self._inbox.inbox)))
             if unread >= cnt_lim:
                 return False
-        if mb_lim and self.inbox_bytes + line_b > mb_lim * 1024 * 1024:
+        if mb_lim and self._inbox.inbox_bytes + line_b > mb_lim * 1024 * 1024:
             return False
         return True
 
@@ -755,9 +755,9 @@ class LifecycleMixin:
             return True
         now = time.time()
         with self.lock:
-            win = self.spam_windows.get(author)
+            win = self._guards.spam_windows.get(author)
             if win is None:
-                win = self.spam_windows[author] = deque()
+                win = self._guards.spam_windows[author] = deque()
             while win and now - win[0] >= 60.0:
                 win.popleft()
             if len(win) >= limit:
@@ -799,26 +799,26 @@ class LifecycleMixin:
         with self.lock:
             # getattr: голые демоны тестов (__new__ без __init__) —
             # атрибут harness есть только у реального демона
-            active = (getattr(self, 'harness', None) is None
-                      and len(self.inbox) > self.sent_lines
-                      and self.cursor > self.sent_lines)
+            active = (getattr(self._core, 'harness', None) is None
+                      and len(self._inbox.inbox) > self._inbox.sent_lines
+                      and self._inbox.cursor > self._inbox.sent_lines)
             chats = []
             if active:
-                for m in self.inbox[self.sent_lines:]:
+                for m in self._inbox.inbox[self._inbox.sent_lines:]:
                     cid = m.get('chat_id')
                     if cid is not None and cid not in chats:
                         chats.append(cid)
         now = time.time()
         if not active:
-            self.tk['since'] = None
+            self._ui.tk['since'] = None
             return
-        if self.tk['since'] is None:
-            self.tk['since'] = now
-        if now - self.tk['since'] >= AGENT_TYPING_CAP:
+        if self._ui.tk['since'] is None:
+            self._ui.tk['since'] = now
+        if now - self._ui.tk['since'] >= AGENT_TYPING_CAP:
             return
-        if now - self.tk['last_fire'] < AGENT_TYPING_REFRESH:
+        if now - self._ui.tk['last_fire'] < AGENT_TYPING_REFRESH:
             return
-        self.tk['last_fire'] = now
+        self._ui.tk['last_fire'] = now
         for cid in chats:
             try:
                 self.api.send_chat_action(cid)
@@ -835,7 +835,7 @@ class LifecycleMixin:
         (п108.2): синхронизация после тика с изменениями."""
         now = time.time()
         with self.lock:
-            todo = [r for r in self.queue
+            todo = [r for r in self._run.queue
                     if not r.get('error') and r.get('send_at', 0) <= now]
         done = set()
         changed = False
@@ -869,7 +869,7 @@ class LifecycleMixin:
         if done or changed:
             with self.lock:
                 if done:
-                    self.queue = [r for r in self.queue
+                    self._run.queue = [r for r in self._run.queue
                                   if id(r) not in done]
                 self._rt_save_queue()
 
@@ -890,10 +890,10 @@ class LifecycleMixin:
         (TTL-чистка в планировщике), сбой — задание остаётся активным
         (разовое повторится на следующем тике; интервал — when уже
         сдвинут, повтор через интервал, не шквал)."""
-        if self.scheduler is None:
+        if self._store.scheduler is None:
             return
         try:
-            fired = self.scheduler.tick()
+            fired = self._store.scheduler.tick()
         except Exception as e:
             self.log.error('планировщик: сбой тика: %s', e)
             return
@@ -907,7 +907,7 @@ class LifecycleMixin:
                 msg = self.api.send_message(
                     rec['chat'], self._md_text(marked, need_md),
                     **kwargs)
-                self.scheduler.confirm_delivered(rec['id'], True)
+                self._store.scheduler.confirm_delivered(rec['id'], True)
                 self._log_sent(rec['chat'], msg, marked, 'schedule')
                 self.log.info('планировщик: сработало задание %s '
                               'chat=%s', rec['id'], rec['chat'])
@@ -922,7 +922,7 @@ class LifecycleMixin:
                                      'found: чат, вероятно, удалён или '
                                      'бот исключён', rec['chat'])
                 try:
-                    self.scheduler.confirm_delivered(rec['id'], False)
+                    self._store.scheduler.confirm_delivered(rec['id'], False)
                 except Exception:
                     pass
 
@@ -932,16 +932,16 @@ class LifecycleMixin:
         (дефолт 30; 0 — выключено). Помимо shutdown: жёсткое
         убийство демона теряет расход с последнего сохранения —
         решение владельца принято осознанно."""
-        h = getattr(self, 'harness', None)
-        if h is None or h.usage_store is None:
+        h = getattr(self._core, 'harness', None)
+        if h is None or h._usage.usage_store is None:
             return
         interval = self.cfg.harness_counter_update_interval * 60
         if interval <= 0:
             return
         now = time.time()
-        if now - self._last_counter_save < interval:
+        if now - self._store._last_counter_save < interval:
             return
-        self._last_counter_save = now
+        self._store._last_counter_save = now
         h.persist_usage()
 
     def _schedule_task(self, rec):
@@ -961,22 +961,22 @@ class LifecycleMixin:
         создаётся только при harness_enabled — __init__) — страховка
         на случай расхождения гейтов."""
         text = SCHED_TASK_MARK + rec['text'] + _sched_late_note(rec)
-        if self.harness is None:
+        if self._core.harness is None:
             self.log.warning('планировщик: харнес выключен — задание-'
                              'задача %s уходит в чат как текст '
                              '(фолбэк)', rec['id'])
             kwargs, need_md = self._md_kwargs({})
             msg = self.api.send_message(
                 rec['chat'], self._md_text(text, need_md), **kwargs)
-            self.scheduler.confirm_delivered(rec['id'], True)
+            self._store.scheduler.confirm_delivered(rec['id'], True)
             self._log_sent(rec['chat'], msg, text, 'schedule')
             return
-        self._harness_q.put((str(rec['chat']), {
+        self._turn._harness_q.put((str(rec['chat']), {
             'text': text,
             'admin': True,
             'author_id': str(rec['chat']),   # ID — строки (2026-12-19)
             'message_id': None,
             'date': time.time()}))
-        self.scheduler.confirm_delivered(rec['id'], True)
+        self._store.scheduler.confirm_delivered(rec['id'], True)
         self.log.info('планировщик: задание-задача %s → очередь харнеса '
                       'чат=%s', rec['id'], rec['chat'])

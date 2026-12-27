@@ -293,26 +293,27 @@ def _mk4():
     """Голый демон (прецедент test_agentd _mk18/_mk26) + атрибуты п50:
     событие прерывания, ручка разрыва, флаг квитанции, cond."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    agentd._init_state(d)
     d.log = logging.getLogger('test_int')
-    d.owner_id = '42'
+    d._run.owner_id = '42'
     d.stop_event = threading.Event()
     d.lock = threading.RLock()
     d.cond = threading.Condition(d.lock)
-    d.interrupt = False
-    d.interrupt_info = None
-    d._harness_busy = False
-    d._merge_window = 0.0
-    d._harness_turn_chat = None
-    d._harness_steer = {}
-    d._harness_chat = None
-    d._harness_stop = threading.Event()
-    d._harness_abort = None
-    d.sent_log = []
-    d.queue = []
+    d._ui.interrupt = False
+    d._ui.interrupt_info = None
+    d._turn._harness_busy = False
+    d._ui._merge_window = 0.0
+    d._turn._harness_turn_chat = None
+    d._turn._harness_steer = {}
+    d._turn_ctx._harness_chat = None
+    d._turn._harness_stop = threading.Event()
+    d._turn._harness_abort = None
+    d._store.sent_log = []
+    d._run.queue = []
     d.cfg = SimpleNamespace(send_md=False,
                             harness_steer=False)
     d.api = _Api4()
-    d.harness = None
+    d._core.harness = None
     return d
 
 
@@ -320,17 +321,17 @@ def _mk4():
 # хода (решение владельца: прерывание не трогает чужой ход); флаг
 # квитанции poll/wait поднимается как обычно
 d = _mk4()
-d.harness = Harness(FakeLLM([text_resp('ок')]))   # харнес включён
-d._harness_turn_chat = '100'
+d._core.harness = Harness(FakeLLM([text_resp('ок')]))   # харнес включён
+d._turn._harness_turn_chat = '100'
 d._check_interrupt({'text': '/stop', 'chat_id': '200', 'message_id': 1,
                     'author_id': '42'})
-check('scoping: чужой чат — флаг квитанции поднят', d.interrupt is True)
+check('scoping: чужой чат — флаг квитанции поднят', d._ui.interrupt is True)
 check('scoping: чужой чат — событие не установлено',
-      not d._harness_stop.is_set())
-check('scoping: подробности — chat_id', d.interrupt_info['chat_id'] == '200')
+      not d._turn._harness_stop.is_set())
+check('scoping: подробности — chat_id', d._ui.interrupt_info['chat_id'] == '200')
 d._check_interrupt({'text': '/stop плиз', 'chat_id': '100',
                     'message_id': 2, 'author_id': '42'})
-check('scoping: чат хода — событие установлено', d._harness_stop.is_set())
+check('scoping: чат хода — событие установлено', d._turn._harness_stop.is_set())
 check('scoping: _harness_interrupted — True', d._harness_interrupted())
 
 # 4b. Нет активного хода: флаг поднимается, событие не ставится
@@ -338,8 +339,8 @@ check('scoping: _harness_interrupted — True', d._harness_interrupted())
 d = _mk4()
 d._check_interrupt({'text': '/stop', 'chat_id': '100', 'message_id': 1,
                     'author_id': '42'})
-check('без хода: флаг поднят', d.interrupt is True)
-check('без хода: событие не установлено', not d._harness_stop.is_set())
+check('без хода: флаг поднят', d._ui.interrupt is True)
+check('без хода: событие не установлено', not d._turn._harness_stop.is_set())
 
 # 4c. Решение владельца 2026-12-22: /stop пользователя в ЛИЧНОМ
 # чате работает — жёсткое прерывание (chat-scoped), БЕЗ soft-флага
@@ -355,42 +356,42 @@ def _gate4c(d, rec):
 
 
 d = _mk4()
-d.harness = Harness(FakeLLM([text_resp('ок')]))   # харнес включён
-d._harness_turn_chat = '100'
+d._core.harness = Harness(FakeLLM([text_resp('ок')]))   # харнес включён
+d._turn._harness_turn_chat = '100'
 rec = {'text': '/stop', 'chat_id': '100', 'message_id': 3,
        'author_id': '777', 'chat_type': 'private'}
-rec['admin'] = rec['author_id'] == d.owner_id   # строка _process_updates
+rec['admin'] = rec['author_id'] == d._run.owner_id   # строка _process_updates
 _gate4c(d, rec)
 check('пользователь: личный чат — событие установлено',
-      d._harness_stop.is_set())
+      d._turn._harness_stop.is_set())
 check('пользователь: личный чат — soft-флаг не поднят',
-      d.interrupt is False)
+      d._ui.interrupt is False)
 # группа — не-админ не доходит до _check_interrupt (как раньше)
 d = _mk4()
-d.harness = Harness(FakeLLM([text_resp('ок')]))
-d._harness_turn_chat = '100'
+d._core.harness = Harness(FakeLLM([text_resp('ок')]))
+d._turn._harness_turn_chat = '100'
 rec = {'text': '/stop', 'chat_id': '100', 'message_id': 4,
        'author_id': '777', 'chat_type': 'group'}
-rec['admin'] = rec['author_id'] == d.owner_id
+rec['admin'] = rec['author_id'] == d._run.owner_id
 _gate4c(d, rec)
 check('пользователь: группа — событие не установлено',
-      not d._harness_stop.is_set())
-check('пользователь: группа — флаг не поднят', d.interrupt is False)
+      not d._turn._harness_stop.is_set())
+check('пользователь: группа — флаг не поднят', d._ui.interrupt is False)
 
 # 4d. Ручка разрыва: /stop чата хода fire'ит LLMAbort сессии; чужой
 # чат — не fire'ит
 d = _mk4()
-d.harness = Harness(FakeLLM([text_resp('ок')]))   # харнес включён
+d._core.harness = Harness(FakeLLM([text_resp('ок')]))   # харнес включён
 ab4 = LLMAbort()
-d._harness_abort = ab4
-d._harness_turn_chat = '100'
+d._turn._harness_abort = ab4
+d._turn._harness_turn_chat = '100'
 d._check_interrupt({'text': '/stop', 'chat_id': '100', 'message_id': 4,
                     'author_id': '42'})
 check('abort: fire при /stop чата хода', ab4.fired is True)
 d = _mk4()
 ab5 = LLMAbort()
-d._harness_abort = ab5
-d._harness_turn_chat = '100'
+d._turn._harness_abort = ab5
+d._turn._harness_turn_chat = '100'
 d._check_interrupt({'text': '/stop', 'chat_id': '200', 'message_id': 5,
                     'author_id': '42'})
 check('abort: чужой чат — fire не случился', ab5.fired is False)
@@ -411,7 +412,7 @@ def on_call4e(n):
 
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'f', 'arguments': {}}]),
                text_resp('не должно дойти')], on_call=on_call4e)
-d.harness = Harness(llm, executor=lambda n, a: 'ok',
+d._core.harness = Harness(llm, executor=lambda n, a: 'ok',
                     interrupt_check=d._harness_interrupted)
 d._harness_turn('100', {'message_id': 6, 'text': 'сделай', 'admin': True,
                         'author_id': '42', 'ask_slot': slot})
@@ -424,18 +425,18 @@ check('ход: ask-слот получил результат',
       slot['done'].is_set()
       and (slot['result'] or {}).get('text', '').startswith('⏹'))
 check('ход: история откачена',
-      d.harness.sessions.get('100').history == [])
-check('ход: флаг хода снят', d._harness_turn_chat is None)
+      d._core.harness.sessions.get('100').history == [])
+check('ход: флаг хода снят', d._turn._harness_turn_chat is None)
 
 # 4f. Сброс в начале хода: протухшие событие и ручка очищены — ход
 # проходит с чистого листа
 d = _mk4()
 ab6 = LLMAbort()
 ab6.fire()
-d._harness_abort = ab6
-d._harness_stop.set()
+d._turn._harness_abort = ab6
+d._turn._harness_stop.set()
 llm = FakeLLM([text_resp('ок')])
-d.harness = Harness(llm, interrupt_check=d._harness_interrupted)
+d._core.harness = Harness(llm, interrupt_check=d._harness_interrupted)
 d._harness_turn('100', {'message_id': 8, 'text': 'свежий', 'admin': True,
                         'author_id': '42'})
 check('сброс: протухшее событие очищено — ход прошёл до конца',

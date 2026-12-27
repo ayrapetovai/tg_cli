@@ -242,18 +242,18 @@ names = {s['function']['name'] for s in agentd.HARNESS_TOOL_SCHEMAS}
 check('демон: схемы snapshots/revert в наборе',
       {'snapshots', 'revert'} <= names)
 check('демон: store создан при включённом харнесe',
-      isinstance(d.snapshots, SnapshotStore))
+      isinstance(d._store.snapshots, SnapshotStore))
 check('демон: хранилище рядом с конфигом',
-      str(d.snapshots.root).endswith('file_snapshots'))
+      str(d._store.snapshots.root).endswith('file_snapshots'))
 check('белый список: snapshots/revert доступны модели',
       {'snapshots', 'revert'} <= agentd.HARNESS_TOOL_NAMES
       and {'snapshots', 'revert'} <= harness_tools.TOOL_NAMES)
-d._harness_chat = '100'
+d._turn_ctx._harness_chat = '100'
 Path(WD, 'd.txt').write_text('before\n', encoding='utf-8')
 r = d._harness_tool('edit', {'path': 'd.txt', 'oldString': 'before',
                              'newString': 'after'})
 check('диспетч: edit через _harness_tool — снимок сделан',
-      '(snapshot' in r and d.snapshots.list_snapshots(
+      '(snapshot' in r and d._store.snapshots.list_snapshots(
           os.path.join(WD, 'd.txt')))
 r = d._harness_tool('revert', {'path': 'd.txt'})
 check('диспетч: revert через _harness_tool',

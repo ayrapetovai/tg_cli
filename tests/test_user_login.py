@@ -143,11 +143,11 @@ except CommandError as e:
           'api_id' in str(e))
 
 d = make_daemon(user_login=True)
-check('демон: enabled — состояние connecting', d._user_state == 'connecting')
+check('демон: enabled — состояние connecting', d._user._user_state == 'connecting')
 check('демон: enabled — user_api не строится в __init__ (фон в run())',
-      d.user_api is None and d._user_thread is None)
+      d._user.user_api is None and d._user._user_thread is None)
 d = make_daemon(user_login=False)
-check('демон: выключен — состояние disabled', d._user_state == 'disabled')
+check('демон: выключен — состояние disabled', d._user._user_state == 'disabled')
 
 # 3. Попытка подключения: три состояния -----------------------------------------
 
@@ -159,12 +159,12 @@ try:
     d = make_daemon(user_login=True)
     state = d._user_login_attempt()
     check('попытка: сессия валидна — connected',
-          state == 'connected' and d._user_state == 'connected')
-    check('попытка: connected — user_api удерживается', d.user_api is not None)
+          state == 'connected' and d._user._user_state == 'connected')
+    check('попытка: connected — user_api удерживается', d._user.user_api is not None)
     check('попытка: connected — id/имя в _user_info',
-          (d._user_info or {}).get('id') == 777
-          and d._user_info.get('first_name') == 'Тест')
-    fake = d.user_api
+          (d._user._user_info or {}).get('id') == 777
+          and d._user._user_info.get('first_name') == 'Тест')
+    fake = d._user.user_api
     check('попытка: путь сессии — каталог конфига/user.session',
           str(fake.args[0]).endswith(str(Path(config.path).parent
                                          / 'user.session')))
@@ -179,18 +179,18 @@ try:
     d = make_daemon(user_login=True)
     state = d._user_login_attempt()
     check('попытка: сессия невалидна — awaiting_login',
-          state == 'awaiting_login' and d._user_state == 'awaiting_login')
+          state == 'awaiting_login' and d._user._user_state == 'awaiting_login')
     inst = FakeUserApi.instances[-1]
     check('попытка: awaiting_login — клиент закрыт (файл освобождён)',
           inst.closed)
     check('попытка: awaiting_login — user_api не удерживается',
-          d.user_api is None and d._user_info is None)
+          d._user.user_api is None and d._user._user_info is None)
 
     CONTROL['exc'] = RuntimeError('нет сети')
     d = make_daemon(user_login=True)
     state = d._user_login_attempt()
     check('попытка: сбой — error + текст',
-          state == 'error' and 'нет сети' in (d._user_error or ''))
+          state == 'error' and 'нет сети' in (d._user._user_error or ''))
     inst = FakeUserApi.instances[-1]
     check('попытка: сбой — клиент закрыт', inst.closed)
 
@@ -208,7 +208,7 @@ try:
         t.join(timeout=5)
         check('старт: повтор при error (>=2 попыток за 0.3 с)',
               len(FakeUserApi.instances) - n0 >= 2)
-        check('старт: состояние — error', d._user_state == 'error')
+        check('старт: состояние — error', d._user._user_state == 'error')
     finally:
         agentd.USER_LOGIN_RETRY_SEC = _orig_retry
 finally:
@@ -228,15 +228,15 @@ try:
     CONTROL['authorized'] = True
     d = make_daemon(user_login=True)
     d._user_login_attempt()
-    fake = d.user_api
+    fake = d._user.user_api
     fake._queue.put('x')
     fake._queue.put('y')
     fake._queue.put('z')
     n = d._user_drain_once()
     check('демон: дренаж — вернул число', n == 3)
-    check('демон: дренаж — счётчик накоплен', d._user_drained == 3)
+    check('демон: дренаж — счётчик накоплен', d._user._user_drained == 3)
     check('демон: дренаж — очередь пуста', fake._queue.empty())
-    d.user_api = None
+    d._user.user_api = None
     check('демон: дренаж без клиента — 0', d._user_drain_once() == 0)
 finally:
     agentd.UserApi = _orig_user_api
@@ -284,7 +284,7 @@ try:
     CONTROL['authorized'] = True
     d = make_daemon(user_login=True)
     d._user_login_attempt()
-    fake = d.user_api
+    fake = d._user.user_api
     d.shutdown()
     check('остановка: user-клиент закрыт', fake.closed)
 finally:
@@ -296,7 +296,7 @@ ctx.demo = True
 try:
     d = make_daemon(user_login=True)
     check('демо: состояние disabled (клиент не поднимается)',
-          d._user_state == 'disabled')
+          d._user._user_state == 'disabled')
 finally:
     ctx.demo = False
 

@@ -107,6 +107,11 @@ from .agentd_interaction import (DAEMON_COMMANDS, STOP_COMMANDS,
                                  InteractionMixin)
 from .agentd_lifecycle import LifecycleMixin
 from .agentd_ops import OpsMixin
+# Холдеры состояния демона (п154 R0902): _init_state создаёт 11
+# холдеров; классы — для аннотаций полей демона (E1101); реэкспорт —
+# agentd._init_state для стабов тестов.
+from .agentd_state import (_Core, _Counters, _Guards, _Inbox, _Restart, _Run,
+                            _Store, _Turn, _TurnCtx, _Ui, _User, _init_state)
 
 # ---- флаг detached-дочки (кеш и чтение; спавн — agentd_spawn.py) ------
 
@@ -157,15 +162,21 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
     # __init__) реестра нет — хелперы _rt_save_* — no-op.
     _rt = None
 
-    user_api = None
-    _user_state = 'disabled'  # disabled|connecting|connected|awaiting_login|error
-    _user_info = None         # {'id', 'first_name', 'username'}
-    _user_me = None           # get_me аккаунта (автор исход. от аккаунта)
-    _user_error = None        # текст последней ошибки (состояние error)
-    last_error = None
-    offset = None             # offset апдейтов (перекрывается _init_offset)
-    _offset_logged = False
-    _stop_reason = ''
+    # Холдеры состояния демона (п154 R0902): создаются модульной
+    # функцией _init_state (agentd_state) — присваивания вне тела
+    # класса R0902 не считают; голые аннотации дают pylint тип поля
+    # (E1101) и в бюджет атрибутов не входят (проверено эмпирически).
+    _run: _Run
+    _user: _User
+    _inbox: _Inbox
+    _counters: _Counters
+    _guards: _Guards
+    _restart: _Restart
+    _turn: _Turn
+    _turn_ctx: _TurnCtx
+    _core: _Core
+    _store: _Store
+    _ui: _Ui
 
     def __init__(self, ctx, filt_allow, mode, offset=None,
                  restart_report_from=None, restart_continue_chat=None):
@@ -181,11 +192,14 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # SimpleNamespace-фикстуры без bot_api. Строим сразу: ошибка
         # токена — на старте.
         self.api = getattr(ctx, 'bot_api', None) or ctx.api
-        self.filt_allow = filt_allow
-        self.mode = mode
+        # Холдеры состояния демона (п154 R0902): создаются до первой
+        # записи в поля холдеров (filt_allow/mode/owner_id ниже).
+        _init_state(self)
+        self._run.filt_allow = filt_allow
+        self._run.mode = mode
         # ID владельца (строка или None; п107 — одно значение,
         # п109 — имя owner_id)
-        self.owner_id = self.cfg.owner_id
+        self._run.owner_id = self.cfg.owner_id
         self.log = _get_log()
         # Offset апдейтов из реестра (или явный аргумент): перенос
         # дословный в _init_offset
@@ -214,29 +228,29 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # ({'kind', 'chat', 'event', 'result'}); ставит воркер
         # (_confirm_request), резолвит поток опроса (_confirm_resolve),
         # снимает жёсткий /stop (_confirm_cancel)
-        self._confirm = None
+        self._ui._confirm = None
         # Реестр опросных клавиатур (п119, решение владельца
         # 2026-12-25): (chat_id, message_id) сообщений с inline-
         # кнопками от send-тула модели; ответ на опрос (нажатие
         # кнопки или текст-ответ) гасит клавиатуру
         # (_drop_poll_kbd). В памяти (рестарт — клавиатура
         # останется, harmless); потолок — OpsMixin._POLL_KB_CAP
-        self._poll_kb = {}
+        self._ui._poll_kb = {}
         # Кэш человекочитаемых имён чатов для уведомлений (п95):
         # str(chat_id) → имя | None (отказ тоже кэшируется)
-        self._chat_labels = {}
+        self._ui._chat_labels = {}
         # п64: окно объединения сообщений (сек; 0 — выключено)
-        self._merge_window = float(self.cfg.harness_merge_window)
+        self._ui._merge_window = float(self.cfg.harness_merge_window)
         # Счётчики и буферы в памяти: перенос дословный в _init_counters
         self._init_counters()
         # Рабочая директория харнеса (п56.2): живёт в LLM-сессии
         # (Session.workdir), меняется инструментом cd (только админ) —
         # сессии изолированы; см. _harness_cwd()/_harness_session().
 
-        self.queue = []             # очередь отложенной отправки
-        self.tk = {'last_fire': 0.0, 'since': None}
-        self.started = time.time()
-        self._server = None
+        self._run.queue = []             # очередь отложенной отправки
+        self._ui.tk = {'last_fire': 0.0, 'since': None}
+        self._run.started = time.time()
+        self._run._server = None
         # Персистентное хранилище (снимки, история чата, планировщик):
         # перенос дословный в _init_persistence
         self._init_persistence()
@@ -259,21 +273,21 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         Вызов — под self.lock (полное состояние таблиц)."""
         rt = getattr(self, '_rt', None)
         if rt is not None:
-            rt.sync_hacks(self.hacks, self.banned)
+            rt.sync_hacks(self._guards.hacks, self._guards.banned)
 
     def _rt_save_strangers(self):
         """Синхронизировать незнакомцев/разрешения в реестр (нет
         реестра — no-op). Вызов — под self.lock."""
         rt = getattr(self, '_rt', None)
         if rt is not None:
-            rt.sync_strangers(self.strangers, self.stranger_ok)
+            rt.sync_strangers(self._guards.strangers, self._guards.stranger_ok)
 
     def _rt_save_queue(self):
         """Синхронизировать очередь отложенной отправки в реестр
         (нет реестра — no-op). Вызов — под self.lock."""
         rt = getattr(self, '_rt', None)
         if rt is not None:
-            rt.sync_queue(self.queue)
+            rt.sync_queue(self._run.queue)
 
     def _rt_restore(self):
         """Восстановить состояние демона из реестра на старте
@@ -293,11 +307,11 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                              'удалось: %s', e)
             return
         with self.lock:
-            self.hacks.update(hacks)
-            self.banned.update(banned)
-            self.strangers.update(strangers)
-            self.stranger_ok.update(allowed)
-            self.queue.extend(queued)
+            self._guards.hacks.update(hacks)
+            self._guards.banned.update(banned)
+            self._guards.strangers.update(strangers)
+            self._guards.stranger_ok.update(allowed)
+            self._run.queue.extend(queued)
         if banned or hacks or strangers or queued:
             self.log.info('демон: восстановлено из реестра: баны=%d '
                           '(хаков=%d), незнакомцев=%d (разрешено=%d), '
@@ -365,25 +379,25 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                     pass
             with self.lock:
                 msg = f'{type(e).__name__}: {e}'
-                if self._user_error != msg:
+                if self._user._user_error != msg:
                     self.log.warning('демон: user-клиент — сбой подключения: '
                                      '%s', msg)
-                self._user_state = 'error'
-                self._user_error = msg
+                self._user._user_state = 'error'
+                self._user._user_error = msg
             return 'error'
         me = api.get_me_quiet() if authorized else None
         with self.lock:
             if authorized:
-                self.user_api = api
-                self._user_info = ({'id': me['id'],
+                self._user.user_api = api
+                self._user._user_info = ({'id': me['id'],
                                     'first_name': me.get('first_name', ''),
                                     'username': me.get('username', '')}
                                    if me else None)
-                self._user_state = 'connected'
-                self._user_error = None
+                self._user._user_state = 'connected'
+                self._user._user_error = None
                 self.log.info('демон: user-клиент подключён (id=%s) — '
                               'dual-режим',
-                              (self._user_info or {}).get('id', '?'))
+                              (self._user._user_info or {}).get('id', '?'))
                 return 'connected'
             # Сессия пуста/невалидна: закрываем клиент (освобождаем
             # session-файл — инвариант одного владельца, §9.1) и живём
@@ -392,8 +406,8 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 api.close()
             except Exception:
                 pass
-            self._user_state = 'awaiting_login'
-            self._user_info = None
+            self._user._user_state = 'awaiting_login'
+            self._user._user_info = None
             self.log.info('демон: user_login_enabled задан, но сессия '
                           'отсутствует/невалидна — bot-only; логин: '
                           'agent stop → user login <телефон> → agent start')
@@ -409,7 +423,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # владельца: логин через CLI при остановленном демоне)
             self.stop_event.wait(USER_LOGIN_RETRY_SEC)
         with self.lock:
-            connected = self._user_state == 'connected'
+            connected = self._user._user_state == 'connected'
         if connected:
             threading.Thread(target=self._user_drain_loop,
                              daemon=True).start()
@@ -425,7 +439,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         for u in items:
             if isinstance(u, dict) and u.get('chat_action') is not None:
                 with self.lock:
-                    uid = (getattr(self, '_user_info', None)
+                    uid = (getattr(self._user, '_user_info', None)
                            or {}).get('id')
                 rec = _chat_action_log(u['chat_action'], uid)
                 if rec is not None:
@@ -481,7 +495,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         (условия API 1.4, п73.2); служебные _agent_msg отсеивает.
         Пропущенное за простой догоняет state sync.
         """
-        api = self.user_api
+        api = self._user.user_api
         if api is None:
             return 0
         try:
@@ -494,14 +508,14 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # п102: служебные события → журнал (_drain_log_actions,
         # перенос дословный)
         self._drain_log_actions(items)
-        ch = getattr(self, '_chathistory', None)
+        ch = getattr(self._store, '_chathistory', None)
         if (ch is not None
                 and getattr(self.cfg, 'harness_mirror_user_chats', True)):
             # зеркало user-чатов в историю (_drain_mirror_items,
             # перенос дословный)
             self._drain_mirror_items(items, ch)
         with self.lock:
-            self._user_drained += n
+            self._user._user_drained += n
         return n
 
     def _user_drain_loop(self):
@@ -516,12 +530,12 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
 
     def _fail(self, err):
         """Сбой опроса/обработки: не роняем сессию, backoff и повтор."""
-        self.fails += 1
-        self.last_error = (f'{type(err).__name__}: {err}' if err
+        self._counters.fails += 1
+        self._counters.last_error = (f'{type(err).__name__}: {err}' if err
                                     else 'неизвестный сбой')
-        self.log.error('демон: сбой #%s: %s', self.fails, self.last_error)
+        self.log.error('демон: сбой #%s: %s', self._counters.fails, self._counters.last_error)
         delay = min(AGENT_BACKOFF_CAP,
-                                AGENT_BACKOFF_BASE * 2 ** (self.fails - 1))
+                                AGENT_BACKOFF_BASE * 2 ** (self._counters.fails - 1))
         # 429: серверная пауза (п73.3) — не жать; stop_event проверка
         # в цикле ниже сохраняет отзывчивость к остановке
         ra = getattr(err, 'retry_after', None)
@@ -556,19 +570,19 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         выключении (shutdown)."""
         # getattr: голые демоны тестов (__new__ без __init__) —
         # паттерн _confirm_cancel
-        if not getattr(self, 'offset', 0):
+        if not getattr(self._counters, 'offset', 0):
             return
         store = getattr(getattr(self, 'cfg', None), 'runtime', None)
         if store is None:
             return
-        store.set_agentd_offset(self.offset)
+        store.set_agentd_offset(self._counters.offset)
         # Наблюдаемость (владелец 2026-12-22): первая запись за жизнь
         # демона — info; дальше молчим (каждая пачка — спам). getattr:
         # голые демоны тестов (__new__) — флаг может отсутствовать
-        if not getattr(self, '_offset_logged', False):
-            self._offset_logged = True
+        if not getattr(self._counters, '_offset_logged', False):
+            self._counters._offset_logged = True
             self.log.info('демон: offset сохранён: %d (реестр '
-                          'runtime.db)', self.offset)
+                          'runtime.db)', self._counters.offset)
 
     # ---- обработка апдейтов (главный поток) ------------------------------------
 
@@ -596,7 +610,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # сообщения забаненного автора молча отбрасываются: без
         # записи, без счётчиков, без логирования, без реакции
         # (нажатия его кнопок отвечаем — «крутилку» гасим)
-        if aid_s is not None and aid_s in self.banned:
+        if aid_s is not None and aid_s in self._guards.banned:
             return True
         # Белый список: filt_allow — ТОЛЬКО АВТОРЫ (решение
         # владельца 2026-12-19: чат-записи двери не открывают,
@@ -604,18 +618,18 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # автор»). Админы и временно разрешённые незнакомцы
         # проходят всегда — поэтому админ не может попасть в
         # список незнакомцев (запись ниже до админов не доходит)
-        if self.filt_allow is not None:
-            if not ((aid_s is not None and aid_s in self.filt_allow)
+        if self._run.filt_allow is not None:
+            if not ((aid_s is not None and aid_s in self._run.filt_allow)
                     or (aid_s is not None
-                        and aid_s == self.owner_id)
+                        and aid_s == self._run.owner_id)
                     or (aid_s is not None
-                        and aid_s in self.stranger_ok)):
+                        and aid_s in self._guards.stranger_ok)):
                 # Незнакомец: сообщение не записывается; автор один
                 # раз запоминается (id + имя) — без счётчика и фрагментов
                 if aid_s is not None:
                     with self.lock:
-                        if aid_s not in self.strangers:
-                            self.strangers[aid_s] = {
+                        if aid_s not in self._guards.strangers:
+                            self._guards.strangers[aid_s] = {
                                 'name': d.get('author'),
                                 'first_seen': time.time()}
                             self.log.info('незнакомец: author=%s имя=%r',
@@ -629,11 +643,11 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # со счётчиком (spam_drops — видно в agent status). Админам
         # не применяется: сообщения владельца — не спам; незнакомцы
         # уже отфильтрованы выше и лимит не тратят.
-        if aid_s is not None and aid_s != self.owner_id:
+        if aid_s is not None and aid_s != self._run.owner_id:
             if not self._spam_ok(aid_s):
                 with self.lock:
-                    n = self.spam_drops.get(aid_s, 0) + 1
-                    self.spam_drops[aid_s] = n
+                    n = self._guards.spam_drops.get(aid_s, 0) + 1
+                    self._guards.spam_drops[aid_s] = n
                     first = n == 1
                 if first:
                     self.log.warning(
@@ -651,9 +665,9 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         if (d.get('file_id') and cid_s is not None
                 and d.get('message_id') is not None):
             with self.lock:
-                if len(self.media_index) >= MEDIA_INDEX_CAP:
-                    self.media_index.pop(next(iter(self.media_index)))
-                self.media_index[
+                if len(self._counters.media_index) >= MEDIA_INDEX_CAP:
+                    self._counters.media_index.pop(next(iter(self._counters.media_index)))
+                self._counters.media_index[
                     f'{cid_s}:{d["message_id"]}'] = d['file_id']
 
     def _consume_commands(self, cid_s, d):
@@ -708,15 +722,15 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         if room:
             with self.lock:
                 if not self._room(line_b):
-                    self.dropped += 1
+                    self._inbox.dropped += 1
                 else:
-                    self.inbox.append(d)
-                    self.inbox_bytes += line_b
-                    self.received += 1
+                    self._inbox.inbox.append(d)
+                    self._inbox.inbox_bytes += line_b
+                    self._inbox.received += 1
                     self.cond.notify_all()
         else:
             with self.lock:
-                self.dropped += 1
+                self._inbox.dropped += 1
 
     def _harness_offer(self, cid_s, d):
         """Харнес получает сообщение независимо от ёмкости inbox:
@@ -734,10 +748,10 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         """
         new = 0
         for u in ups:
-            self.offset = u.get('update_id', self.offset or 0) + 1
+            self._counters.offset = u.get('update_id', self._counters.offset or 0) + 1
             new += 1
             with self.lock:
-                self.raw_ring.append(u)   # сырой апдейт — в кольцо (tail)
+                self._counters.raw_ring.append(u)   # сырой апдейт — в кольцо (tail)
             # п102: служебные события жизни чата → журнал
             # (_log_service_event, перенос дословный)
             self._log_service_event(u)
@@ -771,14 +785,14 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # раньше
             line_b = len(json.dumps(d, ensure_ascii=False).encode('utf-8')) + 1
             room = self._room(line_b)
-            if not room and self._chathistory is None:
+            if not room and self._store._chathistory is None:
                 with self.lock:
-                    self.dropped += 1
+                    self._inbox.dropped += 1
                 continue
             # Администраторы: машинно-проверяемый маркер автора —
             # author_id приходит из Telegram (в тексте подделать нельзя);
             # LLM исполняет команды только по admin:true
-            d['admin'] = aid_s is not None and aid_s == self.owner_id
+            d['admin'] = aid_s is not None and aid_s == self._run.owner_id
             # Источник пересылки (запрос владельца 2026-12-22): Bot
             # API для user-пересылок чат/номер оригинала не отдаёт —
             # демон добирает их из user-сессии (MTProto видит полный
@@ -803,7 +817,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 # FIFO сохраняет порядок голосовых. consumed для
                 # голосового всегда False (нет текста/кнопок —
                 # _check_interrupt/_confirm_resolve — no-op)
-                self._voice_q.put((cid_s, d, line_b, room))
+                self._core._voice_q.put((cid_s, d, line_b, room))
                 continue
             # История чата (HARNESS.md «Персистентная история чата»,
             # решение владельца 2026-12-19): постоянный аудит всех
@@ -815,8 +829,8 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # Исключение (п73.2, условия Telegram API 1.4): ttl-
             # сообщения не персистим — локальная копия не должна
             # переживать удаление на сервере (в памяти/ходе видны)
-            if self._chathistory is not None and not d.get('ttl'):
-                self._chathistory.record(d)
+            if self._store._chathistory is not None and not d.get('ttl'):
+                self._store._chathistory.record(d)
             if consumed:
                 # п95: команда поглощена механизмом подтверждения —
                 # в inbox не кладём и ход не запускаем (в истории
@@ -839,11 +853,11 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
     def _user_identity(self):
         """Id + отображаемое имя владельца аккаунта (автор исходящих
         ОТ АККАУНТА в истории чата, §5.2 rev): get_me при первом
-        вызове, результат кешируется (self._user_me). None при
+        вызове, результат кешируется (self._user._user_me). None при
         недоступном клиенте или сбое — запись истории без автора
         аккаунта (конвейер жив), повторная попытка на следующем
         вызове (как у _bot_identity)."""
-        me = getattr(self, '_user_me', None)
+        me = getattr(self._user, '_user_me', None)
         if not me:
             uapi = self._route_user_api()
             if uapi is None:
@@ -854,7 +868,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 return None, None
             if not me:
                 return None, None
-            self._user_me = me
+            self._user._user_me = me
         name = (str(me.get('first_name') or '').strip()
                 or str(me.get('username') or '').strip())
         return me.get('id'), (name or None)
@@ -864,7 +878,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
     def _accept_loop(self):
         while not self.stop_event.is_set():
             try:
-                conn, _addr = self._server.accept()
+                conn, _addr = self._run._server.accept()
             except OSError:
                 break   # сокет закрыт — демон останавливается
             threading.Thread(target=self._handle_conn, args=(conn,),
@@ -905,6 +919,6 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             conn.close()
 
     def op_stop(self, req):
-        self._stop_reason = 'команда stop'
+        self._restart._stop_reason = 'команда stop'
         self.stop_event.set()
         return {'stopping': True, 'pid': os.getpid()}

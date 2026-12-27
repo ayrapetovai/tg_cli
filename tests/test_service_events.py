@@ -192,26 +192,27 @@ def _bare(cap_log):
     """Голый демон (__new__): атрибуты, которые трогает
     _process_updates (служебная ветка + конвейер сообщения)."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
-    d.offset = 0
+    agentd._init_state(d)
+    d._counters.offset = 0
     d.lock = threading.RLock()
-    d.raw_ring = deque()
+    d._counters.raw_ring = deque()
     d.log = cap_log
-    d.banned = set()
-    d.filt_allow = {'777'}
-    d.strangers = {}
-    d.owner_id = '42'
-    d.spam_windows = {}
-    d.spam_drops = {}
-    d.media_index = {}
-    d.inbox = []
-    d.inbox_bytes = 0
-    d.received = 0
-    d.dropped = 0
-    d.cursor = 0
+    d._guards.banned = set()
+    d._run.filt_allow = {'777'}
+    d._guards.strangers = {}
+    d._run.owner_id = '42'
+    d._guards.spam_windows = {}
+    d._guards.spam_drops = {}
+    d._counters.media_index = {}
+    d._inbox.inbox = []
+    d._inbox.inbox_bytes = 0
+    d._inbox.received = 0
+    d._inbox.dropped = 0
+    d._inbox.cursor = 0
     d.cond = threading.Condition(d.lock)   # cond делит лок демона
-    d._chathistory = None
-    d._poll_kb = {}          # п119: реестр опросных клавиатур
-    d.harness = None
+    d._store._chathistory = None
+    d._ui._poll_kb = {}          # п119: реестр опросных клавиатур
+    d._core.harness = None
     d.cfg = SimpleNamespace(spam_max_per_min=None,
                             inbox_max_messages=0, inbox_max_mb=0)
     return d
@@ -225,7 +226,7 @@ with _capture() as cap:
           n == 1 and len(warns) == 1
           and 'событие=бот исключён из чата' in warns[0])
     check('конвейер: служебное не попадает в inbox',
-          d.inbox == [] and d.received == 0 and d.offset == 2)
+          d._inbox.inbox == [] and d._inbox.received == 0 and d._counters.offset == 2)
     cap.records.clear()
     n = d._process_updates([_msg(new_chat_members=[
         {'id': 555, 'first_name': 'Новый'}])])
@@ -233,7 +234,7 @@ with _capture() as cap:
     check('конвейер: состав → INFO в журнале, inbox не тронут',
           n == 1 and len(infos) == 1
           and 'участник(и) пришли: Новый' in infos[0]
-          and d.inbox == [])
+          and d._inbox.inbox == [])
     cap.records.clear()
     n = d._process_updates([{'update_id': 9, 'message': {
         'message_id': 7, 'date': 1700000001,
@@ -241,8 +242,8 @@ with _capture() as cap:
         'from': {'id': 777, 'first_name': 'Гость'},
         'text': 'привет'}}])
     check('конвейер: обычный поток не сломан (сообщение в inbox)',
-          n == 1 and len(d.inbox) == 1 and d.received == 1
-          and d.inbox[0].get('text') == 'привет'
+          n == 1 and len(d._inbox.inbox) == 1 and d._inbox.received == 1
+          and d._inbox.inbox[0].get('text') == 'привет'
           and not _msgs(cap))
 
 # ---- 3. user-режим: ChatAction → очередь → журнал -------------------
@@ -292,11 +293,12 @@ check('_on_chat_action: без chat_id — молча (соединение не
 def _drain_daemon(items, store=None, mirror=True, user_info=None):
     """Голый демон для _user_drain_once (прецедент test_user_mirror)."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
-    d.user_api = FakeDrain(items)
-    d._chathistory = store
+    agentd._init_state(d)
+    d._user.user_api = FakeDrain(items)
+    d._store._chathistory = store
     d.lock = threading.RLock()
-    d._user_drained = 0
-    d._user_info = user_info
+    d._user._user_drained = 0
+    d._user._user_info = user_info
     d.cfg = SimpleNamespace(harness_mirror_user_chats=mirror)
     d.log = _LOGG
     return d
@@ -340,7 +342,7 @@ with _capture() as cap:
           len(infos) == 1 and 'участник пришёл сам: 111, 222'
           in infos[0])
     check('дренаж: служебное НЕ пишется в chat_history',
-          store.records == [] and d._user_drained == 2)
+          store.records == [] and d._user._user_drained == 2)
     cap.records.clear()
     d = _drain_daemon([_ca(left=True)], store=None,
                       user_info={'id': 473734258})
@@ -447,20 +449,20 @@ try:
               and 'чат, вероятно, удалён или бот исключён' in warns[0]
               and len(errs) == agentd.HARNESS_SEND_RETRIES)
         check('_send_answer: фолбэк в очередь — запись на месте',
-              len(d.queue) == 1)
+              len(d._run.queue) == 1)
 
     with _capture() as cap:
         d = make_daemon(GoneAPI())
-        d.queue.append({'send_at': time.time() - 1, 'chat': '100',
+        d._run.queue.append({'send_at': time.time() - 1, 'chat': '100',
                         'text': 'x', 'kwargs': {}, 'tries': 1})
         d._queue_tick()
-        rec = d.queue[0]
+        rec = d._run.queue[0]
         warns = [m for m in _msgs(cap, logging.WARNING)
                  if 'chat not found' in m]
         check('_queue_tick: пометка при «chat not found» (tries+1)',
               len(warns) == 1 and rec.get('tries') == 2
               and rec.get('gone') is True and 'очередь' in warns[0])
-        d.queue[0]['send_at'] = time.time() - 1
+        d._run.queue[0]['send_at'] = time.time() - 1
         d._queue_tick()
         warns = [m for m in _msgs(cap, logging.WARNING)
                  if 'chat not found' in m]
@@ -481,13 +483,13 @@ try:
             def confirm_delivered(self, job_id, ok):
                 self.confirmed.append((job_id, ok))
 
-        d.scheduler = FakeScheduler()
+        d._store.scheduler = FakeScheduler()
         d._schedule_tick()
         warns = [m for m in _msgs(cap, logging.WARNING)
                  if 'chat not found' in m]
         check('_schedule_tick: пометка при «chat not found»',
               len(warns) == 1 and 'планировщик' in warns[0]
-              and d.scheduler.confirmed == [('j1', False)])
+              and d._store.scheduler.confirmed == [('j1', False)])
 finally:
     time.sleep = _real_sleep
 

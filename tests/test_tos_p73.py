@@ -284,12 +284,12 @@ cfg8 = make_cfg({'token': 'x', 'owner_id': '777',
 d9 = agentd.AgentDaemon(SimpleNamespace(config=cfg8, api=FakeAPI()),
                         None, 'allow')
 spy = SpyStore()
-d9._chathistory = spy
+d9._store._chathistory = spy
 d9._process_updates([u_plain, u_ttl])
 check('73.2: chat_history — обычное записано, ttl пропущен',
       len(spy.records) == 1 and spy.records[0].get('message_id') == 43)
 with d9.lock:
-    inbox = list(d9.inbox)
+    inbox = list(d9._inbox.inbox)
 check('73.2: inbox (память) — оба сообщения, ttl виден',
       len(inbox) == 2
       and any(i.get('ttl') == 30 for i in inbox))

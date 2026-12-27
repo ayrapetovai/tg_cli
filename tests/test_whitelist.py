@@ -96,12 +96,12 @@ def make_daemon(allow=None, mode='allow'):
 d = make_daemon(allow=['111'])
 r = d.op_whitelist({'action': 'add', 'id': '222'})
 check('демон add: в памяти, статус-снимок',
-      r['ok'] and '222' in d.filt_allow and '222' in r['allow'])
+      r['ok'] and '222' in d._run.filt_allow and '222' in r['allow'])
 r = d.op_whitelist({'action': 'add', 'id': '222'})
 check('демон add: дубль — noop', r.get('noop') is True)
 r = d.op_whitelist({'action': 'del', 'id': '111'})
 check('демон del: удалён из памяти',
-      r['ok'] and '111' not in d.filt_allow)
+      r['ok'] and '111' not in d._run.filt_allow)
 try:
     d.op_whitelist({'action': 'del', 'id': '999'})
     check('демон del: чужой id — ошибка', False)
@@ -156,15 +156,15 @@ d2.api = FakeUpdAPI([upd('222')])
 # обходим приватный цикл: вызываем внутреннюю обработку напрямую
 d2._process_updates([upd('222')])
 check('фильтр: автор вне списка — сообщение отброшено',
-      len(d2.inbox) == 0 and '222' in d2.strangers)
+      len(d2._inbox.inbox) == 0 and '222' in d2._guards.strangers)
 d2.op_whitelist({'action': 'add', 'id': '222'})
 d2._process_updates([upd('222')])
 check('фильтр: после whitelist-add сообщение прошло',
-      len(d2.inbox) == 1 and d2.inbox[0]['author_id'] == '222')
+      len(d2._inbox.inbox) == 1 and d2._inbox.inbox[0]['author_id'] == '222')
 d2.op_whitelist({'action': 'del', 'id': '222'})
 d2._process_updates([upd('222')])
 check('фильтр: после whitelist-del сообщение отброшено',
-      len(d2.inbox) == 1)
+      len(d2._inbox.inbox) == 1)
 
 # 3b. Семантика «только авторы» (решение владельца 2026-12-19):
 # чат-записи двери не открывают — автор вне списка отбрасывается,
@@ -180,13 +180,13 @@ def upd_group(author_id, chat_id='-100555', text='привет'):
 d9 = make_daemon(allow=['-100555', '333'])
 d9._process_updates([upd_group('444')])
 check('авторы: чат-запись двери не открывает (автор отброшен)',
-      len(d9.inbox) == 0 and '444' in d9.strangers)
+      len(d9._inbox.inbox) == 0 and '444' in d9._guards.strangers)
 d9._process_updates([upd_group('333')])
 check('авторы: автор в списке проходит из любого чата',
-      len(d9.inbox) == 1 and d9.inbox[0]['author_id'] == '333')
+      len(d9._inbox.inbox) == 1 and d9._inbox.inbox[0]['author_id'] == '333')
 check('ID записи — строки (числа Telegram приводятся на границе)',
-      isinstance(d9.inbox[0]['chat_id'], str)
-      and isinstance(d9.inbox[0]['author_id'], str))
+      isinstance(d9._inbox.inbox[0]['chat_id'], str)
+      and isinstance(d9._inbox.inbox[0]['author_id'], str))
 
 # 4. Статус: filt_allow из памяти (после add — новый id виден)
 d3 = make_daemon(allow=['111'])
@@ -228,7 +228,7 @@ try:
     cmd_mod._agent_out = lambda x: out.append(x)
     cmd_mod._agent_whitelist(ctx, ['444'], None, 'add')
     check('CLI add: конфиг обновлён', '444' in cfg5.agent_allow)
-    check('CLI add: демон обновил память', '444' in d5.filt_allow)
+    check('CLI add: демон обновил память', '444' in d5._run.filt_allow)
     check('CLI add: квитанция ok', out and out[0]['ok']
           and out[0]['daemon'] is True)
 finally:
@@ -259,7 +259,7 @@ try:
     cmd_mod._agent_out = lambda x: out.append(x)
     cmd_mod._agent_whitelist(ctx, ['222'], None, 'del')
     check('CLI del: конфиг обновлён', '222' not in cfg7.agent_allow)
-    check('CLI del: демон обновил память', '222' not in d7.filt_allow)
+    check('CLI del: демон обновил память', '222' not in d7._run.filt_allow)
 finally:
     agentd.client_call = orig_call
 

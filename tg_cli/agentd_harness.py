@@ -270,11 +270,11 @@ class HarnessMixin:
         ставит _harness_answer рядом с _harness_chat) — cd/workdir
         пишут в СЕССИЮ ХОДА, не в ghost-ключ чата. None — харнес
         выключен или нет контекста хода."""
-        cid = getattr(self, '_harness_chat', None)
-        if cid is None or self.harness is None:
+        cid = getattr(self._turn_ctx, '_harness_chat', None)
+        if cid is None or self._core.harness is None:
             return None
-        skey = getattr(self, '_harness_session_key', None)
-        return self.harness.sessions.get(skey if skey is not None
+        skey = getattr(self._turn_ctx, '_harness_session_key', None)
+        return self._core.harness.sessions.get(skey if skey is not None
                                          else cid)
 
     def _harness_cwd(self):
@@ -292,14 +292,14 @@ class HarnessMixin:
         список не попадут никогда; диспетчеризация — по реестру
         менеджера. Только админ (страж как у cd). Перенос дословный
         из _harness_tool."""
-        mgr = getattr(self, '_mcp', None)
+        mgr = getattr(self._core, '_mcp', None)
         if mgr is None:
             raise CommandError(f'неизвестный инструмент: {name}')
-        if not getattr(self, '_harness_is_admin', False):
+        if not getattr(self._turn_ctx, '_harness_is_admin', False):
             raise CommandError(
                 'MCP-инструменты доступны только администратору')
         return mgr.call(op, arguments,
-                        chat_id=getattr(self, '_harness_chat', None))
+                        chat_id=getattr(self._turn_ctx, '_harness_chat', None))
 
     def _default_chat(self, op, req):
         """п68/п70/п138: нет chat — текущий чат хода (страховка:
@@ -309,7 +309,7 @@ class HarnessMixin:
         chat)."""
         if op in ('send', 'pin', 'unpin', 'pinned', 'survey',
                   'survey_results') and 'chat' not in req:
-            cur = getattr(self, '_harness_chat', None)
+            cur = getattr(self._turn_ctx, '_harness_chat', None)
             if cur is None:
                 raise CommandError(f'{op}: нет chat и нет контекста '
                                    'текущего чата')
@@ -328,21 +328,21 @@ class HarnessMixin:
             # инструментов (harness.handle), но проверяем явно.
             # п56.2: смена живёт в сессии — сессии изолированы
             # (один чат = одна сессия).
-            if not getattr(self, '_harness_is_admin', False):
+            if not getattr(self._turn_ctx, '_harness_is_admin', False):
                 raise CommandError(
                     'cd доступен только администратору')
             session = self._harness_session()
             new_wd = harness_tools.cd_workdir(
                 req, self._harness_cwd(),
-                chat_id=getattr(self, '_harness_chat', None))
+                chat_id=getattr(self._turn_ctx, '_harness_chat', None))
             if session is not None:
                 session.workdir = json.loads(new_wd)['workdir']
             return new_wd
         return harness_tools.execute(
             op, arguments, self._harness_cwd(),
-            chat_id=getattr(self, '_harness_chat', None),
+            chat_id=getattr(self._turn_ctx, '_harness_chat', None),
             read_line_limit=self.cfg.harness_read_line_limit,
-            store=self.snapshots,
+            store=self._store.snapshots,
             diff_context=self.cfg.harness_edit_diff_context,
             diff_enabled=self.cfg.harness_edit_diff)
 
@@ -351,21 +351,21 @@ class HarnessMixin:
         дословный из _harness_tool. websearch — под дневным
         потолком (_web_search_budget)."""
         if op == 'websearch':
-            if not self._web_search_budget.allowed():
+            if not self._core._web_search_budget.allowed():
                 raise CommandError(
                     'дневной потолок websearch исчерпан '
-                    f'({self._web_search_budget.used_today()}/'
-                    f'{self._web_search_budget.cap}) — сообщи '
+                    f'({self._core._web_search_budget.used_today()}/'
+                    f'{self._core._web_search_budget.cap}) — сообщи '
                     'владельцу')
             # Попытка учитывается сразу (включая упавшие —
             # наблюдаемость, как расход токенов у админа)
-            self._web_search_budget.add()
+            self._core._web_search_budget.add()
         return harness_tools.web_execute(
             op, arguments,
             provider=self.cfg.harness_websearch_provider,
             api_key=self.cfg.harness_websearch_api_key,
             fetch_max_chars=self.cfg.harness_webfetch_max_chars,
-            chat_id=getattr(self, '_harness_chat', None),
+            chat_id=getattr(self._turn_ctx, '_harness_chat', None),
             allow_private=self.cfg.harness_webfetch_allow_private)
 
     def _harness_tool(self, name, arguments):
@@ -472,7 +472,7 @@ class HarnessMixin:
                 # chat — как в op_schedule: req.chat или чат текущего
                 # хода; нигде нет — op сам честно донесёт об ошибке
                 chat = (str(req.get('chat') or '').strip()
-                        or str(getattr(self, '_harness_chat', '')
+                        or str(getattr(self._turn_ctx, '_harness_chat', '')
                                or '').strip()) or None
                 # без заголовка блока (правка владельца 2026-12-22:
                 # первое «Задание:» убрано — в превью уже есть своя
@@ -485,7 +485,7 @@ class HarnessMixin:
                 job = self._schedule_find(req)
                 chat = (str((job or {}).get('chat') or '').strip()
                         or str(req.get('chat') or '').strip()
-                        or str(getattr(self, '_harness_chat', '')
+                        or str(getattr(self._turn_ctx, '_harness_chat', '')
                                or '').strip()) or None
                 section, preview = None, \
                     self._schedule_edit_preview(req, job)
@@ -623,7 +623,7 @@ class HarnessMixin:
         op донесёт ошибку)."""
         job_id = str(req.get('id') or '').strip()
         name = str(req.get('name') or '').strip()
-        sch = getattr(self, 'scheduler', None)
+        sch = getattr(self._store, 'scheduler', None)
         if sch is None:
             return None
         for j in sch.list_jobs():
@@ -720,7 +720,7 @@ class HarnessMixin:
     def _save_media_current(self, req):
         """Источник 2: картинка текущего хода (п58.2) — перенос
         дословный из _harness_save_media. Возврат (data, src)."""
-        media = self._harness_media
+        media = self._turn_ctx._harness_media
         name = str(req.get('name') or '').strip()
         if name:
             picked = [m for m in media if m['name'] == name]
@@ -743,7 +743,7 @@ class HarnessMixin:
         хода не живём — докачиваем цель ответа из inbox по file_id.
         Перенос дословный из _harness_save_media. Возврат (data,
         src)."""
-        cur = getattr(self, '_harness_msg', None) or {}
+        cur = getattr(self._turn_ctx, '_harness_msg', None) or {}
         rt = cur.get('reply_to')
         if rt is None:
             raise CommandError('нет изображения для сохранения: в '
@@ -775,7 +775,7 @@ class HarnessMixin:
         Источник картинки (по порядку):
         1) message_id в аргументах — конкретное сообщение (номер —
            из export_records);
-        2) картинка текущего хода (self._harness_media, п58.2) —
+        2) картинка текущего хода (self._turn_ctx._harness_media, п58.2) —
            выбор по name из метки вложения;
         3) цель ответа — если текущее сообщение есть ответ на
            картинку (d['reply_to']), байты цели докачиваются.
@@ -789,15 +789,15 @@ class HarnessMixin:
         проверка, как у cd — неадмин и так получает промпт без
         инструментов). Ошибки — CommandError: харнес превратит в
         строку для модели, цикл не падает; аудит — logs.jsonl."""
-        if not getattr(self, '_harness_is_admin', False):
+        if not getattr(self._turn_ctx, '_harness_is_admin', False):
             raise CommandError('save_media доступен только '
                                'администратору')
-        cid = getattr(self, '_harness_chat', None)
+        cid = getattr(self._turn_ctx, '_harness_chat', None)
         mid_req = req.get('message_id')
         if mid_req is not None:
             # 1) конкретное сообщение (п58.3)
             data, src = self._save_media_by_id(cid, mid_req)
-        elif getattr(self, '_harness_media', None):
+        elif getattr(self._turn_ctx, '_harness_media', None):
             # 2) картинка текущего хода (п58.2)
             data, src = self._save_media_current(req)
         else:
@@ -809,7 +809,7 @@ class HarnessMixin:
         existed = os.path.exists(abs_path)
         snap_id = None
         if existed:
-            snap_id = self.snapshots.snapshot(abs_path)
+            snap_id = self._store.snapshots.snapshot(abs_path)
         try:
             parent = os.path.dirname(abs_path)
             if parent:
@@ -836,7 +836,7 @@ class HarnessMixin:
             return None
         cid_s = str(cid)
         with self.lock:
-            for d in reversed(self.inbox):
+            for d in reversed(self._inbox.inbox):
                 if (str(d.get('chat_id')) == cid_s
                         and d.get('message_id') == mid):
                     return d
@@ -862,17 +862,17 @@ class HarnessMixin:
         меняется. Голый демон без inbox (тесты) — no-op."""
         if not records:
             return
-        inbox = getattr(self, 'inbox', None)
+        inbox = getattr(self._inbox, 'inbox', None)
         if not inbox:
             return
         with self.lock:
-            top = getattr(self, 'cursor', 0)
+            top = getattr(self._inbox, 'cursor', 0)
             for rec in records:
                 for i in range(len(inbox) - 1, -1, -1):
                     if inbox[i] is rec:
                         top = max(top, i + 1)
                         break
-            self.cursor = top
+            self._inbox.cursor = top
 
     def _harness_fetch_image_bytes(self, d):
         """Байты картинки из записи inbox: скачивание только в память
@@ -900,8 +900,8 @@ class HarnessMixin:
         нижний регистр, с @ и без). Сбой сети/токена — None: гейт на
         это сообщение выключен (прежнее поведение), повторная попытка
         на следующем групповом сообщении."""
-        if self._bot_names_cache is not None:
-            return self._bot_names_cache
+        if self._core._bot_names_cache is not None:
+            return self._core._bot_names_cache
         try:
             me = self.api.get_me() or {}
         except Exception as e:
@@ -914,20 +914,20 @@ class HarnessMixin:
             if n:
                 names.add(n)
                 names.add('@' + n)
-        self._bot_names_cache = frozenset(names)
-        return self._bot_names_cache
+        self._core._bot_names_cache = frozenset(names)
+        return self._core._bot_names_cache
 
     def _bot_identity(self):
         """Id + отображаемое имя бота (автор исходящих в истории
         чата, фаза 3): getMe при первом вызове, результат кешируется.
         Сбой — (None, None): запись истории без автора (конвейер
         жив), повторная попытка на следующей отправке."""
-        if self._bot_me is None:
+        if self._core._bot_me is None:
             try:
-                self._bot_me = self.api.get_me() or {}
+                self._core._bot_me = self.api.get_me() or {}
             except Exception:
                 return None, None
-        me = self._bot_me
+        me = self._core._bot_me
         name = (str(me.get('first_name') or '').strip()
                 or str(me.get('username') or '').strip())
         return me.get('id'), (name or None)

@@ -128,14 +128,14 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         п71: пользовательские и служебные — нетто (вал минус
         кэш-чтения); кэш-чтения — отдельными полями
         (cached_today / service_cached)."""
-        svc = self.harness.service_usage
+        svc = self._core.harness._usage.service_usage
         svc_cached = svc.get('cached_tokens') or 0
         out = {
             'enabled': True,
             'model': self.cfg.harness_model,
-            'sessions': len(self.harness.sessions.chats()),
-            'tokens_today': self.harness.budget.total_today(),
-            'cached_today': self.harness.budget.cached_today(),
+            'sessions': len(self._core.harness.sessions.chats()),
+            'tokens_today': self._core.harness._usage.budget.total_today(),
+            'cached_today': self._core.harness._usage.budget.cached_today(),
             'service_tokens': max(
                 0, (svc.get('total_tokens') or 0) - svc_cached),
             'service_cached': svc_cached,
@@ -147,8 +147,8 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         # сессия
         contexts = {}
         max_pct = 0.0
-        for cid in self.harness.sessions.chats():
-            u = self.harness.context_usage(cid)
+        for cid in self._core.harness.sessions.chats():
+            u = self._core.harness.context_usage(cid)
             if u is None:
                 continue
             contexts[str(cid)] = u
@@ -165,12 +165,12 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         start); error — сбой подключения (повтор каждые
         USER_LOGIN_RETRY_SEC). Телефон сюда не попадает — только
         id/имя."""
-        ul = {'enabled': True, 'state': self._user_state}
-        if self._user_error:
-            ul['error'] = self._user_error
-        if self._user_info:
-            ul['user'] = self._user_info
-        ul['drained'] = self._user_drained
+        ul = {'enabled': True, 'state': self._user._user_state}
+        if self._user._user_error:
+            ul['error'] = self._user._user_error
+        if self._user._user_info:
+            ul['user'] = self._user._user_info
+        ul['drained'] = self._user._user_drained
         return ul
 
     # ---- команда чата /status (п91) ------------------------------------------
@@ -191,25 +191,25 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         chat_id). Нет составного ключа — прежнее поле."""
         with self.lock:
             pid = os.getpid()
-            started = self.started
-            received = self.received
-            mode = self.mode
-            unread = max(0, len(self.inbox)
-                         - min(self.cursor, len(self.inbox)))
+            started = self._run.started
+            received = self._inbox.received
+            mode = self._run.mode
+            unread = max(0, len(self._inbox.inbox)
+                         - min(self._inbox.cursor, len(self._inbox.inbox)))
         lines = [f'Статус v{__version__} (pid {pid}, '
                  f'аптайм {_fmt_uptime(time.time() - started)})',
                  f'Режим: {mode}, inbox: принято {received}, '
                  f'непрочитанных {unread}']
-        if self.harness is not None:
-            h = self.harness
-            svc = h.service_usage
+        if self._core.harness is not None:
+            h = self._core.harness
+            svc = h._usage.service_usage
             svc_cached = svc.get('cached_tokens') or 0
             svc_net = max(0, (svc.get('total_tokens') or 0) - svc_cached)
             lines.append(f'Харнес: {self.cfg.harness_model}, '
                          f'сессий: {len(h.sessions.chats())}')
-            if h.budget is not None:
-                lines.append(f'Токены сегодня: {h.budget.total_today()} '
-                             f'(кэш {h.budget.cached_today()}), '
+            if h._usage.budget is not None:
+                lines.append(f'Токены сегодня: {h._usage.budget.total_today()} '
+                             f'(кэш {h._usage.budget.cached_today()}), '
                              f'служебные: {svc_net} (кэш {svc_cached})')
             # заполненность контекста: этот чат + максимум по сессиям
             max_pct = 0.0
@@ -231,8 +231,8 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         else:
             lines.append('Харнес: выключен')
         if self.cfg.user_login_enabled:
-            state = _USER_STATE_RU.get(self._user_state, self._user_state)
-            name = (self._user_info or {}).get('first_name')
+            state = _USER_STATE_RU.get(self._user._user_state, self._user._user_state)
+            name = (self._user._user_info or {}).get('first_name')
             lines.append('Пользователь-клиент: ' + state
                          + (f' ({name})' if name else ''))
         return '\n'.join(lines)
@@ -311,9 +311,9 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
 
     def _route_user_api(self):
         """User-клиент для фолбэка: подключён → UserApi; иначе None."""
-        api = getattr(self, 'user_api', None)
+        api = getattr(self._user, 'user_api', None)
         if (api is not None
-                and getattr(self, '_user_state', '') == 'connected'):
+                and getattr(self._user, '_user_state', '') == 'connected'):
             return api
         return None
 
@@ -468,7 +468,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         if not chat:
             # пропущен chat — текущий чат хода (решение 2026-12-21:
             # событие внедряется в сессию чата создания)
-            chat = str(getattr(self, '_harness_chat', None) or '').strip()
+            chat = str(getattr(self._turn_ctx, '_harness_chat', None) or '').strip()
         if not chat:
             raise CommandError('не указан чат: укажи chat (id чата — '
                                'строка)')

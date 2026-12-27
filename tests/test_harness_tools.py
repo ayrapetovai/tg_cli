@@ -161,12 +161,12 @@ def wait_for(pred, timeout=5.0):
 # 1. Вызов op из цикла: результат доехал до модели, ответ отправлен
 d, api = make_daemon()
 llm = FakeLLM([tool('chats', {}), txt('готово')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(1, ADMIN_ID)])
 check('цикл: ответ после инструмента отправлен',
       wait_for(lambda: len(api.sent) == 1) and api.sent[0][1] == 'готово')
-hist = d.harness.sessions.get(CHAT).history
+hist = d._core.harness.sessions.get(CHAT).history
 tool_msgs = [m for m in hist if m['role'] == 'tool']
 check('цикл: результат op в истории', tool_msgs and
       'total_unread' in tool_msgs[0]['content'])
@@ -178,12 +178,12 @@ check('цикл: схема инструментов админа верная',
 # ошибка — session_history без chat (CommandError)
 d, api = make_daemon()
 llm = FakeLLM([tool('session_history', {}), txt('понял, ошибки')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(2, ADMIN_ID)])
 check('ошибка op: цикл дожил до ответа',
       wait_for(lambda: len(api.sent) == 1) and api.sent[0][1] == 'понял, ошибки')
-hist = d.harness.sessions.get(CHAT).history
+hist = d._core.harness.sessions.get(CHAT).history
 check('ошибка op: строка ошибки у модели',
       any('Ошибка инструмента' in str(m.get('content'))
           for m in hist if m['role'] == 'tool'))
@@ -191,12 +191,12 @@ check('ошибка op: строка ошибки у модели',
 # 3. Белый список: stop/poll модели недоступны, демон жив
 d, api = make_daemon()
 llm = FakeLLM([tool('stop', {}), txt('мне это недоступно')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(3, ADMIN_ID)])
 check('whitelist: ответ дошёл',
       wait_for(lambda: len(api.sent) == 1))
-hist = d.harness.sessions.get(CHAT).history
+hist = d._core.harness.sessions.get(CHAT).history
 check('whitelist: stop заблокирован строкой ошибки',
       any('недоступен' in str(m.get('content'))
           for m in hist if m['role'] == 'tool'))
@@ -207,7 +207,7 @@ check('whitelist: poll вне subset', 'poll' not in agentd.HARNESS_TOOL_NAMES
 # 4. Не-админу инструменты не передаются
 d, api = make_daemon()
 llm = FakeLLM([txt('и тебе')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(4, ALLOW_ID)])
 check('не-админ: tools=None', wait_for(lambda: llm.calls) and
@@ -216,7 +216,7 @@ check('не-админ: tools=None', wait_for(lambda: llm.calls) and
 # 5. Сессии и история сессии
 d, api = make_daemon()
 llm = FakeLLM([txt('ок')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(5, ADMIN_ID, 'первое сообщение')])
 check('сессии: дождались обработки', wait_for(lambda: len(api.sent) == 1))
@@ -257,7 +257,7 @@ except CommandError as e:
 # 7. Кривые аргументы (строка вместо dict) — ошибка инструмента, цикл жив
 d, api = make_daemon()
 llm = FakeLLM([tool('send', '{сломанный json'), txt('ладо')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(7, ADMIN_ID)])
 check('кривые аргументы: цикл жив, ответ дошёл',
@@ -302,7 +302,7 @@ check('п70: pin — вызов API с параметрами',
       api.pins == [(200, 42, True)]
       and r == {'chat_id': 200, 'message_id': 42, 'account': 'bot'})
 # pin: без chat — дефолт текущий чат хода
-d._harness_chat = CHAT
+d._turn_ctx._harness_chat = CHAT
 r = d._harness_tool('pin', {'mid': 7})
 check('п70: pin без chat — текущий чат хода',
       api.pins[-1] == (CHAT, 7, False))

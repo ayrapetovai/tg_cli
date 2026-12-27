@@ -177,7 +177,7 @@ class FakeAPI:
 api = FakeAPI()
 ctx = SimpleNamespace(config=cfg, api=api)
 d = agentd.AgentDaemon(ctx, None, 'open')
-d.harness.client = FakeLLM(resp_text('первый ответ', 15))
+d._core.harness._llm.client = FakeLLM(resp_text('первый ответ', 15))
 threading.Thread(target=d._harness_loop, daemon=True).start()
 
 
@@ -201,7 +201,7 @@ while time.time() - t0 < 5 and len(api.sent) < 2:
 check('демон: /wipe — квитанция в чат',
       len(api.sent) == 2 and api.sent[1][1] == WIPE_TEXT_DONE.format(n=2))
 check('демон: сессия чата пуста после стирания',
-      d.harness.sessions.get('100').history == [])
+      d._core.harness.sessions.get('100').history == [])
 
 # 8. п84 регресс (п69-инцидент 2026-12-19, чат 716828753): ответ
 # модели (user-роль) доставляется страховкой — тула send нет, она
@@ -215,7 +215,7 @@ api2 = FakeAPI()
 d2 = agentd.AgentDaemon(SimpleNamespace(config=Config(p2), api=api2),
                         None, 'open')
 llm2 = FakeLLM(resp_text('ответ модели', 15))
-d2.harness.client = llm2
+d2._core.harness._llm.client = llm2
 threading.Thread(target=d2._harness_loop, daemon=True).start()
 d2._process_updates([upd(3, 'привет')])
 t0 = time.time()

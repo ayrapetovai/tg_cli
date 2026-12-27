@@ -84,19 +84,20 @@ def make_daemon(user=None, user_state='disabled', admin=True):
     """Голый демон (AgentDaemon.__new__ — паттерн test_dual_routing):
     только атрибуты, которые трогает op_contacts."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    agentd._init_state(d)
     d.api = None
-    d.user_api = user
-    d._user_state = user_state
-    d._user_me = None
+    d._user.user_api = user
+    d._user._user_state = user_state
+    d._user._user_me = None
     d.lock = threading.RLock()
-    d.inbox = []
-    d.cursor = 0
-    d.sent_log = deque(maxlen=agentd.SENT_LOG_CAP)
-    d._chathistory = None
+    d._inbox.inbox = []
+    d._inbox.cursor = 0
+    d._store.sent_log = deque(maxlen=agentd.SENT_LOG_CAP)
+    d._store._chathistory = None
     d.cfg = SimpleNamespace(send_md=True)
-    d._bot_me = {'id': 555000, 'first_name': 'ТестБот'}
+    d._core._bot_me = {'id': 555000, 'first_name': 'ТестБот'}
     d.log = _LOG
-    d._harness_is_admin = admin
+    d._turn_ctx._harness_is_admin = admin
     return d
 
 
@@ -167,18 +168,18 @@ d = make_daemon(user=FakeUser(), user_state='connected')
 r = d.op_contacts({})
 check('contacts: первый вызов — живой, cached=False',
       r['cached'] is False and r['total'] == 3
-      and len(d.user_api.calls) == 1)
+      and len(d._user.user_api.calls) == 1)
 r = d.op_contacts({})
 check('contacts: повтор — из кеша, вызова в сеть нет',
-      r['cached'] is True and len(d.user_api.calls) == 1)
+      r['cached'] is True and len(d._user.user_api.calls) == 1)
 r = d.op_contacts({'fresh': True})
 check('contacts: fresh=True — живой вызов, кеш обновлён',
-      r['cached'] is False and len(d.user_api.calls) == 2)
+      r['cached'] is False and len(d._user.user_api.calls) == 2)
 d._contacts_cache['at'] -= agentd.CONTACTS_CACHE_TTL + 1
 r = d.op_contacts({})
 check('contacts: TTL истёк — живой вызов',
-      r['cached'] is False and len(d.user_api.calls) == 3)
-d.user_api.exc_queue = [agentd.UserApiError('нет сети')]
+      r['cached'] is False and len(d._user.user_api.calls) == 3)
+d._user.user_api.exc_queue = [agentd.UserApiError('нет сети')]
 try:
     d.op_contacts({'fresh': True})
     check('contacts: сбой живого вызова — ошибка наверх (без кеша)',
@@ -195,7 +196,7 @@ r = d.op_contacts({'query': 'олег горностаев'})
 check('contacts: query — релевантный топ со score',
       r['matched'] == 2 and r['items'][0]['id'] == 101
       and r['items'][0]['score'] > 0 and r.get('query')
-      and len(d.user_api.calls) == 1)
+      and len(d._user.user_api.calls) == 1)
 r = d.op_contacts({'limit': 1})
 check('contacts: limit — потолок выдачи', len(r['items']) == 1
       and r['limit'] == 1)

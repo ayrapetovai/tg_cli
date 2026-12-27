@@ -182,22 +182,22 @@ check('сбой getMe: повторная попытка удалась',
 d, api = make_daemon()
 d._process_updates([upd(1, ALLOW_ID, 'привет всем', chat_id=GROUP,
                         ctype='supergroup')])
-check('демон: неадресованное — очередь пуста', d._harness_q.qsize() == 0)
-check('демон: неадресованное — inbox-аудит есть', len(d.inbox) == 1)
+check('демон: неадресованное — очередь пуста', d._turn._harness_q.qsize() == 0)
+check('демон: неадресованное — inbox-аудит есть', len(d._inbox.inbox) == 1)
 d._process_updates([upd(2, ALLOW_ID, '@TestBot привет', chat_id=GROUP,
                         ctype='supergroup')])
-check('демон: адресованное — очередь непуста', d._harness_q.qsize() == 1)
-cid, rec = d._harness_q.get()
+check('демон: адресованное — очередь непуста', d._turn._harness_q.qsize() == 1)
+cid, rec = d._turn._harness_q.get()
 check('демон: очередь — чат и текст верны',
       cid == GROUP and rec.get('text') == '@TestBot привет')
 d._process_updates([upd(3, ALLOW_ID, 'привет')])
 check('демон: личный чат — очередь непуста (гейт не мешает)',
-      d._harness_q.qsize() == 1)
+      d._turn._harness_q.qsize() == 1)
 
 # 4b. End-to-end: ход только на адресованное
 d, api = make_daemon()
 llm = FakeLLM()
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(4, ADMIN_ID, 'обычное сообщение', chat_id=GROUP,
                         ctype='supergroup')])
@@ -216,26 +216,26 @@ check('end-to-end: в системном промпте контекст чат�
 # 5. Контекст текущего чата (fix получателя)
 h = Harness(client=FakeLLM(), sessions=SessionStore())
 h.handle(GROUP, 'вопрос', is_admin=True, chat_title='Пушистые животики')
-sys_c = h.client.calls[-1][0]['content']
+sys_c = h._llm.client.calls[-1][0]['content']
 check('контекст: админ видит id и заголовок чата',
       'id -100' in sys_c and 'Пушистые животики' in sys_c)
 check('контекст: инструкция про send без chat',
       'send' in sys_c and 'optional' in sys_c)
 h2 = Harness(client=FakeLLM(), sessions=SessionStore())
 h2.handle('100', 'вопрос', is_admin=False)
-sys_u = h2.client.calls[-1][0]['content']
+sys_u = h2._llm.client.calls[-1][0]['content']
 check('контекст: user-роль — без блока чата',
       '# Current chat' not in sys_u)
 h3 = Harness(client=FakeLLM(), sessions=SessionStore(),
              prompts={'admin': 'OVERRIDE-ПРОМПТ'})
 h3.handle('100', 'вопрос', is_admin=True, chat_title='Личка')
-sys_o = h3.client.calls[-1][0]['content']
+sys_o = h3._llm.client.calls[-1][0]['content']
 check('контекст: override не затирает блок чата',
       sys_o.startswith('OVERRIDE-ПРОМПТ') and 'id 100' in sys_o)
 
 # 6. send без chat — текущий чат хода
 d, api = make_daemon()
-d._harness_chat = GROUP
+d._turn_ctx._harness_chat = GROUP
 r = d._harness_tool('send', {'text': 'привет'})
 check('send без chat: доставка в текущий чат',
       api.sent and api.sent[-1][0] == GROUP and r.get('chat_id') == GROUP)

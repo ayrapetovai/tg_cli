@@ -122,17 +122,17 @@ def make_daemon(admin=True):
     return agentd.AgentDaemon(ctx, filt, 'allow'), api
 
 d, api = make_daemon(admin=True)
-d._harness_is_admin = True
-d._harness_chat = CHAT
+d._turn_ctx._harness_is_admin = True
+d._turn_ctx._harness_chat = CHAT
 r = d._harness_tool('cd', {'path': str(SUB)})
 check('демон: cd от админа — успех', json.loads(r).get('ok') is True)
 check('демон: workdir обновился (в сессии)',
-      d.harness.sessions.get(CHAT).workdir == str(SUB.resolve()))
+      d._core.harness.sessions.get(CHAT).workdir == str(SUB.resolve()))
 
 # 11. Демон: cd не от админа — отказ
 d2, _ = make_daemon(admin=False)
-d2._harness_is_admin = False
-d2._harness_chat = CHAT
+d2._turn_ctx._harness_is_admin = False
+d2._turn_ctx._harness_chat = CHAT
 try:
     d2._harness_tool('cd', {'path': str(SUB)})
     check('демон: cd не от админа — отказ', False)
@@ -146,11 +146,11 @@ check('демон: workdir по умолчанию — из конфига',
 
 # 13. cd: относительный путь от текущего workdir
 d4, _ = make_daemon(admin=True)
-d4._harness_is_admin = True
-d4._harness_chat = CHAT
+d4._turn_ctx._harness_is_admin = True
+d4._turn_ctx._harness_chat = CHAT
 r = d4._harness_tool('cd', {'path': 'subdir'})
 check('демон: cd относительный путь — от текущего workdir',
-      d4.harness.sessions.get(CHAT).workdir == str(SUB.resolve()))
+      d4._core.harness.sessions.get(CHAT).workdir == str(SUB.resolve()))
 
 # 14. Чтение файла после cd — из нового workdir
 (SUB / 'after_cd.txt').write_text('new location', encoding='utf-8')
@@ -159,20 +159,20 @@ check('после cd: read находит файл в новом workdir', 'new 
 
 # 15. п56.2: изоляция сессий — cd в одной сессии не влияет на другую
 d5, _ = make_daemon(admin=True)
-d5._harness_is_admin = True
-d5._harness_chat = 'CHAT_A'
+d5._turn_ctx._harness_is_admin = True
+d5._turn_ctx._harness_chat = 'CHAT_A'
 d5._harness_tool('cd', {'path': str(SUB)})
 check('изоляция: сессия A — cd сработал',
-      d5.harness.sessions.get('CHAT_A').workdir == str(SUB.resolve()))
-d5._harness_chat = 'CHAT_B'
+      d5._core.harness.sessions.get('CHAT_A').workdir == str(SUB.resolve()))
+d5._turn_ctx._harness_chat = 'CHAT_B'
 check('изоляция: сессия B — дефолт из конфига (не смена A)',
       d5._harness_cwd() == str(TMP))
 d5._harness_tool('cd', {'path': str(TMP)})
 check('изоляция: сессия B — свой workdir',
-      d5.harness.sessions.get('CHAT_B').workdir == str(TMP.resolve()))
-d5._harness_chat = 'CHAT_A'
+      d5._core.harness.sessions.get('CHAT_B').workdir == str(TMP.resolve()))
+d5._turn_ctx._harness_chat = 'CHAT_A'
 check('изоляция: сессия A — смена не тронута',
-      d5.harness.sessions.get('CHAT_A').workdir == str(SUB.resolve()))
+      d5._core.harness.sessions.get('CHAT_A').workdir == str(SUB.resolve()))
 
 # Итог
 print()

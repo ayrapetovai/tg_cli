@@ -304,7 +304,7 @@ def wait_for(pred, timeout=5.0):
 api = FakeAPI()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('на картинке синее всё')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd_doc(1, 'pic.png', 'что тут?')])
 ok = wait_for(lambda: api.sent)
@@ -317,13 +317,13 @@ check('демон: части запроса — текст + картинка',
       and c[0] == {'type': 'text', 'text': '[сообщение #1] что тут?'}
       and c[1]['image_url']['url'].startswith('data:image/png;base64,'))
 check('демон: inbox-запись без base64 (аудит лёгкий)',
-      len(d.inbox) == 1 and 'base64' not in json.dumps(d.inbox[0]))
+      len(d._inbox.inbox) == 1 and 'base64' not in json.dumps(d._inbox.inbox[0]))
 
 # 8. Photo без текста: метка вложения + картинка частями запроса
 api = FakeAPI()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('фото принято')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd_photo(2)])
 ok = wait_for(lambda: api.sent)
@@ -342,7 +342,7 @@ check('демон: метка вложения в тексте истории',
 api = FakeAPI()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('понял, файл велик')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 old = agentd_harness.HARNESS_VISION_MAX_BYTES
 agentd_harness.HARNESS_VISION_MAX_BYTES = 10
@@ -363,7 +363,7 @@ check('потолок: пометка о лимите в тексте модел
 api = FakeAPI(fail_fetch=True)
 d = make_daemon(api)
 llm = FakeLLM([text_resp('не вижу файл'), text_resp('второе прошло')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd_doc(4, 'pic.png', 'что тут?'),
                     upd_doc(5, 'pic2.png', 'и это?')])
@@ -376,7 +376,7 @@ check('сбой: пометка «не удалось скачать» в тек
 api = FakeAPI()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('текст прочитал')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd_doc(6, 'notes.txt', 'прочитай')])
 ok = wait_for(lambda: api.sent)
@@ -391,7 +391,7 @@ check('не-картинки: текст обработан как раньше'
 api = FakeAPI()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('стикер принят')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd_sticker(7)])
 ok = wait_for(lambda: api.sent)
@@ -410,7 +410,7 @@ check('стикер: метка вложения + картинка частям
 api = FakeAPI()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('лишнее')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd_sticker(8, animated=True)])
 time.sleep(0.3)
@@ -438,7 +438,7 @@ class FakeAPIUser(FakeAPI):
 api = FakeAPIUser()
 d = make_daemon(api)
 llm = FakeLLM([text_resp('user-режим ок')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd_doc(8, 'pic.png', 'смотри', author_id=ADMIN_ID)])
 ok = wait_for(lambda: api.sent)
@@ -528,12 +528,12 @@ def media_entry(name='pic.png', data=None, mid=20):
 
 api = FakeAPI()
 d = make_daemon(api)
-d._harness_chat = CHAT
-d._harness_is_admin = True
+d._turn_ctx._harness_chat = CHAT
+d._turn_ctx._harness_is_admin = True
 wd = TMP / 'wd_save'
 wd.mkdir(exist_ok=True)
-d.harness.sessions.get(CHAT).workdir = str(wd)
-d._harness_media = [media_entry()]
+d._core.harness.sessions.get(CHAT).workdir = str(wd)
+d._turn_ctx._harness_media = [media_entry()]
 
 # 13. Запись: относительный путь от workdir, байты верны
 res = d._harness_tool('save_media', {'path': 'sub/pic.png'})
@@ -543,7 +543,7 @@ check('save_media: ответ — путь к файлу',
       os.path.realpath(str(wd / 'sub' / 'pic.png')) in res)
 
 # 14. Нет медиа в ходе — ошибка (харнес превратит в строку, цикл жив)
-d._harness_media = []
+d._turn_ctx._harness_media = []
 try:
     d._harness_tool('save_media', {'path': 'x.png'})
     check('save_media: без медиа — ошибка', False)
@@ -551,14 +551,14 @@ except Exception as e:
     check('save_media: без медиа — ошибка', 'нет изображения' in str(e))
 
 # 15. Не-админ — отказ (явная проверка, как у cd)
-d._harness_is_admin = False
-d._harness_media = [media_entry()]
+d._turn_ctx._harness_is_admin = False
+d._turn_ctx._harness_media = [media_entry()]
 try:
     d._harness_tool('save_media', {'path': 'x.png'})
     check('save_media: не-админ — отказ', False)
 except Exception as e:
     check('save_media: не-админ — отказ', 'администратор' in str(e))
-d._harness_is_admin = True
+d._turn_ctx._harness_is_admin = True
 
 # 16. Перезапись — снимок прежней версии (семантика write)
 (wd / 'old.png').write_bytes(b'OLD')
@@ -567,7 +567,7 @@ check('save_media: перезапись — снимок прежней верс
       'snapshot' in res2 and (wd / 'old.png').read_bytes() == PNG)
 
 # 17. Несколько картинок: без name — ошибка со списком; по name — выбор
-d._harness_media = [media_entry('a.png'),
+d._turn_ctx._harness_media = [media_entry('a.png'),
                     media_entry('b.jpg', data=b'JPGDATA')]
 try:
     d._harness_tool('save_media', {'path': 'multi.png'})
@@ -586,22 +586,22 @@ except Exception as e:
           'доступны' in str(e))
 
 # 18. Абсолютный путь — работает
-d._harness_media = [media_entry()]
+d._turn_ctx._harness_media = [media_entry()]
 abs_p = TMP / 'abs_save.png'
 d._harness_tool('save_media', {'path': str(abs_p)})
 check('save_media: абсолютный путь', abs_p.read_bytes() == PNG)
-d._harness_media = []
+d._turn_ctx._harness_media = []
 
 # 19. e2e: картинка в ходе → модель вызывает save_media → файл на диске
 api = FakeAPI()
 d = make_daemon(api)
 wd2 = TMP / 'wd_e2e'
 wd2.mkdir(exist_ok=True)
-d.harness.sessions.get(CHAT).workdir = str(wd2)
+d._core.harness.sessions.get(CHAT).workdir = str(wd2)
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'save_media',
                            'arguments': {'path': 'e2e.png'}}]),
                text_resp('сохранил')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd_doc(21, 'pic.png', 'сохрани на диск')])
 ok = wait_for(lambda: api.sent)
@@ -609,7 +609,7 @@ check('save_media e2e: ответ дошёл', ok)
 check('save_media e2e: файл на диске с байтами картинки',
       (wd2 / 'e2e.png').read_bytes() == PNG)
 check('save_media e2e: байты хода очищены после хода',
-      d._harness_media == [])
+      d._turn_ctx._harness_media == [])
 
 # ---- save_media через ходы (п58.3): ответ на картинку / message_id ------------
 
@@ -620,13 +620,13 @@ api = FakeAPI()
 d = make_daemon(api)
 wd3 = TMP / 'wd_reply'
 wd3.mkdir(exist_ok=True)
-d.harness.sessions.get(CHAT).workdir = str(wd3)
+d._core.harness.sessions.get(CHAT).workdir = str(wd3)
 # запись картинки-сообщения — как демон её пишет в inbox
-d.inbox.append(agentd._agent_msg(upd_doc(636, 'pic.png')))
+d._inbox.inbox.append(agentd._agent_msg(upd_doc(636, 'pic.png')))
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'save_media',
                            'arguments': {'path': 'reply.png'}}]),
                text_resp('сохранил')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(639, {'reply_to_message': {
     'message_id': 636, 'date': 1700000600,
@@ -647,11 +647,11 @@ api = FakeAPI()
 d = make_daemon(api)
 wd4 = TMP / 'wd_mid'
 wd4.mkdir(exist_ok=True)
-d.harness.sessions.get(CHAT).workdir = str(wd4)
-d._harness_chat = CHAT
-d._harness_is_admin = True
-d._harness_msg = None
-d.inbox.append(agentd._agent_msg(upd_photo(631)))
+d._core.harness.sessions.get(CHAT).workdir = str(wd4)
+d._turn_ctx._harness_chat = CHAT
+d._turn_ctx._harness_is_admin = True
+d._turn_ctx._harness_msg = None
+d._inbox.inbox.append(agentd._agent_msg(upd_photo(631)))
 d._harness_tool('save_media', {'path': 'by_mid.png', 'message_id': 631})
 check('save_media message_id: файл записан',
       (wd4 / 'by_mid.png').read_bytes() == PNG)
@@ -666,7 +666,7 @@ except Exception as e:
     check('save_media message_id: не найдено — ошибка',
           'не найдено' in str(e))
 
-d.inbox.append(agentd._agent_msg(upd(634, {}, 'привет')))
+d._inbox.inbox.append(agentd._agent_msg(upd(634, {}, 'привет')))
 try:
     d._harness_tool('save_media', {'path': 'x.png', 'message_id': 634})
     check('save_media message_id: не картинка — ошибка', False)
@@ -674,7 +674,7 @@ except Exception as e:
     check('save_media message_id: не картинка — ошибка',
           'не картинка' in str(e))
 
-d._harness_msg = {'reply_to': 634}
+d._turn_ctx._harness_msg = {'reply_to': 634}
 try:
     d._harness_tool('save_media', {'path': 'x.png'})
     check('save_media ответ: на не-картинку — ошибка', False)
@@ -682,7 +682,7 @@ except Exception as e:
     check('save_media ответ: на не-картинку — ошибка',
           'нет картинки' in str(e))
 
-d._harness_msg = None
+d._turn_ctx._harness_msg = None
 try:
     d._harness_tool('save_media', {'path': 'x.png'})
     check('save_media: без источника — ошибка с подсказкой', False)
@@ -705,11 +705,11 @@ api = FakeAPIUser()
 d = make_daemon(api)
 wd5 = TMP / 'wd_user_reply'
 wd5.mkdir(exist_ok=True)
-d.harness.sessions.get(CHAT).workdir = str(wd5)
-d.inbox.append(agentd._agent_msg(upd_doc(641, 'pic.png')))
-d._harness_chat = CHAT
-d._harness_is_admin = True
-d._harness_msg = {'reply_to': 641}
+d._core.harness.sessions.get(CHAT).workdir = str(wd5)
+d._inbox.inbox.append(agentd._agent_msg(upd_doc(641, 'pic.png')))
+d._turn_ctx._harness_chat = CHAT
+d._turn_ctx._harness_is_admin = True
+d._turn_ctx._harness_msg = {'reply_to': 641}
 d._harness_tool('save_media', {'path': 'user_reply.png'})
 check('save_media user-режим: ответ — fetch_message вызван',
       api.msg_fetches == [(CHAT, 641)]
@@ -859,11 +859,11 @@ d = make_daemon(api)
 wd_vi2 = TMP / 'wd_vi_e2e'
 wd_vi2.mkdir(exist_ok=True)
 (wd_vi2 / 'photo.jpg').write_bytes(PNG)   # магия png — mime png
-d.harness.sessions.get(CHAT).workdir = str(wd_vi2)
+d._core.harness.sessions.get(CHAT).workdir = str(wd_vi2)
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'view_image',
                            'arguments': {'path': 'photo.jpg'}}]),
                text_resp('на фото кот')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(40, {}, 'посмотри фото на диске')])
 ok = wait_for(lambda: api.sent)
@@ -875,7 +875,7 @@ check('view_image e2e: картинка частями запроса',
               if isinstance(p, dict)))
 check('view_image e2e: история без base64',
       'base64' not in json.dumps(
-          d.harness.sessions.get(CHAT).history, ensure_ascii=False))
+          d._core.harness.sessions.get(CHAT).history, ensure_ascii=False))
 
 # 33. Регистрация: белый список, схема, промпт админа
 check('view_image: в HARNESS_TOOL_NAMES',

@@ -136,7 +136,7 @@ check('статус: до обработки — контексты пусты',
 resp = {'text': 'ок', 'tool_calls': [],
         'usage': {'prompt_tokens': 30, 'completion_tokens': 12,
                   'total_tokens': 42}}
-d.harness.client = FakeLLM(resp)
+d._core.harness._llm.client = FakeLLM(resp)
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(1)])
 check('статус: обработка дошла', wait_for(lambda: api.sent))
@@ -156,7 +156,7 @@ b = TokenBudget(0)
 b.add('a', 40, 30)          # нетто 10, кэш 30
 b.add('b', 5)               # нетто 5, кэша нет
 d2, _ = make()
-d2.harness.budget = b
+d2._core.harness._usage.budget = b
 h = d2.op_status({})['harness']
 check('п71: tokens_today — нетто', h['tokens_today'] == 15)
 check('п71: cached_today — кэш-чтения', h['cached_today'] == 30)
@@ -186,19 +186,19 @@ class ScriptLLM:
         return big_resp if self.n >= 3 else main_resp
 
 
-d.harness.client = ScriptLLM()
+d._core.harness._llm.client = ScriptLLM()
 # Оценка запроса ЦЕЛИКОМ (sys + схемы + история): маленький override
 # промпта и пустые схемы — арифметика предсказуема. Потолок 23 при
 # окне 26: оценка 23 после 2-го хода — компактификация суммаризацией.
 # Ходы — не-админа (888): п68-блок контекста чата добавляется только
 # админскому промпту — арифметика оценок прежняя
-d.harness.prompts = {'admin': 'S', 'user': 'S'}
-d.harness.tool_schemas = []
+d._core.harness._llm.prompts = {'admin': 'S', 'user': 'S'}
+d._core.harness._tools.tool_schemas = []
 # п98: окна ролей — ставим обе (ходы не-админа, но Setup не зависит
 # от роли хода)
-d.harness.context_tokens_user = 26
-d.harness.context_tokens_admin = 26
-d.harness.compact_keep = 10
+d._core.harness._compaction.context_tokens_user = 26
+d._core.harness._compaction.context_tokens_admin = 26
+d._core.harness._compaction.compact_keep = 10
 threading.Thread(target=d._harness_loop, daemon=True).start()
 # метка «[сообщение #N]» (15 симв.) вошла в длину сообщения:
 # 15+15=30 — арифметика оценок та же, что до меток
@@ -216,13 +216,13 @@ check('служебные: суммаризация учтена отдельн�
 # chat, у пользователя — нет: оценка админской сессии обязана быть
 # выше при одинаковой истории
 d, api = make()
-d.harness.client = FakeLLM(resp)
-d.harness.prompts = {'admin': 'S', 'user': 'S'}
-d.harness.tool_schemas = [{'type': 'function',
+d._core.harness._llm.client = FakeLLM(resp)
+d._core.harness._llm.prompts = {'admin': 'S', 'user': 'S'}
+d._core.harness._tools.tool_schemas = [{'type': 'function',
                            'function': {'name': 'z',
                                         'description': 'd' * 300}}]
-d.harness.context_tokens_user = 100000   # п98: обе роли
-d.harness.context_tokens_admin = 100000
+d._core.harness._compaction.context_tokens_user = 100000   # п98: обе роли
+d._core.harness._compaction.context_tokens_admin = 100000
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(10, 'б' * 30, author='777', chat=100)])
 d._process_updates([upd(11, 'б' * 30, author='888', chat=200)])
@@ -242,7 +242,7 @@ check('контекст: pct — арифметика est/ceiling',
 check('context_max_pct: самая заполненная сессия',
       h.get('context_max_pct') == u_adm['pct'])
 check('context_usage: сессии нет — None',
-      d.harness.context_usage(999) is None)
+      d._core.harness.context_usage(999) is None)
 
 # Итог
 print()

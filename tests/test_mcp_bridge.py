@@ -319,15 +319,15 @@ def make_daemon(mode=None):
 
 
 def tool_messages(d):
-    hist = d.harness.sessions.get(CHAT).history
+    hist = d._core.harness.sessions.get(CHAT).history
     return [str(m.get('content')) for m in hist if m['role'] == 'tool']
 
 
 # 4a. Прямые вызовы диспетчера: админ, неизвестное имя, не-админ
 d, api = make_daemon()
-check('демон: сервер подключён (асинхронный старт)', wait_mcp(d._mcp, 3))
-d._harness_chat = CHAT
-d._harness_is_admin = True
+check('демон: сервер подключён (асинхронный старт)', wait_mcp(d._core._mcp, 3))
+d._turn_ctx._harness_chat = CHAT
+d._turn_ctx._harness_is_admin = True
 check('диспетчер: админ вызывает echo',
       d._harness_tool('mcp__fake__echo', {'text': 'привет'}) == 'привет')
 try:
@@ -335,7 +335,7 @@ try:
     check('диспетчер: неизвестное имя — ошибка', False)
 except CommandError as e:
     check('диспетчер: неизвестное имя — ошибка', 'неизвестный' in str(e))
-d._harness_is_admin = False
+d._turn_ctx._harness_is_admin = False
 try:
     d._harness_tool('mcp__fake__echo', {'text': 'x'})
     check('диспетчер: не-админу — отказ', False)
@@ -346,7 +346,7 @@ d.shutdown()
 # 4b. Цикл: админ вызывает mcp-тул, результат до модели
 d, api = make_daemon()
 llm = FakeLLM([tool('mcp__fake__echo', {'text': 'foo'}), txt('готово')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(1, ADMIN_ID)])
 check('цикл: ответ после mcp-тула отправлен',
@@ -362,7 +362,7 @@ d.shutdown()
 # 4c. isError — строка ошибки модели, цикл жив
 d, api = make_daemon()
 llm = FakeLLM([tool('mcp__fake__boom', {}), txt('ошибку понял')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(2, ADMIN_ID)])
 check('isError: цикл дожил до ответа',
@@ -375,7 +375,7 @@ d.shutdown()
 # 4d. Смерть сервера посреди вызова — ошибка, цикл жив
 d, api = make_daemon()
 llm = FakeLLM([tool('mcp__fake__crash', {}), txt('сервер упал')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(3, ADMIN_ID)])
 check('crash: цикл дожил до ответа',
@@ -387,7 +387,7 @@ d.shutdown()
 # 4e. Не-админу mcp-схемы не передаются
 d, api = make_daemon()
 llm = FakeLLM([txt('и тебе')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(4, ALLOW_ID)])
 check('не-админ: tools=None (mcp-схемы не переданы)',
@@ -399,13 +399,13 @@ d, api = make_daemon(mode='listchanged')
 check('list_changed: схемы обновлены в копии демона',
       wait_for(lambda: any(
           s['function']['name'] == 'mcp__fake__crash'
-          for s in d._tool_schemas)))
+          for s in d._core._tool_schemas)))
 d.shutdown()
 
 # 4g. Shutdown демона — MCP-дочки остановлены (иначе сироты)
 d, api = make_daemon()
-ok = wait_mcp(d._mcp, 3)
-client = d._mcp.resolve('mcp__fake__echo')[1]
+ok = wait_mcp(d._core._mcp, 3)
+client = d._core._mcp.resolve('mcp__fake__echo')[1]
 check('shutdown: сервер жив до остановки',
       ok and client is not None and client.alive)
 d.shutdown()

@@ -28,7 +28,7 @@ class HarnessTurnMixin:
 
     # Контракт с хостом: значение задаёт AgentDaemon.__init__; pylint не
     # связывает миксин с хост-классом (иначе ложный no-member на
-    # aug-присваивании self.harness_dropped в _harness_enqueue). Дефолт
+    # aug-присваивании self._inbox.harness_dropped в _harness_enqueue). Дефолт
     # 0 — страховка; атрибут экземпляра хоста перекрывает это значение.
     harness_dropped: int = 0
 
@@ -42,7 +42,7 @@ class HarnessTurnMixin:
         логируется и не убивает worker."""
         while not self.stop_event.is_set():
             try:
-                item = self._harness_q.get(timeout=0.5)
+                item = self._turn._harness_q.get(timeout=0.5)
             except queue.Empty:
                 continue
             if item is None:
@@ -52,9 +52,9 @@ class HarnessTurnMixin:
             # не останавливается, пока ответ не доехал в чат (ожидание
             # окна объединения — тоже busy: рестарт не уходит посреди
             # пачки)
-            self._harness_busy = True
+            self._turn._harness_busy = True
             try:
-                mgr = getattr(self, '_mcp', None)
+                mgr = getattr(self._core, '_mcp', None)
                 if mgr is not None:
                     # MCP grace (HARNESS.md «MCP: план поддержки», фаза 4):
                     # ждем первую попытку подключения нового сервера
@@ -66,7 +66,7 @@ class HarnessTurnMixin:
             except Exception as e:
                 self.log.error('harness: сбой обработки чата=%s: %s', cid, e)
             finally:
-                self._harness_busy = False
+                self._turn._harness_busy = False
 
     def _harness_enqueue(self, cid_s, d):
         """Сообщение → харнес: обычная очередь ИЛИ steer-inbox.
@@ -95,13 +95,13 @@ class HarnessTurnMixin:
         происхождения."""
         aid = d.get('author_id')
         if (self.cfg.harness_steer and self._steerable(d)
-                and self._harness_turn_chat == cid_s
-                and aid == getattr(self, '_harness_turn_author', None)):
+                and self._turn._harness_turn_chat == cid_s
+                and aid == getattr(self._turn, '_harness_turn_author', None)):
             with self.lock:
-                if (self._harness_turn_chat == cid_s
-                        and aid == getattr(self, '_harness_turn_author',
+                if (self._turn._harness_turn_chat == cid_s
+                        and aid == getattr(self._turn, '_harness_turn_author',
                                            None)):
-                    self._harness_steer.setdefault(cid_s, deque()).append(d)
+                    self._turn._harness_steer.setdefault(cid_s, deque()).append(d)
                     self.log.info('harness: steering чат=%s сообщение=%s '
                                   '— в текущий ход', cid_s,
                                   d.get('message_id'))
@@ -110,16 +110,16 @@ class HarnessTurnMixin:
         # qsize+put между потоками (опрос и voice-воркер) harmless:
         # потолок — мягкая граница, перебор на единицу допустим
         cap = self.cfg.harness_queue_max
-        if 0 < cap <= self._harness_q.qsize():
+        if 0 < cap <= self._turn._harness_q.qsize():
             with self.lock:
-                self.harness_dropped += 1
-                n_dropped = self.harness_dropped
+                self._inbox.harness_dropped += 1
+                n_dropped = self._inbox.harness_dropped
             self.log.info('harness: очередь переполнена (потолок=%d): '
                           'сообщение отброшено чат=%s автор=%s '
                           'всего=%d', cap, cid_s, aid, n_dropped)
             self._notify_queue_dropped(cid_s, cap)
             return
-        self._harness_q.put((cid_s, d))
+        self._turn._harness_q.put((cid_s, d))
 
     def _notify_queue_dropped(self, cid, cap):
         """Уведомление в чат происхождения о недоставке сообщения
@@ -159,12 +159,12 @@ class HarnessTurnMixin:
         out = []
         while True:
             with self.lock:
-                dq = self._harness_steer.get(cid)
+                dq = self._turn._harness_steer.get(cid)
                 if not dq:
                     break
                 out.append(dq.popleft())
                 if not dq:
-                    self._harness_steer.pop(cid, None)
+                    self._turn._harness_steer.pop(cid, None)
         return out
 
     def _steer_put_front(self, cid, records):
@@ -175,7 +175,7 @@ class HarnessTurnMixin:
         if not records:
             return
         with self.lock:
-            dq = self._harness_steer.setdefault(cid, deque())
+            dq = self._turn._harness_steer.setdefault(cid, deque())
             for r in reversed(records):
                 dq.appendleft(r)
 
@@ -194,7 +194,7 @@ class HarnessTurnMixin:
         сами сообщения переживают в истории чата (аудит)."""
         while True:
             with self.lock:
-                self._harness_turn_chat = cid
+                self._turn._harness_turn_chat = cid
                 # п101-фикс (v1.48.201): автор сообщения хода — для
                 # гейта _harness_enqueue (steer — только в ход того же
                 # автора). До фикса НЕ устанавливался: гейт всегда
@@ -202,12 +202,12 @@ class HarnessTurnMixin:
                 # сообщений (живой кейс владельца 2026-12-22: вопросы
                 # во время хода ждали очереди 4,5 минуты). Слитая
                 # пачка/остаток наследуют author_id (п64)
-                self._harness_turn_author = d.get('author_id')
+                self._turn._harness_turn_author = d.get('author_id')
             # п50: сброс жёсткого прерывания — событие и ручка
             # разрыва живут только текущий ход (после установки
             # чата хода: /stop между здесь и чекпоинтами поймаётся)
-            self._harness_stop.clear()
-            _abort = self._harness_abort
+            self._turn._harness_stop.clear()
+            _abort = self._turn._harness_abort
             if _abort is not None:
                 _abort.reset()
             crashed = False
@@ -225,9 +225,9 @@ class HarnessTurnMixin:
                 raise
             finally:
                 with self.lock:
-                    self._harness_turn_chat = None
-                    self._harness_turn_author = None   # п101: гейт снят
-                    leftover = self._harness_steer.pop(cid, None)
+                    self._turn._harness_turn_chat = None
+                    self._turn._harness_turn_author = None   # п101: гейт снят
+                    leftover = self._turn._harness_steer.pop(cid, None)
                 if crashed and leftover:
                     # обратно в очередь НЕ кладём: падение детерминиро-
                     # вано — остаток зациклил бы воркер; фиксируем
@@ -267,7 +267,7 @@ class HarnessTurnMixin:
         # отдельный ход, не сливается ни с сообщениями, ни наоборот
         if d.get('type') == 'reaction':
             return d
-        win = self._merge_window
+        win = self._ui._merge_window
         if win <= 0:
             return d
         deadline = time.time() + min(win, HARNESS_MERGE_HARD_CAP)
@@ -279,11 +279,11 @@ class HarnessTurnMixin:
             if remain <= 0:
                 break
             try:
-                nxt = self._harness_q.get(timeout=min(remain, 0.5))
+                nxt = self._turn._harness_q.get(timeout=min(remain, 0.5))
             except queue.Empty:
                 continue
             if nxt is None:            # сигнал остановки — не теряем
-                self._harness_q.put(nxt)
+                self._turn._harness_q.put(nxt)
                 break
             ncid, nd = nxt
             if (ncid == cid
@@ -293,7 +293,7 @@ class HarnessTurnMixin:
             else:
                 held.append(nxt)
         for h in held:
-            self._harness_q.put(h)
+            self._turn._harness_q.put(h)
         if len(sources) == 1:
             return d
         self.log.info('harness: слитно чат=%s сообщений=%s',
@@ -384,7 +384,7 @@ class HarnessTurnMixin:
             # не дублируются
             with self.lock:
                 for rest in chunks[idx:]:
-                    self.queue.append({
+                    self._run.queue.append({
                         'send_at': time.time() + 60,
                         'chat': cid, 'text': rest,
                         'kwargs': dict(kwargs),
@@ -522,7 +522,7 @@ class HarnessTurnMixin:
         документ — расширение file_name).
 
         п58.2: байты успешно скачанных картинок копятся в
-        self._harness_media (сброс в начале каждого хода) — для
+        self._turn_ctx._harness_media (сброс в начале каждого хода) — для
         инструмента save_media: модель может записать картинку
         текущего сообщения на диск по явному запросу (автоматически
         на диск ничего не пишется — privacy п58.1 сохраняется).
@@ -531,7 +531,7 @@ class HarnessTurnMixin:
         # патчат agentd_harness.HARNESS_VISION_MAX_BYTES.
         from . import agentd_harness
         HARNESS_VISION_MAX_BYTES = agentd_harness.HARNESS_VISION_MAX_BYTES
-        self._harness_media = []   # п58.2: байты только текущего хода
+        self._turn_ctx._harness_media = []   # п58.2: байты только текущего хода
         images, notes = [], []
         for s in (d.get('sources') or [d]):
             info = _agent_image_info(s)
@@ -563,7 +563,7 @@ class HarnessTurnMixin:
                 mime = HARNESS_VISION_MIME.get(ext, 'image/jpeg')
                 images.append({'name': name, 'mime': mime,
                                'url': f'data:{mime};base64,{base64.b64encode(data).decode("ascii")}'})
-                self._harness_media.append(
+                self._turn_ctx._harness_media.append(
                     {'name': name, 'mime': mime, 'data': data,
                      'message_id': s.get('message_id')})   # п58.2: save_media
                 self.log.info('harness: изображение чат=%s сообщение=%s '
@@ -842,14 +842,14 @@ class HarnessTurnMixin:
             # демон до очереди харнеса)
             verb = getattr(self.cfg, 'harness_verbosity', 'dialog')
             on_activity = (self._live_summary_hook(cid)
-                           if self._harness_is_admin
+                           if self._turn_ctx._harness_is_admin
                            and verb == 'verbose' else None)
-            r = self.harness.handle(
+            r = self._core.harness.handle(
                 cid, text, is_admin=bool(d.get('admin')),
                 author_id=d.get('author_id'),
                 images=images or None,
                 chat_title=d.get('chat'),
-                session_key=self._harness_session_key,
+                session_key=self._turn_ctx._harness_session_key,
                 steer_drain=_steer_drain,
                 steer_restore=_steer_restore,
                 on_activity=on_activity)
@@ -869,8 +869,8 @@ class HarnessTurnMixin:
             err = True
         finally:
             done.set()
-            self._harness_media = []   # п58.2: байты не держим после хода
-            self._harness_msg = None   # п58.3: запись хода тоже
+            self._turn_ctx._harness_media = []   # п58.2: байты не держим после хода
+            self._turn_ctx._harness_msg = None   # п58.3: запись хода тоже
         for slot in ask_slots:
             # ask (п42): результат уходит сокет-клиенту (CLI). done.set()
             # ДО _send_answer — CLI не блокируется ретраями доставки в
@@ -914,20 +914,20 @@ class HarnessTurnMixin:
         ключ сессии (п101: изоляция в группах), админ-флаг (п56),
         запись хода (п58.3), лог запроса. Перенос дословный из
         _harness_answer."""
-        self._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
+        self._turn_ctx._harness_chat = cid    # контекст для shell (TGCLI_CHAT_ID)
         # Ключ сессии хода (п101, изоляция в группах — решение
         # владельца 2026-12-22): ход члена группы и ход владельца
         # живут в РАЗНЫХ сессиях (истории не смешиваются: чужие
         # тул-результаты и чужой текст не видны админ-ходу и
         # наоборот). Личный чат — chat_id, как раньше (один
         # участник). _harness_session/cd — про эту сессию
-        self._harness_session_key = cid
+        self._turn_ctx._harness_session_key = cid
         if d.get('chat_type') in ('group', 'supergroup'):
             aid_s = d.get('author_id')
             if aid_s is not None:
-                self._harness_session_key = f'{cid}:{aid_s}'
-        self._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
-        self._harness_msg = d       # п58.3: reply_to для save_media
+                self._turn_ctx._harness_session_key = f'{cid}:{aid_s}'
+        self._turn_ctx._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
+        self._turn_ctx._harness_msg = d       # п58.3: reply_to для save_media
         n_src = len(d.get('sources') or ())
         self.log.info('harness: запрос чат=%s сообщение=%s админ=%s%s',
                       cid, d.get('message_id'), bool(d.get('admin')),

@@ -125,8 +125,8 @@ d, api, _ = make_daemon(queue_max=2)
 d._harness_enqueue(CHAT, msg(1))
 d._harness_enqueue(CHAT, msg(2))
 check('ниже потолка: обе записи в очереди',
-      d._harness_q.qsize() == 2)
-check('ниже потолка: дропов нет', d.harness_dropped == 0)
+      d._turn._harness_q.qsize() == 2)
+check('ниже потолка: дропов нет', d._inbox.harness_dropped == 0)
 check('ниже потолка: уведомлений нет', api.sent == [])
 
 # 3. Переполнение: НОВОЕ сообщение отброшено, счётчик + аудит +
@@ -136,13 +136,13 @@ h = Capture(recs)
 log.addHandler(h)
 try:
     d._harness_enqueue(CHAT, msg(3))
-    check('переполнение: очередь не растёт', d._harness_q.qsize() == 2)
-    check('переполнение: счётчик 1', d.harness_dropped == 1)
+    check('переполнение: очередь не растёт', d._turn._harness_q.qsize() == 2)
+    check('переполнение: счётчик 1', d._inbox.harness_dropped == 1)
     check('переполнение: уведомление в чат происхождения',
           len(api.sent) == 1 and api.sent[0][0] == CHAT
           and 'не доставлено' in api.sent[0][1], api.sent)
     d._harness_enqueue(CHAT, msg(4))
-    check('переполнение: счётчик 2', d.harness_dropped == 2)
+    check('переполнение: счётчик 2', d._inbox.harness_dropped == 2)
     check('переполнение: уведомление второе', len(api.sent) == 2)
     check('переполнение: аудит-строка в журнале',
           any('очередь переполнена' in m and CHAT in m for m in recs),
@@ -153,11 +153,11 @@ finally:
 # 4. Потолок 0 — не ограничен (проверка пропускается)
 d, api, _ = make_daemon(queue_max=0)
 for i in range(1, 13):
-    d._harness_q.put((CHAT, msg(i)))
+    d._turn._harness_q.put((CHAT, msg(i)))
 d._harness_enqueue(CHAT, msg(99))
 check('ноль — не ограничен: запись прошла сверх потолка',
-      d._harness_q.qsize() == 13)
-check('ноль — не ограничен: дропов нет', d.harness_dropped == 0)
+      d._turn._harness_q.qsize() == 13)
+check('ноль — не ограничен: дропов нет', d._inbox.harness_dropped == 0)
 check('ноль — не ограничен: уведомлений нет', api.sent == [])
 
 # 5. Сбой уведомления — best-effort: демон жив, счётчик работает,
@@ -169,9 +169,9 @@ try:
     d, api, _ = make_daemon(queue_max=1, send_fail=True)
     d._harness_enqueue(CHAT, msg(1))      # ниже потолка — в очередь
     d._harness_enqueue(CHAT, msg(2))      # переполнение — уведомление падёт
-    check('сбой уведомления: счётчик растёт', d.harness_dropped == 1)
+    check('сбой уведомления: счётчик растёт', d._inbox.harness_dropped == 1)
     check('сбой уведомления: очередь не растёт',
-          d._harness_q.qsize() == 1)
+          d._turn._harness_q.qsize() == 1)
     check('сбой уведомления: warning в журнале',
           any('сбой отправки' in m for m in recs5), recs5)
 finally:

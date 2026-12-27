@@ -422,7 +422,7 @@ api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
 fh = FakeHarness(r=_result(), acts=[{'text': 'работаю', 'tools': ['read']}])
-d.harness = fh
+d._core.harness = fh
 d._harness_answer('100', dict(MSG))
 check('e2e verbose: callback передан харнесу', callable(fh.got))
 check('e2e verbose: живая сводка создана + ответ доставлен отдельно',
@@ -433,7 +433,7 @@ check('e2e verbose: живая сводка создана + ответ дост
 api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm'})   # dialog — дефолт
 fh = FakeHarness(r=_result(), acts=[{'text': 'работаю', 'tools': ['read']}])
-d.harness = fh
+d._core.harness = fh
 d._harness_answer('100', dict(MSG))
 check('e2e dialog: callback не передан, сводки нет',
       fh.got is None and len(api.sent) == 1
@@ -443,7 +443,7 @@ api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
 fh = FakeHarness(r=_result(), acts=[{'text': 'работаю', 'tools': ['read']}])
-d.harness = fh
+d._core.harness = fh
 msg_user = {'text': 'привет', 'message_id': 6}    # admin нет
 d._harness_answer('100', msg_user)
 check('e2e user-роль: verbose не действует — callback не передан',
@@ -454,7 +454,7 @@ d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
 fh = FakeHarness(r=_result(sent=True),
                  acts=[{'text': 'работаю', 'tools': ['read']}])
-d.harness = fh
+d._core.harness = fh
 d._harness_answer('100', dict(MSG))
 check('e2e итог через тул: ответ не пересылают, живая сводка на месте',
       len(api.sent) == 1
@@ -465,7 +465,7 @@ api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
 fh = FakeHarness(exc=LLMError('провайдер упал'))
-d.harness = fh
+d._core.harness = fh
 d._harness_answer('100', dict(MSG))
 check('e2e сбой модели: квитанция доставлена, сводки нет',
       len(api.sent) == 1 and not api.edited)
@@ -474,7 +474,7 @@ api = SumAPI()
 d = make_daemon(api, {'enabled': True, 'model': 'm',
                       'verbosity': 'verbose'})
 fh = FakeHarness(r=_result(), acts=[])   # тулзов не было
-d.harness = fh
+d._core.harness = fh
 d._harness_answer('100', dict(MSG))
 check('e2e ход без тулзов: сводка не создаётся',
       len(api.sent) == 1 and api.sent[0][1] == 'готово' and not api.edited)

@@ -24,44 +24,44 @@ class OpsAgentMixin:
 
     def op_status(self, req):
         with self.lock:
-            unread = max(0, len(self.inbox)
-                         - min(self.cursor, len(self.inbox)))
+            unread = max(0, len(self._inbox.inbox)
+                         - min(self._inbox.cursor, len(self._inbox.inbox)))
             out = {'pid': os.getpid(),
-                   'started': self.started,
-                   'received': self.received, 'unread': unread,
-                   'mode': self.mode,
-                   'strangers': len(self.strangers),
-                   'stranger_ok': sorted(self.stranger_ok),
-                   'fails': self.fails, 'last_error': self.last_error,
-                   'dropped': self.dropped,
-                   'harness_dropped': self.harness_dropped,
-                   'queued': sum(1 for r in self.queue if not r.get('error')),
-                   'queued_failed': sum(1 for r in self.queue
+                   'started': self._run.started,
+                   'received': self._inbox.received, 'unread': unread,
+                   'mode': self._run.mode,
+                   'strangers': len(self._guards.strangers),
+                   'stranger_ok': sorted(self._guards.stranger_ok),
+                   'fails': self._counters.fails, 'last_error': self._counters.last_error,
+                   'dropped': self._inbox.dropped,
+                   'harness_dropped': self._inbox.harness_dropped,
+                   'queued': sum(1 for r in self._run.queue if not r.get('error')),
+                   'queued_failed': sum(1 for r in self._run.queue
                                         if r.get('error'))}
-            if self.filt_allow:
-                out['allow'] = sorted(self.filt_allow)
-            if self.scheduler is not None:
+            if self._run.filt_allow:
+                out['allow'] = sorted(self._run.filt_allow)
+            if self._store.scheduler is not None:
                 try:
-                    out['schedule'] = self.scheduler.status_summary()
+                    out['schedule'] = self._store.scheduler.status_summary()
                 except Exception:
                     pass
-            if self.owner_id:
-                out['owner_id'] = self.owner_id
-            if self.banned:
-                out['banned'] = sorted(self.banned)
-            if self.hacks:
-                out['hacks'] = dict(self.hacks)
-            if self.spam_drops:
-                out['spam_drops'] = dict(self.spam_drops)   # п20
-            if self.interrupt_info:
-                det = dict(self.interrupt_info)
-                det['flag'] = self.interrupt   # ещё не потреблён poll/wait
+            if self._run.owner_id:
+                out['owner_id'] = self._run.owner_id
+            if self._guards.banned:
+                out['banned'] = sorted(self._guards.banned)
+            if self._guards.hacks:
+                out['hacks'] = dict(self._guards.hacks)
+            if self._guards.spam_drops:
+                out['spam_drops'] = dict(self._guards.spam_drops)   # п20
+            if self._ui.interrupt_info:
+                det = dict(self._ui.interrupt_info)
+                det['flag'] = self._ui.interrupt   # ещё не потреблён poll/wait
                 out['interrupt'] = det
-            if self.harness is not None:
+            if self._core.harness is not None:
                 out['harness'] = self._status_harness()
             if self.cfg.user_login_enabled:
                 out['user_login'] = self._status_user_login()
-            mcp = getattr(self, '_mcp', None)
+            mcp = getattr(self._core, '_mcp', None)
             if mcp is not None:
                 # MCP-блок (HARNESS.md «MCP: план поддержки», фаза 4):
                 # состояние на сервер {status, tools}
@@ -78,13 +78,13 @@ class OpsAgentMixin:
         """
         with self.lock:
             snap = {'pid': os.getpid(),
-                    'uptime': int(time.time() - self.started),
-                    'mode': self.mode, 'received': self.received,
-                    'dropped': self.dropped, 'fails': self.fails,
-                    'last_error': self.last_error,
-                    'inbox_count': len(self.inbox),
-                    'inbox_bytes': self.inbox_bytes,
-                    'queued': sum(1 for r in self.queue
+                    'uptime': int(time.time() - self._run.started),
+                    'mode': self._run.mode, 'received': self._inbox.received,
+                    'dropped': self._inbox.dropped, 'fails': self._counters.fails,
+                    'last_error': self._counters.last_error,
+                    'inbox_count': len(self._inbox.inbox),
+                    'inbox_bytes': self._inbox.inbox_bytes,
+                    'queued': sum(1 for r in self._run.queue
                                   if not r.get('error'))}
         try:
             me = self.api.get_me() or {}
@@ -107,7 +107,7 @@ class OpsAgentMixin:
             limit = 20
         limit = max(1, min(limit, RAW_RING))
         with self.lock:
-            ring = list(self.raw_ring)[-limit:]
+            ring = list(self._counters.raw_ring)[-limit:]
         return {'count': len(ring), 'capacity': RAW_RING,
                 'updates': ring}
 
@@ -126,7 +126,7 @@ class OpsAgentMixin:
             raise CommandError('Не указаны аргументы: chat / message_id')
         key = f'{chat}:{mid}'
         with self.lock:
-            fid = self.media_index.get(key)
+            fid = self._counters.media_index.get(key)
         if fid is None:
             raise CommandError(
                 'медиа нет в памяти сессии: запись отброшена (потолок '
@@ -162,7 +162,7 @@ class OpsAgentMixin:
         limit = max(1, min(limit, 200))
         chat, author = req.get('chat'), req.get('author')
         with self.lock:
-            inbox = list(self.inbox)
+            inbox = list(self._inbox.inbox)
         total = 0
         matches = []
         for r in inbox:
@@ -229,18 +229,18 @@ class OpsAgentMixin:
 
     def op_poll(self, req):
         with self.lock:
-            read = min(self.cursor, len(self.inbox))
-            fresh = self.inbox[read:]
+            read = min(self._inbox.cursor, len(self._inbox.inbox))
+            fresh = self._inbox.inbox[read:]
             if fresh:
-                self.cursor = len(self.inbox)
+                self._inbox.cursor = len(self._inbox.inbox)
         out = {'count': len(fresh), 'messages': fresh}
         with self.lock:
             # флаг прерывания: доезжает квитанцией и потребляется здесь
-            if self.interrupt:
-                self.interrupt = False
+            if self._ui.interrupt:
+                self._ui.interrupt = False
                 out['interrupt'] = True
-                if self.interrupt_info:
-                    out['interrupt_detail'] = dict(self.interrupt_info)
+                if self._ui.interrupt_info:
+                    out['interrupt_detail'] = dict(self._ui.interrupt_info)
         if req.get('typing') and fresh:
             out['typing'] = self._typing_raise(fresh)
         return out
@@ -262,30 +262,30 @@ class OpsAgentMixin:
         chat = req.get('chat')
         deadline = time.time() + timeout
         with self.cond:
-            start = min(self.cursor, len(self.inbox))
+            start = min(self._inbox.cursor, len(self._inbox.inbox))
             timed_out = True
             while True:
-                if len(self.inbox) > start and (
+                if len(self._inbox.inbox) > start and (
                         chat is None
                         or any(str(m.get('chat_id')) == str(chat)
-                               for m in self.inbox[start:])):
+                               for m in self._inbox.inbox[start:])):
                     timed_out = False
                     break
                 if self.stop_event.is_set() or time.time() >= deadline:
                     break
                 self.cond.wait(min(0.3, max(0.05, deadline - time.time())))
-            fresh = self.inbox[start:]
+            fresh = self._inbox.inbox[start:]
             if fresh:
-                self.cursor = len(self.inbox)
+                self._inbox.cursor = len(self._inbox.inbox)
         out = {'timed_out': timed_out, 'count': len(fresh),
                'messages': fresh}
         with self.lock:
             # флаг прерывания: доезжает квитанцией и потребляется здесь
-            if self.interrupt:
-                self.interrupt = False
+            if self._ui.interrupt:
+                self._ui.interrupt = False
                 out['interrupt'] = True
-                if self.interrupt_info:
-                    out['interrupt_detail'] = dict(self.interrupt_info)
+                if self._ui.interrupt_info:
+                    out['interrupt_detail'] = dict(self._ui.interrupt_info)
         if req.get('typing') and fresh:
             out['typing'] = self._typing_raise(fresh)
         return out
@@ -309,7 +309,7 @@ class OpsAgentMixin:
         НЕ отменяет ход: ход доедет, ответ придёт в чат по обычным
         правилам, CLI просто получит timed_out.
         """
-        if self.harness is None:
+        if self._core.harness is None:
             raise CommandError('харнес выключен — ask недоступен '
                                '(конфиг: harness.enabled)')
         chat = req.get('chat')
@@ -338,11 +338,11 @@ class OpsAgentMixin:
         # настоящих сообщений владельца; admin — правило автора (п101:
         # author==owner_id), как в обычном потоке. owner_id не задан —
         # старое поведение: автор=чат, admin=False
-        aid = str(self.owner_id) if self.owner_id else str(chat_id)
-        is_admin = aid == self.owner_id
+        aid = str(self._run.owner_id) if self._run.owner_id else str(chat_id)
+        is_admin = aid == self._run.owner_id
         self.log.info('harness: ask-запрос чат=%s длина=%s админ=%s',
                       chat_id, len(text), is_admin)
-        self._harness_q.put((str(chat_id), {
+        self._turn._harness_q.put((str(chat_id), {
             'text': text,
             'admin': is_admin,
             'author_id': aid,   # ID — строки (2026-12-19; п55 хвост)
@@ -427,10 +427,10 @@ class OpsAgentMixin:
             mid = (msg or {}).get('message_id')
             if mid is not None:
                 with self.lock:
-                    if len(self._poll_kb) >= self._POLL_KB_CAP:
-                        self._poll_kb.pop(next(iter(self._poll_kb)),
+                    if len(self._ui._poll_kb) >= self._POLL_KB_CAP:
+                        self._ui._poll_kb.pop(next(iter(self._ui._poll_kb)),
                                           None)
-                    self._poll_kb[(str(chat), mid)] = True
+                    self._ui._poll_kb[(str(chat), mid)] = True
         return {'chat_id': chat,
                 'message_id': (msg or {}).get('message_id'),
                 'date': (msg or {}).get('date'),
@@ -584,7 +584,7 @@ class OpsAgentMixin:
                'text': req['text'], 'kwargs': req.get('kwargs') or {},
                'tries': 0}
         with self.lock:
-            self.queue.append(rec)
+            self._run.queue.append(rec)
             # Реестр (п108.2): обещанная отправка переживает рестарт
             self._rt_save_queue()
         return {'chat_id': rec['chat'], 'send_at': rec['send_at']}
@@ -612,10 +612,10 @@ class OpsAgentMixin:
         человекочитаемую дату срабатывания (решение 2026-12-21).
         Ошибки — CommandError: харнес превратит в строку для
         модели, цикл не падает."""
-        if not getattr(self, '_harness_is_admin', False):
+        if not getattr(self._turn_ctx, '_harness_is_admin', False):
             raise CommandError('schedule доступен только '
                                'администратору')
-        sch = self.scheduler
+        sch = self._store.scheduler
         if sch is None:
             raise CommandError('планировщик недоступен: расписание не '
                                'строилось (демон без харнеса?)')

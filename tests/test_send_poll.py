@@ -708,11 +708,11 @@ check('гейт: личка админа — освобождение (без у
 # chat по умолчанию — текущий чат хода (п68/п70), маршрутизация на
 # аккаунт демона
 d2, api2 = make_daemon()
-d2._harness_chat = '555'
+d2._turn_ctx._harness_chat = '555'
 seen = {}
-d2.user_api = SimpleNamespace(
+d2._user.user_api = SimpleNamespace(
     poll_results=lambda c, m: seen.update(chat=c, mid=m) or {'ok': 1})
-d2._user_state = 'connected'
+d2._user._user_state = 'connected'
 r = d2._harness_tool('survey_results', {'message_id': 9})
 check('survey_results: chat по умолчанию — текущий чат хода; '
       'дошёл до аккаунта (chat=555, mid=9)',
@@ -720,7 +720,7 @@ check('survey_results: chat по умолчанию — текущий чат х
 
 # survey: инъекция чата текущего хода (chat не указан моделью)
 d2, api2 = make_daemon(confirm=False)
-d2._harness_chat = '555'
+d2._turn_ctx._harness_chat = '555'
 r = d2._harness_tool('survey', {'question': 'Q?',
                                 'options': ['A', 'Б']})
 check('survey: chat по умолчанию — текущий чат хода',
@@ -728,7 +728,7 @@ check('survey: chat по умолчанию — текущий чат хода',
 
 # survey без чата и без контекста — честная ошибка
 d2, api2 = make_daemon(confirm=False)
-d2._harness_chat = None
+d2._turn_ctx._harness_chat = None
 try:
     d2._harness_tool('survey', {'question': 'Q?', 'options': ['A', 'Б']})
     check('survey: нет chat и контекста — ошибка', False)

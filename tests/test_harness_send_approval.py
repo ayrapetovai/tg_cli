@@ -237,7 +237,7 @@ check('ок: отправка выполнена после подтвержде
 check('ок: квитанция LLM (message_id, chat_id)',
       (res.get('r') or {}).get('message_id') is not None
       and (res.get('r') or {}).get('chat_id') == '123')
-check('ок: задача завершена (_confirm None)', d._confirm is None)
+check('ок: задача завершена (_confirm None)', d._ui._confirm is None)
 
 # 4. /cancel — статус «Отменено владельцем» (регистр не важен)
 d, api = make_daemon()
@@ -270,7 +270,7 @@ wait_for(lambda: len(api.sent) == 1)
 t.join(5)
 check('таймаут: авто-отмена, статус честный',
       str(res.get('r')).startswith('Отменено: таймаут подтверждения'))
-check('таймаут: задача завершена', d._confirm is None)
+check('таймаут: задача завершена', d._ui._confirm is None)
 check('таймаут: кнопки сообщения гасятся (задача протухла)',
       api.kbd_drops == [(ADMIN_ID, 1)])
 
@@ -278,14 +278,14 @@ check('таймаут: кнопки сообщения гасятся (зада�
 d, api = make_daemon()
 res, t = run_send(d)
 wait_for(lambda: len(api.sent) == 1)
-d._harness_turn_chat = '100'    # чат активного хода
+d._turn._harness_turn_chat = '100'    # чат активного хода
 d._check_interrupt({'text': '/stop', 'chat_id': '100',
                     'message_id': 1, 'author_id': ADMIN_ID})
 t.join(5)
 check('стоп: жёсткий /stop снимает задачу',
       res.get('r') == 'Отменено владельцем')
-d._harness_stop.clear()
-d._harness_turn_chat = None
+d._turn._harness_stop.clear()
+d._turn._harness_turn_chat = None
 
 # 8. /ok без задачи — обычный текст (не поглощается)
 d, api = make_daemon()
@@ -325,7 +325,7 @@ try:
 except CommandError as e:
     check('сбой уведомления: CommandError',
           'не удалось уведомить владельца' in str(e))
-check('сбой уведомления: задача не осталась', d._confirm is None)
+check('сбой уведомления: задача не осталась', d._ui._confirm is None)
 
 # 12. Админ не настроен — фича пропущена (отправка напрямую)
 d, api = make_daemon(owner_id=None)
@@ -357,7 +357,7 @@ res, t = run_send(d)
 wait_for(lambda: len(api.sent) == 1)
 d._process_updates([upd(1, ADMIN_ID, '/ok')])
 t.join(5)
-check('updates: /ok поглощён — inbox пуст', len(d.inbox) == 0)
+check('updates: /ok поглощён — inbox пуст', len(d._inbox.inbox) == 0)
 check('updates: отправка выполнена после /ok',
       any(c == '123' for c, _, _ in api.sent[1:]))
 
@@ -365,7 +365,7 @@ check('updates: отправка выполнена после /ok',
 d, api = make_daemon()
 d._process_updates([upd(1, ADMIN_ID, '/ok')])
 check('updates: /ok без задачи — запись inbox',
-      len(d.inbox) == 1 and d.received == 1)
+      len(d._inbox.inbox) == 1 and d._inbox.received == 1)
 
 # 15. п84: маркеры отмены
 check('п84: _tool_cancelled — строки отмены да, квитанция/ошибка нет',
@@ -482,14 +482,14 @@ check('send_later: уведомление (блок Текст)',
 d._confirm_resolve({'text': '/cancel'})
 t.join(5)
 check('send_later: отмена — очередь пуста',
-      res.get('r') == 'Отменено владельцем' and d.queue == [])
+      res.get('r') == 'Отменено владельцем' and d._run.queue == [])
 res, t = run_confirm(d, 'send_later',
                      {'send_at': 0, 'chat': '123', 'text': 'отложенное 2'})
 wait_for(lambda: len(api.sent) == 2)
 d._confirm_resolve({'text': '/ok'})
 t.join(5)
-check('send_later: ок — в очереди', len(d.queue) == 1
-      and d.queue[0]['text'] == 'отложенное 2')
+check('send_later: ок — в очереди', len(d._run.queue) == 1
+      and d._run.queue[0]['text'] == 'отложенное 2')
 
 # 20. Флаг выкл / освобождение (личка админа) — все доставочные тулы
 #     напрямую (без уведомления)
@@ -503,14 +503,14 @@ cases = [
 for op, req, where in cases:
     d, api = make_daemon(confirm=False)
     d._harness_confirm_dispatch(op, req)
-    ok = ((len(d.queue) == 1) if where == 'queue'
+    ok = ((len(d._run.queue) == 1) if where == 'queue'
           else any(c == '123' for c, _, _ in api.sent))
     check(f'флаг выкл: {op} — напрямую ({where})', ok)
     d, api = make_daemon()
     req2 = dict(req)
     req2['to' if op == 'forward' else 'chat'] = ADMIN_ID
     d._harness_confirm_dispatch(op, req2)
-    ok = ((len(d.queue) == 1) if where == 'queue'
+    ok = ((len(d._run.queue) == 1) if where == 'queue'
           else any(c == ADMIN_ID for c, _, _ in api.sent))
     check(f'освобождение: {op} (личка админа) — напрямую', ok)
 
@@ -528,7 +528,7 @@ except CommandError as e:
 #     ставится воркером харнеса до вызова тулов (op_schedule его
 #     требует — как в реальном потоке).
 d, api = make_daemon(chat_label={'title': 'Цель'})
-d._harness_is_admin = True
+d._turn_ctx._harness_is_admin = True
 res, t = run_confirm(d, 'schedule',
                      {'action': 'add', 'chat': '123',
                       'text': 'напомни про погоду', 'in': '30m'})
@@ -548,7 +548,7 @@ d._confirm_resolve({'text': '/cancel'})
 t.join(5)
 check('schedule: отмена — задания нет',
       res.get('r') == 'Отменено владельцем'
-      and d.scheduler.list_jobs() == [])
+      and d._store.scheduler.list_jobs() == [])
 res, t = run_confirm(d, 'schedule',
                      {'action': 'add', 'chat': '123',
                       'text': 'задача', 'in': '10m', 'name': 'тест'})
@@ -557,12 +557,12 @@ check('schedule: уведомление (Имя)', 'Имя: тест' in api.sen
 d._confirm_resolve({'text': '/ok'})
 t.join(5)
 check('schedule: ок — задание создано',
-      len(d.scheduler.list_jobs()) == 1)
+      len(d._store.scheduler.list_jobs()) == 1)
 
 # 22b. Когда: at — дата + одноразовая; every — первое срабатывание +
 #      расписание повтора + периодическая (интервал и якорный)
 d, api = make_daemon(chat_label={'title': 'Цель'})
-d._harness_is_admin = True
+d._turn_ctx._harness_is_admin = True
 # at с датой — дата динамическая (образец test_scheduler секция 16e:
 # захардкоженная дата прухнет, когда пройдёт — parse_at ответит
 # «дата в прошлом», и превью покажет сырое значение без метки)
@@ -599,7 +599,7 @@ t.join(5)
 
 # 22c. schedule del/list — без гейта (напрямую, диспетчер)
 d, api = make_daemon()
-d._harness_is_admin = True
+d._turn_ctx._harness_is_admin = True
 r = d._harness_tool('schedule', {'action': 'list'})
 check('schedule list: без гейта — напрямую',
       r.get('ok') is True and api.sent == [])
@@ -607,14 +607,14 @@ check('schedule list: без гейта — напрямую',
 # 23. schedule: флаг выкл — напрямую; личка админа — подтверждение
 #     (освобождения на schedule нет — решение владельца 2026-12-22)
 d, api = make_daemon(confirm=False)
-d._harness_is_admin = True
+d._turn_ctx._harness_is_admin = True
 d._harness_confirm_dispatch('schedule',
                             {'action': 'add', 'chat': '123',
                              'text': 'x', 'in': '5m'})
 check('schedule флаг выкл: напрямую — задание создано',
-      len(d.scheduler.list_jobs()) == 1 and api.sent == [])
+      len(d._store.scheduler.list_jobs()) == 1 and api.sent == [])
 d, api = make_daemon()
-d._harness_is_admin = True
+d._turn_ctx._harness_is_admin = True
 res, t = run_confirm(d, 'schedule',
                      {'action': 'add', 'chat': ADMIN_ID,
                       'text': 'x', 'in': '5m'})
@@ -624,11 +624,11 @@ check('schedule: личка админа — подтверждение (осв�
 d._confirm_resolve({'text': '/ok'})
 t.join(5)
 check('schedule: личка админа — после ок задание создано',
-      len(d.scheduler.list_jobs()) == 1)
+      len(d._store.scheduler.list_jobs()) == 1)
 
 # 23b. schedule без чата — op сам доносит (спрашивать нечего)
 d, api = make_daemon()
-d._harness_is_admin = True
+d._turn_ctx._harness_is_admin = True
 try:
     d._harness_confirm_dispatch('schedule',
                                 {'action': 'add', 'text': 'x',
@@ -642,8 +642,8 @@ except CommandError as e:
 #      владельца 2026-12-25: подтверждать оба; превью старое →
 #      новое; skip once — «пропущено»)
 d, api = make_daemon(chat_label={'title': 'Цель'})
-d._harness_is_admin = True
-j23 = d.scheduler.add('123', 'правка', 'task', interval_sec=1800,
+d._turn_ctx._harness_is_admin = True
+j23 = d._store.scheduler.add('123', 'правка', 'task', interval_sec=1800,
                       name='фикс23')
 res, t = run_confirm(d, 'schedule',
                      {'action': 'reschedule', 'id': j23['id'],
@@ -659,7 +659,7 @@ d._confirm_resolve({'text': '/cancel'})
 t.join(5)
 check('schedule reschedule: отмена — расписание не тронуто',
       res.get('r') == 'Отменено владельцем'
-      and d.scheduler._jobs[j23['id']]['interval_sec'] == 1800)
+      and d._store.scheduler._jobs[j23['id']]['interval_sec'] == 1800)
 res, t = run_confirm(d, 'schedule',
                      {'action': 'reschedule', 'name': 'фикс23',
                       'every': '1h'})
@@ -667,11 +667,11 @@ wait_for(lambda: len(api.sent) == 2)
 d._confirm_resolve({'text': '/ok'})
 t.join(5)
 check('schedule reschedule: ок — расписание изменено',
-      d.scheduler._jobs[j23['id']]['interval_sec'] == 3600)
+      d._store.scheduler._jobs[j23['id']]['interval_sec'] == 3600)
 res, t = run_confirm(d, 'schedule',
                      {'action': 'skip', 'id': j23['id']})
 wait_for(lambda: len(api.sent) == 3)
-w23_mid = d.scheduler._jobs[j23['id']]['when']
+w23_mid = d._store.scheduler._jobs[j23['id']]['when']
 check('schedule skip: уведомление (старое/новое when)',
       'Задание: фикс23' in api.sent[2][1]
       and 'Было: ' in api.sent[2][1]
@@ -679,9 +679,9 @@ check('schedule skip: уведомление (старое/новое when)',
 d._confirm_resolve({'text': '/ok'})
 t.join(5)
 check('schedule skip: ок — when сдвинут на слот',
-      d.scheduler._jobs[j23['id']]['when'] == w23_mid + 3600)
+      d._store.scheduler._jobs[j23['id']]['when'] == w23_mid + 3600)
 # skip once — «пропущено (разовое больше не сработает)»
-jo23 = d.scheduler.add('123', 'разовое', 'task',
+jo23 = d._store.scheduler.add('123', 'разовое', 'task',
                        when=time.time() + 3600, name='once23')
 res, t = run_confirm(d, 'schedule',
                      {'action': 'skip', 'name': 'once23'})
@@ -691,12 +691,12 @@ check('schedule skip once: уведомление — «пропущено»',
 d._confirm_resolve({'text': '/ok'})
 t.join(5)
 check('schedule skip once: ок — status skipped',
-      d.scheduler._jobs[jo23['id']]['status'] == 'skipped')
+      d._store.scheduler._jobs[jo23['id']]['status'] == 'skipped')
 # диспетчер: reschedule/skip идут через гейт (не напрямую, как
 # del/list)
 d, api = make_daemon(chat_label={'title': 'Цель'})
-d._harness_is_admin = True
-jd23 = d.scheduler.add('123', 'x', 'task', interval_sec=600,
+d._turn_ctx._harness_is_admin = True
+jd23 = d._store.scheduler.add('123', 'x', 'task', interval_sec=600,
                        name='д23')
 resd = {}
 
@@ -717,8 +717,8 @@ check('schedule skip: диспетчер — после ок применено'
       (resd.get('r') or {}).get('ok') is True)
 # флаг выкл — напрямую (без уведомления)
 d, api = make_daemon(confirm=False)
-d._harness_is_admin = True
-jf23 = d.scheduler.add('123', 'x', 'task', interval_sec=600,
+d._turn_ctx._harness_is_admin = True
+jf23 = d._store.scheduler.add('123', 'x', 'task', interval_sec=600,
                        name='ф23')
 r23 = d._harness_confirm_dispatch('schedule',
                                   {'action': 'skip', 'id': jf23['id']})
@@ -726,7 +726,7 @@ check('schedule skip: флаг выкл — напрямую, без уведо�
       (r23 or {}).get('ok') is True and api.sent == [])
 # не найдено и нет чата — op сам доносит (спрашивать нечего)
 d, api = make_daemon()
-d._harness_is_admin = True
+d._turn_ctx._harness_is_admin = True
 try:
     d._harness_confirm_dispatch('schedule',
                                 {'action': 'skip', 'id': 'zzz23'})

@@ -209,8 +209,8 @@ check('обновление: первая — чекпоинт',
       h.sessions.get(5).history[0]['content'].startswith(CHECKPOINT_MARK))
 sess = h.sessions.get(5)
 sess.history.append(msg('user', 'в' * 42))
-h.context_tokens_user = 10000            # чекпоинт влезает в окно
-h.context_tokens_admin = 10000           # (п98: обе роли)
+h._compaction.context_tokens_user = 10000            # чекпоинт влезает в окно
+h._compaction.context_tokens_admin = 10000           # (п98: обе роли)
 h.maybe_compact(sess, force=True)         # компактификация 2 — обязательная
 calls = llm.calls
 update_prompts = [c['messages'][-1]['content'] for c in calls
@@ -248,7 +248,7 @@ h.handle(7, 'а' * 42)
 check('служебные токены: потолок пользователя не тронут суммаризацией',
       budget.spent('7') == 20)            # только два основных ответа
 check('служебные токены: учтены отдельно',
-      h.service_usage['total_tokens'] == 600)
+      h._usage.service_usage['total_tokens'] == 600)
 
 # 8. Оценка по символам: полная сериализация + запрос целиком
 #    (инцидент 2026-12-18: tool_calls и служебный контекст были
@@ -484,12 +484,12 @@ sess = h.sessions.get('15a')
 for i in range(4300):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
 h.handle('15a', 'привет')               # est ~43004 >= 42500 — старт
-hold = _wait_done(h._bg.get('15a'))
+hold = _wait_done(h._compaction._bg.get('15a'))
 check('фон: hold запущен и саммари записано',
       hold is not None and hold['done'].is_set() and hold['text'] == GOOD)
 check('фон: история не тронута (hold не применён)', len(sess.history) > 1)
 check('фон: служебные токены учтены отдельно',
-      h.service_usage['total_tokens'] > 0)
+      h._usage.service_usage['total_tokens'] > 0)
 check('фон: вызовов ровно два (ход + саммари)', len(llm.calls) == 2)
 
 # 15b. Подмена на потолке: валидный hold — чекпоинт без вызова модели
@@ -500,7 +500,7 @@ sess = h.sessions.get('15b')
 for i in range(11000):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
 h.handle('15b', 'привет')               # est ~110004 >= 110000 — старт
-hold = _wait_done(h._bg.get('15b'))
+hold = _wait_done(h._compaction._bg.get('15b'))
 check('фон: hold записан до роста', hold is not None and hold['text'] == GOOD)
 for i in range(6000):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
@@ -523,7 +523,7 @@ sess = h.sessions.get('15c')
 for i in range(11000):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
 h.handle('15c', 'привет')
-hold = _wait_done(h._bg.get('15c'))
+hold = _wait_done(h._compaction._bg.get('15c'))
 check('фон: hold записан (рост хвоста)', hold is not None)
 for i in range(7000):                   # хвост ~70000 > порог 68000
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
@@ -533,7 +533,7 @@ check('фон: хвост вырос — отказ от hold, суммариз�
       len(llm.calls) == n_calls + 2)    # новое саммари + основной ответ
 check('фон: чекпоинт собран после отброса',
       sess.history[0]['content'].startswith(CHECKPOINT_MARK))
-check('фон: hold израсходован', '15c' not in h._bg)
+check('фон: hold израсходован', '15c' not in h._compaction._bg)
 
 # 15d. Отброс по смене старта истории: /wipe сбрасывает hold
 llm = FakeLLM([txt('ок'), txt(GOOD)])
@@ -542,10 +542,10 @@ sess = h.sessions.get('15d')
 for i in range(4300):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
 h.handle('15d', 'привет')
-hold = _wait_done(h._bg.get('15d'))
+hold = _wait_done(h._compaction._bg.get('15d'))
 check('фон: hold существует до wipe', hold is not None)
 r = h.handle('15d', '/wipe')
-check('фон: /wipe сбрасывает hold', '15d' not in h._bg)
+check('фон: /wipe сбрасывает hold', '15d' not in h._compaction._bg)
 check('фон: /wipe отвечает', bool(r.get('text')))
 
 # 15e. Поток не закончился к потолку — ждём (кап BG_JOIN_TIMEOUT)
@@ -555,7 +555,7 @@ sess = h.sessions.get('15e')
 for i in range(11000):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
 h.handle('15e', 'привет')
-hold = h._bg.get('15e')
+hold = h._compaction._bg.get('15e')
 check('фон: поток запущен', hold is not None)
 for i in range(6000):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
@@ -575,13 +575,13 @@ sess = h.sessions.get('15f')
 for i in range(4300):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
 h.handle('15f', 'раз')
-hold = _wait_done(h._bg.get('15f'))
+hold = _wait_done(h._compaction._bg.get('15f'))
 check('фон: сбой зафиксирован', hold is not None and hold['failed'])
 h.handle('15f', 'два')                  # failures=1 < 2 — рестарт
-hold = _wait_done(h._bg.get('15f'))
+hold = _wait_done(h._compaction._bg.get('15f'))
 check('фон: вторая попытка после сбоя', hold is not None and hold['failed'])
 h.handle('15f', 'три')                  # failures=2 — останов
-hold3 = h._bg.get('15f')
+hold3 = h._compaction._bg.get('15f')
 check('фон: два сбоя — останов (hold сохранён со счётчиком)',
       hold3 is not None and hold3.get('failures', 0) >= 2)
 h.handle('15f', 'четыре')               # останов действует
@@ -604,7 +604,7 @@ for i in range(4300):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant', 'х' * 30))
 h.handle('15g', 'привет')
 check('фон: ключ выключен — hold и вызов суммаризации отсутствуют',
-      '15g' not in h._bg and len(llm.calls) == 1)
+      '15g' not in h._compaction._bg and len(llm.calls) == 1)
 
 # 16. Конфиг-ключи (фаза 5): compact_buffer и compaction_model
 # 16a. compact_buffer: дефолт (None) — 15%, минимум 16k для окон >= 32k
@@ -762,13 +762,13 @@ for i in range(3000):
                             'х' * 30))
 h.handle('18d', 'привет')               # est ~30003 < 42500 — рано
 check('фон: кап лида — на 30k фон не стартует',
-      '18d' not in h._bg and len(llm.calls) == 1)
+      '18d' not in h._compaction._bg and len(llm.calls) == 1)
 for i in range(1300):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant',
                             'х' * 30))
 h.handle('18d', 'ещё раз')               # est ~43005 >= 42500 — старт
 check('фон: кап лида — на 43k фон стартует',
-      h._bg.get('18d') is not None)
+      h._compaction._bg.get('18d') is not None)
 
 # 18e. Дедупликация валидного hold: следующий ход рядом с порогом не
 #      перезапускает саммари (мутация: каждый ход пересаммаризовал —
@@ -780,14 +780,14 @@ for i in range(4300):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant',
                             'х' * 30))
 h.handle('18e', 'привет')
-hold = _wait_done(h._bg.get('18e'))
+hold = _wait_done(h._compaction._bg.get('18e'))
 check('фон: hold записан', hold is not None and hold['text'] == GOOD)
 n18 = len(llm.calls)
 h.handle('18e', 'ещё')
-_wait_done(h._bg.get('18e'))
+_wait_done(h._compaction._bg.get('18e'))
 check('фон: валидный hold не перезапускается (вызовов нет)',
       len(llm.calls) == n18 + 1)
-check('фон: hold тот же (не подменён)', h._bg.get('18e') is hold)
+check('фон: hold тот же (не подменён)', h._compaction._bg.get('18e') is hold)
 
 # 18f. Фингерпринт старта истории: старт подменён извне (сравнение с
 #      hold['first']) — hold отбрасывается, суммаризация заново
@@ -801,7 +801,7 @@ for i in range(4300):
     sess.history.append(msg('user' if i % 2 == 0 else 'assistant',
                             'х' * 30))
 h.handle('18f', 'привет')
-hold = _wait_done(h._bg.get('18f'))
+hold = _wait_done(h._compaction._bg.get('18f'))
 check('фон: hold записан (фингерпринт)',
       hold is not None and hold['text'] == GOOD)
 sess.history[0] = msg('user', 'совсем другое начало')
@@ -817,7 +817,7 @@ check('фон: старт истории подменён — hold отброш�
 # 19a. Дефолты без параметров: 16k / 32k
 h = Harness(FakeLLM([txt('ок')]), prompts=PROMPTS)
 check('п98: дефолтные окна — user 16k / admin 32k',
-      h.context_tokens_user == 16000 and h.context_tokens_admin == 32000)
+      h._compaction.context_tokens_user == 16000 and h._compaction.context_tokens_admin == 32000)
 # Потолки при дефолтном буфере: user — 15% (окно < 32k — минимума
 # буфера нет): 16000 - 2400 = 13600; admin — буфер max(15%, 16k)
 # = 16000: 32000 - 16000 = 16000

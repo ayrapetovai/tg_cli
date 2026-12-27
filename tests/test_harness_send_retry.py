@@ -113,7 +113,7 @@ try:
     check('ретрай: успех с первой попытки',
           ok is True and api.sent == [('100', 'ответ')])
     check('ретрай: без пауз', slept == [])
-    check('ретрай: очередь пуста', d.queue == [])
+    check('ретрай: очередь пуста', d._run.queue == [])
 
     # B. Сбой, затем успех
     slept.clear()
@@ -124,7 +124,7 @@ try:
           ok is True and api.sent == [('100', 'ответ')])
     check('ретрай: пауза после первого сбоя',
           slept == [agentd.HARNESS_SEND_RETRY_DELAY])
-    check('ретрай: очередь пуста после успеха', d.queue == [])
+    check('ретрай: очередь пуста после успеха', d._run.queue == [])
 
     # C. Все попытки исчерпаны — фолбэк в очередь
     slept.clear()
@@ -137,8 +137,8 @@ try:
     check('ретрай: backoff-паузы (5, 10)',
           slept == [agentd.HARNESS_SEND_RETRY_DELAY,
                     agentd.HARNESS_SEND_RETRY_DELAY * 2])
-    check('ретрай: фолбэк — одна запись в очереди', len(d.queue) == 1)
-    rec = d.queue[0]
+    check('ретрай: фолбэк — одна запись в очереди', len(d._run.queue) == 1)
+    rec = d._run.queue[0]
     check('ретрай: запись очереди — поля',
           rec['chat'] == '100' and rec['text'] == 'ответ'
           and rec['kwargs'] == {'parse_mode': 'HTML'} and rec['tries'] == 2)
@@ -148,10 +148,10 @@ try:
     # D1. Очередь: tries=2 + сбой — последняя попытка, метка error
     api = ScriptedAPI(fails=10 ** 9)
     d = make_daemon(api)
-    d.queue.append({'send_at': time.time() - 1, 'chat': '100',
+    d._run.queue.append({'send_at': time.time() - 1, 'chat': '100',
                     'text': 'ответ', 'kwargs': {}, 'tries': 2})
     d._queue_tick()
-    rec = d.queue[0]
+    rec = d._run.queue[0]
     check('очередь: последняя попытка сделана', api.calls == 1)
     check('очередь: после сбоя — метка error (tries=3)',
           rec.get('tries') == 3 and 'error' in rec)
@@ -159,11 +159,11 @@ try:
     # D2. Очередь: успех — запись уходит
     api = ScriptedAPI(fails=0)
     d = make_daemon(api)
-    d.queue.append({'send_at': time.time() - 1, 'chat': '100',
+    d._run.queue.append({'send_at': time.time() - 1, 'chat': '100',
                     'text': 'ответ', 'kwargs': {}, 'tries': 2})
     d._queue_tick()
     check('очередь: успех — запись удалена',
-          d.queue == [] and api.sent == [('100', 'ответ')])
+          d._run.queue == [] and api.sent == [('100', 'ответ')])
 
     # E. 429: серверная пауза (п73.3) — ретрай уважает retry_after
     slept.clear()

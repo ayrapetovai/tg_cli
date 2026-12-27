@@ -373,7 +373,7 @@ def wait_for(pred, timeout=5.0):
 
 d, api = make_daemon()
 llm = FakeLLM([txt('ок')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(1)])
 check('демон: обработка дошла', wait_for(lambda: api.sent))
@@ -384,24 +384,24 @@ check('демон: схемы содержат файловые инструме
 (TMP / 'for_read.txt').write_text('секретная строка', encoding='utf-8')
 d, api = make_daemon()
 llm = FakeLLM([tool('read', {'path': 'for_read.txt'}), txt('прочитал')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(2)])
 check('демон: вызов read — ответ дошёл',
       wait_for(lambda: len(api.sent) == 1) and api.sent[0][1] == 'прочитал')
-hist = d.harness.sessions.get(CHAT).history
+hist = d._core.harness.sessions.get(CHAT).history
 check('демон: содержимое файла в tool-сообщении',
       any('секретная строка' in str(m.get('content'))
           for m in hist if m['role'] == 'tool'))
 
 d, api = make_daemon()
 llm = FakeLLM([tool('read', {'path': 'net.txt'}), txt('ошибся')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([upd(3)])
 check('демон: ошибка инструмента — цикл дожил до ответа',
       wait_for(lambda: len(api.sent) == 1) and api.sent[0][1] == 'ошибся')
-hist = d.harness.sessions.get(CHAT).history
+hist = d._core.harness.sessions.get(CHAT).history
 check('демон: строка ошибки у модели',
       any('File not found' in str(m.get('content'))
           for m in hist if m['role'] == 'tool'))

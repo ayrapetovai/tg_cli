@@ -156,8 +156,8 @@ class OpsDataMixin:
         # (сверено с чейнджлогом) — хук покрывает удаления самого бота;
         # внешние удаления в bot-режиме не обнаружимы (ограничение
         # принято владельцем 2026-12-19). Харнес выключен — стора нет.
-        if self._chathistory is not None:
-            self._chathistory.mark_deleted(chat, mid)
+        if self._store._chathistory is not None:
+            self._store._chathistory.mark_deleted(chat, mid)
         return {'chat_id': chat, 'message_id': mid, 'account': account}
 
     def op_react(self, req):
@@ -182,23 +182,23 @@ class OpsDataMixin:
         author = str(req.get('author') or '').strip()
         if not author:
             raise CommandError('не указан автор')
-        if author == self.owner_id:
+        if author == self._run.owner_id:
             raise CommandError(f'{author} — владелец: флаг не ставится')
         reason = req.get('reason')
         self.log.info('промпт-хак: флаг author=%s причина=%r', author, reason)
         thr = self.cfg.hack_ban_threshold
         with self.lock:
-            self.hacks[author] = self.hacks.get(author, 0) + 1
-            if thr is not None and self.hacks[author] > thr \
-                    and author not in self.banned:
-                self.banned.add(author)
+            self._guards.hacks[author] = self._guards.hacks.get(author, 0) + 1
+            if thr is not None and self._guards.hacks[author] > thr \
+                    and author not in self._guards.banned:
+                self._guards.banned.add(author)
                 # Событие бана в общий лог: строка бана + хвост
                 # последних сообщений автора (обрезаны до 500 симв.)
                 self.log.warning('промпт-хак: бан author=%s порог=%s',
                                  author, thr)
                 tail_limit = self.cfg.ban_log_messages
                 if tail_limit > 0:
-                    tail = [m for m in reversed(self.inbox)
+                    tail = [m for m in reversed(self._inbox.inbox)
                             if str(m.get('author_id')) == author
                             ][:tail_limit]
                     for m in reversed(tail):
@@ -215,8 +215,8 @@ class OpsDataMixin:
         if not author:
             raise CommandError('не указан автор')
         with self.lock:
-            if author not in self.stranger_ok:
-                self.stranger_ok.add(author)
+            if author not in self._guards.stranger_ok:
+                self._guards.stranger_ok.add(author)
                 # Реестр (п108.2): разрешение переживает рестарт
                 self._rt_save_strangers()
         self.log.info('незнакомец разрешён: author=%s', author)
@@ -234,24 +234,24 @@ class OpsDataMixin:
             raise CommandError('whitelist: action — add или del')
         if not author:
             raise CommandError('whitelist: не указан id')
-        if self.mode == 'open':
+        if self._run.mode == 'open':
             raise CommandError(
                 'whitelist: список не используется (режим open — '
                 'белый список не задан)')
         with self.lock:
             if action == 'add':
-                if author in self.filt_allow:
+                if author in self._run.filt_allow:
                     return {'ok': True, 'action': 'add', 'id': author,
                             'noop': True}
-                self.filt_allow.add(author)
+                self._run.filt_allow.add(author)
                 added = True
             else:
-                if author not in self.filt_allow:
+                if author not in self._run.filt_allow:
                     raise CommandError(f'whitelist: id {author} не в '
                                        'списке')
-                self.filt_allow.discard(author)
+                self._run.filt_allow.discard(author)
                 added = False
-            snapshot = sorted(self.filt_allow)
+            snapshot = sorted(self._run.filt_allow)
         self.log.info('белый список на лету: %s id=%s → %s',
                       'добавлен' if added else 'удалён', author, snapshot)
         return {'ok': True, 'action': action, 'id': author,
@@ -261,8 +261,8 @@ class OpsDataMixin:
         with self.lock:
             return {'strangers': [{'author_id': a, 'name': e['name'],
                                    'first_seen': e['first_seen']}
-                                  for a, e in self.strangers.items()],
-                    'allowed': sorted(self.stranger_ok)}
+                                  for a, e in self._guards.strangers.items()],
+                    'allowed': sorted(self._guards.stranger_ok)}
 
     def op_chats(self, req):
         """Чаты: бот-стор (inbox) + диалоги аккаунта владельца.
@@ -274,8 +274,8 @@ class OpsDataMixin:
         подключённом user-клиенте. total_unread — по бот-потоку.
         """
         with self.lock:
-            lines = list(self.inbox)
-            read = min(self.cursor, len(lines))
+            lines = list(self._inbox.inbox)
+            read = min(self._inbox.cursor, len(lines))
         by_chat = {}
         for i, d in enumerate(lines):
             cid = d.get('chat_id')
@@ -315,7 +315,7 @@ class OpsDataMixin:
         лиц — явный страж, как у cd/save_media). Аккаунт не
         подключён — честная ошибка; сбой живого вызова — наверх
         (устаревший кеш при ошибке не отдаём)."""
-        if not getattr(self, '_harness_is_admin', False):
+        if not getattr(self._turn_ctx, '_harness_is_admin', False):
             raise CommandError('contacts доступен только '
                                'администратору')
         uapi = self._route_user_api()
@@ -358,7 +358,7 @@ class OpsDataMixin:
     def op_export_records(self, req):
         chat = str(req.get('chat'))
         with self.lock:
-            recs = [d for d in self.inbox
+            recs = [d for d in self._inbox.inbox
                     if str(d.get('chat_id')) == chat]
         return {'records': recs}
 
@@ -387,7 +387,7 @@ class OpsDataMixin:
                     f'sent: неизвестный origin: {origin!r} (допустимы: '
                     + ', '.join(sorted(SENT_ORIGINS)) + ')')
         with self.lock:
-            log = list(self.sent_log)
+            log = list(self._store.sent_log)
         if chat is not None:
             cs = str(chat)
             log = [r for r in log if str(r.get('chat_id')) == cs]
@@ -415,7 +415,7 @@ class OpsDataMixin:
         битый паттерн — CommandError; слишком сложный паттерн —
         отказ до запуска матча → CommandError, ReDoS-страховка).
         Харнес выключен — честная ошибка."""
-        if self._chathistory is None:
+        if self._store._chathistory is None:
             raise CommandError('история чата не запущена '
                                '(harness.enabled=false)')
         query = req.get('query')
@@ -443,11 +443,11 @@ class OpsDataMixin:
                 'history: limit — целое число') from None
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
         try:
-            rows = self._chathistory.search(
+            rows = self._store._chathistory.search(
                 query=query, chat=req.get('chat'), author=author,
                 since=since, until=until, limit=limit, reply_to=reply_to,
                 media=media, before_id=before_id, regex=regex)
-            total = self._chathistory.count(
+            total = self._store._chathistory.count(
                 query=query, chat=req.get('chat'), author=author,
                 since=since, until=until, reply_to=reply_to,
                 media=media, before_id=before_id, regex=regex)
@@ -494,9 +494,9 @@ class OpsDataMixin:
         «chat_id:author_id» разбирается на chat_id и author_id
         (модель видит состав сессий группы). Харнес выключен —
         честная ошибка."""
-        if self.harness is None:
+        if self._core.harness is None:
             raise CommandError('харнес не запущен (harness.enabled=false)')
-        sessions = self.harness.sessions.chats()
+        sessions = self._core.harness.sessions.chats()
         out = []
         for cid, s in sorted(sessions.items(), key=lambda kv: str(kv[0])):
             ks = str(cid)
@@ -515,7 +515,7 @@ class OpsDataMixin:
         сообщения и все истории»). limit — хвост истории (1..500, по
         умолчанию 50). Ключ сессии — как в sessions: chat_id; в
         групповых чатах (п101) — «chat_id:author_id»."""
-        if self.harness is None:
+        if self._core.harness is None:
             raise CommandError('харнес не запущен (harness.enabled=false)')
         cid = req.get('chat')
         if cid is None:
@@ -525,7 +525,7 @@ class OpsDataMixin:
         except (TypeError, ValueError):
             limit = 50
         limit = max(1, min(limit, 500))
-        sessions = self.harness.sessions.chats()
+        sessions = self._core.harness.sessions.chats()
         s = sessions.get(str(cid))
         if s is None:
             raise CommandError(f'сессии для чата {cid} нет')
@@ -564,7 +564,7 @@ class OpsDataMixin:
         «[исх.]» у автора. Явный chat и ноль записей (стор и live) —
         подсказка CHATHISTORY_NO_MATCH_HINT: поиск без chat (по всем
         чатам). Харнес выключен — честная ошибка."""
-        if self._chathistory is None:
+        if self._store._chathistory is None:
             raise CommandError('история чата не запущена '
                                '(harness.enabled=false)')
         query = req.get('query')
@@ -590,7 +590,7 @@ class OpsDataMixin:
                 'chat_history: limit — целое число') from None
         limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
         try:
-            rows = self._chathistory.search(
+            rows = self._store._chathistory.search(
                 query=query, chat=req.get('chat'), author=author,
                 since=since, until=until, limit=limit, reply_to=reply_to,
                 media=media, before_id=before_id, regex=regex)
@@ -631,15 +631,15 @@ class OpsDataMixin:
         GROUP BY автор/день + фильтры chat/since/until. Квитанция —
         структура: {group_by, total_records, groups:[{key, count,
         chars, words}]}. Харнес выключен — честная ошибка."""
-        if self._chathistory is None:
+        if self._store._chathistory is None:
             raise CommandError('история чата не запущена '
                                '(harness.enabled=false)')
         group_by, chat, since, until, limit = \
             self._stats_args(req, 'stats')
-        groups = self._chathistory.stats(group_by=group_by, chat=chat,
+        groups = self._store._chathistory.stats(group_by=group_by, chat=chat,
                                          since=since, until=until,
                                          limit=limit)
-        total = self._chathistory.count(chat=chat, since=since,
+        total = self._store._chathistory.count(chat=chat, since=since,
                                         until=until)
         return {'group_by': group_by, 'total_records': total,
                 'groups': groups}
@@ -650,12 +650,12 @@ class OpsDataMixin:
         заголовок с группировкой и фильтрами. В отличие от
         chat_history (список записей) — сводные данные. Харнес
         выключен — честная ошибка."""
-        if self._chathistory is None:
+        if self._store._chathistory is None:
             raise CommandError('история чата не запущена '
                                '(harness.enabled=false)')
         group_by, chat, since, until, limit = \
             self._stats_args(req, 'chat_stats')
-        groups = self._chathistory.stats(group_by=group_by, chat=chat,
+        groups = self._store._chathistory.stats(group_by=group_by, chat=chat,
                                          since=since, until=until,
                                          limit=limit)
         return self._format_chathistory_stats(groups, group_by, chat,

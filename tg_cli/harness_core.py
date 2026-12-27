@@ -25,6 +25,8 @@ from .harness_logic import (BG_JOIN_TIMEOUT, BUDGET_TEXT, CHECKPOINT_FORMAT,
                             _tool_failed, _turn_msgs, collect_instructions,
                             system_prompt)
 from .harness_session import SessionStore
+from .harness_state import (_HarnessCompaction, _HarnessInstructions,
+                            _HarnessLLM, _HarnessTools, _HarnessUsage)
 from .logging_setup import get_logger
 
 _log = get_logger()
@@ -50,63 +52,39 @@ class Harness:
                  interrupt_check=None, agents_md=True,
                  agents_md_global=None, agents_md_extra=None, workdir=None,
                  usage_store=None, reasoning_effort=None):
-        self.client = client          # LLMClient или FakeLLM (тесты)
-        # Жёсткое прерывание хода (п50): колбэк демона — True, если
-        # /stop админа прилетел из чата АКТИВНОГО хода (событие
-        # chat-scoped). Чекпоинты _loop (граница итерации, перед
-        # каждым тулом) поднимают TurnInterrupted; блокирующий вызов
-        # модели рвётся через LLMAbort (транспорт). None — выключено
-        self.interrupt_check = interrupt_check
+        # Холдеры атрибутов (п154 R0902): 22 атрибута сгруппированы
+        # в 5 классов состояния (≤7 полей каждый); sessions — прямой
+        # (самый часто адресуемый). Сигнатура конструктора не меняется.
+        # LLM-клиенты и параметры генерации: client (LLMClient или
+        # FakeLLM), summary_client (фаза 5 — второй клиент тем же
+        # endpoint; None — клиент сессии), reasoning_effort (п111/п112:
+        # шлётся ТОЛЬКО ходами админа — handle вычисляет effort по
+        # роли), max_iters (максимум раундов тулзов — защита от
+        # зациклившегося tool-call), prompts (override системных
+        # промптов).
+        self._llm = _HarnessLLM(client, summary_client, reasoning_effort,
+                                max_iters, prompts)
+        # Тулзы: executor fn(name, arguments) -> результат, схемы
+        # (фаза 8), чекпоинт жёсткого прерывания (п50: колбэк демона —
+        # True, если /stop админа прилетел из чата АКТИВНОГО хода;
+        # None — выключено).
+        self._tools = _HarnessTools(executor, tool_schemas, interrupt_check)
+        # Окна контекста по ролям хода (п98: user/admin) и
+        # компактификация (фаза 4: background — held-саммари на
+        # chat_key, ОЗУ; рестарт — теряется; _bg — там же).
+        self._compaction = _HarnessCompaction(
+            context_tokens_user, context_tokens_admin, compact_keep,
+            compact_buffer, background)
+        # Учёт токенов: дневной потолок (TokenBudget или None),
+        # служебный расход (суммаризация — в потолок пользователя НЕ
+        # входит, п71: сплит нетто/кэш), реестр (п92 → runtime.db;
+        # None — чистая память (тесты)).
+        self._usage = _HarnessUsage(budget, usage_store)
+        # Инструкции AGENTS.md (2026-12-21, вариант А) и рабочая
+        # директория (приоритет — Session.workdir, инструмент cd).
+        self._instructions = _HarnessInstructions(
+            agents_md, agents_md_global, agents_md_extra, workdir)
         self.sessions = sessions if sessions is not None else SessionStore()
-        self.executor = executor      # fn(name, arguments) -> результат
-        self.max_iters = max_iters    # максимум раундов вызовов инструментов
-        self.prompts = prompts        # override системных промптов (конфиг)
-        # Уровень усилия размышлений (п111; п112 — max/xhigh):
-        # low/medium/high/max/xhigh или None (не передавать); шлётся
-        # ТОЛЬКО ходами админа (handle вычисляет effort по роли;
-        # решение владельца 2026-12-24)
-        self.reasoning_effort = reasoning_effort
-        # Инструкции AGENTS.md (2026-12-21, вариант А): agents_md — вкл/выкл;
-        # agents_md_global — путь глобального файла (None — не используется);
-        # agents_md_extra — доп. источники (пути с ~ и glob-шаблоны);
-        # workdir — дефолтная рабочая директория хода (приоритет — у
-        # Session.workdir, инструмент cd)
-        self.agents_md = bool(agents_md)
-        self.agents_md_global = agents_md_global
-        self.agents_md_extra = list(agents_md_extra or [])
-        self.workdir = workdir
-        self.tool_schemas = tool_schemas or []   # схемы инструментов (фаза 8)
-        self.budget = budget          # TokenBudget или None (без потолка)
-        # Окна контекста по ролям хода (п98): user — сессии обычных
-        # пользователей, admin — сессии админа; окно выбирается по
-        # роли хода (session.role: 'admin'/'user' — ставится в handle
-        # по admin-маркеру демона). Потолок компактификации = окно
-        # минус буфер (compact_buffer; дефолт 15%, минимум 16k — как
-        # calculateCeiling у opencode): _ceiling(role)
-        self.context_tokens_user = int(context_tokens_user)
-        self.context_tokens_admin = int(context_tokens_admin)
-        self.compact_keep = compact_keep       # хвост после компактификации
-        self.compact_buffer = compact_buffer   # буфер: «20%» или токены
-        # Клиент суммаризации (фаза 5): второй клиент тем же endpoint;
-        # None — клиент сессии (self.client)
-        self.summary_client = summary_client
-        # Служебный расход (суммаризация): отдельный учёт — в дневной
-        # потолок пользователя НЕ входит (решение из HARNESS.md);
-        # п71: тот же сплит нетто/кэш, что у tokens_today/cached_today
-        self.service_usage = {'prompt_tokens': 0, 'completion_tokens': 0,
-                              'total_tokens': 0, 'cached_tokens': 0}
-        # Фоновая компактификация (фаза 4): held-саммари на chat_key
-        # (ОЗУ; рестарс — теряется); лок — служебный учёт из потока
-        self.background = bool(background)
-        self._bg = {}
-        self._usage_lock = threading.Lock()
-        # Персистентность счётчиков (п92, владелец 2026-12-22 →
-        # реестр: решение владельца 2026-12-25, файл harness.usage.json
-        # упразднён): meta harness_usage в runtime.db; None — чистая
-        # память (тесты). Запись — периодически (agentd, интервал
-        # harness.counter_update_interval) + при выключении демона;
-        # дата не хранится — счётчики считаются текущим днём.
-        self.usage_store = usage_store
         if usage_store:
             self._load_usage()
 
@@ -115,17 +93,17 @@ class Harness:
         решение владельца 2026-12-25): отсутствует/битый — чистый
         старт без падения. Потрачки — в TokenBudget (restore),
         служебные — в service_usage."""
-        data = self.usage_store.get_usage()
+        data = self._usage.usage_store.get_usage()
         if not isinstance(data, dict):
             return
-        if self.budget is not None:
-            self.budget.restore(data.get('users'))
+        if self._usage.budget is not None:
+            self._usage.budget.restore(data.get('users'))
         svc = data.get('service')
         if isinstance(svc, dict):
-            with self._usage_lock:
-                for k in self.service_usage:
+            with self._usage._usage_lock:
+                for k in self._usage.service_usage:
                     try:
-                        self.service_usage[k] = max(0, int(svc.get(k) or 0))
+                        self._usage.service_usage[k] = max(0, int(svc.get(k) or 0))
                     except (TypeError, ValueError):
                         pass
 
@@ -135,24 +113,24 @@ class Harness:
         служебные (суммаризация). usage_store None — no-op (чистая
         память). Сбой записи — не фатален: счётчики доживут до
         следующего сохранения (реестр предупреждает внутри)."""
-        if self.usage_store is None:
+        if self._usage.usage_store is None:
             return
-        users = self.budget.snapshot() if self.budget is not None else {}
-        with self._usage_lock:
-            service = dict(self.service_usage)
-        self.usage_store.set_usage({'users': users, 'service': service})
+        users = self._usage.budget.snapshot() if self._usage.budget is not None else {}
+        with self._usage._usage_lock:
+            service = dict(self._usage.service_usage)
+        self._usage.usage_store.set_usage({'users': users, 'service': service})
 
     def _agents_md_text(self, session):
         """Блок инструкций AGENTS.md для хода сессии ('' — выключено или
         файлов нет). Выключено/пусто — системный промпт не меняется.
         Обход вверх по директориям — от рабочей директории сессии
         (Session.workdir — cd) или дефолта harness.workdir."""
-        if not self.agents_md:
+        if not self._instructions.agents_md:
             return ''
-        workdir = (getattr(session, 'workdir', None) or self.workdir)
+        workdir = (getattr(session, 'workdir', None) or self._instructions.workdir)
         return collect_instructions(workdir=workdir,
-                                    global_path=self.agents_md_global,
-                                    extra=self.agents_md_extra)
+                                    global_path=self._instructions.agents_md_global,
+                                    extra=self._instructions.agents_md_extra)
 
     def _wipe_answer(self, chat_id, skey, own_only):
         """Стирание сессии /wipe — перенос дословный из handle (ветки
@@ -163,14 +141,14 @@ class Harness:
         Возврат — системная квитанция (п66: доставка всегда)."""
         if own_only:
             n = self.sessions.delete(skey)
-            self._bg.pop(skey, None)
+            self._compaction._bg.pop(skey, None)
         else:
             n = self.sessions.delete_chat(chat_id)
             # held-саммари (фаза 4) больше не описывает сессию
-            for k in [k for k in self._bg
+            for k in [k for k in self._compaction._bg
                       if k == chat_id
                       or str(k).startswith(f'{chat_id}:')]:
-                self._bg.pop(k, None)
+                self._compaction._bg.pop(k, None)
         answer = (WIPE_TEXT_DONE.format(n=n) if n
                   else WIPE_TEXT_EMPTY)
         return {'text': answer, 'iterations': 0,
@@ -204,8 +182,8 @@ class Harness:
         из handle (все места: START/LLMError/TurnInterrupted/успех).
         Бюджет-модуля нет — тишина. п71: потолок считает нетто
         (total − кэш-чтения)."""
-        if self.budget is not None:
-            self.budget.add(bkey, usage['total_tokens'],
+        if self._usage.budget is not None:
+            self._usage.budget.add(bkey, usage['total_tokens'],
                             usage['cached_tokens'])
 
     def handle(self, chat_id, text, is_admin=False, author_id=None,
@@ -288,8 +266,8 @@ class Harness:
             return self._wipe_answer(chat_id, skey,
                                      session_key is not None and not is_admin)
         bkey = str(author_id if author_id is not None else chat_id)
-        if (self.budget is not None and not is_admin
-                and not self.budget.allowed(bkey)):
+        if (self._usage.budget is not None and not is_admin
+                and not self._usage.budget.allowed(bkey)):
             # system: то же — квитанция потолка достижима только
             # через демона (п66: доставка всегда)
             return {'text': BUDGET_TEXT, 'iterations': 0,
@@ -317,8 +295,8 @@ class Harness:
         # Уровень усилия размышлений (п111): только ходы админа
         # (параметр только для админа — решение владельца
         # 2026-12-24); None — провайдеру не передаём
-        effort = self.reasoning_effort if is_admin else None
-        sys_text = system_prompt(role, self.prompts)
+        effort = self._llm.reasoning_effort if is_admin else None
+        sys_text = system_prompt(role, self._llm.prompts)
         if is_admin:
             # Инструкции AGENTS.md (2026-12-21): после системного промпта
             # и до рантайм-контекста чата — как у opencode (agent system →
@@ -331,8 +309,8 @@ class Harness:
             # сессии ушёл в личку). User-роль — без инструментов, не нужен
             sys_text = _chat_context(sys_text, chat_id, chat_title)
         tools = None
-        if is_admin and self.executor and self.tool_schemas:
-            tools = self.tool_schemas
+        if is_admin and self._tools.executor and self._tools.tool_schemas:
+            tools = self._tools.tool_schemas
         user_msg = {'role': 'user', 'content': text}
         history.append(user_msg)
         usage = {'prompt_tokens': 0, 'completion_tokens': 0,
@@ -401,7 +379,7 @@ class Harness:
         хода — raise TurnInterrupted на границе итерации ('boundary')
         или перед исполнением тула ('tool'). Перенос дословный из
         _loop (обе проверки)."""
-        if self.interrupt_check is not None and self.interrupt_check():
+        if self._tools.interrupt_check is not None and self._tools.interrupt_check():
             raise TurnInterrupted(kind, iterations=iterations, tool=tool)
 
     def _drain_steering(self, session, steer_drain):
@@ -443,7 +421,7 @@ class Harness:
               images=None, chat_key=None, steer_drain=None, effort=None,
               on_activity=None):
         iterations = 0
-        wrap_at = max(1, self.max_iters - 3)   # доводка за 3 итерации
+        wrap_at = max(1, self._llm.max_iters - 3)   # доводка за 3 итерации
         wrap_note = None
         tool_imgs = []   # п62: картинки view_image — видимы в ходу
         sent = False     # п84: доставочный вызов в последнем раунде
@@ -500,11 +478,11 @@ class Harness:
                     session.history.append({'role': 'assistant',
                                             'content': answer})
                     return answer, iterations, sent, activity
-                if iterations >= self.max_iters:
+                if iterations >= self._llm.max_iters:
                     # лимит: сообщение ассистента с tool_calls не клаём
                     # (иначе в истории висит вызов без результата)
                     return (f'Лимит итераций инструментов исчерпан '
-                            f'({self.max_iters}): вопрос остался без ответа.'
+                            f'({self._llm.max_iters}): вопрос остался без ответа.'
                             ), iterations, sent, activity
                 iterations += 1
                 session.history.append({'role': 'assistant',
@@ -561,7 +539,7 @@ class Harness:
                 if iterations == wrap_at:
                     # доводка: остаток виден модели заранее (один раз)
                     wrap_note = WRAP_UP_NOTE.format(
-                        n=self.max_iters - iterations)
+                        n=self._llm.max_iters - iterations)
                     session.history.append({'role': 'user',
                                             'content': wrap_note})
         finally:
@@ -576,9 +554,9 @@ class Harness:
         (FakeLLM тестов)."""
         try:
             if effort is not None:
-                return self.client.complete(msgs, tools=tools,
+                return self._llm.client.complete(msgs, tools=tools,
                                             effort=effort)
-            return self.client.complete(msgs, tools=tools)
+            return self._llm.client.complete(msgs, tools=tools)
         except TurnInterrupted as e:
             if e.iterations is None:
                 e.iterations = iterations
@@ -589,10 +567,10 @@ class Harness:
         (цикл не роняем: демон жив). Результат — как есть: строка или
         dict (п62 view_image: {'image', 'text'} — картинку вытаскивает
         цикл _loop)."""
-        if self.executor is None:
+        if self._tools.executor is None:
             return 'Инструмент недоступен'
         try:
-            return self.executor(call.get('name'),
+            return self._tools.executor(call.get('name'),
                                  call.get('arguments'))
         except Exception as e:
             return f'Ошибка инструмента: {e}'
@@ -621,8 +599,8 @@ class Harness:
     def _window(self, role):
         """Окно контекста по роли хода (п98): 'admin' — окно админа,
         иначе — окно обычных пользователей."""
-        return (self.context_tokens_admin if role == 'admin'
-                else self.context_tokens_user)
+        return (self._compaction.context_tokens_admin if role == 'admin'
+                else self._compaction.context_tokens_user)
 
     def _ceiling(self, role):
         """Потолок компактификации: окно роли минус буфер — как
@@ -633,7 +611,7 @@ class Harness:
         игнорируется; дефолт — 15% окна, но для окон >= 32k не менее
         16k токенов."""
         w = self._window(role)
-        buf = self._buffer_tokens(self.compact_buffer, w)
+        buf = self._buffer_tokens(self._compaction.compact_buffer, w)
         if buf is None or buf >= w:
             buf = w * 3 // 20
             if w >= 32000:
@@ -681,7 +659,7 @@ class Harness:
             return None
         is_admin = s.role == 'admin'
         sys_text = system_prompt('admin' if is_admin else 'user',
-                                 self.prompts)
+                                 self._llm.prompts)
         if is_admin:
             # AGENTS.md в оценке НЕ ищется: инструкции собираются только
             # на активном ходе (решение владельца 2026-12-25) — agent
@@ -689,8 +667,8 @@ class Harness:
             # наличии инструкций оценка чуть занижена
             sys_text = _chat_context(sys_text, chat_id)
         tools = None
-        if is_admin and self.executor and self.tool_schemas:
-            tools = self.tool_schemas
+        if is_admin and self._tools.executor and self._tools.tool_schemas:
+            tools = self._tools.tool_schemas
         est = self._est_request(sys_text, tools, s.history)
         ceil = self._ceiling(s.role)
         return {'est': est, 'ceiling': ceil,
@@ -736,7 +714,7 @@ class Harness:
         свежее сообщение — никогда не выбрасывается (даже если само
         больше хвоста). Граница не попадает внутрь группы tool_calls:
         хвост не начинается с осиротевшего tool-результата."""
-        keep = self.compact_keep
+        keep = self._compaction.compact_keep
         start = 1 if (msgs and str(msgs[0].get('content') or '')
                       .startswith(CHECKPOINT_MARK)) else 0
         cut = len(msgs)
@@ -832,14 +810,14 @@ class Harness:
         return None
 
     def _summary_call(self, messages):
-        client = self.summary_client or self.client   # фаза 5: модель саммари
+        client = self._llm.summary_client or self._llm.client   # фаза 5: модель саммари
         try:
             resp = client.complete(messages, tools=None)
         except LLMError:
             return None
-        with self._usage_lock:
+        with self._usage._usage_lock:
             # лок: фоновая компактификация (фаза 4) пишет из своего потока
-            _sum_usage(self.service_usage, resp.get('usage'))
+            _sum_usage(self._usage.service_usage, resp.get('usage'))
         return resp
 
     def _truncate(self, session):
@@ -869,7 +847,7 @@ class Harness:
         потолку — запуск фонового саммари. Саммари пишется потоком и
         держится в ОЗУ (held); на потолке подменяется без вызова модели
         (maybe_compact → _bg_swap). Валидный hold не дублируется."""
-        if not self.background or chat_key is None:
+        if not self._compaction.background or chat_key is None:
             return
         # Окно не помещает промпт суммаризации — фон бессмыслен
         # (вырожденное окно; тесты используют крошечные окна)
@@ -889,7 +867,7 @@ class Harness:
         cut = self._tail_cut(msgs)
         if cut <= 0:
             return                      # суммаризовать нечего
-        hold = self._bg.get(chat_key)
+        hold = self._compaction._bg.get(chat_key)
         failures = 0
         if hold is not None:
             failed = hold['done'].is_set() and not hold['text']
@@ -902,13 +880,13 @@ class Harness:
                 # компактификации, как у opencode)
                 hold['failures'] = failures
                 return
-            self._bg.pop(chat_key, None)
+            self._compaction._bg.pop(chat_key, None)
         else:
             failures = 0
         hold = {'first': dict(msgs[0]), 'cut': cut,
                 'snapshot': list(msgs[:cut]), 'failures': failures,
                 'done': threading.Event(), 'text': None, 'failed': False}
-        self._bg[chat_key] = hold
+        self._compaction._bg[chat_key] = hold
         hold['thread'] = threading.Thread(
             target=self._bg_run, args=(hold,), daemon=True,
             name=f'harness-bg-{chat_key}')
@@ -941,7 +919,7 @@ class Harness:
         компактификация)."""
         if chat_key is None:
             return False
-        hold = self._bg.pop(chat_key, None)
+        hold = self._compaction._bg.pop(chat_key, None)
         if hold is None:
             return False
         msgs = session.history

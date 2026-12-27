@@ -146,20 +146,20 @@ def start_worker(d):
 
 # 1. Харнес выключен: поведение как раньше (inbox растёт, LLM нет)
 d, api = make_daemon(harness_on=False)
-check('выключен: harness None', d.harness is None)
+check('выключен: harness None', d._core.harness is None)
 d._process_updates([upd(1, ADMIN_ID, 'привет')])
-check('выключен: inbox-запись есть', len(d.inbox) == 1)
+check('выключен: inbox-запись есть', len(d._inbox.inbox) == 1)
 check('выключен: ничего не отправлено', api.sent == [])
 
 # 2. Админ: ответ в чат, админская роль, inbox-аудит продолжается
 d, api = make_daemon()
 llm = FakeLLM([text_resp('ответ админу')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(1, ADMIN_ID, 'привет')])
 check('админ: ответ дошёл', wait_for(lambda: api.sent) and
       api.sent == [(CHAT, 'ответ админу')])
-check('админ: inbox-аудит продолжается', len(d.inbox) == 1)
+check('админ: inbox-аудит продолжается', len(d._inbox.inbox) == 1)
 # доставка — п84: фейковая модель send не зовёт → страховка
 # доставляет финальный текст демоном
 # п68: к промпту добавляется блок текущего чата — проверка startswith
@@ -171,7 +171,7 @@ check('админ: «печатает…» поднималось', CHAT in api.
 # 3. Не-админ из белого списка: роль пользователя
 d, api = make_daemon()
 llm = FakeLLM([text_resp('и тебе привет')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(2, ALLOW_ID, 'здравствуй')])
 check('не-админ: ответ дошёл', wait_for(lambda: api.sent) and
@@ -182,25 +182,25 @@ check('не-админ: системный промпт пользователь
 # 4. Незнакомец: отброс ДО LLM, автор запомнен, inbox пуст
 d, api = make_daemon()
 llm = FakeLLM([text_resp('никогда не отправлю')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(3, STRANGER_ID, 'привет как тут')])
 time.sleep(0.3)
 check('незнакомец: LLM не дёргался', llm.calls == [])
 check('незнакомец: ничего не отправлено', api.sent == [])
-check('незнакомец: inbox не растёт', len(d.inbox) == 0)
-check('незнакомец: автор запомнен в список', STRANGER_ID in d.strangers)
+check('незнакомец: inbox не растёт', len(d._inbox.inbox) == 0)
+check('незнакомец: автор запомнен в список', STRANGER_ID in d._guards.strangers)
 
 # 5. Бан: отброс молча, до LLM не доходит
 d, api = make_daemon()
 llm = FakeLLM([text_resp('тишина')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
-d.banned.add(ALLOW_ID)
+d._guards.banned.add(ALLOW_ID)
 d._process_updates([upd(4, ALLOW_ID, 'все еще тут')])
 time.sleep(0.3)
 check('бан: LLM не дёргался', llm.calls == [])
-check('бан: inbox не растёт', len(d.inbox) == 0)
+check('бан: inbox не растёт', len(d._inbox.inbox) == 0)
 check('бан: ничего не отправлено', api.sent == [])
 
 # 6. Порядок: два сообщения обрабатываются последовательно.
@@ -211,7 +211,7 @@ check('бан: ничего не отправлено', api.sent == [])
 # «Steering»; порядок ходов при этом не проверяется)
 d, api = make_daemon()
 llm = FakeLLM([text_resp('первый'), text_resp('второй')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(5, ADMIN_ID, 'раз')])
 check('порядок: первый ответ дошёл',
@@ -229,7 +229,7 @@ check('порядок: второй вызов видит первый диал�
 d, api = make_daemon()
 from tg_cli.harness import LLMError  # noqa: E402
 llm = FakeLLM([LLMError('провайдер лёг'), text_resp('ожил')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(7, ADMIN_ID, 'тест1')])
 check('ошибка: честный ответ в чат',
@@ -243,12 +243,12 @@ check('ошибка: первый — текст недоступности',
 # 8. Медиа без текста: LLM не дёргается, inbox-запись есть
 d, api = make_daemon()
 llm = FakeLLM([text_resp('лишнее')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(9, ADMIN_ID)])
 time.sleep(0.3)
 check('медиа: LLM не дёргался', llm.calls == [])
-check('медиа: inbox-запись есть', len(d.inbox) == 1)
+check('медиа: inbox-запись есть', len(d._inbox.inbox) == 1)
 check('медиа: ничего не отправлено', api.sent == [])
 
 # 9. п84: страховка — если модель забыла send, демон доставляет финал
@@ -259,7 +259,7 @@ check('медиа: ничего не отправлено', api.sent == [])
 # тул-раунде — финальный текст внутренний (без дублей).
 d, api = make_daemon()
 llm = FakeLLM([text_resp('итог')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(10, ADMIN_ID, 'вопрос')])
 check('п84 страховка: ход случился',
@@ -275,8 +275,8 @@ d, api = make_daemon()
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'send',
                            'arguments': {'text': 'итог'}}]),
                text_resp('саммарь')])
-d.harness.client = llm
-d.harness.executor = lambda n, a: {'chat_id': CHAT, 'message_id': 1,
+d._core.harness._llm.client = llm
+d._core.harness._tools.executor = lambda n, a: {'chat_id': CHAT, 'message_id': 1,
                                    'text': (a or {}).get('text')}
 start_worker(d)
 d._process_updates([upd(11, ADMIN_ID, 'вопрос')])
@@ -290,8 +290,8 @@ d, api = make_daemon()
 llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'send',
                            'arguments': {'text': 'итог'}}]),
                text_resp('саммарь')])
-d.harness.client = llm
-d.harness.executor = lambda n, a: 'Ошибка инструмента: сеть упала'
+d._core.harness._llm.client = llm
+d._core.harness._tools.executor = lambda n, a: 'Ошибка инструмента: сеть упала'
 start_worker(d)
 d._process_updates([upd(12, ADMIN_ID, 'вопрос')])
 check('п84: упавший send — страховка доставила финал',
@@ -299,7 +299,7 @@ check('п84: упавший send — страховка доставила фи�
 # ошибка модели доставляется всегда — системное уведомление
 d, api = make_daemon()
 llm = FakeLLM([LLMError('провайдер лёг')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(13, ADMIN_ID, 'вопрос')])
 check('п84: ошибка модели доставлена (системная)',
@@ -311,7 +311,7 @@ check('п84: ошибка модели доставлена (системная)
 # 716828753: ответ терялся; теперь структурно)
 d, api = make_daemon()
 llm = FakeLLM([text_resp('ответ пользователю')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 start_worker(d)
 d._process_updates([upd(14, ALLOW_ID, 'вопрос')])
 check('п84 user: ход случился, роль без инструментов',
@@ -348,11 +348,11 @@ class _FakeHistory10:
 
 d10, api10 = make_daemon(harness_on=False)
 api10u = _FakeUserApi10()
-d10.user_api = api10u
+d10._user.user_api = api10u
 # личный чат: поиск в зеркале (текст + дата в окне forward_date);
 # user-сессия не вызывается; автор — из зеркала (перезапись
 # недостоверного Bot API forward_author)
-d10._chathistory = _FakeHistory10([
+d10._store._chathistory = _FakeHistory10([
     (1700000000, '200', 42, 'Юзер2', None,
      json.dumps({'account': 'user', 'text': 'пересланный текст'},
                 ensure_ascii=False), 1)])
@@ -361,7 +361,7 @@ upd10['message']['forward_origin'] = {'type': 'user',
                                       'sender_user': {'id': 9}}
 upd10['message']['forward_date'] = 1700000000
 d10._process_updates([upd10])
-rec10 = d10.inbox[0] if d10.inbox else {}
+rec10 = d10._inbox.inbox[0] if d10._inbox.inbox else {}
 check('п97: личный чат — источник из зеркала в записи',
       rec10.get('forwarded') is True
       and rec10.get('forward_chat') == '200'
@@ -380,27 +380,27 @@ class _CountingUserApi10:
 
 
 d10b, api10b = make_daemon(harness_on=False)
-d10b.user_api = _CountingUserApi10()
+d10b._user.user_api = _CountingUserApi10()
 upd10b = upd(21, ADMIN_ID, 'из канала')
 upd10b['message']['forward_origin'] = {
     'type': 'channel', 'chat': {'id': -100, 'title': 'Канал'},
     'message_id': 55, 'date': 1}
 upd10b['message']['forward_date'] = 1700000000
 d10b._process_updates([upd10b])
-rec10b = d10b.inbox[0] if d10b.inbox else {}
+rec10b = d10b._inbox.inbox[0] if d10b._inbox.inbox else {}
 check('п97: канал — источник из Bot API, резолв не вызван',
       rec10b.get('forward_chat') == '-100'
       and rec10b.get('forward_mid') == 55 and calls10 == [])
 # нет зеркала (харнес выключен) — личный чат: честная пометка,
 # user-сессия не нужна
 d10c, api10c = make_daemon(harness_on=False)
-d10c.user_api = None
+d10c._user.user_api = None
 upd10c = upd(22, ADMIN_ID, 'ф')
 upd10c['message']['forward_origin'] = {'type': 'user',
                                        'sender_user': {'id': 9}}
 upd10c['message']['forward_date'] = 1700000000
 d10c._process_updates([upd10c])
-rec10c = d10c.inbox[0] if d10c.inbox else {}
+rec10c = d10c._inbox.inbox[0] if d10c._inbox.inbox else {}
 check('п97: личный чат без зеркала — «не определён»',
       rec10c.get('forward_source') == 'не определён'
       and 'forward_chat' not in rec10c)
@@ -408,14 +408,14 @@ check('п97: личный чат без зеркала — «не определ
 # совпадений нет — честная пометка, без запросов
 d10d, api10d = make_daemon(harness_on=False)
 api10u2 = _FakeUserApi10()
-d10d.user_api = api10u2
-d10d._chathistory = _FakeHistory10([])
+d10d._user.user_api = api10u2
+d10d._store._chathistory = _FakeHistory10([])
 upd10d = upd(23, ADMIN_ID, 'ф')
 upd10d['message']['forward_origin'] = {'type': 'user',
                                        'sender_user': {'id': 9}}
 upd10d['message']['forward_date'] = 1700000000
 d10d._process_updates([upd10d])
-rec10d = d10d.inbox[0] if d10d.inbox else {}
+rec10d = d10d._inbox.inbox[0] if d10d._inbox.inbox else {}
 check('п97: чужой личный чат — в зеркале совпадений нет, пометка',
       rec10d.get('forward_source') == 'не определён'
       and api10u2.calls == [])

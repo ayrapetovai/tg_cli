@@ -188,9 +188,9 @@ try:
 except (TypeError, ValueError):
     wait_val = -1.0
 check('п46: флаг = дренаж + запас (координация потолков)',
-      abs(wait_val - (d._drain_timeout + agentd.RESTART_PORT_MARGIN)) < 1e-9)
+      abs(wait_val - (d._run._drain_timeout + agentd.RESTART_PORT_MARGIN)) < 1e-9)
 check('п46: квитанция содержит drain_sec',
-      abs(resp.get('drain_sec', -1.0) - d._drain_timeout) < 1e-9)
+      abs(resp.get('drain_sec', -1.0) - d._run._drain_timeout) < 1e-9)
 # фича 2026-12-22: отчёт о перезапуске — второй флаг спавна:
 # pid старого демона (замена пошлёт отчёт в чат бота)
 check('фича 2026-12-22: RESTART_REPORT_ENV = pid старого демона',
@@ -217,7 +217,7 @@ except CommandError as e:
     check('п141: continue=null — ошибка «логический аргумент»',
           'логический' in str(e))
 check('п141: отказ без continue не трогает _restarting',
-      d41._restarting is False)
+      d41._restart._restarting is False)
 
 # 5. Защита от повторного запуска (флаг _restarting)
 try:
@@ -227,7 +227,7 @@ except CommandError as e:
     check('op_restart: повтор — ошибка', 'уже выполняется' in str(e))
 
 # 6. Ошибка spawn — флаг сброшен, повтор возможен
-d._restarting = False    # после п.5 флаг занят — сбрасываем
+d._restart._restarting = False    # после п.5 флаг занят — сбрасываем
 agentd.spawn_detached = boom_spawn
 try:
     d.op_restart({'continue': False})
@@ -238,7 +238,7 @@ except CommandError as e:
 finally:
     agentd.spawn_detached = real_spawn
 check('op_restart: после ошибки spawn флаг сброшен',
-      d._restarting is False)
+      d._restart._restarting is False)
 agentd.spawn_detached = fake_spawn
 try:
     d.op_restart({'continue': False})
@@ -249,20 +249,20 @@ finally:
 # 7. Дренаж: worker занят — стоп не срабатывает сразу; свободен — стоп
 #    (потолок — self._drain_timeout из конфига, п46)
 d7 = make_daemon()
-d7._drain_timeout = 0.5
-d7._harness_busy = True
+d7._run._drain_timeout = 0.5
+d7._turn._harness_busy = True
 t = threading.Thread(target=d7._restart_stop, daemon=True)
 t.start()
 time.sleep(0.2)
 check('дренаж: worker занят — демон жив', not d7.stop_event.is_set())
-d7._harness_busy = False
+d7._turn._harness_busy = False
 t.join(timeout=3.0)
 check('дренаж: после простоя — стоп', d7.stop_event.is_set())
 
 # 8. Форс-стоп по потолку (worker занят вечно)
 d8 = make_daemon()
-d8._drain_timeout = 0.5
-d8._harness_busy = True
+d8._run._drain_timeout = 0.5
+d8._turn._harness_busy = True
 t2 = threading.Thread(target=d8._restart_stop, daemon=True)
 t2.start()
 t2.join(timeout=3.0)
@@ -270,14 +270,14 @@ check('дренаж: потолок — форс-стоп', d8.stop_event.is_set
 
 # 9. Очередь: запись в очередь тоже держит стоп
 d9 = make_daemon()
-d9._harness_q = queue.Queue()
-d9._harness_q.put(('1', {'text': 'x'}))
+d9._turn._harness_q = queue.Queue()
+d9._turn._harness_q.put(('1', {'text': 'x'}))
 t3 = threading.Thread(target=d9._restart_stop, daemon=True)
 t3.start()
 time.sleep(0.2)
 check('дренаж: очередь непуста — демон жив',
       not d9.stop_event.is_set())
-d9._harness_q.get_nowait()
+d9._turn._harness_q.get_nowait()
 t3.join(timeout=3.0)
 check('дренаж: очередь опустела — стоп', d9.stop_event.is_set())
 
@@ -383,9 +383,9 @@ check('п50 ч.2: потолок дренажа < максимума shell — m
 #     выполняется» модель принимала за вечное зависание (жалоба
 #     «капризный restart-tool»: 3 вызова за сессию)
 d15 = make_daemon()
-d15._restarting = True
-d15._restart_deadline = time.time() + 60
-d15._harness_busy = True
+d15._restart._restarting = True
+d15._restart._restart_deadline = time.time() + 60
+d15._turn._harness_busy = True
 try:
     d15.op_restart({'continue': False})
     check('п46: повтор при занятом ходе — ошибка', False)
@@ -397,18 +397,18 @@ except CommandError as e:
           'форс-стоп через' in msg
           and any(ch.isdigit() for ch in msg))
 d15b = make_daemon()
-d15b._restarting = True
-d15b._restart_deadline = time.time() + 5
-d15b._harness_q = queue.Queue()
-d15b._harness_q.put(('1', {'text': 'x'}))
+d15b._restart._restarting = True
+d15b._restart._restart_deadline = time.time() + 5
+d15b._turn._harness_q = queue.Queue()
+d15b._turn._harness_q.put(('1', {'text': 'x'}))
 try:
     d15b.op_restart({'continue': False})
     check('п46: повтор при очереди — ошибка', False)
 except CommandError as e:
     check('п46: подсказка: очередь держит', 'очередь: 1' in str(e))
 d15c = make_daemon()
-d15c._restarting = True
-d15c._restart_deadline = time.time() - 1    # потолок уже превышен
+d15c._restart._restarting = True
+d15c._restart._restart_deadline = time.time() - 1    # потолок уже превышен
 try:
     d15c.op_restart({'continue': False})
     check('п46: повтор после потолка — ошибка', False)
@@ -450,13 +450,13 @@ ctx16 = SimpleNamespace(config=Config(str(p16c)), api=FakeApi(),
                         demo=False, backend='bot', token_override=None)
 d16 = agentd.AgentDaemon(ctx16, None, 'allow')
 check('п50 ч.2: конфиг 42 < максимума shell — потолок = 600',
-      d16._drain_timeout == float(SHELL_MAX_TIMEOUT))
+      d16._run._drain_timeout == float(SHELL_MAX_TIMEOUT))
 # дефолтный конфиг (150) — потолок тоже 600 (максимум shell больше)
 ctx16d = SimpleNamespace(config=cfg, api=FakeApi(),
                          demo=False, backend='bot', token_override=None)
 d16d = agentd.AgentDaemon(ctx16d, None, 'allow')
 check('п50 ч.2: дефолтный конфиг — потолок = max(конфиг, shell max)',
-      d16d._drain_timeout == float(SHELL_MAX_TIMEOUT))
+      d16d._run._drain_timeout == float(SHELL_MAX_TIMEOUT))
 # конфиг больше максимума shell — побеждает конфиг (max в обе стороны)
 p16e = TMP / 'cfg16e.json'
 p16e.write_text(json.dumps({'token': 'X', 'owner_id': '42',
@@ -468,7 +468,7 @@ ctx16e = SimpleNamespace(config=Config(str(p16e)), api=FakeApi(),
                          demo=False, backend='bot', token_override=None)
 d16e = agentd.AgentDaemon(ctx16e, None, 'allow')
 check('п50 ч.2: конфиг 900 > максимума shell — потолок = 900',
-      d16e._drain_timeout == 900.0)
+      d16e._run._drain_timeout == 900.0)
 
 # 17. п59: гонка TIME_WAIT на порту перезапуска (инцидент 2026-12-19) —
 #     замена после restart умирала тихо: bind не проходил (остаток
@@ -839,18 +839,18 @@ class _AbortCtx19:
 # 19.1 Замена умерла во время дренажа — отмена: старый демон жив,
 #      флаг сброшен, уведомление в чат админа с кодом возврата
 d19 = agentd.AgentDaemon(_AbortCtx19(), None, 'allow')
-d19._drain_timeout = 0.3
-d19._restart_handshake_grace = 0.5
-d19._harness_busy = True            # дренаж держит
-d19._restarting = True
-d19._restart_proc = _Proc19([1])    # замена уже мертва
+d19._run._drain_timeout = 0.3
+d19._restart._restart_handshake_grace = 0.5
+d19._turn._harness_busy = True            # дренаж держит
+d19._restart._restarting = True
+d19._restart._restart_proc = _Proc19([1])    # замена уже мертва
 t19 = threading.Thread(target=d19._restart_stop, daemon=True)
 t19.start()
 t19.join(timeout=5.0)
 check('п105: замена умерла — стоп не случился',
       not d19.stop_event.is_set())
 check('п105: перезапуск отменён — флаг _restarting сброшен',
-      d19._restarting is False and d19._restart_proc is None)
+      d19._restart._restarting is False and d19._restart._restart_proc is None)
 check('п105: уведомление в чат админа (код возврата)',
       len(d19.ctx.api.sent) == 1
       and d19.ctx.api.sent[0][0] == cfg.owner_id
@@ -859,10 +859,10 @@ check('п105: уведомление в чат админа (код возвра
 
 # 19.2 Замена жива (poll — None): после grace стоп как раньше
 d19b = agentd.AgentDaemon(_AbortCtx19(), None, 'allow')
-d19b._drain_timeout = 0.2
-d19b._restart_handshake_grace = 0.4
-d19b._restarting = True
-d19b._restart_proc = _Proc19([])
+d19b._run._drain_timeout = 0.2
+d19b._restart._restart_handshake_grace = 0.4
+d19b._restart._restarting = True
+d19b._restart._restart_proc = _Proc19([])
 t19b = threading.Thread(target=d19b._restart_stop, daemon=True)
 t19b.start()
 t19b.join(timeout=5.0)
@@ -873,15 +873,15 @@ check('п105: замена жива — уведомлений нет',
 
 # 19.3 Смерть внутри окна grace (жив, жив, умер) — отмена
 d19c = agentd.AgentDaemon(_AbortCtx19(), None, 'allow')
-d19c._drain_timeout = 0.1
-d19c._restart_handshake_grace = 1.5
-d19c._restarting = True
-d19c._restart_proc = _Proc19([None, None, 3])
+d19c._run._drain_timeout = 0.1
+d19c._restart._restart_handshake_grace = 1.5
+d19c._restart._restarting = True
+d19c._restart._restart_proc = _Proc19([None, None, 3])
 t19c = threading.Thread(target=d19c._restart_stop, daemon=True)
 t19c.start()
 t19c.join(timeout=5.0)
 check('п105: смерть в окне grace — отмена',
-      not d19c.stop_event.is_set() and d19c._restarting is False)
+      not d19c.stop_event.is_set() and d19c._restart._restarting is False)
 check('п105: смерть в окне grace — уведомление (код 3)',
       len(d19c.ctx.api.sent) == 1
       and 'код возврата 3' in d19c.ctx.api.sent[0][1])
@@ -899,9 +899,9 @@ log19 = logging.getLogger('tg_cli')
 h19 = _Capture19()
 log19.addHandler(h19)
 d19d = agentd.AgentDaemon(_AbortCtx19(boom=True), None, 'allow')
-d19d._drain_timeout = 0.1
-d19d._restarting = True
-d19d._restart_proc = _Proc19([5])
+d19d._run._drain_timeout = 0.1
+d19d._restart._restarting = True
+d19d._restart._restart_proc = _Proc19([5])
 raised19 = False
 try:
     d19d._restart_stop()      # прямой вызов: дренаж мгновенный
@@ -923,9 +923,9 @@ p19e.write_text(json.dumps({'token': 'X',
                             'agent_port': free_port()}), encoding='utf-8')
 d19e = agentd.AgentDaemon(_AbortCtx19(config=Config(str(p19e))),
                           None, 'allow')
-d19e._drain_timeout = 0.1
-d19e._restarting = True
-d19e._restart_proc = _Proc19([6])
+d19e._run._drain_timeout = 0.1
+d19e._restart._restarting = True
+d19e._restart._restart_proc = _Proc19([6])
 raised19e = False
 try:
     d19e._restart_stop()
@@ -933,14 +933,14 @@ except Exception:
     raised19e = True
 check('п105: админы не настроены — без падения', raised19e is False)
 check('п105: админы не настроены — отмена держится, отправки нет',
-      not d19e.stop_event.is_set() and d19e._restarting is False
+      not d19e.stop_event.is_set() and d19e._restart._restarting is False
       and len(d19e.ctx.api.sent) == 0)
 
 # 19.6 Стаб без poll() — проверок нет, стоп как раньше
 #      (стабы старых тестов: объекты только с pid)
 d19f = make_daemon()
-d19f._drain_timeout = 0.1
-d19f._restart_proc = type('P', (), {'pid': 1})()
+d19f._run._drain_timeout = 0.1
+d19f._restart._restart_proc = type('P', (), {'pid': 1})()
 raised19f = False
 try:
     d19f._restart_stop()
@@ -950,7 +950,7 @@ check('п105: стаб без poll — без падения, стоп как р
       raised19f is False and d19f.stop_event.is_set())
 
 # 19.7 После отмены — повторный restart работает (флаг сброшен)
-d19._harness_busy = False
+d19._turn._harness_busy = False
 agentd.spawn_detached = fake_spawn
 try:
     r19 = d19.op_restart({'continue': False})
@@ -968,8 +968,8 @@ finally:
 
 # 20.1 continue=True в контексте хода — цель: ключ сессии
 d20 = make_daemon()
-d20._harness_chat = '555'
-d20._harness_session_key = '555:777'
+d20._turn_ctx._harness_chat = '555'
+d20._turn_ctx._harness_session_key = '555:777'
 agentd.spawn_detached = fake_spawn
 try:
     r20 = d20.op_restart({'continue': True})
@@ -1036,12 +1036,12 @@ check('п104′: цель не определена — тихий переза�
 # 20.6 _inject_continuation: флаг есть — запись в очередь (маркер,
 #      admin=True, pid старого→новый); составной ключ — group+автор
 d20e = make_daemon()
-d20e.harness = object()      # стаб «харнес включён»
-d20e._harness_q = queue.Queue()
-d20e._restart_continue_chat = '555'
-d20e._restart_report_from = '111'
+d20e._core.harness = object()      # стаб «харнес включён»
+d20e._turn._harness_q = queue.Queue()
+d20e._restart._restart_continue_chat = '555'
+d20e._restart._restart_report_from = '111'
 d20e._inject_continuation()
-chat20, ev20 = d20e._harness_q.get_nowait()
+chat20, ev20 = d20e._turn._harness_q.get_nowait()
 check('п104′: инжект — чат + запись «продолжай работу»',
       chat20 == '555'
       and ev20['text'].startswith(agentd.RESTART_CONT_MARK)
@@ -1049,19 +1049,19 @@ check('п104′: инжект — чат + запись «продолжай р�
       and 'продолжай работу' in ev20['text']
       and ev20.get('admin') is True)
 d20e2 = make_daemon()
-d20e2.harness = object()
-d20e2._harness_q = queue.Queue()
-d20e2._restart_continue_chat = '-100:42'
+d20e2._core.harness = object()
+d20e2._turn._harness_q = queue.Queue()
+d20e2._restart._restart_continue_chat = '-100:42'
 d20e2._inject_continuation()
-chat20b, ev20b = d20e2._harness_q.get_nowait()
+chat20b, ev20b = d20e2._turn._harness_q.get_nowait()
 check('п104′: инжект — групповой ключ разобран (chat_id + автор)',
       chat20b == '-100' and ev20b.get('author_id') == '42'
       and ev20b.get('chat_type') == 'group')
 # Без флага — очередь пуста
 d20f = make_daemon()
-d20f._harness_q = queue.Queue()
+d20f._turn._harness_q = queue.Queue()
 d20f._inject_continuation()
-check('п104′: без флага — очередь пуста', d20f._harness_q.empty())
+check('п104′: без флага — очередь пуста', d20f._turn._harness_q.empty())
 # Харнес выключен — warning, без падения
 cap20 = []
 
@@ -1075,7 +1075,7 @@ log20 = logging.getLogger('tg_cli')
 h20 = _Capture20()
 log20.addHandler(h20)
 d20g = make_daemon()
-d20g._restart_continue_chat = '555'
+d20g._restart._restart_continue_chat = '555'
 raised20 = False
 try:
     d20g._inject_continuation()
@@ -1131,7 +1131,7 @@ check('п104′+п141: схема — continue булев, ОБЯЗАТЕЛЬН�
       params20['properties'].get('continue', {}).get('type') == 'boolean'
       and 'continue' in params20.get('required', []))
 d20h = make_daemon()
-d20h._harness_chat = '555'
+d20h._turn_ctx._harness_chat = '555'
 agentd.spawn_detached = fake_spawn
 try:
     r20h = d20h._harness_tool('restart', {'continue': True})

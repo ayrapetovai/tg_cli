@@ -121,15 +121,15 @@ check('п92: сохранение — пользователь записан',
       data['users']['u1'] == {'used': 15, 'cached': 0})
 h2 = Harness(FakeLLM(resp_text('ок', 15)),
              budget=TokenBudget(100, day_fn=day), usage_store=st1)
-check('п92: рестарт — расход восстановлен', h2.budget.spent('u1') == 15)
+check('п92: рестарт — расход восстановлен', h2._usage.budget.spent('u1') == 15)
 h2.handle(1, 'второе', author_id='u1')
 check('п92: рестарт — новый расход прибавлен к восстановленному',
-      h2.budget.spent('u1') == 30)
+      h2._usage.budget.spent('u1') == 30)
 
 # 3. Служебный расход (суммаризация)
 for k, v in (('prompt_tokens', 100), ('completion_tokens', 23),
              ('total_tokens', 123), ('cached_tokens', 50)):
-    h2.service_usage[k] = v
+    h2._usage.service_usage[k] = v
 h2.persist_usage()
 data = st1.get_usage()
 check('п92: служебные — записаны в реестр',
@@ -138,8 +138,8 @@ check('п92: служебные — записаны в реестр',
 h3 = Harness(FakeLLM(resp_text('ок', 0)),
              budget=TokenBudget(100, day_fn=day), usage_store=st1)
 check('п92: рестарт — служебный расход восстановлен',
-      h3.service_usage['total_tokens'] == 123
-      and h3.service_usage['cached_tokens'] == 50)
+      h3._usage.service_usage['total_tokens'] == 123
+      and h3._usage.service_usage['cached_tokens'] == 50)
 
 # 4. Битый/отсутствующий снимок — чистый старт
 dir2 = TMP / 'h2'
@@ -158,7 +158,7 @@ finally:
 h4 = Harness(FakeLLM(resp_text('ок', 0)),
              budget=TokenBudget(100, day_fn=day), usage_store=st2)
 check('п92: битый снимок — чистый старт без падения',
-      h4.budget.spent('u1') == 0 and h4.service_usage['total_tokens'] == 0)
+      h4._usage.budget.spent('u1') == 0 and h4._usage.service_usage['total_tokens'] == 0)
 h4.persist_usage()
 check('п92: битый снимок — перезаписан валидным',
       st2.get_usage() == {
@@ -169,14 +169,14 @@ st3 = RuntimeErrorStore(dir2 / 'absent.db')
 h5 = Harness(FakeLLM(resp_text('ок', 0)),
              budget=TokenBudget(100, day_fn=day), usage_store=st3)
 check('п92: отсутствующий снимок — чистый старт',
-      h5.budget.spent('u1') == 0
+      h5._usage.budget.spent('u1') == 0
       and not (dir2 / 'absent.db').exists())
 
 # 5. usage_store None — чистая память (прежние тесты не задеты)
 h6 = Harness(FakeLLM(resp_text('ок', 9)), budget=TokenBudget(100, day_fn=day))
 h6.handle(9, 'без хранилища', author_id='u9')
 h6.persist_usage()
-check('п92: usage_store None — persist no-op', h6.budget.spent('u9') == 9)
+check('п92: usage_store None — persist no-op', h6._usage.budget.spent('u9') == 9)
 
 # 6. Свойство Config: counter_update_interval
 def cfg_with(harness_section, name):
@@ -234,7 +234,7 @@ def make_daemon(name, harness_section=None, usage_data=None):
     api = FakeAPI()
     d = agentd.AgentDaemon(SimpleNamespace(config=Config(p), api=api),
                            None, 'open')
-    d.harness.client = FakeLLM(resp_text('ок', 15))
+    d._core.harness._llm.client = FakeLLM(resp_text('ок', 15))
     return d, api
 
 
@@ -244,9 +244,9 @@ usage_pre = {'users': {'777': {'used': 42, 'cached': 7}},
                          'total_tokens': 15, 'cached_tokens': 0}}
 d, api = make_daemon('d_restore', usage_data=usage_pre)
 check('п92: демон — на старте восстановлены',
-      d.harness.budget.spent('777') == 42
-      and d.harness.budget.cached_today() == 7
-      and d.harness.service_usage['total_tokens'] == 15)
+      d._core.harness._usage.budget.spent('777') == 42
+      and d._core.harness._usage.budget.cached_today() == 7
+      and d._core.harness._usage.service_usage['total_tokens'] == 15)
 
 # 7b. Выключение — счётчики записаны
 threading.Thread(target=d._harness_loop, daemon=True).start()
@@ -262,18 +262,18 @@ check('п92: демон — shutdown записал счётчики',
 # 7c. _counter_tick: интервалы
 d2, _ = make_daemon('d_tick0',
                     harness_section={'counter_update_interval': 0})
-d2._last_counter_save = time.time() - 10000
+d2._store._last_counter_save = time.time() - 10000
 d2._counter_tick()
 check('п92: тик — интервал 0: записи нет',
       RuntimeErrorStore(TMP / 'd_tick0' / 'runtime.db').get_usage() == {})
 
 d3, _ = make_daemon('d_tick30')
-d3._last_counter_save = time.time() - 10000
+d3._store._last_counter_save = time.time() - 10000
 d3._counter_tick()
 data = RuntimeErrorStore(TMP / 'd_tick30' / 'runtime.db').get_usage()
 check('п92: тик — интервал прошёл: счётчики записаны, момент обновлён',
       'users' in data and 'service' in data
-      and d3._last_counter_save > time.time() - 60)
+      and d3._store._last_counter_save > time.time() - 60)
 
 d4, _ = make_daemon('d_tick_fresh')
 d4._counter_tick()   # момент инициализации — интервал не прошёл
@@ -284,7 +284,7 @@ d5 = agentd.AgentDaemon(
     SimpleNamespace(config=cfg_with({'enabled': False}, 'cfg_noh'),
                     api=FakeAPI()), None, 'open')
 d5._counter_tick()   # харнес выключен — тик без падений
-check('п92: тик — харнес выключен: без падений', d5.harness is None)
+check('п92: тик — харнес выключен: без падений', d5._core.harness is None)
 
 # Итог
 print()

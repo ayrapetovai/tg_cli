@@ -184,9 +184,9 @@ try:
     # 7. Ответ LLM при сбоях: в очередь — сконвертированный текст
     api, d = make_daemon(send_fails=10 ** 9)
     ok = d._send_answer('100', MD)
-    rec = d.queue[0]
+    rec = d._run.queue[0]
     check('ответ: попытки исчерпаны — False, одна запись очереди',
-          ok is False and len(d.queue) == 1)
+          ok is False and len(d._run.queue) == 1)
     check('ответ: в очередь — сконвертированный текст + parse_mode',
           rec['text'] == MD_HTML
           and rec['kwargs'] == {'parse_mode': 'HTML'})

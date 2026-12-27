@@ -106,7 +106,7 @@ class InteractionMixin:
         lost = 0
         while True:
             try:
-                cid_s, d, _line_b, _room = self._voice_q.get_nowait()
+                cid_s, d, _line_b, _room = self._core._voice_q.get_nowait()
             except queue.Empty:
                 break
             lost += 1
@@ -140,7 +140,7 @@ class InteractionMixin:
         гейт адресации; дедупликации нет — по одной на сообщение."""
         while not self.stop_event.is_set():
             try:
-                item = self._voice_q.get(timeout=0.5)
+                item = self._core._voice_q.get(timeout=0.5)
             except queue.Empty:
                 continue
             cid_s, d, line_b, room = item
@@ -152,8 +152,8 @@ class InteractionMixin:
             # счётчиком), очередь харнеса (ход стартует независимо от
             # ёмкости inbox; п68: групповое не адресовано боту — хода
             # нет) — перенос дословный в хелперы
-            if self._chathistory is not None and not d.get('ttl'):
-                self._chathistory.record(d)
+            if self._store._chathistory is not None and not d.get('ttl'):
+                self._store._chathistory.record(d)
             self._record_inbox(d, line_b, room)
             self._voice_harness_offer(cid_s, d)
             # п129: квитанция демона — исход виден отправителю всегда
@@ -201,19 +201,19 @@ class InteractionMixin:
                 'message_id': d.get('message_id')}
         with self.lock:
             if soft:
-                self.interrupt = True
-                self.interrupt_info = info
+                self._ui.interrupt = True
+                self._ui.interrupt_info = info
                 self.cond.notify_all()
             # п50: жёсткое прерывание — чат /stop == чат активного
             # хода? (_harness_turn_chat ставит воркер в начале хода;
             # идентификаторы — строки)
             cid_i = (str(info['chat_id'])
                      if info['chat_id'] is not None else None)
-            hard = (self.harness is not None and cid_i is not None
-                    and self._harness_turn_chat == cid_i)
+            hard = (self._core.harness is not None and cid_i is not None
+                    and self._turn._harness_turn_chat == cid_i)
         if hard:
-            self._harness_stop.set()
-            abort = self._harness_abort
+            self._turn._harness_stop.set()
+            abort = self._turn._harness_abort
             if abort is not None:
                 abort.fire()    # разрыв блокирующего вызова модели
             n_kill = harness_tools.kill_live_procs()   # shell/code-дерево
@@ -231,7 +231,7 @@ class InteractionMixin:
         chat-scoped: ставится только при совпадении чата (см.
         _check_interrupt), сбрасывается в начале хода (_harness_turn).
         """
-        return self._harness_stop.is_set()
+        return self._turn._harness_stop.is_set()
 
     # ---- задачи на подтверждение (п95) ---------------------------------------
 
@@ -240,7 +240,7 @@ class InteractionMixin:
         == id пользователя; решение владельца 2026-12-22: конфиг-ключа
         нет — выводим по owner_id). None — владелец не задан
         (фича невыполнима: подтверждение пропускается с warning)."""
-        return self.owner_id
+        return self._run.owner_id
 
     def _chat_label(self, chat):
         """Человекочитаемое имя чата для уведомления (п95, решение
@@ -251,9 +251,9 @@ class InteractionMixin:
         нет доступа, бот не знает чат) — None: вызов покажет сырой
         id (best effort — уведомление не роняем)."""
         key = str(chat)
-        cache = getattr(self, '_chat_labels', None)
+        cache = getattr(self._ui, '_chat_labels', None)
         if cache is None:
-            cache = self._chat_labels = {}
+            cache = self._ui._chat_labels = {}
         if key in cache:
             return cache[key]
         label = None
@@ -275,7 +275,7 @@ class InteractionMixin:
         """Освобождение: целевой чат — личка владельца (группы не
         освобождаются: ID групп отрицательные, с ID владельца не
         совпадут)."""
-        return str(chat) == self.owner_id
+        return str(chat) == self._run.owner_id
 
     def _confirm_request(self, kind, chat, preview, section='Текст'):
         """Задача на подтверждение: уведомление в чат подтверждения
@@ -302,7 +302,7 @@ class InteractionMixin:
                 'result': None, 'msg_chat': str(confirm_chat),
                 'msg_id': None}
         with self.lock:
-            self._confirm = task
+            self._ui._confirm = task
         body = (preview if len(preview) <= CONFIRM_PREVIEW_CHARS
                 else preview[:CONFIRM_PREVIEW_CHARS] + '…')
         # Имя чата — человекочитаемое (решение владельца 2026-12-22:
@@ -335,12 +335,12 @@ class InteractionMixin:
                          'callback_data': CONFIRM_CANCEL_DATA},
                     ]]}, ensure_ascii=False))
             with self.lock:
-                if self._confirm is task:
+                if self._ui._confirm is task:
                     task['msg_id'] = (sent or {}).get('message_id')
         except TelegramError as e:
             with self.lock:
-                if self._confirm is task:
-                    self._confirm = None
+                if self._ui._confirm is task:
+                    self._ui._confirm = None
             raise CommandError(f'не удалось уведомить владельца: {e}') from e
         if timeout > 0:
             timed_out = not ev.wait(timeout)
@@ -352,8 +352,8 @@ class InteractionMixin:
             if result is None:
                 result = 'timeout' if timed_out else 'cancel'
                 task['result'] = result
-            if self._confirm is task:
-                self._confirm = None
+            if self._ui._confirm is task:
+                self._ui._confirm = None
         if result == 'timeout':
             # кнопки гасятся и по таймауту (запрос владельца
             # 2026-12-22): задача протухла, жать уже нечего
@@ -380,7 +380,7 @@ class InteractionMixin:
             if not data.startswith(CONFIRM_PREFIX):
                 return False            # чужая кнопка — как прежде
             with self.lock:
-                task = self._confirm
+                task = self._ui._confirm
                 if task is None:
                     drop = (d.get('chat_id'), d.get('message_id'))
                 else:
@@ -394,7 +394,7 @@ class InteractionMixin:
         if text not in ('/ok', '/cancel'):
             return False
         with self.lock:
-            task = self._confirm
+            task = self._ui._confirm
             if task is None:
                 return False            # задачи нет — обычный текст
             task['result'] = 'ok' if text == '/ok' else 'cancel'
@@ -507,9 +507,9 @@ class InteractionMixin:
             return
         key = (str(chat_id), mid)
         with self.lock:
-            if key not in self._poll_kb:
+            if key not in self._ui._poll_kb:
                 return
-            self._poll_kb.pop(key, None)
+            self._ui._poll_kb.pop(key, None)
         try:
             self.api.edit_message_reply_markup(chat_id, mid)
         except TelegramError as e:
@@ -529,10 +529,10 @@ class InteractionMixin:
             return
         prefix = str(chat_id)
         with self.lock:
-            keys = [k for k in self._poll_kb if k[0] == prefix]
+            keys = [k for k in self._ui._poll_kb if k[0] == prefix]
             mids = [k[1] for k in keys]
             for k in keys:
-                self._poll_kb.pop(k, None)
+                self._ui._poll_kb.pop(k, None)
         for mid in mids:
             try:
                 self.api.edit_message_reply_markup(chat_id, mid)
@@ -548,7 +548,7 @@ class InteractionMixin:
             # getattr: голые демоны тестов (__new__ без __init__) —
             # паттерн shutdown() (_mcp); у реального демона атрибут
             # всегда есть (__init__)
-            task = getattr(self, '_confirm', None)
+            task = getattr(self._ui, '_confirm', None)
             if task is None:
                 return
             task['result'] = 'cancel'
@@ -559,7 +559,7 @@ class InteractionMixin:
         """Метка ответа: всё до текущей строки inbox «отвечено» —
         поддержание индикатора гаснет."""
         with self.lock:
-            self.sent_lines = len(self.inbox)
+            self._inbox.sent_lines = len(self._inbox.inbox)
 
     def _log_sent(self, chat, msg, text, origin, reply_to=None,
                   media=None, account=None):
@@ -603,11 +603,11 @@ class InteractionMixin:
         if account:
             rec['account'] = account
         with self.lock:
-            self.sent_log.append(rec)
+            self._store.sent_log.append(rec)
         # getattr: голые демоны тестов (__new__ без __init__) —
         # паттерн shutdown() (_mcp); у реального демона атрибут
         # всегда есть (__init__)
-        if getattr(self, '_chathistory', None) is not None:
+        if getattr(self._store, '_chathistory', None) is not None:
             self._chathistory_record_out(chat, msg, full, origin,
                                          reply_to, media,
                                          account=account)
@@ -661,7 +661,7 @@ class InteractionMixin:
             d['reply_to'] = reply_to
         if media:
             d['media'] = media
-        self._chathistory.record(d)
+        self._store._chathistory.record(d)
 
     def op_restart(self, req):
         """Перезапуск без гонки (фаза 16).
@@ -717,8 +717,8 @@ class InteractionMixin:
         # (владелец не задан) — рестарт без инжекта (warning в логе)
         cont_chat = None
         if cont:
-            cont_chat = (getattr(self, '_harness_session_key', None)
-                         or getattr(self, '_harness_chat', None)
+            cont_chat = (getattr(self._turn_ctx, '_harness_session_key', None)
+                         or getattr(self._turn_ctx, '_harness_chat', None)
                          or self._confirm_chat())
             cont_chat = str(cont_chat) if cont_chat is not None else None
             if cont_chat is None:
@@ -726,13 +726,13 @@ class InteractionMixin:
                                  'определена (нет контекста хода и '
                                  'owner_id) — перезапуск тихий')
         with self.lock:
-            if self._restarting:
+            if self._restart._restarting:
                 # п46: информативный отказ — что держит дренаж и сколько
                 # осталось до форс-стопа (сухое «уже выполняется»
                 # модель принимала за вечное зависание)
                 raise CommandError(self._restart_busy_hint())
-            self._restarting = True
-            self._restart_deadline = time.time() + self._drain_timeout
+            self._restart._restarting = True
+            self._restart._restart_deadline = time.time() + self._run._drain_timeout
         try:
             # п46: значение флага — секунды ожидания порта для дочки
             # (дренаж + запас): дочка не сдаётся раньше, чем старый
@@ -741,7 +741,7 @@ class InteractionMixin:
             # (фича 2026-12-22: отчёт на ЛЮБОЙ перезапуск — вызов
             # инструмента и CLI agent restart сходятся здесь)
             env = {RESTART_WAIT_ENV:
-                   str(self._drain_timeout + RESTART_PORT_MARGIN),
+                   str(self._run._drain_timeout + RESTART_PORT_MARGIN),
                    RESTART_REPORT_ENV: str(os.getpid())}
             if cont_chat:
                 # п104′: цель продолжения — новый демон инжектит
@@ -750,12 +750,12 @@ class InteractionMixin:
             proc = spawn_detached([], self.ctx, extra_env=env)
         except OSError as e:
             with self.lock:
-                self._restarting = False
+                self._restart._restarting = False
             raise CommandError(
                 f'не удалось запустить замену демона: {e}') from e
         # п105: замена сохраняется для handshake перед стопом
         # (_restart_stop): умерла — старый демон продолжает работу
-        self._restart_proc = proc
+        self._restart._restart_proc = proc
         self.log.info('демон: перезапуск запрошен pid=%s — замена pid=%s '
                       'ждёт порт; стоп после дренажа харнеса%s',
                       os.getpid(), proc.pid,
@@ -764,7 +764,7 @@ class InteractionMixin:
         threading.Thread(target=self._restart_stop, daemon=True).start()
         return {'restarting': True, 'pid': os.getpid(),
                 'child_pid': proc.pid, 'port': self.cfg.agent_port,
-                'drain_sec': self._drain_timeout,
+                'drain_sec': self._run._drain_timeout,
                 'continuation': cont_chat}
 
     def _inject_continuation(self):
@@ -782,10 +782,10 @@ class InteractionMixin:
         сессию группы), одиночный — личка. Вызывается из run();
         без флага — no-op. Харнес выключен — warning, перезапуск
         тихий (запись некуда положить)."""
-        chat = self._restart_continue_chat
+        chat = self._restart._restart_continue_chat
         if not chat:
             return    # обычный старт/тихий перезапуск — продолжения нет
-        if self.harness is None or self._harness_q is None:
+        if self._core.harness is None or self._turn._harness_q is None:
             self.log.warning('п104′: флаг продолжения есть, но харнес '
                              'выключен — запись потеряна (чат=%s)', chat)
             return
@@ -796,7 +796,7 @@ class InteractionMixin:
         else:
             cid, aid = chat, chat
             chat_type = None
-        old = self._restart_report_from or '?'
+        old = self._restart._restart_report_from or '?'
         text = (RESTART_CONT_MARK
                 + f'Демон перезапущен (pid {old} → {os.getpid()}), '
                   'продолжай работу.')
@@ -807,7 +807,7 @@ class InteractionMixin:
              'date': time.time()}
         if chat_type:
             d['chat_type'] = chat_type  # групповой ключ → сессия хода
-        self._harness_q.put((cid, d))
+        self._turn._harness_q.put((cid, d))
         self.log.info('п104′: продолжение инжектнуто — очередь харнеса '
                       'чат=%s', chat)
 
@@ -820,14 +820,14 @@ class InteractionMixin:
         владельца, тот же канал, что у задач на подтверждение).
         Вызывается из run() в фоне. Сбой отправки — warning в лог
         (отчёт декоративен, демон от него не падает)."""
-        if not self._restart_report_from:
+        if not self._restart._restart_report_from:
             return    # обычный старт — отчёт не нужен
         chat = self._confirm_chat()
         if chat is None:
             self.log.warning('отчёт о перезапуске: owner_id не задан '
                              '— отчёт пропущен')
             return
-        note = (f'🔄 Демон перезапущен: pid {self._restart_report_from}'
+        note = (f'🔄 Демон перезапущен: pid {self._restart._restart_report_from}'
                 f' → pid {os.getpid()}, версия v{__version__}')
         try:
             self.api.send_message(chat, note)
@@ -866,7 +866,7 @@ class InteractionMixin:
         # Меню личного чата владельца: базовое + /status.
         # Bot API ждёт chat_id Integer — ID владельца в конфиге
         # строка; сбой конвертации/вызова — warning.
-        aid = self.owner_id
+        aid = self._run.owner_id
         if aid:
             try:
                 self.api.set_my_commands(
@@ -886,10 +886,10 @@ class InteractionMixin:
         (занятый ход / размер очереди) и сколько до форс-стопа.
         Вызывается под lock не обязана — состояния берёт под lock."""
         with self.lock:
-            busy = self._harness_busy
-            pending = (self._harness_q.qsize()
-                       if self._harness_q is not None else 0)
-            deadline = self._restart_deadline
+            busy = self._turn._harness_busy
+            pending = (self._turn._harness_q.qsize()
+                       if self._turn._harness_q is not None else 0)
+            deadline = self._restart._restart_deadline
         hold = []
         if busy:
             hold.append('занят ход харнеса')
@@ -906,23 +906,23 @@ class InteractionMixin:
     def _restart_stop(self):
         """Стоп после дренажа: пока worker отвечает или очередь не пуста
         — ждём (ответ-подтверждение должен доехать в чат); потолок
-        self._drain_timeout (п46: конфиг harness.restart_drain_timeout;
+        self._run._drain_timeout (п46: конфиг harness.restart_drain_timeout;
         п50 ч.2: эффективный потолок = max(конфиг, SHELL_MAX_TIMEOUT) —
         «при остановке демон выбирает больший таймаут», решение
         владельца 2026-12-22) — потом форс-стоп (демон не висит вечно).
         """
-        deadline = time.time() + self._drain_timeout
+        deadline = time.time() + self._run._drain_timeout
         while time.time() < deadline:
             with self.lock:
-                busy = self._harness_busy
-                pending = (self._harness_q.qsize()
-                           if self._harness_q is not None else 0)
+                busy = self._turn._harness_busy
+                pending = (self._turn._harness_q.qsize()
+                           if self._turn._harness_q is not None else 0)
             if not busy and not pending:
                 break
             time.sleep(0.2)
         else:
             self.log.warning('демон: перезапуск — харнес не опустел за '
-                             '%g с — форс-стоп', self._drain_timeout)
+                             '%g с — форс-стоп', self._run._drain_timeout)
         # Handshake перед стопом (п105, решение владельца
         # 2026-12-24): если замена уже умерла — перезапуск
         # отменяется, старый демон продолжает работу (иначе
@@ -934,17 +934,17 @@ class InteractionMixin:
         # poll() (старые тесты) — проверки нет. Остаточный риск:
         # смерть замены в окне между проверкой и освобождением
         # порта — приемлемо (задокументировано в п105).
-        proc = self._restart_proc
+        proc = self._restart._restart_proc
         poll = getattr(proc, 'poll', None) if proc is not None else None
         if callable(poll):
-            deadline = time.time() + self._restart_handshake_grace
+            deadline = time.time() + self._restart._restart_handshake_grace
             while True:
                 rc = poll()
                 if rc is not None:
                     with self.lock:
-                        self._restarting = False
-                        self._restart_deadline = None
-                        self._restart_proc = None
+                        self._restart._restarting = False
+                        self._restart._restart_deadline = None
+                        self._restart._restart_proc = None
                     self.log.warning(
                         'демон: замена не поднялась (код возврата %s) — '
                         'перезапуск отменён: старый демон продолжает '
@@ -954,7 +954,7 @@ class InteractionMixin:
                 if time.time() >= deadline:
                     break
                 time.sleep(0.2)
-        self._stop_reason = 'перезапуск: дренаж завершён'
+        self._restart._stop_reason = 'перезапуск: дренаж завершён'
         self.stop_event.set()
 
     def _notify_restart_aborted(self, rc):

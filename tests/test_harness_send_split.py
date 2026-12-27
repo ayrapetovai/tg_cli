@@ -208,7 +208,7 @@ try:
           all(len(t) <= TG_TEXT_CAP for _c, t, _k in api.sent))
     check('интеграция: склейка частей == текст',
           ''.join(t for _c, t, _k in api.sent) == text)
-    check('интеграция: очередь пуста после успеха', d.queue == [])
+    check('интеграция: очередь пуста после успеха', d._run.queue == [])
 
     # B2. Вторая часть отклонена — остаток в очереди (без дублей)
     api = FailAtAPI(fail_calls={2, 3, 4})
@@ -219,8 +219,8 @@ try:
     check('интеграция: доставлена только первая часть',
           len(api.sent) == 1)
     check('интеграция: остаток — по записи на недоставленную часть',
-          len(d.queue) == len(expected) - 1)
-    rec = d.queue[0]
+          len(d._run.queue) == len(expected) - 1)
+    rec = d._run.queue[0]
     check('интеграция: запись очереди — текст второй части',
           rec['text'] == expected[1])
     check('интеграция: запись очереди — поля (tries=2, parse_mode)',
@@ -245,8 +245,8 @@ try:
     ok = d._send_answer('100', 'короткий ответ')
     check('интеграция: короткий ответ — попытки исчерпаны, одна запись',
           ok is False and api.calls == agentd.HARNESS_SEND_RETRIES
-          and len(d.queue) == 1
-          and d.queue[0]['text'] == 'короткий ответ')
+          and len(d._run.queue) == 1
+          and d._run.queue[0]['text'] == 'короткий ответ')
 finally:
     time.sleep = _real_sleep
 

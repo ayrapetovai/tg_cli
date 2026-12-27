@@ -506,18 +506,18 @@ w = cfg_with({'token': 'x', 'harness': {
     'compaction_model': 'sum-model'}})
 try:
     d = agentd.AgentDaemon(_Ctx(w), None, 'open')
-    hw = d.harness
+    hw = d._core.harness
     check('проводка: compaction_background=False дошёл до Harness',
-          hw.background is False)
+          hw._compaction.background is False)
     check('проводка: окна ролей дошли (п98)',
-          hw.context_tokens_user == 100000
-          and hw.context_tokens_admin == 50000)
+          hw._compaction.context_tokens_user == 100000
+          and hw._compaction.context_tokens_admin == 50000)
     check('проводка: compact_buffer дошёл (потолок по роли)',
-          hw.compact_buffer == '20%' and hw._ceiling('user') == 80000
+          hw._compaction.compact_buffer == '20%' and hw._ceiling('user') == 80000
           and hw._ceiling('admin') == 40000)
     check('проводка: compaction_model — клиент суммаризации',
-          hw.summary_client is not None
-          and hw.summary_client.model == 'sum-model')
+          hw._llm.summary_client is not None
+          and hw._llm.summary_client.model == 'sum-model')
 except Exception as e:
     check('проводка: ключи компактификации дошли до Harness', False)
     print(f'       unexpected: {e!r}')
@@ -525,11 +525,11 @@ w2 = cfg_with({'token': 'x',
                'harness': {'enabled': True, 'model': 'm'}})
 try:
     d2 = agentd.AgentDaemon(_Ctx(w2), None, 'open')
-    hw2 = d2.harness
+    hw2 = d2._core.harness
     check('проводка: без ключей — дефолты Harness (фон вкл, буфера '
           'нет, клиента нет)',
-          hw2.background is True and hw2.compact_buffer is None
-          and hw2.summary_client is None)
+          hw2._compaction.background is True and hw2._compaction.compact_buffer is None
+          and hw2._llm.summary_client is None)
 except Exception as e:
     check('проводка: без ключей — дефолты Harness', False)
     print(f'       unexpected: {e!r}')

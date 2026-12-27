@@ -48,20 +48,21 @@ class _Daemon(agentd.AgentDaemon):
     наследованию; переопределения стаба приоритетны."""
 
     def __init__(self, harness=True, addressed=True):
+        agentd._init_state(self)
         self.log = logging.getLogger('test_voice_receipt')
         self.stop_event = threading.Event()
-        self._voice_q = queue.Queue()
+        self._core._voice_q = queue.Queue()
         self.lock = threading.Lock()
         # Condition НА self.lock — как у демона (notify_all внутри
         # with self.lock требует общий lock)
         self.cond = threading.Condition(self.lock)
-        self.inbox = []
-        self.inbox_bytes = 0
-        self.received = 0
-        self.dropped = 0
-        self._chathistory = _Hist()
+        self._inbox.inbox = []
+        self._inbox.inbox_bytes = 0
+        self._inbox.received = 0
+        self._inbox.dropped = 0
+        self._store._chathistory = _Hist()
         self.ctx = None            # патч транскрипции ctx игнорирует
-        self.harness = object() if harness else None
+        self._core.harness = object() if harness else None
         self.enqueued = []
         self.sent = []              # квитанции: (cid, текст)
         self._addressed = addressed
@@ -93,7 +94,7 @@ def _case(res, harness=True, addressed=True):
     orig = agentd._agent_voice_transcript
     agentd._agent_voice_transcript = lambda ctx, dd: res
     try:
-        d._voice_q.put(('111', _voice_update(7), 50, True))
+        d._core._voice_q.put(('111', _voice_update(7), 50, True))
         t = threading.Thread(
             target=agentd.AgentDaemon._voice_transcript_loop,
             args=(d,), daemon=True)
@@ -102,9 +103,9 @@ def _case(res, harness=True, addressed=True):
         # воркера до проверки остановки — после join состояние
         # финальное
         deadline = time.time() + 5.0
-        while time.time() < deadline and not d.inbox:
+        while time.time() < deadline and not d._inbox.inbox:
             time.sleep(0.02)
-        assert d.inbox, 'воркер не выполнил хвост'
+        assert d._inbox.inbox, 'воркер не выполнил хвост'
         d.stop_event.set()
         t.join(timeout=5)
         assert not t.is_alive()
@@ -122,24 +123,24 @@ cid, text = d.sent[0]
 assert cid == '111', d.sent
 assert 'не распознано' in text and '#7' in text, text
 assert 'voice setup' in text, text
-rec = d.inbox[0]
+rec = d._inbox.inbox[0]
 assert rec.get('transcript_error'), rec
 assert 'transcript' not in rec, rec
-assert d._chathistory.records[0].get('transcript_error'), 'аудит цел'
+assert d._store._chathistory.records[0].get('transcript_error'), 'аудит цел'
 assert d.enqueued and d.enqueued[0][0] == '111', d.enqueued
 
 # 2. Речь не услышана (транскрипт пуст) — тоже квитанция
 d = _case({'text': None})
 assert len(d.sent) == 1, d.sent
 assert 'речь не услышана' in d.sent[0][1], d.sent
-rec = d.inbox[0]
+rec = d._inbox.inbox[0]
 assert 'transcript' not in rec and 'transcript_error' not in rec, rec
 assert d.enqueued, 'хвост цел'
 
 # 3. Успешное распознавание — тихо
 d = _case({'text': 'привет мир'})
 assert d.sent == [], d.sent
-assert d.inbox[0].get('transcript') == 'привет мир'
+assert d._inbox.inbox[0].get('transcript') == 'привет мир'
 
 # 4. Любая ошибка распознавания — квитанция (решение 1а)
 d = _case({'error': 'RuntimeError: обрыв сети'})
@@ -150,18 +151,18 @@ assert len(d.sent) == 1 and 'обрыв сети' in d.sent[0][1], d.sent
 d = _case({'error': 'модель распознавания не установлена — '
                     'voice setup [модель]'}, harness=False)
 assert len(d.sent) == 1, d.sent
-assert d.enqueued == [] and d.inbox, 'хвост: inbox цел, очереди нет'
+assert d.enqueued == [] and d._inbox.inbox, 'хвост: inbox цел, очереди нет'
 
 # 6. Групповой чат не адресован боту — тишина (этикет групп),
 # аудит цел
 d = _case({'error': 'сбой движка'}, addressed=False)
 assert d.sent == [], d.sent
-assert d.inbox[0].get('transcript_error'), 'аудит цел'
+assert d._inbox.inbox[0].get('transcript_error'), 'аудит цел'
 
 # 7. Не голосовое (воркер получил None) — без квитанции и полей
 d = _case(None)
 assert d.sent == [], d.sent
-rec = d.inbox[0]
+rec = d._inbox.inbox[0]
 assert 'transcript' not in rec and 'transcript_error' not in rec, rec
 
 print('п129 OK: нераспознанное голосовое — квитанция демона в чат '

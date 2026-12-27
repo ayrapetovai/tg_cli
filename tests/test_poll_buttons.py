@@ -218,7 +218,7 @@ check('op_send: кнопки → inline_keyboard (один ряд)',
       [b['text'] for b in markup.get('inline_keyboard', [[]])[0]]
       == ['1', '2'] and r['message_id'] is not None)
 check('op_send: реестр опросов — запись (chat, mid)',
-      ('123', r['message_id']) in d._poll_kb)
+      ('123', r['message_id']) in d._ui._poll_kb)
 d.op_send({'chat': '123', 'text': 'без кнопок'})
 check('op_send: без buttons — без reply_markup',
       not api.sent[-1][2].get('reply_markup'))
@@ -265,9 +265,9 @@ d3, api3 = make_daemon()
 for i in range(101):
     d3.op_send({'chat': '123', 'text': f't{i}', 'buttons': ['1']})
 check('реестр: потолок 100 — старая запись вытеснена',
-      len(d3._poll_kb) == 100
-      and ('123', 1) not in d3._poll_kb
-      and ('123', 101) in d3._poll_kb)
+      len(d3._ui._poll_kb) == 100
+      and ('123', 1) not in d3._ui._poll_kb
+      and ('123', 101) in d3._ui._poll_kb)
 
 # ---- D. Нажатие: гашение клавиатуры + очередь ---------------------
 
@@ -279,29 +279,29 @@ d4._process_updates([cb_upd(1, '2', mid4, chat_id='123')])
 check('нажатие: клавиатура гасится (пустая inline, текст остаётся)',
       api4.kbd_drops == [('123', mid4)])
 check('нажатие: реестр очищен (повторное нажатие не гасит)',
-      d4._poll_kb == {})
+      d4._ui._poll_kb == {})
 
 # нажатие во время активного хода — НЕ steer, в конец очереди
 d5, api5 = make_daemon()
-d5._harness_turn_chat = '123'
-d5._harness_turn_author = ADMIN_ID
+d5._turn._harness_turn_chat = '123'
+d5._turn._harness_turn_author = ADMIN_ID
 d5._process_updates([cb_upd(2, '1', 999, chat_id='123')])
-steer = d5._harness_steer.get('123')
+steer = d5._turn._harness_steer.get('123')
 qitems = []
-while not d5._harness_q.empty():
-    qitems.append(d5._harness_q.get_nowait())
+while not d5._turn._harness_q.empty():
+    qitems.append(d5._turn._harness_q.get_nowait())
 check('нажатие в ходе: не steer — обычная очередь (в конец)',
       not steer and len(qitems) == 1
       and qitems[0][1].get('type') == 'callback')
-d5._harness_turn_chat = None
-d5._harness_turn_author = None
+d5._turn._harness_turn_chat = None
+d5._turn._harness_turn_author = None
 
 # нажатие на чужое сообщение (не в реестре) — клавиатуру не трогаем
 d6, api6 = make_daemon()
 r6 = d6.op_send({'chat': '123', 'text': 'опрос', 'buttons': ['1']})
 d6._process_updates([cb_upd(3, '5', 555, chat_id='123')])
 check('нажатие: чужое сообщение (не в реестре) — без гашения',
-      api6.kbd_drops == [] and ('123', r6['message_id']) in d6._poll_kb)
+      api6.kbd_drops == [] and ('123', r6['message_id']) in d6._ui._poll_kb)
 
 # голый текст-ответ на опрос (фикс бага владельца 2026-12-25:
 # при ответе сообщением кнопки оставались; вариант 1: ЛЮБОЕ
@@ -313,7 +313,7 @@ mid10 = r10['message_id']
 d10._process_updates([msg_upd(5, 'ни то ни сё, лучше ни', 1000,
                               chat_id='123')])
 check('голое сообщение (без цитаты): клавиатура опроса гаснет',
-      api10.kbd_drops == [('123', mid10)] and d10._poll_kb == {})
+      api10.kbd_drops == [('123', mid10)] and d10._ui._poll_kb == {})
 
 # слэш-команда не гасит; чужой чат не гасит; любое сообщение —
 # гасит ВСЕ открытые опросы чата
@@ -323,17 +323,17 @@ rb = d11.op_send({'chat': '123', 'text': 'B', 'buttons': ['1']})
 rc = d11.op_send({'chat': '999', 'text': 'C', 'buttons': ['1']})
 d11._process_updates([msg_upd(6, '/status', 1001, chat_id='123')])
 check('слэш-команда: клавиатуры не гаснутся',
-      api11.kbd_drops == [] and len(d11._poll_kb) == 3)
+      api11.kbd_drops == [] and len(d11._ui._poll_kb) == 3)
 d11._process_updates([msg_upd(7, 'сообщение', 1002, chat_id='42')])
 check('сообщение в ДРУГОМ чате: клавиатуры не гаснутся',
-      api11.kbd_drops == [] and len(d11._poll_kb) == 3)
+      api11.kbd_drops == [] and len(d11._ui._poll_kb) == 3)
 d11._process_updates([msg_upd(8, 'любое сообщение', 1003,
                               chat_id='123')])
 check('любое сообщение: все открытые опросы чата гаснут, '
       'чужие целы',
       sorted(api11.kbd_drops) == [('123', ra['message_id']),
                                   ('123', rb['message_id'])]
-      and ('999', rc['message_id']) in d11._poll_kb)
+      and ('999', rc['message_id']) in d11._ui._poll_kb)
 
 # confirm-нажатие поглощается механизмом подтверждения — poll-гейт
 # его не трогает (реестр цел)
@@ -343,7 +343,7 @@ d7._process_updates([cb_upd(4, agentd.CONFIRM_OK_DATA,
                             r7['message_id'], chat_id='123')])
 check('нажатие confirm:* — poll-гейт пропущен (реестр цел, '
       'гасит механизм подтверждения)',
-      d7._poll_kb != {} and len(api7.kbd_drops) == 1)
+      d7._ui._poll_kb != {} and len(api7.kbd_drops) == 1)
 
 # ---- E. Строка для модели (_harness_input_text) + steer-фильтр ----
 
@@ -426,7 +426,7 @@ check('e2e: личка владельца — напрямую, клавиату
       'реестр заполнен',
       len(api9.sent) == 1 and api9.sent[0][0] == ADMIN_ID
       and api9.sent[0][2].get('reply_markup')
-      and (ADMIN_ID, r9['message_id']) in d9._poll_kb)
+      and (ADMIN_ID, r9['message_id']) in d9._ui._poll_kb)
 
 
 print(f'Всего проверок: {TOTAL}')

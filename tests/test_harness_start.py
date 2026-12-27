@@ -174,7 +174,7 @@ class FakeAPI:
 api = FakeAPI()
 ctx = SimpleNamespace(config=cfg, api=api)
 d = agentd.AgentDaemon(ctx, None, 'open')
-d.harness.client = FakeLLM(resp_text('Привет! Рад тебя видеть.', 12))
+d._core.harness._llm.client = FakeLLM(resp_text('Привет! Рад тебя видеть.', 12))
 threading.Thread(target=d._harness_loop, daemon=True).start()
 
 
@@ -192,7 +192,7 @@ while time.time() - t0 < 5 and not api.sent:
 check('демон: /start — приветствие доставлено в чат',
       api.sent and api.sent[0][1] == 'Привет! Рад тебя видеть.')
 check('демон: /start — история сессии не засорена',
-      d.harness.sessions.get('100').history == [])
+      d._core.harness.sessions.get('100').history == [])
 
 # 8. harness.workdir (баг-репорт владельца 2026-12-23): каталога нет —
 # демон создаёт его на старте; сбой создания старт не блокирует
@@ -221,8 +221,8 @@ try:
     d8b = agentd.AgentDaemon(SimpleNamespace(config=Config(p8b),
                                              api=FakeAPI()), None, 'open')
     check('демон: harness.workdir не создан (родитель — файл) — '
-          'старт не блокируется', not bad8.exists() and d8b.harness
-          and d8b.harness.workdir == str(bad8))
+          'старт не блокируется', not bad8.exists() and d8b._core.harness
+          and d8b._core.harness._instructions.workdir == str(bad8))
 except Exception:
     check('демон: harness.workdir не создан (родитель — файл) — '
           'старт не блокируется', False)

@@ -702,6 +702,7 @@ import logging
 from types import SimpleNamespace
 
 d17 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d17)
 # 17a. _harness_input_text: нет ответа — текст без изменений
 assert d17._harness_input_text({'text': 'вот это то сообщение?'}) == \
     'вот это то сообщение?'
@@ -759,7 +760,7 @@ try:
     d17.cfg = SimpleNamespace(send_md=False)   # без md-конвертации
     d17.log = logging.getLogger('test17')
     d17.lock = threading.Lock()                # журнал исходящих (п43)
-    d17.sent_log = []
+    d17._store.sent_log = []
     sent17 = []
 
     class _Api17:
@@ -768,9 +769,9 @@ try:
             return {'chat_id': chat, 'message_id': 1, 'date': time.time()}
 
     d17.api = _Api17()
-    d17.scheduler = agentd.scheduler_mod.Scheduler(
+    d17._store.scheduler = agentd.scheduler_mod.Scheduler(
         sched_dir / 'sched.json')
-    d17.scheduler.add('100', 'проверка связи', 'text',
+    d17._store.scheduler.add('100', 'проверка связи', 'text',
                       when=time.time() - 1)
     d17._schedule_tick()
     assert len(sent17) == 1, sent17
@@ -833,27 +834,28 @@ class _Harness18:
 def _mk18(harness_obj):
     """Голый демон для секции 18: очередь + worker _harness_loop."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    agentd._init_state(d)
     d.log = logging.getLogger('test18')
-    d.owner_id = '42'
+    d._run.owner_id = '42'
     d.stop_event = threading.Event()
-    d._harness_q = queue18.Queue()
-    d._harness_busy = False
-    d._merge_window = 0.0    # п64: склейка выключена (голый демон без __init__)
+    d._turn._harness_q = queue18.Queue()
+    d._turn._harness_busy = False
+    d._ui._merge_window = 0.0    # п64: склейка выключена (голый демон без __init__)
     # steering (план 2026-12-20): атрибуты __init__ — голым демоном
     # выдать вручную (прецедент _merge_window выше)
-    d._harness_turn_chat = None
-    d._harness_steer = {}
-    d._harness_chat = None
+    d._turn._harness_turn_chat = None
+    d._turn._harness_steer = {}
+    d._turn_ctx._harness_chat = None
     # п50: жёсткое прерывание — событие и ручка разрыва (тоже
     # атрибуты __init__; _harness_turn сбрасывает их в начале хода)
-    d._harness_stop = threading.Event()
-    d._harness_abort = None
+    d._turn._harness_stop = threading.Event()
+    d._turn._harness_abort = None
     d.lock = threading.Lock()      # журнал исходящих (п43)
-    d.sent_log = []
+    d._store.sent_log = []
     # доставка — п84 структурна (страховка): флаги автоотчёта не нужны
     d.cfg = SN18(send_md=False)
     d.api = _Api18()
-    d.harness = harness_obj
+    d._core.harness = harness_obj
     threading.Thread(target=d._harness_loop, daemon=True).start()
     return d
 
@@ -878,12 +880,12 @@ resp18b = d18.op_ask({'chat': 111, 'text': 'здравствуй', 'timeout': 5}
 assert resp18b['timed_out'] is False, resp18b
 assert h18.calls18[-1] == ('111', 'здравствуй', True, '42'), h18.calls18
 # owner_id не задан — старое поведение: автор=чат, admin=False
-d18.owner_id = None
+d18._run.owner_id = None
 resp18b2 = d18.op_ask({'chat': 111, 'text': 'без владельца', 'timeout': 5})
 assert resp18b2['timed_out'] is False, resp18b2
 assert h18.calls18[-1] == ('111', 'без владельца', False, '111'), \
     h18.calls18
-d18.owner_id = '42'   # вернуть (валидация 18d работает на d18)
+d18._run.owner_id = '42'   # вернуть (валидация 18d работает на d18)
 # дефолтный таймаут (не передан) — работает
 resp18d0 = d18.op_ask({'chat': 42, 'text': 'дефолт'})
 assert resp18d0['timed_out'] is False, resp18d0
@@ -916,8 +918,9 @@ assert dt < 1.5, dt
 
 # 18d. валидация op_ask
 d18e = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d18e)
 d18e.log = logging.getLogger('test18')
-d18e.harness = None
+d18e._core.harness = None
 try:
     d18e.op_ask({'chat': 42, 'text': 'x'})
     raise AssertionError('ожидалась ошибка: харнес выключен')
@@ -1003,12 +1006,13 @@ class _Api19:
 def _mk19():
     """Голый демон для секции 19: журнал + lock + api."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    agentd._init_state(d)
     d.log = logging.getLogger('test19')
     d.lock = threading.Lock()
-    d.inbox = []
-    d.sent_lines = 0
-    d.sent_log = coll19.deque(maxlen=agentd.SENT_LOG_CAP)
-    d.queue = []
+    d._inbox.inbox = []
+    d._inbox.sent_lines = 0
+    d._store.sent_log = coll19.deque(maxlen=agentd.SENT_LOG_CAP)
+    d._run.queue = []
     d.cfg = SN18(send_md=False)
     d.api = _Api19()
     return d
@@ -1021,12 +1025,12 @@ from tg_cli.commands import (_agent_sent as _cli_sent19,
 # 19a. op_send пишет запись; усечение текста и фолбэк даты (msg=None)
 d19 = _mk19()
 d19.op_send({'chat': 42, 'text': 'привет'})
-rec19 = d19.sent_log[-1]
+rec19 = d19._store.sent_log[-1]
 assert rec19 == {'chat_id': 42, 'message_id': 7, 'date': 1000,
                  'text': 'привет', 'origin': 'send',
                  'account': 'bot'}, rec19
 d19._log_sent(42, None, 'x' * 500, 'send')
-rec19 = d19.sent_log[-1]
+rec19 = d19._store.sent_log[-1]
 # усечение с пометкой многоточия (как у REPLY_TEXT_LIMIT)
 assert rec19['text'] == 'x' * agentd.SENT_TEXT_CAP + '…', rec19
 assert rec19['message_id'] is None and isinstance(rec19['date'], int)
@@ -1034,16 +1038,16 @@ assert rec19['message_id'] is None and isinstance(rec19['date'], int)
 # чтобы не размывать счётчик записей в 19g)
 d19t = _mk19()
 d19t._log_sent(1, None, 'x' * agentd.SENT_TEXT_CAP, 'send')
-assert d19t.sent_log[-1]['text'] == 'x' * agentd.SENT_TEXT_CAP
+assert d19t._store.sent_log[-1]['text'] == 'x' * agentd.SENT_TEXT_CAP
 
 # 19b. медиа: подпись или метка вида — без подписи текст пустым не
 # остаётся (по журналу видно, что и куда ушло)
 d19.op_send_media({'kind': 'photo', 'chat': 42, 'source': 'x.jpg',
                    'caption': 'подпись'})
-rec19 = d19.sent_log[-1]
+rec19 = d19._store.sent_log[-1]
 assert rec19['origin'] == 'media' and rec19['text'] == 'подпись', rec19
 d19.op_send_media({'kind': 'sticker', 'chat': 43, 'source': 's.webm'})
-rec19 = d19.sent_log[-1]
+rec19 = d19._store.sent_log[-1]
 assert rec19['text'] == '[sticker]' and rec19['chat_id'] == 43, rec19
 
 # 19c. ответ харнеса: в журнале ОРИГИНАЛ до md-конвертации, API
@@ -1051,7 +1055,7 @@ assert rec19['text'] == '[sticker]' and rec19['chat_id'] == 43, rec19
 d19.cfg = SN18(send_md=True)
 d19.api.sent19.clear()
 assert d19._send_answer(42, '**жирный**') is True
-rec19 = d19.sent_log[-1]
+rec19 = d19._store.sent_log[-1]
 assert rec19['origin'] == 'answer', rec19
 assert rec19['text'] == '**жирный**', rec19
 assert d19.api.sent19[-1] == (42, md19('**жирный**')), d19.api.sent19
@@ -1060,12 +1064,12 @@ d19.cfg = SN18(send_md=False)
 # 19d. планировщик: текст с пометкой, chat из задания
 sched_dir19 = Path(tempfile.mkdtemp(prefix='tgcli_sent19_'))
 try:
-    d19.scheduler = agentd.scheduler_mod.Scheduler(
+    d19._store.scheduler = agentd.scheduler_mod.Scheduler(
         sched_dir19 / 'sched.json')
-    d19.scheduler.add('100', 'напоминание', 'text',
+    d19._store.scheduler.add('100', 'напоминание', 'text',
                   when=time.time() - 1)
     d19._schedule_tick()
-    rec19 = d19.sent_log[-1]
+    rec19 = d19._store.sent_log[-1]
     assert rec19['origin'] == 'schedule', rec19
     assert rec19['chat_id'] == '100', rec19
     assert rec19['text'].startswith(agentd.SCHED_TEXT_MARK), rec19
@@ -1075,20 +1079,20 @@ finally:
     shutil19.rmtree(sched_dir19, ignore_errors=True)
 
 # 19e. очередь отложенной отправки: успешная отправка → запись
-d19.queue = [{'send_at': time.time() - 1, 'chat': 55,
+d19._run.queue = [{'send_at': time.time() - 1, 'chat': 55,
               'text': 'отложенное', 'tries': 0}]
 d19._queue_tick()
-assert d19.queue == [], d19.queue
-rec19 = d19.sent_log[-1]
+assert d19._run.queue == [], d19._run.queue
+rec19 = d19._store.sent_log[-1]
 assert rec19['origin'] == 'queue' and rec19['chat_id'] == 55, rec19
 assert rec19['text'] == 'отложенное', rec19
 
 # 19f. правка и пересылка
 d19.op_edit({'chat': 42, 'mid': 7, 'text': 'правка'})
-rec19 = d19.sent_log[-1]
+rec19 = d19._store.sent_log[-1]
 assert rec19['origin'] == 'edit' and rec19['text'] == 'правка', rec19
 d19.op_forward({'mode': 'forward', 'to': 60, 'from': 42, 'mid': 7})
-rec19 = d19.sent_log[-1]
+rec19 = d19._store.sent_log[-1]
 assert rec19['origin'] == 'forward' and rec19['chat_id'] == 60, rec19
 assert rec19['text'] == '(forward 42:7)', rec19
 
@@ -1097,7 +1101,7 @@ assert rec19['text'] == '(forward 42:7)', rec19
 for i in range(60):
     d19._log_sent(42, {'message_id': i, 'date': 2000 + i},
                   f'сообщение {i}', 'send')
-total19 = len(d19.sent_log)
+total19 = len(d19._store.sent_log)
 assert total19 == 69, total19   # 9 записей точек выше + 60 ниже
 resp19 = d19.op_sent({'limit': 10})
 assert resp19['count'] == 10, resp19
@@ -1140,9 +1144,9 @@ except CE18 as e:
 d19r = _mk19()
 for i in range(agentd.SENT_LOG_CAP + 1):
     d19r._log_sent(1, None, f'м {i}', 'send')
-assert len(d19r.sent_log) == agentd.SENT_LOG_CAP
-assert d19r.sent_log[0]['text'] == 'м 1', d19r.sent_log[0]
-assert d19r.sent_log[-1]['text'] == f'м {agentd.SENT_LOG_CAP}'
+assert len(d19r._store.sent_log) == agentd.SENT_LOG_CAP
+assert d19r._store.sent_log[0]['text'] == 'м 1', d19r._store.sent_log[0]
+assert d19r._store.sent_log[-1]['text'] == f'м {agentd.SENT_LOG_CAP}'
 
 # 19i. журнал доступен модели: имя + схема инструментов, batch-список
 assert 'sent' in agentd.HARNESS_TOOL_NAMES
@@ -1213,7 +1217,7 @@ print('19. журнал исходящих (sent_log/op_sent/CLI sent) OK')
 
 # 20a. op_search: строковый chat/author — те же результаты, что и целые
 d20 = _mk19()
-d20.inbox = [
+d20._inbox.inbox = [
     {'message_id': 1, 'chat_id': 111, 'author_id': 7, 'date': 1,
      'author': 'Алиса', 'text': 'обсуждали синхрофазотрон в личке'},
     {'message_id': 2, 'chat_id': 222, 'author_id': 42, 'date': 2,
@@ -1233,11 +1237,11 @@ assert res20['ok'] and res20['total'] == 1, res20
 # 20b. op_wait: пробуждение строковым chat — возвращаются ВСЕ
 #      непрочитанные, cursor движется через всё (другой чат потреблён)
 d20.cond = threading.Condition()
-d20.cursor = 0
+d20._inbox.cursor = 0
 d20.stop_event = threading.Event()
-d20.interrupt = False
-d20.interrupt_info = None
-d20.inbox = [
+d20._ui.interrupt = False
+d20._ui.interrupt_info = None
+d20._inbox.inbox = [
     {'message_id': 3, 'chat_id': 222, 'text': 'в группе'},
     {'message_id': 4, 'chat_id': 111, 'text': 'в личке'},
 ]
@@ -1245,7 +1249,7 @@ r20 = d20.op_wait({'timeout': 1, 'chat': '111'})
 assert r20['timed_out'] is False, r20
 assert r20['count'] == 2, r20
 assert [m['chat_id'] for m in r20['messages']] == [222, 111], r20
-assert d20.cursor == 2, d20
+assert d20._inbox.cursor == 2, d20
 r20 = d20.op_wait({'timeout': 0.2})
 assert r20['timed_out'] is True and r20['count'] == 0, r20
 
@@ -1412,7 +1416,7 @@ assert r_cap['text'] == 'вот текст' and r_cap['forwarded'] is True \
     and r_cap['forward_author'] == 'Пётр', r_cap
 # цепочка: апдейт → inbox → export_records (поля видны модели)
 d22 = _mk19()
-d22.inbox = [r722]
+d22._inbox.inbox = [r722]
 r22 = d22.op_export_records({'chat': 473734258})
 assert len(r22['records']) == 1 and \
     r22['records'][0]['forwarded'] is True and \
@@ -1544,44 +1548,44 @@ import queue as q25
 
 d25 = _mk19()
 d25.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
-d25._harness_q = q25.Queue()
-d25._harness_steer = {}
-d25._harness_turn_chat = None
+d25._turn._harness_q = q25.Queue()
+d25._turn._harness_steer = {}
+d25._turn._harness_turn_chat = None
 # п50: атрибуты __init__ — выдать вручную (_harness_turn их сбрасывает)
-d25._harness_stop = threading.Event()
-d25._harness_abort = None
+d25._turn._harness_stop = threading.Event()
+d25._turn._harness_abort = None
 
 d25._harness_enqueue('100', {'message_id': 1, 'text': 'до хода'})
-assert d25._harness_q.qsize() == 1, 'хода нет — основная очередь'
+assert d25._turn._harness_q.qsize() == 1, 'хода нет — основная очередь'
 
-d25._harness_turn_chat = '100'
+d25._turn._harness_turn_chat = '100'
 d25._harness_enqueue('100', {'message_id': 2, 'text': 'текст во время хода'})
 d25._harness_enqueue('100', {'message_id': 3, 'text': 'фото',
                              'media': 'photo'})
 d25._harness_enqueue('100', {'message_id': 4, 'text': '/wipe'})
 d25._harness_enqueue('100', {'message_id': 5, 'transcript': 'голосовое'})
 d25._harness_enqueue('200', {'message_id': 6, 'text': 'чужой чат'})
-assert d25._harness_q.qsize() == 4, d25._harness_q.qsize()
-assert [x['message_id'] for x in d25._harness_steer['100']] == [2, 5]
+assert d25._turn._harness_q.qsize() == 4, d25._turn._harness_q.qsize()
+assert [x['message_id'] for x in d25._turn._harness_steer['100']] == [2, 5]
 
 # ключ конфига выключен — inbox не используется (прежнее поведение)
-d25._harness_steer = {}
+d25._turn._harness_steer = {}
 d25.cfg = SN18(send_md=False, harness_steer=False, harness_queue_max=0)
 d25._harness_enqueue('100', {'message_id': 7, 'text': 'во время хода'})
-assert d25._harness_q.qsize() == 5 and d25._harness_steer == {}
+assert d25._turn._harness_q.qsize() == 5 and d25._turn._harness_steer == {}
 d25.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
 
 # _steer_take/_steer_put_front: потребление и возврат в голову
-d25._harness_steer = {'100': coll19.deque([{'message_id': 8},
+d25._turn._harness_steer = {'100': coll19.deque([{'message_id': 8},
                                            {'message_id': 9}])}
 got25 = d25._steer_take('100')
 assert [g['message_id'] for g in got25] == [8, 9]
-assert '100' not in d25._harness_steer, 'пустой inbox удалён'
+assert '100' not in d25._turn._harness_steer, 'пустой inbox удалён'
 d25._steer_put_front('100', [{'message_id': 10}, {'message_id': 11}])
-assert [x['message_id'] for x in d25._harness_steer['100']] == [10, 11]
+assert [x['message_id'] for x in d25._turn._harness_steer['100']] == [10, 11]
 
 # остаток после хода → новый ход (аналог doorbell opencode)
-d25._harness_steer = {}
+d25._turn._harness_steer = {}
 calls25 = []
 
 
@@ -1589,7 +1593,7 @@ def fake_answer25(cid, rec, steer_out=None):
     calls25.append((cid, rec))
     if rec.get('message_id') == 1:
         # «пришли во время хода»: к концу хода inbox непуст
-        d25._harness_steer.setdefault(cid, coll19.deque()).extend(
+        d25._turn._harness_steer.setdefault(cid, coll19.deque()).extend(
             [{'message_id': 2, 'text': 'остаток один'},
              {'message_id': 3, 'text': 'остаток два'}])
 
@@ -1599,7 +1603,7 @@ d25._harness_turn('100', {'message_id': 1, 'text': 'основное'})
 assert [cid for cid, _ in calls25] == ['100', '100'], calls25
 assert calls25[1][1].get('message_id') == 3, calls25[1][1]
 assert len(calls25[1][1].get('sources') or []) == 2, calls25[1][1]
-assert d25._harness_turn_chat is None, 'флаг снят после хода'
+assert d25._turn._harness_turn_chat is None, 'флаг снят после хода'
 print('25. Steering OK: маршрутизация (текст — inbox, медиа/команды — '
       'очередь), остаток → новый ход, take/put_front')
 
@@ -1632,23 +1636,24 @@ def _mk26(harness_obj):
     """Голый демон (без worker-потока — _harness_turn вызывается
     синхронно из теста): как _mk18 + harness_steer в конфиге."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    agentd._init_state(d)
     d.log = logging.getLogger('test26')
-    d.owner_id = '42'
+    d._run.owner_id = '42'
     d.stop_event = threading.Event()
-    d._harness_q = queue18.Queue()
-    d._harness_busy = False
-    d._merge_window = 0.0
-    d._harness_turn_chat = None
-    d._harness_steer = {}
-    d._harness_chat = None
+    d._turn._harness_q = queue18.Queue()
+    d._turn._harness_busy = False
+    d._ui._merge_window = 0.0
+    d._turn._harness_turn_chat = None
+    d._turn._harness_steer = {}
+    d._turn_ctx._harness_chat = None
     # п50: событие и ручка разрыва — атрибуты __init__ (прецедент _mk18)
-    d._harness_stop = threading.Event()
-    d._harness_abort = None
+    d._turn._harness_stop = threading.Event()
+    d._turn._harness_abort = None
     d.lock = threading.Lock()
-    d.sent_log = []
+    d._store.sent_log = []
     d.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
     d.api = _Api18()
-    d.harness = harness_obj
+    d._core.harness = harness_obj
     return d
 
 
@@ -1656,7 +1661,7 @@ def _inject26(d, cid, rec):
     """«Сообщение пришло во время хода» — напрямую в inbox (тест
     однопоточен; typing-поток inbox не трогает)."""
     with d.lock:
-        d._harness_steer.setdefault(cid, coll19.deque()).append(rec)
+        d._turn._harness_steer.setdefault(cid, coll19.deque()).append(rec)
 
 
 # 26a. успех: steer пришёл во время первого вызова LLM (модель позвала
@@ -1682,16 +1687,16 @@ d26a._harness_turn('100', {'message_id': 54, 'text': 'основное',
 assert len(llm26a.calls26) == 2, llm26a.calls26
 assert 'а ещё вот это' not in str(llm26a.calls26[0]), 'первый вызов не видел'
 assert 'а ещё вот это' in str(llm26a.calls26[1]), 'второй вызов должен видеть'
-assert d26a._harness_steer == {}, 'inbox потреблён'
-assert d26a._harness_turn_chat is None, 'флаг снят'
-hist26a = d26a.harness.sessions.get('100').history
+assert d26a._turn._harness_steer == {}, 'inbox потреблён'
+assert d26a._turn._harness_turn_chat is None, 'флаг снят'
+hist26a = d26a._core.harness.sessions.get('100').history
 assert any(m['role'] == 'user'
            and m['content'] == '[сообщение #55] а ещё вот это'
            for m in hist26a), hist26a
 sent26a = [t for _, t in d26a.api.sent18]
 assert 'учёл' in sent26a[-1], sent26a   # автоотчёт админ-хода доехал
 # steer_restore при успехе не вызывался: inbox пуст, мусора нет
-assert all(dq for dq in d26a._harness_steer.values()), 'пустых deque нет'
+assert all(dq for dq in d26a._turn._harness_steer.values()), 'пустых deque нет'
 
 # 26b. LLMError: steer внедрён на границе 2-й итерации, 2-й вызов упал
 # — откат истории вернул его в inbox (restore), остаток стал новым
@@ -1710,7 +1715,7 @@ d26b._harness_turn('100', {'message_id': 54, 'text': 'основное',
                            'admin': True, 'author_id': '42'})
 assert len(llm26b.calls26) == 3, llm26b.calls26
 assert 'а ещё вот это' in str(llm26b.calls26[2]), 'остаточный ход видел'
-assert d26b._harness_steer == {} and d26b._harness_turn_chat is None
+assert d26b._turn._harness_steer == {} and d26b._turn._harness_turn_chat is None
 sent26b = [t for _, t in d26b.api.sent18]
 assert any(agentd.HARNESS_ERROR_TEXT in t for t in sent26b), sent26b
 assert 'остаток обработан' in sent26b[-1], sent26b
@@ -1720,7 +1725,7 @@ llm26c = _Client26([LE26('провайдер лёг')])
 d26c = _mk26(H26(llm26c, max_iters=5))
 d26c._harness_turn('100', {'message_id': 56, 'text': 'основное',
                            'admin': True, 'author_id': '42'})
-assert d26c._harness_steer == {}, 'пустой restore не создал deque'
+assert d26c._turn._harness_steer == {}, 'пустой restore не создал deque'
 sent26c = [t for _, t in d26c.api.sent18]
 assert any(agentd.HARNESS_ERROR_TEXT in t for t in sent26c), sent26c
 print('26. Steering e2e OK: граница шага видит steer (настоящий ход), '
@@ -1904,30 +1909,31 @@ class _FakeUserApi29:
 
 
 d29 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d29)
 d29.log = logging.getLogger('tg_cli.test29')
 d29.log.addHandler(logging.NullHandler())
 d29.log.propagate = False    # без шума в выводе тестов
 rec29 = {'chat_id': '473734258', 'message_id': 1761,
          'forwarded': True}
-d29.user_api = _FakeUserApi29(res={'chat_id': '777000',
+d29._user.user_api = _FakeUserApi29(res={'chat_id': '777000',
                                    'message_id': 42})
 d29._resolve_forward_source(rec29)
 assert rec29['forward_chat'] == '777000' and rec29['forward_mid'] == 42 \
     and 'forward_source' not in rec29, rec29
 # резолв без источника (анонимная пересылка) — честная пометка
 rec29b = {'chat_id': '5', 'message_id': 2, 'forwarded': True}
-d29.user_api = _FakeUserApi29(res={'chat_id': None, 'message_id': None})
+d29._user.user_api = _FakeUserApi29(res={'chat_id': None, 'message_id': None})
 d29._resolve_forward_source(rec29b)
 assert rec29b.get('forward_source') == 'не определён' \
     and 'forward_chat' not in rec29b, rec29b
 # сбой user-сессии — не роняем конвейер: пометка
 rec29c = {'chat_id': '5', 'message_id': 3, 'forwarded': True}
-d29.user_api = _FakeUserApi29(boom=True)
+d29._user.user_api = _FakeUserApi29(boom=True)
 d29._resolve_forward_source(rec29c)
 assert rec29c.get('forward_source') == 'не определён', rec29c
 # user-сессии нет — пометка, без вызова
 rec29d = {'chat_id': '5', 'message_id': 4, 'forwarded': True}
-d29.user_api = None
+d29._user.user_api = None
 d29._resolve_forward_source(rec29d)
 assert rec29d.get('forward_source') == 'не определён', rec29d
 
@@ -1954,7 +1960,7 @@ def _row29(cid, mid, author, text, fdate, account='user',
                        ensure_ascii=False), 1)
 
 
-d29._chathistory = _FakeHistory29([
+d29._store._chathistory = _FakeHistory29([
     _row29('716828753', 184006, 'Принц Кель',
            'Да, но они не исчезали', 1700000000),
     # вид бота — исключается (account != 'user'), уникальность не ломает
@@ -1962,7 +1968,7 @@ d29._chathistory = _FakeHistory29([
            1700000000, account=None),
 ])
 api29e = _FakeUserApi29(res={'chat_id': 'x', 'message_id': 1})
-d29.user_api = api29e
+d29._user.user_api = api29e
 rec29e = {'chat_id': '473734258', 'chat_type': 'private',
           'message_id': 1787, 'forwarded': True,
           'text': 'Да, но они не исчезали', 'forward_date': 1700000000}
@@ -1971,19 +1977,19 @@ assert rec29e.get('forward_chat') == '716828753' \
     and rec29e.get('forward_mid') == 184006 \
     and rec29e.get('forward_author') == 'Принц Кель', rec29e
 assert api29e.calls == [], f'user-сессия не вызывается: {api29e.calls}'
-assert d29._chathistory.calls[0][1] == 1700000000 - 2 \
-    and d29._chathistory.calls[0][2] == 1700000000 + 2, \
-    d29._chathistory.calls
+assert d29._store._chathistory.calls[0][1] == 1700000000 - 2 \
+    and d29._store._chathistory.calls[0][2] == 1700000000 + 2, \
+    d29._store._chathistory.calls
 # совпадений нет — честная пометка (чужой личный чат — тот же путь:
 # в зеркале владельца оригинала чужого чата нет)
-d29._chathistory = _FakeHistory29([])
+d29._store._chathistory = _FakeHistory29([])
 rec29f = {'chat_id': '716828753', 'chat_type': 'private',
           'message_id': 5, 'forwarded': True, 'text': 'нет такого',
           'forward_date': 1700000000}
 d29._resolve_forward_source(rec29f)
 assert rec29f.get('forward_source') == 'не определён', rec29f
 # неоднозначность (два совпадения) — демон не угадывает
-d29._chathistory = _FakeHistory29([
+d29._store._chathistory = _FakeHistory29([
     _row29('111', 1, 'А', 'одинаковый текст', 1700000000),
     _row29('222', 2, 'Б', 'одинаковый текст', 1700000001),
 ])
@@ -1993,7 +1999,7 @@ rec29h = {'chat_id': '473734258', 'chat_type': 'private',
 d29._resolve_forward_source(rec29h)
 assert rec29h.get('forward_source') == 'не определён', rec29h
 # чат, где пересылка, исключается (единственное совпадение — не оно)
-d29._chathistory = _FakeHistory29([
+d29._store._chathistory = _FakeHistory29([
     _row29('473734258', 9, 'Копия', 'тот же текст', 1700000000),
 ])
 rec29i = {'chat_id': '473734258', 'chat_type': 'private',
@@ -2008,7 +2014,7 @@ d29._resolve_forward_source(rec29j)
 assert rec29j.get('forward_source') == 'не определён', rec29j
 # группа: Bot API id == MTProto peer — запрос по chat_id записи
 api29g = _FakeUserApi29(res={'chat_id': '888000', 'message_id': 9})
-d29.user_api = api29g
+d29._user.user_api = api29g
 rec29g = {'chat_id': '-1002408886150', 'chat_type': 'supergroup',
           'message_id': 7, 'forwarded': True}
 d29._resolve_forward_source(rec29g)
@@ -2136,21 +2142,21 @@ def make_off(name, offset_arg=None, pre_offset=None, raw_value=None):
 
 # а. нет снимка — offset 0 (чистый старт); чтение реестр не создаёт
 d30, st30 = make_off('off_a')
-assert d30.offset == 0
+assert d30._counters.offset == 0
 assert not (TMP / 'off_a' / 'runtime.db').exists()
 # б. восстановление на старте: в реестре offset 42
 d30b, _ = make_off('off_b', pre_offset=42)
-assert d30b.offset == 42
+assert d30b._counters.offset == 42
 # в. мусор в реестре — фолбэк 0
 d30c, _ = make_off('off_c', raw_value='abc')
-assert d30c.offset == 0
+assert d30c._counters.offset == 0
 # г. явный offset (аргумент) приоритетнее реестра
 d30d, _ = make_off('off_d', offset_arg=7, pre_offset=42)
-assert d30d.offset == 7
+assert d30d._counters.offset == 7
 # д. граница батча: _process_updates продвигает offset и пишет реестр
 d30e, st30e = make_off('off_e')
 d30e._process_updates([{'update_id': 100}])   # минимальный апдейт
-assert d30e.offset == 101, d30e.offset
+assert d30e._counters.offset == 101, d30e._counters.offset
 assert st30e.get_agentd_offset() == 101
 # е. пустой батч и offset=0 — не пишем (нечего персистить)
 d30f, st30f = make_off('off_f', offset_arg=0)
@@ -2159,7 +2165,7 @@ d30f._persist_offset()
 assert st30f.get_agentd_offset() == 0
 # ж. shutdown сохраняет offset (помимо персиста на границе батча)
 d30g, st30g = make_off('off_g', offset_arg=0)
-d30g.offset = 55
+d30g._counters.offset = 55
 d30g.shutdown()
 assert st30g.get_agentd_offset() == 55
 # з. первая запись за жизнь демона — одна info-строка в журнал
@@ -2182,9 +2188,9 @@ _cap30 = _Cap30()
 _logg30.addHandler(_cap30)
 try:
     d30i, _ = make_off('off_i', offset_arg=0)
-    d30i.offset = 77
+    d30i._counters.offset = 77
     d30i._persist_offset()
-    d30i.offset = 78
+    d30i._counters.offset = 78
     d30i._persist_offset()
 finally:
     _logg30.removeHandler(_cap30)
@@ -2224,23 +2230,24 @@ d31 = _mk19()
 r31a = {'message_id': 1, 'text': 'а'}
 r31b = {'message_id': 2, 'text': 'б'}
 r31c = {'message_id': 3, 'text': 'в'}
-d31.inbox = [r31a, r31b, r31c]
-d31.cursor = 0
+d31._inbox.inbox = [r31a, r31b, r31c]
+d31._inbox.cursor = 0
 d31._harness_mark_read([r31b])
-assert d31.cursor == 2, d31.cursor
+assert d31._inbox.cursor == 2, d31._inbox.cursor
 d31._harness_mark_read([r31a])            # старая запись — монотонно
-assert d31.cursor == 2, d31.cursor
+assert d31._inbox.cursor == 2, d31._inbox.cursor
 d31._harness_mark_read([r31c])
-assert d31.cursor == 3, d31.cursor
+assert d31._inbox.cursor == 3, d31._inbox.cursor
 d31._harness_mark_read([{'message_id': 99}])   # вне inbox — без движения
-assert d31.cursor == 3, d31.cursor
+assert d31._inbox.cursor == 3, d31._inbox.cursor
 d31b = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d31b)
 d31b.lock = threading.Lock()
 d31b._harness_mark_read([r31a])           # без inbox — не падает
 d31empty = _mk19()
-d31empty.cursor = 0
+d31empty._inbox.cursor = 0
 d31empty._harness_mark_read([r31a])
-assert d31empty.cursor == 0, d31empty.cursor
+assert d31empty._inbox.cursor == 0, d31empty._inbox.cursor
 
 # в. e2e успех: ход + потреблённый steer (граница шага) — курсор покрыл
 #      обе записи
@@ -2254,11 +2261,11 @@ llm31 = _Client26([{'text': None,
                   on_call=lambda n: _inject26(d31e2e, '100', inj31)
                   if n == 1 else None)
 d31e2e = _mk26(H26(llm31, max_iters=5))
-d31e2e.inbox = [base31, inj31]
-d31e2e.cursor = 0
+d31e2e._inbox.inbox = [base31, inj31]
+d31e2e._inbox.cursor = 0
 d31e2e._harness_turn('100', base31)
-assert d31e2e.cursor == 2, d31e2e.cursor   # батч (#54) + steer (#55)
-assert d31e2e._harness_steer == {}, 'inbox потреблён'
+assert d31e2e._inbox.cursor == 2, d31e2e._inbox.cursor   # батч (#54) + steer (#55)
+assert d31e2e._turn._harness_steer == {}, 'inbox потреблён'
 
 # г. LLMError: steer восстановлен (остаточный ход повторит) — курсор
 #      его НЕ двигает; остаточный ход потребил — двигает. Снимки курсора
@@ -2272,7 +2279,7 @@ cursors31 = []
 def _hook31d(n):
     if n == 1:
         _inject26(d31err, '100', inj31d)
-    cursors31.append(d31err.cursor)
+    cursors31.append(d31err._inbox.cursor)
 
 
 llm31d = _Client26([{'text': None,
@@ -2284,18 +2291,18 @@ llm31d = _Client26([{'text': None,
                      'usage': {}}],
                    on_call=_hook31d)
 d31err = _mk26(H26(llm31d, max_iters=5))
-d31err.inbox = [base31d, inj31d]
-d31err.cursor = 0
+d31err._inbox.inbox = [base31d, inj31d]
+d31err._inbox.cursor = 0
 d31err._harness_turn('100', base31d)
 assert cursors31 == [0, 0, 1], cursors31
-assert d31err.cursor == 2, d31err.cursor   # остаток потреблён — помечен
+assert d31err._inbox.cursor == 2, d31err._inbox.cursor   # остаток потреблён — помечен
 
 # д. аномальный крах хода: курсор не движется (бэклог остаётся видимым)
 d31crash = _mk26(H26(_Client26([{'text': 'x', 'tool_calls': [],
                                  'usage': {}}]), max_iters=5))
 rec31crash = {'message_id': 60, 'text': 'крах', 'admin': True}
-d31crash.inbox = [rec31crash]
-d31crash.cursor = 0
+d31crash._inbox.inbox = [rec31crash]
+d31crash._inbox.cursor = 0
 
 
 def _boom31(cid, d, steer_out=None):
@@ -2308,7 +2315,7 @@ try:
     raise AssertionError('крах должен пробрасываться')
 except RuntimeError:
     pass
-assert d31crash.cursor == 0, d31crash.cursor
+assert d31crash._inbox.cursor == 0, d31crash._inbox.cursor
 
 # е. слитая пачка (sources п64): покрыты все записи хода; невзятые —
 #      остаются непрочитанными
@@ -2317,13 +2324,13 @@ r31f2 = {'message_id': 71, 'text': 'б'}
 r31f3 = {'message_id': 72, 'text': 'в'}
 d31merge = _mk26(H26(_Client26([{'text': 'ок', 'tool_calls': [],
                                  'usage': {}}]), max_iters=5))
-d31merge.inbox = [r31f1, r31f2, r31f3]
-d31merge.cursor = 0
+d31merge._inbox.inbox = [r31f1, r31f2, r31f3]
+d31merge._inbox.cursor = 0
 d31merge._harness_answer = lambda cid, d, steer_out=None: None
 d31merge._harness_turn(
     '100', {'message_id': 71, 'text': 'б',
             'sources': [r31f1, r31f2], 'admin': True})
-assert d31merge.cursor == 2, d31merge.cursor   # #70, #71; #72 — не брался
+assert d31merge._inbox.cursor == 2, d31merge._inbox.cursor   # #70, #71; #72 — не брался
 
 # ж. _typing_tick: в харнес-режиме ветка cursor выключена (иначе —
 #      фантомное «печатает…»: _send_answer не зовёт _mark_sent,
@@ -2341,23 +2348,23 @@ class _Api31:
 def _mk31tick(harness_obj):
     d = _mk19()
     d.api = _Api31()
-    d.tk = {'last_fire': 0.0, 'since': None}
-    d.inbox = [{'chat_id': 42, 'text': 'а'}, {'chat_id': 43, 'text': 'б'}]
-    d.cursor = 2
-    d.sent_lines = 0
-    d.harness = harness_obj
+    d._ui.tk = {'last_fire': 0.0, 'since': None}
+    d._inbox.inbox = [{'chat_id': 42, 'text': 'а'}, {'chat_id': 43, 'text': 'б'}]
+    d._inbox.cursor = 2
+    d._inbox.sent_lines = 0
+    d._core.harness = harness_obj
     return d
 
 
 d31tick = _mk31tick(object())            # харнес включён — тишина
 d31tick._typing_tick()
 assert d31tick.api.actions == [], d31tick.api.actions
-assert d31tick.tk['since'] is None
+assert d31tick._ui.tk['since'] is None
 d31tick2 = _mk31tick(None)               # харнес выключен — как раньше
 d31tick2._typing_tick()
 assert d31tick2.api.actions == [42, 43], d31tick2.api.actions
 d31tick3 = _mk31tick(None)
-del d31tick3.harness                     # голый демон без атрибута
+del d31tick3._core.harness            # голый демон без атрибута harness
 d31tick3._typing_tick()
 assert d31tick3.api.actions == [42, 43], d31tick3.api.actions
 print('31. п100 OK: курсор движется по завершённым ходам — батч+sources, '
@@ -2404,22 +2411,22 @@ assert d32t._harness_input_text(
 #      в очередь (свой ход)
 d32 = _mk19()
 d32.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
-d32._harness_q = queue18.Queue()
-d32._harness_steer = {}
-d32._harness_turn_chat = '-100'
-d32._harness_turn_author = '42'
+d32._turn._harness_q = queue18.Queue()
+d32._turn._harness_steer = {}
+d32._turn._harness_turn_chat = '-100'
+d32._turn._harness_turn_author = '42'
 d32._harness_enqueue('-100', {'message_id': 1, 'text': 'ход владельца',
                               'author_id': '42'})
-assert [x['message_id'] for x in d32._harness_steer['-100']] == [1]
+assert [x['message_id'] for x in d32._turn._harness_steer['-100']] == [1]
 d32._harness_enqueue('-100', {'message_id': 2, 'text': 'член группы',
                               'author_id': '777'})
-assert d32._harness_q.qsize() == 1, d32._harness_q.qsize()
-assert d32._harness_steer['-100'][0]['message_id'] == 1
+assert d32._turn._harness_q.qsize() == 1, d32._turn._harness_q.qsize()
+assert d32._turn._harness_steer['-100'][0]['message_id'] == 1
 # другой чат — как раньше (гейт чата первичен)
-d32._harness_q = queue18.Queue()
+d32._turn._harness_q = queue18.Queue()
 d32._harness_enqueue('-200', {'message_id': 3, 'text': 'чужой чат',
                               'author_id': '42'})
-assert d32._harness_q.qsize() == 1 and '-200' not in d32._harness_steer
+assert d32._turn._harness_q.qsize() == 1 and '-200' not in d32._turn._harness_steer
 
 # в2. ПРОВODКА гейта (фикс v1.48.201): _harness_turn сам ставит
 #      автора сообщения хода в _harness_turn_author — секция «в»
@@ -2429,24 +2436,24 @@ assert d32._harness_q.qsize() == 1 and '-200' not in d32._harness_steer
 #      поймали. Здесь ход идёт через _harness_turn (ответ — заглушка)
 d32w = _mk19()
 d32w.cfg = SN18(send_md=False, harness_steer=True, harness_queue_max=0)
-d32w._harness_q = queue18.Queue()
-d32w._harness_steer = {}
-d32w._harness_stop = threading.Event()
-d32w._harness_abort = None
+d32w._turn._harness_q = queue18.Queue()
+d32w._turn._harness_steer = {}
+d32w._turn._harness_stop = threading.Event()
+d32w._turn._harness_abort = None
 seen32, steer32, q32 = [], [], []
 
 
 def _answer32(cid, d, steer_out=None):
     # «ход идёт»: снимаем состояние гейта и пробуем enqueue из него
-    seen32.append(d32w._harness_turn_author)
+    seen32.append(d32w._turn._harness_turn_author)
     if len(seen32) == 1:
         d32w._harness_enqueue('-100', {'message_id': 2, 'text': 'тот же',
                                        'author_id': '42'})
         d32w._harness_enqueue('-100', {'message_id': 3, 'text': 'чужой',
                                        'author_id': '777'})
         steer32.append([x['message_id']
-                        for x in d32w._harness_steer.get('-100', [])])
-        q32.append(d32w._harness_q.qsize())
+                        for x in d32w._turn._harness_steer.get('-100', [])])
+        q32.append(d32w._turn._harness_q.qsize())
 
 
 d32w._harness_answer = _answer32
@@ -2456,7 +2463,7 @@ assert seen32[0] == '42', seen32       # гейт заполнен во врем
 assert seen32 == ['42', '42'], seen32  # остаток (#2) — ход с тем же автором
 assert steer32 == [[2]], steer32       # тот же автор — в steer-inbox
 assert q32 == [1], q32                 # чужой автор — в очередь
-assert d32w._harness_turn_author is None  # гейт снят после хода
+assert d32w._turn._harness_turn_author is None  # гейт снят после хода
 
 # г. e2e изоляции: ход члена группы — user-сессия «-100:777» (без
 #      тулов), ход владельца — admin-сессия «-100:42»; истории
@@ -2485,7 +2492,7 @@ d32g._harness_turn('-100', {'message_id': 11, 'text': 'что там у нас',
                             'chat_type': 'group', 'author_id': '42',
                             'author': 'Артем', 'admin': True,
                             'chat': 'Группа'})
-chats32 = d32g.harness.sessions.chats()
+chats32 = d32g._core.harness.sessions.chats()
 assert set(chats32) == {'-100:777', '-100:42'}, chats32
 hist32m = chats32['-100:777'].history
 hist32o = chats32['-100:42'].history
@@ -2513,7 +2520,7 @@ d32g._harness_turn('-100', {'message_id': 12, 'text': '/wipe',
                             'chat_type': 'group', 'author_id': '42',
                             'author': 'Артем', 'admin': True,
                             'chat': 'Группа'})
-assert d32g.harness.sessions.chats() == {}, d32g.harness.sessions.chats()
+assert d32g._core.harness.sessions.chats() == {}, d32g._core.harness.sessions.chats()
 # е. /wipe члена группы — только СВОЯ сессия (изоляция п101:
 #      чужие истории не трогает)
 d32g._harness_turn('-100', {'message_id': 13, 'text': 'я тут',
@@ -2528,22 +2535,22 @@ d32g._harness_turn('-100', {'message_id': 15, 'text': '/wipe',
                             'chat_type': 'group', 'author_id': '777',
                             'author': 'Саша', 'admin': False,
                             'chat': 'Группа'})
-assert set(d32g.harness.sessions.chats()) == {'-100:42'}, \
-    d32g.harness.sessions.chats()
+assert set(d32g._core.harness.sessions.chats()) == {'-100:42'}, \
+    d32g._core.harness.sessions.chats()
 # ж. _harness_session (п101-фикс): ключ сессии хода — составной;
 #      cd/workdir группового хода пишут в сессию ХОДА, не в
 #      ghost-ключ чата; демон ставит ключ в ходе (после е — ход
 #      члена: '-100:777')
-assert d32g._harness_session_key == '-100:777', d32g._harness_session_key
+assert d32g._turn_ctx._harness_session_key == '-100:777', d32g._turn_ctx._harness_session_key
 d32s = _mk26(H26(_Client32(['ок']), max_iters=5))
-d32s._harness_chat = '-100'
-d32s._harness_session_key = '-100:42'
-assert d32s._harness_session() is d32s.harness.sessions.get('-100:42')
-assert d32s._harness_session() is not d32s.harness.sessions.get('-100')
+d32s._turn_ctx._harness_chat = '-100'
+d32s._turn_ctx._harness_session_key = '-100:42'
+assert d32s._harness_session() is d32s._core.harness.sessions.get('-100:42')
+assert d32s._harness_session() is not d32s._core.harness.sessions.get('-100')
 # личный чат (ключа нет — getattr-страховка фикстур): chat_id
 d32s2 = _mk26(H26(_Client32(['ок']), max_iters=5))
-d32s2._harness_chat = '100'
-assert d32s2._harness_session() is d32s2.harness.sessions.get('100')
+d32s2._turn_ctx._harness_chat = '100'
+assert d32s2._harness_session() is d32s2._core.harness.sessions.get('100')
 print('32. п101 OK: автор в маркере группы; steer-гейт по автору '
       '(чужой — в очередь; проводка гейта через _harness_turn — '
       'фикс 1.48.201); сессии группы раздельны по авторам; '
@@ -2592,24 +2599,24 @@ assert agentd.AgentDaemon._steerable({'text': 'привет'}) is True
 #    ход (решение владельца 2026-12-25)
 d33m = _mk26(H26(_Client26([{'text': 'ок', 'tool_calls': [],
                              'usage': {}}]), max_iters=5))
-d33m._merge_window = 0.2
+d33m._ui._merge_window = 0.2
 _msg33 = {'type': 'message', 'message_id': 43, 'text': 'привет',
           'author_id': '42', 'admin': True}
 # c1. реакция — первая запись: возвращена как есть; subsequent
 #     сообщение того же автора не поглощено (остаётся в очереди)
-d33m._harness_q = queue18.Queue()
-d33m._harness_q.put(('100', _msg33))
+d33m._turn._harness_q = queue18.Queue()
+d33m._turn._harness_q.put(('100', _msg33))
 _out33a = d33m._merge_burst('100', _rec33)
 assert _out33a is _rec33 and 'sources' not in _out33a, _out33a
-assert d33m._harness_q.qsize() == 1, d33m._harness_q.qsize()
+assert d33m._turn._harness_q.qsize() == 1, d33m._turn._harness_q.qsize()
 # c2. сообщение первое + реакция (тот же автор) в окне: сообщение
 #    -alone, реакция отложена (возвращена в очередь — отдельный ход)
-d33m._harness_q = queue18.Queue()
-d33m._harness_q.put(('100', _rec33))
+d33m._turn._harness_q = queue18.Queue()
+d33m._turn._harness_q.put(('100', _rec33))
 _out33b = d33m._merge_burst('100', _msg33)
 assert _out33b is _msg33 and 'sources' not in _out33b, _out33b
-assert d33m._harness_q.qsize() == 1, d33m._harness_q.qsize()
-_cid33, _nd33 = d33m._harness_q.get()
+assert d33m._turn._harness_q.qsize() == 1, d33m._turn._harness_q.qsize()
+_cid33, _nd33 = d33m._turn._harness_q.get()
 assert _nd33 is _rec33, _nd33
 # d. реакция — полноценный ход: модель видит строку (ветка пустого
 #    текста в _harness_answer её больше не съедает)
@@ -2674,20 +2681,20 @@ finally:
 restored34 = [m for m in recs34 if 'восстановлено' in m]
 assert len(restored34) == 1, recs34
 # состояние демона восстановлено из реестра
-assert d34.hacks == {'777': 2} and d34.banned == {'777'}, \
-    (d34.hacks, d34.banned)
-assert d34.strangers == {'555': {'name': 'Иван',
+assert d34._guards.hacks == {'777': 2} and d34._guards.banned == {'777'}, \
+    (d34._guards.hacks, d34._guards.banned)
+assert d34._guards.strangers == {'555': {'name': 'Иван',
                                  'first_seen': 1700000000.0}}, \
-    d34.strangers
-assert d34.stranger_ok == {'666'}, d34.stranger_ok
-assert [q['text'] for q in d34.queue] == ['отложенное', 'упавшее'], \
-    d34.queue
-assert d34.queue[0]['kwargs'] == {'reply_to': 5}, d34.queue
-assert d34.queue[1].get('error'), d34.queue   # упавшие — тоже
+    d34._guards.strangers
+assert d34._guards.stranger_ok == {'666'}, d34._guards.stranger_ok
+assert [q['text'] for q in d34._run.queue] == ['отложенное', 'упавшее'], \
+    d34._run.queue
+assert d34._run.queue[0]['kwargs'] == {'reply_to': 5}, d34._run.queue
+assert d34._run.queue[1].get('error'), d34._run.queue   # упавшие — тоже
 # писатель: изменение состояния демона → реестр (последняя запись
 # выигрывает полным состоянием)
-d34.hacks['888'] = 1
-d34.banned.add('888')
+d34._guards.hacks['888'] = 1
+d34._guards.banned.add('888')
 d34._rt_save_hacks()
 h34, b34 = st34.load_hacks()
 assert h34 == {'777': 2, '888': 1} and b34 == {'777', '888'}, \
@@ -2701,8 +2708,8 @@ p34b.write_text(json.dumps({'token': 'X', 'owner_id': '42',
                             'agent_port': PORT}), encoding='utf-8')
 ctx34b = SimpleNamespace(config=Config(str(p34b)), api=FakeApi())
 d34b = agentd.AgentDaemon(ctx34b, None, 'open')
-assert not d34b.hacks and not d34b.banned and not d34b.strangers \
-    and not d34b.stranger_ok and not d34b.queue
+assert not d34b._guards.hacks and not d34b._guards.banned and not d34b._guards.strangers \
+    and not d34b._guards.stranger_ok and not d34b._run.queue
 assert not (rt34b / 'runtime.db').exists(), \
     'чтение реестра не должно создавать файл'
 _sh34.rmtree(rt34)
@@ -2748,7 +2755,7 @@ try:
     # а. триггер ставит причину — строка «стоп» с ней
     _d35 = agentd.AgentDaemon(_ctx35, None, 'open')
     _d35.op_stop({})
-    assert _d35._stop_reason == 'команда stop', _d35._stop_reason
+    assert _d35._restart._stop_reason == 'команда stop', _d35._restart._stop_reason
     _d35.shutdown()
     # б. явный аргумент shutdown(reason) приоритетнее
     _d35b = agentd.AgentDaemon(_ctx35, None, 'open')
@@ -2802,26 +2809,27 @@ class _Proc36(agentd.AgentDaemon):
     переопределения стаба приоритетны."""
 
     def __init__(self):
+        agentd._init_state(self)
         self.log = _log36.getLogger('test36')
-        self.owner_id = '42'
-        self.offset = 0
+        self._run.owner_id = '42'
+        self._counters.offset = 0
         self.lock = threading.Lock()
-        self.raw_ring = []
-        self.banned = set()
-        self.filt_allow = None
-        self.media_index = {}
-        self._chathistory = None
+        self._counters.raw_ring = []
+        self._guards.banned = set()
+        self._run.filt_allow = None
+        self._counters.media_index = {}
+        self._store._chathistory = None
         self.stop_event = threading.Event()
-        self._voice_q = queue36.Queue()
+        self._core._voice_q = queue36.Queue()
         self.ctx = None            # патч транскрипции ctx игнорирует
-        self.inbox = []
-        self.inbox_bytes = 0
-        self.received = 0
-        self.dropped = 0
+        self._inbox.inbox = []
+        self._inbox.inbox_bytes = 0
+        self._inbox.received = 0
+        self._inbox.dropped = 0
         # Condition НА self.lock — как у демона (agentd.py: notify_all
         # внутри with self.lock требует общий lock)
         self.cond = threading.Condition(self.lock)
-        self.harness = object()    # не None — проверка enqueue
+        self._core.harness = object()    # не None — проверка enqueue
         self.enqueued36 = []
         self.sent36 = []           # п129: квитанции демона (ветка ошибки)
 
@@ -2877,7 +2885,7 @@ def _run_worker36(d36):
 def _settle36(d36, n):
     """Ждём, пока воркер обработает n записей в inbox."""
     for _ in range(100):
-        if len(d36.inbox) >= n:
+        if len(d36._inbox.inbox) >= n:
             return True
         time.sleep(0.05)
     return False
@@ -2889,7 +2897,7 @@ _orig_transcript36 = agentd._agent_voice_transcript
 # кладёт голосовое в очередь и выходит сразу (фейк-распознавание 0.4 с);
 # воркер выполняет хвост: транскрипт → история → inbox → очередь харнеса
 d36 = _Proc36()
-d36._chathistory = _Hist36()
+d36._store._chathistory = _Hist36()
 try:
     def _slow36(ctx, d):
         time.sleep(0.4)
@@ -2900,20 +2908,20 @@ try:
     dt36 = time.time() - t0
     assert n36 == 1, n36
     assert dt36 < 0.2, f'главный цикл заблокирован распознаванием: {dt36}'
-    assert d36._voice_q.qsize() == 1, d36._voice_q.qsize()
-    assert d36.inbox == [] and d36.received == 0   # хвост ещё не выполнен
+    assert d36._core._voice_q.qsize() == 1, d36._core._voice_q.qsize()
+    assert d36._inbox.inbox == [] and d36._inbox.received == 0   # хвост ещё не выполнен
     t36 = _run_worker36(d36)
     assert _settle36(d36, 1), 'воркер не выполнил хвост'
     d36.stop_event.set()
     t36.join(timeout=5)
     assert not t36.is_alive()
-    rec36 = d36.inbox[0]
+    rec36 = d36._inbox.inbox[0]
     assert rec36['transcript'] == 'расшифровка', rec36
     assert rec36['media'] == 'voice'
-    assert d36.received == 1 and d36.inbox_bytes > 0
+    assert d36._inbox.received == 1 and d36._inbox.inbox_bytes > 0
     assert d36.enqueued36 and d36.enqueued36[0][0] == '111', d36.enqueued36
     # история получила запись ПОСЛЕ распознавания (аудит)
-    assert d36._chathistory.records36[0]['transcript'] == 'расшифровка'
+    assert d36._store._chathistory.records36[0]['transcript'] == 'расшифровка'
 finally:
     agentd._agent_voice_transcript = _orig_transcript36
 
@@ -2933,9 +2941,9 @@ try:
     assert _settle36(d36, 2), 'воркер не выполнил 2 записи'
     d36.stop_event.set()
     t36.join(timeout=5)
-    ids36 = [r['message_id'] for r in d36.inbox]
+    ids36 = [r['message_id'] for r in d36._inbox.inbox]
     assert ids36 == [7, 8], f'FIFO сломан: {ids36}'
-    r7, r8 = d36.inbox
+    r7, r8 = d36._inbox.inbox
     assert r7.get('transcript_error') == 'сбой движка', r7
     assert 'transcript' not in r7, r7
     assert r8.get('transcript') == 'второе', r8
@@ -2957,13 +2965,13 @@ _cap36 = _Cap36()
 d36.log.addHandler(_cap36)
 try:
     d36.stop_event.set()          # демон уже остановлен
-    d36._voice_q.put(('111', {'message_id': 9, 'chat_id': '111'},
+    d36._core._voice_q.put(('111', {'message_id': 9, 'chat_id': '111'},
                       50, True))
     t36 = _run_worker36(d36)
     t36.join(timeout=5)
     assert not t36.is_alive()
-    assert d36._voice_q.qsize() == 0
-    assert d36.inbox == []        # хвост не выполнялся — запись помечена
+    assert d36._core._voice_q.qsize() == 0
+    assert d36._inbox.inbox == []        # хвост не выполнялся — запись помечена
     assert any('пропущено' in m for m in _recs36), _recs36
 finally:
     d36.log.removeHandler(_cap36)

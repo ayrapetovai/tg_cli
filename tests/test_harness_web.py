@@ -328,7 +328,7 @@ check_names = ('webfetch' in names and 'websearch' in names
                and 'webfetch' in agentd.HARNESS_TOOL_NAMES
                and 'websearch' in agentd.HARNESS_TOOL_NAMES)
 assert check_names, names
-d._harness_chat = '99'
+d._turn_ctx._harness_chat = '99'
 
 # Аудит: записи в журнале tg_cli (образец shell-аудита)
 records = []
@@ -669,7 +669,7 @@ with unittest.mock.patch.object(harness_tools, 'web_execute', fake_we):
     d13 = agentd.AgentDaemon(
         SimpleNamespace(config=Config(p13), api=FakeAPI()),
         {WEB_ADMIN}, 'allow')
-    d13._harness_chat = '42'
+    d13._turn_ctx._harness_chat = '42'
     d13._harness_tool('webfetch', {'url': 'https://example.com/'})
 assert captured13.get('allow_private') is True, captured13
 print('13f. Конфиг/демон OK: дефолт False, из конфига True, '

@@ -105,15 +105,15 @@ cfg2 = make_cfg(allow=['111'], spam_max_per_min=3)
 d2 = make_daemon(cfg2, ['111'])
 for i in range(3):
     d2._process_updates([upd('111', n=i)])
-check('демон: в пределах лимита — сообщения прошли', len(d2.inbox) == 3
-      and d2.received == 3)
+check('демон: в пределах лимита — сообщения прошли', len(d2._inbox.inbox) == 3
+      and d2._inbox.received == 3)
 d2._process_updates([upd('111', n=3)])
-check('демон: сверх лимита — сообщение отброшено', len(d2.inbox) == 3
-      and d2.received == 3)
-check('демон: счётчик spam_drops', d2.spam_drops.get('111') == 1)
+check('демон: сверх лимита — сообщение отброшено', len(d2._inbox.inbox) == 3
+      and d2._inbox.received == 3)
+check('демон: счётчик spam_drops', d2._guards.spam_drops.get('111') == 1)
 d2._process_updates([upd('111', n=4)])
 check('демон: окно полное — продолжает отбрасывать',
-      len(d2.inbox) == 3 and d2.spam_drops.get('111') == 2)
+      len(d2._inbox.inbox) == 3 and d2._guards.spam_drops.get('111') == 2)
 
 # 3. Окно: скользящие 60 с — старые метки истечения пропускают
 cfg3 = make_cfg(allow=['111'], spam_max_per_min=2)
@@ -121,21 +121,21 @@ d3 = make_daemon(cfg3, ['111'])
 d3._process_updates([upd('111', n=0)])
 d3._process_updates([upd('111', n=1)])
 d3._process_updates([upd('111', n=2)])   # отброшено (окно 2/2)
-check('демон: окно — третий отброшен', len(d3.inbox) == 2
-      and d3.spam_drops.get('111') == 1)
-win = d3.spam_windows['111']
+check('демон: окно — третий отброшен', len(d3._inbox.inbox) == 2
+      and d3._guards.spam_drops.get('111') == 1)
+win = d3._guards.spam_windows['111']
 win[0] -= 61   # старая метка — вне окна 60 с
 d3._process_updates([upd('111', n=3)])
 check('демон: окно — после истечения метки сообщение прошло',
-      len(d3.inbox) == 3 and len(win) == 2)
+      len(d3._inbox.inbox) == 3 and len(win) == 2)
 
 # 4. Админам лимит не применяется (сообщения владельца — не спам)
 cfg4 = make_cfg(allow=[ADMIN_ID], spam_max_per_min=2)
 d4 = make_daemon(cfg4, [ADMIN_ID])
 for i in range(6):
     d4._process_updates([upd(ADMIN_ID, n=i)])
-check('демон: админ — не ограничен', len(d4.inbox) == 6
-      and not d4.spam_drops and not d4.spam_windows)
+check('демон: админ — не ограничен', len(d4._inbox.inbox) == 6
+      and not d4._guards.spam_drops and not d4._guards.spam_windows)
 
 # 5. Незнакомец лимит не тратит (отфильтрован ДО лимита)
 cfg5 = make_cfg(allow=['111'], spam_max_per_min=2)
@@ -143,12 +143,12 @@ d5 = make_daemon(cfg5, ['111'])
 for i in range(5):
     d5._process_updates([upd('999', n=i)])
 check('демон: незнакомец — лимит не тратится',
-      not d5.spam_drops and '999' not in d5.spam_windows
-      and '999' in d5.strangers and len(d5.inbox) == 0)
+      not d5._guards.spam_drops and '999' not in d5._guards.spam_windows
+      and '999' in d5._guards.strangers and len(d5._inbox.inbox) == 0)
 d5.op_whitelist({'action': 'add', 'id': '999'})
 d5._process_updates([upd('999', n=10)])
 check('демон: после разрешения автор тратит лимит обычно',
-      len(d5.inbox) == 1 and d5.spam_windows.get('999') is not None)
+      len(d5._inbox.inbox) == 1 and d5._guards.spam_windows.get('999') is not None)
 
 # 6. Временно разрешённый незнакомец (stranger_ok) подчиняется лимиту
 cfg6 = make_cfg(allow=['111'], spam_max_per_min=2)
@@ -157,15 +157,15 @@ d6.op_allow_stranger({'author': '888'})
 for i in range(3):
     d6._process_updates([upd('888', n=i)])
 check('демон: stranger_ok — подчиняется лимиту',
-      len(d6.inbox) == 2 and d6.spam_drops.get('888') == 1)
+      len(d6._inbox.inbox) == 2 and d6._guards.spam_drops.get('888') == 1)
 
 # 7. Лимит выключен (0) — всё проходит
 cfg7 = make_cfg(allow=['111'], spam_max_per_min=0)
 d7 = make_daemon(cfg7, ['111'])
 for i in range(10):
     d7._process_updates([upd('111', n=i)])
-check('демон: лимит выключен — все прошли', len(d7.inbox) == 10
-      and not d7.spam_drops)
+check('демон: лимит выключен — все прошли', len(d7._inbox.inbox) == 10
+      and not d7._guards.spam_drops)
 
 # 8. Авторы независимы (свои окна и счётчики)
 cfg8 = make_cfg(allow=['111', '222'], spam_max_per_min=2)
@@ -174,8 +174,8 @@ for i in range(2):
     d8._process_updates([upd('222', n=i + 10)])
 for i in range(3):
     d8._process_updates([upd('111', n=i)])
-check('демон: авторы — независимые окна', len(d8.inbox) == 4
-      and d8.spam_drops == {'111': 1})
+check('демон: авторы — независимые окна', len(d8._inbox.inbox) == 4
+      and d8._guards.spam_drops == {'111': 1})
 
 # 9. Статус: spam_drops виден; без отброшенных поля нет
 st6 = d6.op_status({})

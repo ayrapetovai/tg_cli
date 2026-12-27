@@ -391,7 +391,7 @@ check('демон: схема — алиаса shell нет', 'shell' not in nam
 check('демон: HARNESS_TOOL_NAMES — имя платформы + алиас shell',
       SHELL_TOOL in agentd.HARNESS_TOOL_NAMES
       and 'shell' in agentd.HARNESS_TOOL_NAMES)
-d._harness_chat = '99'
+d._turn_ctx._harness_chat = '99'
 r = d._harness_tool(SHELL_TOOL, {'command': env_cmd})
 check('диспетч: платформенный тул через _harness_tool (chat из контекста)',
       'exit code: 0' in r and '99' in r)

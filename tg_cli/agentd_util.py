@@ -308,7 +308,7 @@ AGENT_BACKOFF_CAP = 8.0
 # старый демон останавливается после дренажа очереди харнеса (модель
 # успевает доехать ответом-подтверждением в чат).
 # Потолки КООРДИНИРУЮТСЯ (п46): старый демон дренирует до
-# self._drain_timeout (конфиг harness.restart_drain_timeout, дефолт
+# self._run._drain_timeout (конфиг harness.restart_drain_timeout, дефолт
 # RESTART_DRAIN_TIMEOUT), потом форс-стоп; дочка ждёт порт до
 # дренаж + RESTART_PORT_MARGIN — она не должна сдаваться раньше, чем
 # старый демон гарантированно мёртв. Рассогласование старых чисел
@@ -471,7 +471,7 @@ def _harness_offer_common(daemon, cid_s, d, kind):
     аргументом (duck typing: тестовые стабы переопределяют
     _group_addressed/_harness_enqueue).
     """
-    if daemon.harness is None:
+    if daemon._core.harness is None:
         return
     if daemon._group_addressed(d):
         daemon._harness_enqueue(cid_s, d)

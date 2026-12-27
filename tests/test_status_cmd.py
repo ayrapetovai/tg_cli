@@ -159,7 +159,7 @@ def make_daemon(enabled=True, base_url=BASE):
     d = agentd.AgentDaemon(SimpleNamespace(config=Config(p), api=api),
                            None, 'open')
     if enabled:
-        d.harness.client = FakeLLM(resp_text('ок', 5))
+        d._core.harness._llm.client = FakeLLM(resp_text('ок', 5))
         threading.Thread(target=d._harness_loop, daemon=True).start()
     return d, api
 
@@ -186,10 +186,10 @@ def wait_cursor_caught(d, timeout=5):
     той же очереди харнеса — последовательно после хода)."""
     t0 = time.time()
     while time.time() - t0 < timeout:
-        if d.cursor >= len(d.inbox):
+        if d._inbox.cursor >= len(d._inbox.inbox):
             return True
         time.sleep(0.02)
-    return d.cursor >= len(d.inbox)
+    return d._inbox.cursor >= len(d._inbox.inbox)
 
 
 # 1. Админ: квитанция со всеми полями; LLM не вызывался
@@ -213,23 +213,23 @@ check('п91: контекст — этот чат и максимум',
       'Контекст: этот чат' in text and 'макс' in text)
 check('п91: проба модели — loaded/GPU/слоты/ctx',
       'loaded, GPU 1, слоты 2, ctx 256192' in text)
-check('п91: LLM не вызывался', d.harness.client.calls == 1)
+check('п91: LLM не вызывался', d._core.harness._llm.client.calls == 1)
 check('п91: история сессии не засорена',
-      len(d.harness.sessions.get('100').history) == 2)
+      len(d._core.harness.sessions.get('100').history) == 2)
 
 # 2. Не-админ: обычный текст модели (метка демона «[сообщение #3]»
 # доезжает до модели как есть — как у обычных сообщений)
 d._process_updates([upd(3, '/status', author='777')])
 assert wait_sent(api, 3), 'ответ не-админу не доехал'
 check('п91: не-админу «/status» — обычный текст модели',
-      api.sent[2][1] == 'ок' and d.harness.client.calls == 2
-      and d.harness.client.last_user == '[сообщение #3] /status')
+      api.sent[2][1] == 'ок' and d._core.harness._llm.client.calls == 2
+      and d._core.harness._llm.client.last_user == '[сообщение #3] /status')
 
 # 3. Строгое совпадение: «/status плиз» — текст
 d._process_updates([upd(4, '/status плиз')])
 assert wait_sent(api, 4), 'ответ не доехал'
 check('п91: «/status плиз» — обычный текст',
-      api.sent[3][1] == 'ок' and d.harness.client.calls == 3)
+      api.sent[3][1] == 'ок' and d._core.harness._llm.client.calls == 3)
 
 # 4. Буквальная метка в тексте пользователя: демон приклеивает свою
 # метку («[сообщение #5] [сообщение #42] /status») — для харнеса это
@@ -239,8 +239,8 @@ check('п91: «/status плиз» — обычный текст',
 d._process_updates([upd(5, '[сообщение #42] /status')])
 assert wait_sent(api, 5), 'ответ не доехал'
 check('п91: буквальная метка в тексте — обычный текст',
-      api.sent[4][1] == 'ок' and d.harness.client.calls == 4
-      and d.harness.client.last_user
+      api.sent[4][1] == 'ок' and d._core.harness._llm.client.calls == 4
+      and d._core.harness._llm.client.last_user
       == '[сообщение #5] [сообщение #42] /status')
 
 # 5. Проба: модели нет в списке
@@ -290,7 +290,7 @@ check('п128: харнес выкл — /status отвечает',
 check('п128: харнес выкл — проба модели не выполняется',
       'Модель:' not in text9)
 check('п128: команда в inbox не кладётся (себя не насчитывает)',
-      len(d9.inbox) == 0 and d9.received == 0)
+      len(d9._inbox.inbox) == 0 and d9._inbox.received == 0)
 
 # 10. Харнес ВКЛЮЧЁН: команда потребляется демоном ДО очереди
 # харнеса — квитанция одна (дубля нет), LLM не вызывался
@@ -301,9 +301,9 @@ time.sleep(0.3)    # харнес успел бы ответить, если б�
 check('п128: харнес вкл — квитанция одна (дубля нет)',
       len(api10.sent) == 1)
 check('п128: LLM для /status не вызывался',
-      d10.harness.client.calls == 0)
+      d10._core.harness._llm.client.calls == 0)
 check('п128: /status в inbox не кладётся',
-      len(d10.inbox) == 0 and d10.received == 0)
+      len(d10._inbox.inbox) == 0 and d10._inbox.received == 0)
 
 # 11. Не-админ при выключенном харнесе: команда — обычный текст
 # (гейт admin по реестру): запись в inbox (аудит), ответа нет
@@ -311,8 +311,8 @@ d11, api11 = make_daemon(enabled=False)
 d11._process_updates([upd(301, '/status', author='777')])
 time.sleep(0.2)
 check('п128: не-админ, харнес выкл — запись в inbox, без ответа',
-      len(api11.sent) == 0 and len(d11.inbox) == 1
-      and d11.received == 1)
+      len(api11.sent) == 0 and len(d11._inbox.inbox) == 1
+      and d11._inbox.received == 1)
 
 # 12. Реестр расширяем: команда с admin_only=False срабатывает у
 # не-админа; неизвестная слэш-команда — обычный текст (не
@@ -328,7 +328,7 @@ check('п128: реестр — admin_only=False срабатывает у не-�
 d12._process_updates([upd(402, '/unknown')])
 time.sleep(0.2)
 check('п128: реестр — неизвестная слэш-команда — обычный текст',
-      len(d12.inbox) == 1 and d12.inbox[0]['text'] == '/unknown'
+      len(d12._inbox.inbox) == 1 and d12._inbox.inbox[0]['text'] == '/unknown'
       and len(api12.sent) == 1)
 del agentd.DAEMON_COMMANDS['/testcmd']
 
@@ -348,7 +348,7 @@ d13._process_updates([cb13])
 time.sleep(0.2)
 check('п128: нажатие кнопки на сообщении «/status» — не команда',
       len(api13.sent) == 0 and api13.cb_answers == ['cb501']
-      and len(d13.inbox) == 1)
+      and len(d13._inbox.inbox) == 1)
 
 # 14. Строгость: регистр важен («/STATUS» — текст), хвостовые
 # пробелы — strip («/status␣» — квитанция)
@@ -356,7 +356,7 @@ d14, api14 = make_daemon(enabled=False)
 d14._process_updates([upd(601, '/STATUS'), upd(602, '/status ')])
 time.sleep(0.3)
 check('п128: строгость — «/STATUS» не команда (регистр важен)',
-      len(d14.inbox) == 1 and d14.inbox[0]['text'] == '/STATUS')
+      len(d14._inbox.inbox) == 1 and d14._inbox.inbox[0]['text'] == '/STATUS')
 check('п128: хвостовые пробелы — strip — «/status␣» квитанция',
       len(api14.sent) == 1)
 

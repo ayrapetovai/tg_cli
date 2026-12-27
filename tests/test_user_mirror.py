@@ -97,10 +97,11 @@ class FakeDrain:
 def make_daemon(store=None, user=None, mirror=True):
     """Голый демон (__new__): только атрибуты, которые трогает _user_drain_once."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
-    d.user_api = user
-    d._chathistory = store
+    agentd._init_state(d)
+    d._user.user_api = user
+    d._store._chathistory = store
     d.lock = threading.RLock()
-    d._user_drained = 0
+    d._user._user_drained = 0
     d.cfg = SimpleNamespace(harness_mirror_user_chats=mirror)
     d.log = _LOG
     return d
@@ -152,7 +153,7 @@ check('зеркало: автор — собеседник', rec.get('author') =
 check('зеркало: текст входящего', rec.get('text') == 'Ок')
 check('зеркало: входящее без метки out', not rec.get('out'))
 check('зеркало: message_id сохранён', rec.get('message_id') == 1)
-check('зеркало: счётчик дренажа накоплен', d._user_drained == 1)
+check('зеркало: счётчик дренажа накоплен', d._user._user_drained == 1)
 
 
 # 3. TTL не персистится (условия API 1.4, п73.2) -----------------------------------
@@ -161,7 +162,7 @@ store = FakeStore()
 d = make_daemon(store=store, user=FakeDrain([upd(mid=2, ttl=30)]))
 n = d._user_drain_once()
 check('TTL: записей нет (не персистим)', len(store.records) == 0)
-check('TTL: вычерпанное всё равно посчитано', n == 1 and d._user_drained == 1)
+check('TTL: вычерпанное всё равно посчитано', n == 1 and d._user._user_drained == 1)
 
 
 # 4. Исходящие зеркалятся (решение владельца 2026-12-22); служебные — нет ---------
@@ -276,7 +277,7 @@ check('медиа: записано с media=photo и caption в тексте',
 d = make_daemon(store=None, user=FakeDrain([upd()]))
 n = d._user_drain_once()
 check('гейт стор=None: записей нет, но счётчик и число — есть',
-      n == 1 and d._user_drained == 1)
+      n == 1 and d._user._user_drained == 1)
 
 
 # 9. Гейт: флаг mirror_user_chats выключен -----------------------------------------
@@ -285,7 +286,7 @@ store = FakeStore()
 d = make_daemon(store=store, user=FakeDrain([upd()]), mirror=False)
 n = d._user_drain_once()
 check('гейт флаг=False: записей нет (прежнее поведение)',
-      len(store.records) == 0 and n == 1 and d._user_drained == 1)
+      len(store.records) == 0 and n == 1 and d._user._user_drained == 1)
 
 
 # 10. Нет клиента / пустая очередь -------------------------------------------------
@@ -314,7 +315,7 @@ d = make_daemon(store=store, user=drain)
 d._user_drain_once()
 drain._items = [upd(mid=13)]
 d._user_drain_once()
-check('счётчик: накоплен за два витка = 3', d._user_drained == 3)
+check('счётчик: накоплен за два витка = 3', d._user._user_drained == 3)
 check('счётчик: записей двух витков = 3', len(store.records) == 3)
 
 

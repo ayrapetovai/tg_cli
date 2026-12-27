@@ -271,7 +271,7 @@ d = agentd.AgentDaemon(SimpleNamespace(config=cfg, api=FakeAPI()),
                        None, 'allow')
 ch1 = TMP / 'd1' / 'chat_history.db'
 check('демон: стор указывает на chat_history.db рядом с конфигом',
-      d._chathistory is not None and d._chathistory._path == str(ch1))
+      d._store._chathistory is not None and d._store._chathistory._path == str(ch1))
 d._process_updates([upd(1, 'первое сообщение')])
 rs = rows(ch1)
 check('демон: сообщение записано в историю',
@@ -290,7 +290,7 @@ ch2 = TMP / 'd2' / 'chat_history.db'
 rs = rows(ch2)
 check('inbox полон: история записана независимо от ёмкости', len(rs) == 2)
 check('inbox полон: inbox — потолок (dropped)',
-      len(d2.inbox) == 1 and d2.dropped == 1)
+      len(d2._inbox.inbox) == 1 and d2._inbox.dropped == 1)
 
 # 13. «Рестарт» демона: история цела; /wipe историю не трогает
 d2b = agentd.AgentDaemon(SimpleNamespace(config=cfg2, api=FakeAPI()),
@@ -299,12 +299,12 @@ d2b._process_updates([upd(3, 'третье')])
 rs = rows(ch2)
 check('рестарт: история цела (новый демон дописал — 3 записи)',
       len(rs) == 3 and [r[2] for r in rs] == [1, 2, 3])
-sess = d2b.harness.sessions.get(CHAT)
+sess = d2b._core.harness.sessions.get(CHAT)
 sess.history.append({'role': 'user', 'content': 'ручное сообщение'})
-res = d2b.harness.handle(CHAT, '/wipe', is_admin=True)
+res = d2b._core.harness.handle(CHAT, '/wipe', is_admin=True)
 check('/wipe: сессия стёрта (реальный путь Harness.handle)',
       res.get('iterations') == 0
-      and CHAT not in d2b.harness.sessions.chats())
+      and CHAT not in d2b._core.harness.sessions.chats())
 rs = rows(ch2)
 check('/wipe: история чата не тронута', len(rs) == 3)
 
@@ -314,15 +314,15 @@ cfg3 = make_cfg('d3',
 d3 = agentd.AgentDaemon(SimpleNamespace(config=cfg3, api=FakeAPI()),
                         None, 'allow')
 check('демон: кастомный chat_history_path — от каталога конфига',
-      d3._chathistory is not None
-      and d3._chathistory._path
+      d3._store._chathistory is not None
+      and d3._store._chathistory._path
       == str(TMP / 'd3' / 'custom' / 'my_history.db'))
 
 # 15. Харнес выключен: стора нет, файл истории не создаётся
 cfg4 = make_cfg('d4', harness_extra={'enabled': False})
 d4 = agentd.AgentDaemon(SimpleNamespace(config=cfg4, api=FakeAPI()),
                         None, 'allow')
-check('харнес выключен: стора нет', d4._chathistory is None)
+check('харнес выключен: стора нет', d4._store._chathistory is None)
 d4._process_updates([upd(1, 'сообщение')])
 check('харнес выключен: файл истории не создан',
       not (TMP / 'd4' / 'chat_history.db').exists())
@@ -530,7 +530,7 @@ rs = rows(TMP / 'd8' / 'chat_history.db')
 check('исх.: полный текст (кап 200 — только RAM-кольцо)',
       json.loads(rs[1][3]).get('text') == long_out)
 check('исх.: RAM-кольцо — текст усечён (прежнее поведение)',
-      len(d8.sent_log[-1]['text']) == 201)
+      len(d8._store.sent_log[-1]['text']) == 201)
 d8._log_sent(100, {'message_id': 5, 'date': 1700000502}, 'правка', 'edit')
 rs = rows(TMP / 'd8' / 'chat_history.db')
 data = json.loads(rs[2][3])
@@ -582,7 +582,7 @@ check('исх.: тулз send → запись в истории',
       and json.loads(rs[0][3]).get('text') == 'привет из тула')
 
 # 26. Метка удаления работает и для исходящих (таблица общая)
-n = d10._chathistory.mark_deleted('200', 1, when=1700000800)
+n = d10._store._chathistory.mark_deleted('200', 1, when=1700000800)
 out = d10._harness_tool('chat_history', {'query': 'привет из тула'})
 check('исх.: метка удаления — и для исходящих',
       n == 1 and '[удалено:' in out)
@@ -661,11 +661,11 @@ try:
 except agentd.CommandError:
     check('op_history: харнес выключен — отказ', True)
 # deleted_at в квитанции; текст — фолбэк на транскрипт
-d11._chathistory.mark_deleted('100', 1, when=1700000600)
+d11._store._chathistory.mark_deleted('100', 1, when=1700000600)
 resp = d11.op_history({'query': 'первое входящее'})
 check('op_history: deleted_at в квитанции',
       resp['messages'][0]['deleted_at'] == 1700000600)
-d11._chathistory.record(rec(3, text=None, media='voice',
+d11._store._chathistory.record(rec(3, text=None, media='voice',
                             transcript='текст голосового'))
 resp = d11.op_history({'query': 'голосового'})
 check('op_history: text — фолбэк на транскрипт',
@@ -834,7 +834,7 @@ rs = rows(TMP / 'd13' / 'chat_history.db')
 check('исх. медиа: поле media в записи (kind)',
       json.loads(rs[0][3]).get('media') == 'photo')
 check('исх. медиа: фильтр media находит запись бота',
-      len(d13._chathistory.search(media='photo')) == 1)
+      len(d13._store._chathistory.search(media='photo')) == 1)
 d13._log_sent(100, {'message_id': 2, 'date': 1700001001}, 'текст',
               'send')
 rs = rows(TMP / 'd13' / 'chat_history.db')
@@ -872,7 +872,7 @@ check('тулз: нет медиа — пусто, фильтры не меша�
 out = d14._harness_tool('chat_history', {'limit': 2})
 check('тулз: упор в limit — футер с курсором',
       'Следующая страница' in out and 'before_id=' in out)
-cursor = d14._chathistory.search(limit=2)[-1][6]
+cursor = d14._store._chathistory.search(limit=2)[-1][6]
 out2 = d14._harness_tool('chat_history', {'limit': 2,
                                           'before_id': cursor})
 check('тулз: вторая страница по курсору (фильтр в заголовке)',

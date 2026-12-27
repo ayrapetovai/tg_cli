@@ -425,7 +425,7 @@ def make_daemon(mode=None):
 
 d, api = make_daemon(mode='slow')
 llm = FakeLLM([txt('ответ')])
-d.harness.client = llm
+d._core.harness._llm.client = llm
 threading.Thread(target=d._harness_loop, daemon=True).start()
 d._process_updates([{'update_id': 1, 'message': {
     'message_id': 1, 'date': 1700000001,

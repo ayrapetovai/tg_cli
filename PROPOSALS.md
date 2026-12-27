@@ -7379,7 +7379,7 @@ test_user_login на сигнатуре _USER_SUBS; исправлено лям�
 Поведение идентично — перезапуск демона не срочный; применение
 в проде и пуш — по команде владельца.
 
-## п154 (батч 1). R0902: too-many-instance-attributes — группировка в классы состояния McpClient/McpManager (реализовано v1.48.300; батчи 2-3 — в работе)
+## п154 (батч 1). R0902: too-many-instance-attributes — группировка в классы состояния McpClient/McpManager (реализовано v1.48.300; батчи 2-3 — завершены)
 
 Решение владельца 2026-12-27: взят в работу долг R0902 (11 целей:
 _Member, McpClient, McpManager, MockApi, MockUserApi, UserApi,
@@ -7421,7 +7421,7 @@ MockApi (api), MockUserApi и UserApi (user_api) + white-box-тесты
 (~80 общих атрибутов, перекрёстные присваивания в 5 миксинах;
 AST-анализ всех ссылок до правок).
 
-## п154 (батч 2). R0902: too-many-instance-attributes — группировка в классы состояния _Member/MockApi/UserApi/MockUserApi (реализовано v1.48.301; батч 3 — в работе)
+## п154 (батч 2). R0902: too-many-instance-attributes — группировка в классы состояния _Member/MockApi/UserApi/MockUserApi (реализовано v1.48.301; батч 3 — завершён)
 
 Продолжение п154 (батч 1 — McpClient/McpManager, v1.48.300). Батчи
 выполняются по возрастанию риска (решение владельца 2026-12-27);
@@ -7470,3 +7470,49 @@ read_pending как None из холдера — кортеж присваива
 Батч 3 (план разрешён владельцем): Harness (harness_core) + демон-
 семья (AgentDaemon + 4 миксина — ~80 общих атрибутов, перекрёстные
 присваивания) — AST-анализ всех ссылок до правок.
+
+## п154 (батч 3). R0902: too-many-instance-attributes — группировка в классы состояния AgentDaemon + миксины и Harness (реализовано v1.48.302)
+
+Завершение п154 (батчи 1-2 — McpClient/McpManager и
+_Member/MockApi/UserApi/MockUserApi, v1.48.300/v1.48.301). Финальный
+батч: 5 целей — AgentDaemon (32 прямых атрибута), LifecycleMixin
+(61), InteractionMixin (9), HarnessTurnMixin (9), Harness (23); все →
+прямых ≤7 (порог R0902).
+
+Демон (agentd.py + 4 миксина): 72 инстансных атрибута сгруппированы в
+11 классов состояния нового модуля agentd_state.py (_run — 7, _user —
+7, _inbox — 7, _counters — 7, _guards — 6, _restart — 7, _turn — 7,
+_turn_ctx — 5, _core — 7, _store — 5, _ui — 7); создание — модульная
+функция _init_state(d): присваивания вне тела класса R0902 не
+считают, а 11 холдеров > бюджета любого одного класса демона. Голые
+аннотации в классе (_run: _Run и т.п.) дают pylint тип поля (E1101) и
+в бюджет атрибутов не входят (проверено эмпирически). Старые
+класс-атрибуты (user_api/_user_state/last_error/offset/… — страховка
+для __new__-стабов) сняты: _init_state вставлена во все стабы;
+_rt = None оставлен (no-op-гейт _rt_save_*). Холдер назван _core (не
+_harness): внутри — поле harness (self._core.harness), а имя
+_harness путалось бы с секцией конфига 'harness' в тестах
+(cfg.harness.get). _contacts_cache не переносился (OpsDataMixin —
+R0902 не флагует). В AgentDaemon.__init__ осталось 7 прямых
+(ctx/cfg/api/log/lock/cond/stop_event).
+
+Harness (harness_core.py): 5 холдеров нового модуля harness_state.py
+(_HarnessLLM, _HarnessTools, _HarnessCompaction, _HarnessUsage,
+_HarnessInstructions); sessions остаётся прямым (6 прямых ≤7);
+сигнатура Harness.__init__ не изменена. _HarnessCompaction — не
+_HarnessCompact: у класса Harness есть метод _compact (E0202 —
+конфликт имён); метод self._compact(session) не тронут.
+
+Тесты: скриптом переименованы 45 файлов (white-box-ссылки → холдеры;
+27 вставок _init_state — __new__-стабы и кастомные __init__
+подклассов AgentDaemon); вручную: agentd_util.py —
+_harness_offer_common(daemon, …) (демон аргументом — семейный скрипт
+смотрел только self.X); test_send_poll.py — FakeDaemon(OpsMixin)
+самостоятельный стаб (собственные user_api/_user_state/sent_log —
+откат); test_agentd.py — ссылки через замыкания (вложенные
+колбэки _hook31d/_mk31tick) и del d31tick3._core.harness.
+
+Проверки: pylint tg_cli — R0902 ×5 → 0, новых предупреждений нет
+(R0913/R0914/R0917 — прежний долг; C0302: agentd_harness_turn.py —
+ровно 1000/1000). Долг: 100 → 95. Тесты: полная регрессия 71/71.
+Версия 1.48.301→1.48.302.

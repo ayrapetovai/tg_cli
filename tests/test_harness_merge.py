@@ -154,8 +154,9 @@ def bare_daemon(window):
     """Голый демон для юнита _merge_burst (очередь + окно + лог)."""
     import logging
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
-    d._harness_q = queue.Queue()
-    d._merge_window = window
+    agentd._init_state(d)
+    d._turn._harness_q = queue.Queue()
+    d._ui._merge_window = window
     d.stop_event = threading.Event()
     d.log = logging.getLogger('test_merge')
     return d
@@ -187,16 +188,16 @@ check('конфиг: явное 2.5', Config(p1).harness_merge_window == 2.5)
 # 2. _merge_burst: окно выключено — сообщение как есть, очередь не трогаем
 d2 = bare_daemon(0)
 m1 = {'text': 'первое', 'author_id': ADMIN_ID}
-d2._harness_q.put((CHAT, {'text': 'второе', 'author_id': ADMIN_ID}))
+d2._turn._harness_q.put((CHAT, {'text': 'второе', 'author_id': ADMIN_ID}))
 check('окно 0: сообщение как есть', d2._merge_burst(CHAT, m1) is m1)
-check('окно 0: очередь не тронута', d2._harness_q.qsize() == 1)
+check('окно 0: очередь не тронута', d2._turn._harness_q.qsize() == 1)
 
 # 3. _merge_burst: тот же чат/автор в окне — склейка
 d3 = bare_daemon(0.4)
 a = {'text': 'Сохрани этот файл', 'author_id': ADMIN_ID, 'message_id': 681}
 b = {'author_id': ADMIN_ID, 'message_id': 682,
      'media': 'document', 'file_name': 'pic.png'}
-d3._harness_q.put((CHAT, b))
+d3._turn._harness_q.put((CHAT, b))
 t0 = time.time()
 merged = d3._merge_burst(CHAT, a)
 srcs = merged.get('sources') or []
@@ -207,16 +208,16 @@ check('склейка: окна дождались', 0.3 < time.time() - t0 < 1.
 
 # 4. _merge_burst: другой автор / другой чат — не склеиваем, возвращаем
 d4 = bare_daemon(0.3)
-d4._harness_q.put((CHAT, {'text': 'чужой автор', 'author_id': '555'}))
+d4._turn._harness_q.put((CHAT, {'text': 'чужой автор', 'author_id': '555'}))
 r4 = d4._merge_burst(CHAT, {'text': 'моё', 'author_id': ADMIN_ID})
 check('другой автор: без склейки', r4.get('sources') is None)
 check('другой автор: запись возвращена в очередь',
-      d4._harness_q.qsize() == 1)
-d4._harness_q.put(('200', {'text': 'чужой чат', 'author_id': ADMIN_ID}))
+      d4._turn._harness_q.qsize() == 1)
+d4._turn._harness_q.put(('200', {'text': 'чужой чат', 'author_id': ADMIN_ID}))
 r4b = d4._merge_burst(CHAT, {'text': 'моё', 'author_id': ADMIN_ID})
 check('другой чат: без склейки', r4b.get('sources') is None)
 check('другой чат: обе записи возвращены в очередь',
-      d4._harness_q.qsize() == 2)
+      d4._turn._harness_q.qsize() == 2)
 
 # 5. _merge_burst: потолок HARNESS_MERGE_MAX — остаток в очереди
 import logging
@@ -224,19 +225,19 @@ d5 = bare_daemon(0.3)
 d5.log = logging.getLogger('test_merge5')
 items5 = [{'text': f'м#{i}', 'author_id': ADMIN_ID} for i in range(15)]
 for it in items5[1:]:
-    d5._harness_q.put((CHAT, it))
+    d5._turn._harness_q.put((CHAT, it))
 r5 = d5._merge_burst(CHAT, items5[0])
 check('потолок: 10 источников',
       len(r5.get('sources') or []) == agentd.HARNESS_MERGE_MAX)
 check('потолок: остаток в очереди',
-      d5._harness_q.qsize() == 15 - agentd.HARNESS_MERGE_MAX)
+      d5._turn._harness_q.qsize() == 15 - agentd.HARNESS_MERGE_MAX)
 
 # 6. _merge_burst: сигнал остановки (None) не теряем
 d6 = bare_daemon(0.3)
-d6._harness_q.put(None)
+d6._turn._harness_q.put(None)
 r6 = d6._merge_burst(CHAT, {'text': 'моё', 'author_id': ADMIN_ID})
 check('None: сообщение обработано', r6.get('sources') is None)
-check('None: сигнал возвращён в очередь', d6._harness_q.qsize() == 1)
+check('None: сигнал возвращён в очередь', d6._turn._harness_q.qsize() == 1)
 
 # 7. _harness_input_text: sources — строки в порядке прихода,
 # маркеры/расшифровки как у одиночного, медиа без текста пропускается;
@@ -286,7 +287,7 @@ check('merge_records: sources — все', len(rec8['sources']) == 2)
 api9 = FakeAPI()
 d9 = make_daemon(api9, merge_window=0.5)
 llm9 = FakeLLM([text_resp('сохранил файл')])
-d9.harness.client = llm9
+d9._core.harness._llm.client = llm9
 start_worker(d9)
 d9._process_updates([upd(681, text='Сохрани этот файл'),
                      upd_doc(682, 'pic.png')])
@@ -303,7 +304,7 @@ check('e2e склейка: текст + картинка частями',
       and user9['content'][0] == {'type': 'text', 'text': pack9}
       and any(p.get('type') == 'image_url'
               for p in user9['content']))
-hist9 = d9.harness.sessions.get(CHAT).history
+hist9 = d9._core.harness.sessions.get(CHAT).history
 check('e2e склейка: история — один user-message (текст)',
       sum(1 for m in hist9 if m['role'] == 'user') == 1
       and hist9[0]['content'] == pack9)
@@ -314,7 +315,7 @@ check('e2e склейка: картинка скачана по file_id',
 api10 = FakeAPI()
 d10 = make_daemon(api10, merge_window=0.15)
 llm10 = FakeLLM([text_resp('первый'), text_resp('второй')])
-d10.harness.client = llm10
+d10._core.harness._llm.client = llm10
 start_worker(d10)
 d10._process_updates([upd(1, text='вопрос один')])
 time.sleep(0.4)
@@ -332,7 +333,7 @@ check('разрыв > окна: тексты раздельные',
 api11 = FakeAPI()
 d11 = make_daemon(api11, merge_window=0.5)
 llm11 = FakeLLM([text_resp('ок')])
-d11.harness.client = llm11
+d11._core.harness._llm.client = llm11
 start_worker(d11)
 d11._process_updates([upd(1, text='а')])
 time.sleep(0.25)   # внутри окна ожидания
@@ -346,7 +347,7 @@ check('индикатор: склейка случилась', len(llm11.calls) 
 api12 = FakeAPI()
 d12 = make_daemon(api12, merge_window=0.3)
 llm12 = FakeLLM([text_resp('ответ')])
-d12.harness.client = llm12
+d12._core.harness._llm.client = llm12
 start_worker(d12)
 d12._process_updates([upd(1, text='чат сто', chat=CHAT),
                       upd(2, text='чат двести', chat='200')])

@@ -332,17 +332,18 @@ class FakeAPI:
 
 
 d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d)
 d.cfg = cfg
 d.api = FakeAPI()
 d.log = __import__('logging').getLogger('test')
-d.scheduler = Scheduler(TMP / 'sched_demo.json')
-j_demo = d.scheduler.add('100', 'привет из планировщика', 'text',
+d._store.scheduler = Scheduler(TMP / 'sched_demo.json')
+j_demo = d._store.scheduler.add('100', 'привет из планировщика', 'text',
                          when=time.time() - 1)
 d._schedule_tick()
 check('демон: _schedule_tick отправил текст в чат',
       any('привет из планировщика' in t for _, t in d.api.sent))
 check('демон: после confirm — fired (не в активных)',
-      len(d.scheduler.list_jobs()) == 0)
+      len(d._store.scheduler.list_jobs()) == 0)
 # ошибка отправки не роняет виток; разовое возвращается в активные
 class FailAPI:
     def send_message(self, chat, text, **kw):
@@ -351,48 +352,49 @@ class FailAPI:
 
 
 d.api = FailAPI()
-j_fail = d.scheduler.add('100', 'не уйдёт', 'text', when=time.time() - 1)
+j_fail = d._store.scheduler.add('100', 'не уйдёт', 'text', when=time.time() - 1)
 try:
     d._schedule_tick()
     check('демон: ошибка отправки не роняет виток', True)
 except Exception:
     check('демон: ошибка отправки не роняет виток', False)
 check('демон: при сбое отправки задание осталось активным',
-      any(x['id'] == j_fail['id'] for x in d.scheduler.list_jobs()))
+      any(x['id'] == j_fail['id'] for x in d._store.scheduler.list_jobs()))
 # следующий тик — повторная попытка (when не менялся)
 d.api = FakeAPI()
 d._schedule_tick()
 check('демон: после восстановления — доставка на следующем тике',
       any('не уйдёт' in t for _, t in d.api.sent)
-      and len(d.scheduler.list_jobs()) == 0)
+      and len(d._store.scheduler.list_jobs()) == 0)
 
 # 13. Статус демона: поле schedule
 d2 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d2)
 d2.cfg = cfg
 d2.api = FakeAPI()
 d2.log = __import__('logging').getLogger('test2')
 d2.lock = __import__('threading').RLock()
-d2.started = time.time()
-d2.received = 0
-d2.mode = 'allow'
-d2.strangers = {}
-d2.stranger_ok = set()
-d2.inbox = []
-d2.cursor = 0
-d2.queue = []
-d2.fails = 0
-d2.last_error = None
-d2.dropped = 0
-d2.harness_dropped = 0
-d2.filt_allow = None
-d2.owner_id = None
-d2.banned = set()
-d2.hacks = {}
-d2.spam_drops = {}
-d2.interrupt_info = None
-d2.harness = None
-d2.scheduler = Scheduler(TMP / 'sched_status.json')
-d2.scheduler.add('100', 'текст', 'text', when=time.time() + 3600)
+d2._run.started = time.time()
+d2._inbox.received = 0
+d2._run.mode = 'allow'
+d2._guards.strangers = {}
+d2._guards.stranger_ok = set()
+d2._inbox.inbox = []
+d2._inbox.cursor = 0
+d2._run.queue = []
+d2._counters.fails = 0
+d2._counters.last_error = None
+d2._inbox.dropped = 0
+d2._inbox.harness_dropped = 0
+d2._run.filt_allow = None
+d2._run.owner_id = None
+d2._guards.banned = set()
+d2._guards.hacks = {}
+d2._guards.spam_drops = {}
+d2._ui.interrupt_info = None
+d2._core.harness = None
+d2._store.scheduler = Scheduler(TMP / 'sched_status.json')
+d2._store.scheduler.add('100', 'текст', 'text', when=time.time() + 3600)
 st = d2.op_status({})
 check('статус: поле schedule с активными',
       st.get('schedule', {}).get('active') == 1)
@@ -534,22 +536,23 @@ check('загрузка: запись без type пропущена (без о�
 # занятый ход не прерывается и не драйвится steering'ом (решение
 # владельца 2026-12-21, п54 п.5) — ждёт конца хода
 d16 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d16)
 d16.cfg = SimpleNamespace(send_md=False, harness_steer=True)
 d16.log = __import__('logging').getLogger('test16')
 d16.lock = thr16.Lock()
-d16.sent_log = []
+d16._store.sent_log = []
 d16.api = FakeAPI()
-d16.scheduler = Scheduler(TMP / 'sched_v2_demo.json')
-d16._harness_q = queue16.Queue()
-d16._harness_steer = {}
-d16._harness_turn_chat = '100'    # модель чата 100 ЗАНЯТА ходом
-d16.harness = object()            # харнес «включён» (ветка очереди)
-j16 = d16.scheduler.add('100', 'пришли сводку', 'task',
+d16._store.scheduler = Scheduler(TMP / 'sched_v2_demo.json')
+d16._turn._harness_q = queue16.Queue()
+d16._turn._harness_steer = {}
+d16._turn._harness_turn_chat = '100'    # модель чата 100 ЗАНЯТА ходом
+d16._core.harness = object()            # харнес «включён» (ветка очереди)
+j16 = d16._store.scheduler.add('100', 'пришли сводку', 'task',
                         when=time.time() - 1)
 d16._schedule_tick()
 check('демон task: событие в очереди харнеса',
-      d16._harness_q.qsize() == 1)
-cid16, drec16 = d16._harness_q.get_nowait()
+      d16._turn._harness_q.qsize() == 1)
+cid16, drec16 = d16._turn._harness_q.get_nowait()
 check('демон task: чат события — чат задания', cid16 == '100')
 check('демон task: пометка «[scheduled] Задача: »',
       drec16['text'].startswith(agentd.SCHED_TASK_MARK)
@@ -557,36 +560,37 @@ check('демон task: пометка «[scheduled] Задача: »',
 check('демон task: админский ход (инструменты нужны)',
       drec16['admin'] is True)
 check('демон task: занятый ход не драйвинут steering'
-      'ом (п54 п.5)', not d16._harness_steer)
+      'ом (п54 п.5)', not d16._turn._harness_steer)
 check('демон task: текст НЕ ушёл в чат', not d16.api.sent)
 check('демон task: confirm — разовое fired',
       not any(x['id'] == j16['id']
-              for x in d16.scheduler.list_jobs()))
+              for x in d16._store.scheduler.list_jobs()))
 
 # 16c. фолбэк (решение 2026-12-21, п54 п.d): харнес выключен —
 # текст в чат как напоминание
-d16.harness = None
-j16f = d16.scheduler.add('200', 'фолбэк', 'task', when=time.time() - 1)
+d16._core.harness = None
+j16f = d16._store.scheduler.add('200', 'фолбэк', 'task', when=time.time() - 1)
 d16._schedule_tick()
 check('демон task: харнес выключен — фолбэк текстом в чат',
       any(c == '200' and agentd.SCHED_TASK_MARK in t
           for c, t in d16.api.sent))
 check('демон task: фолбэк — confirm (разовое fired)',
       not any(x['id'] == j16f['id']
-              for x in d16.scheduler.list_jobs()))
+              for x in d16._store.scheduler.list_jobs()))
 
 # 16d. инструмент schedule (только админ): add/del/list; chat по
 # умолчанию — текущий чат хода (строка, решение 2026-12-21)
 d16t = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
-d16t.scheduler = Scheduler(TMP / 'sched_tool.json')
-d16t._harness_is_admin = False
-d16t._harness_chat = '321'
+agentd._init_state(d16t)
+d16t._store.scheduler = Scheduler(TMP / 'sched_tool.json')
+d16t._turn_ctx._harness_is_admin = False
+d16t._turn_ctx._harness_chat = '321'
 try:
     d16t.op_schedule({'action': 'list'})
     check('schedule: не-админ — отказ', False)
 except CommandError as e:
     check('schedule: не-админ — отказ', 'администратору' in str(e))
-d16t._harness_is_admin = True
+d16t._turn_ctx._harness_is_admin = True
 r16 = d16t.op_schedule({'action': 'add', 'text': 'проверь чат',
                         'in': '30m'})
 check('schedule add: задача создана (тип task)',
@@ -768,39 +772,41 @@ check('tick: late_sec сработавшего вовремя < 120 (джитт�
 
 # 17e. демон: пометка опоздания в событии-задаче (порог 120 с)
 d17 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d17)
 d17.cfg = SimpleNamespace(send_md=False, harness_steer=True)
 d17.log = __import__('logging').getLogger('test17')
 d17.lock = thr17.Lock()
-d17.sent_log = []
+d17._store.sent_log = []
 d17.api = FakeAPI()
-d17.scheduler = Scheduler(TMP / 'sched_p55_late_task.json')
-d17._harness_q = q17.Queue()
-d17._harness_steer = {}
-d17._harness_turn_chat = '100'
-d17.harness = object()
-d17.scheduler.add('100', 'старая задача', 'task',
+d17._store.scheduler = Scheduler(TMP / 'sched_p55_late_task.json')
+d17._turn._harness_q = q17.Queue()
+d17._turn._harness_steer = {}
+d17._turn._harness_turn_chat = '100'
+d17._core.harness = object()
+d17._store.scheduler.add('100', 'старая задача', 'task',
                   when=time.time() - 10800)
 d17._schedule_tick()
-cid17, drec17 = d17._harness_q.get_nowait()
+cid17, drec17 = d17._turn._harness_q.get_nowait()
 check('демон task: пометка опоздания (3 часа) в событии',
       'просрочено на 3 часа' in drec17['text'])
 # вовремя — пометки нет
-d17.scheduler.add('100', 'своевременно', 'task', when=time.time())
+d17._store.scheduler.add('100', 'своевременно', 'task', when=time.time())
 d17._schedule_tick()
-cid17b, drec17b = d17._harness_q.get_nowait()
+cid17b, drec17b = d17._turn._harness_q.get_nowait()
 check('демон task: вовремя — пометки опоздания нет',
       'просрочено' not in drec17b['text'])
 
 # 17f. демон: пометка опоздания в текстовом напоминании
 d17t = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d17t)
 d17t.cfg = SimpleNamespace(send_md=False, harness_steer=True)
 d17t.log = __import__('logging').getLogger('test17t')
 d17t.lock = thr17.Lock()
-d17t.sent_log = []
+d17t._store.sent_log = []
 d17t.api = FakeAPI()
-d17t.scheduler = Scheduler(TMP / 'sched_p55_late_text.json')
-d17t.harness = None
-d17t.scheduler.add('100', 'старое напоминание', 'text',
+d17t._store.scheduler = Scheduler(TMP / 'sched_p55_late_text.json')
+d17t._core.harness = None
+d17t._store.scheduler.add('100', 'старое напоминание', 'text',
                    when=time.time() - 7200)
 d17t._schedule_tick()
 check('демон text: пометка опоздания (2 часа) в чате',
@@ -809,9 +815,10 @@ check('демон text: пометка опоздания (2 часа) в чат
 # 17g. инструмент schedule: name в add/list, del по имени, in_str в
 # квитанции list
 d17s = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
-d17s.scheduler = Scheduler(TMP / 'sched_p55_tool.json')
-d17s._harness_is_admin = True
-d17s._harness_chat = '321'
+agentd._init_state(d17s)
+d17s._store.scheduler = Scheduler(TMP / 'sched_p55_tool.json')
+d17s._turn_ctx._harness_is_admin = True
+d17s._turn_ctx._harness_chat = '321'
 r17 = d17s.op_schedule({'action': 'add', 'text': 'проверь',
                         'in': '90m', 'name': 'дефис'})
 check('schedule add: имя в квитанции',
@@ -1017,23 +1024,24 @@ check('recurring: новый Scheduler видит задание с целым r
 import queue as q18
 import threading as thr18
 d18 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+agentd._init_state(d18)
 d18.cfg = SimpleNamespace(send_md=False, harness_steer=True)
 d18.log = __import__('logging').getLogger('test18')
 d18.lock = thr18.Lock()
-d18.sent_log = []
+d18._store.sent_log = []
 d18.api = FakeAPI()
-d18.scheduler = Scheduler(TMP / 'sched_recur_daemon.json')
-d18._harness_q = q18.Queue()
-d18._harness_steer = {}
-d18._harness_turn_chat = '100'
-d18.harness = object()
-j18 = d18.scheduler.add('100', 'якорная задача', 'task',
+d18._store.scheduler = Scheduler(TMP / 'sched_recur_daemon.json')
+d18._turn._harness_q = q18.Queue()
+d18._turn._harness_steer = {}
+d18._turn._harness_turn_chat = '100'
+d18._core.harness = object()
+j18 = d18._store.scheduler.add('100', 'якорная задача', 'task',
                         recur={'hour': 9, 'minute': 0, 'days': None},
                         now=time.time())
-d18.scheduler._jobs[j18['id']]['when'] = time.time() - 10800  # 3 ч назад
-d18.scheduler._store_put(d18.scheduler._jobs[j18['id']])
+d18._store.scheduler._jobs[j18['id']]['when'] = time.time() - 10800  # 3 ч назад
+d18._store.scheduler._store_put(d18._store.scheduler._jobs[j18['id']])
 d18._schedule_tick()
-cid18, drec18 = d18._harness_q.get_nowait()
+cid18, drec18 = d18._turn._harness_q.get_nowait()
 check('демон recurring task: событие в очереди харнеса',
       'якорная задача' in drec18['text'])
 check('демон recurring task: пометка опоздания (3 часа)',
@@ -1041,9 +1049,10 @@ check('демон recurring task: пометка опоздания (3 часа)
 
 # 18h. инструмент schedule: every — якорный повтор, recur_str в квитанции
 d18s = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
-d18s.scheduler = Scheduler(TMP / 'sched_recur_tool.json')
-d18s._harness_is_admin = True
-d18s._harness_chat = '321'
+agentd._init_state(d18s)
+d18s._store.scheduler = Scheduler(TMP / 'sched_recur_tool.json')
+d18s._turn_ctx._harness_is_admin = True
+d18s._turn_ctx._harness_chat = '321'
 r18 = d18s.op_schedule({'action': 'add', 'text': 'повтор',
                         'every': 'daily 09:00'})
 check('инструмент add every daily: kind recurring + recur_str',
@@ -1216,9 +1225,10 @@ except ScheduleError as e:
     check('skip: fired-задание — невидимо', 'не найдено' in str(e))
 # 19k. инструмент schedule: ветки reschedule/skip (op_schedule)
 d19 = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
-d19.scheduler = Scheduler(TMP / 'sched_tool19.json')
-d19._harness_is_admin = True
-d19._harness_chat = '321'
+agentd._init_state(d19)
+d19._store.scheduler = Scheduler(TMP / 'sched_tool19.json')
+d19._turn_ctx._harness_is_admin = True
+d19._turn_ctx._harness_chat = '321'
 a19 = d19.op_schedule({'action': 'add', 'text': 'правка',
                        'in': '2h', 'name': 'тул19'})
 jid19 = a19['job']['id']
@@ -1238,13 +1248,13 @@ sk19b = d19.op_schedule({'action': 'skip', 'id': a19b['job']['id']})
 check('инструмент skip once: status skipped в квитанции',
       sk19b.get('ok') and sk19b['job']['status'] == 'skipped')
 # ошибки: не-админ / нет id и имени / мусор / не найдено
-d19._harness_is_admin = False
+d19._turn_ctx._harness_is_admin = False
 try:
     d19.op_schedule({'action': 'skip', 'id': jid19})
     check('инструмент skip: не-админ — отказ', False)
 except CommandError as e:
     check('инструмент skip: не-админ — отказ', 'администратору' in str(e))
-d19._harness_is_admin = True
+d19._turn_ctx._harness_is_admin = True
 try:
     d19.op_schedule({'action': 'reschedule', 'every': '30m'})
     check('инструмент reschedule: нет id/имени — отказ', False)

@@ -247,17 +247,18 @@ def make_daemon(bot=None, user=None, user_state='disabled', inbox=None,
     """Голый демон (__new__ — паттерн test_agentd/test_scheduler):
     только атрибуты, которые трогает маршрутизация."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    agentd._init_state(d)
     d.api = bot if bot is not None else FakeBot()
-    d.user_api = user
-    d._user_state = user_state
-    d._user_me = None
+    d._user.user_api = user
+    d._user._user_state = user_state
+    d._user._user_me = None
     d.lock = threading.RLock()
-    d.inbox = list(inbox or [])
-    d.cursor = cursor
-    d.sent_log = deque(maxlen=agentd.SENT_LOG_CAP)
-    d._chathistory = store
+    d._inbox.inbox = list(inbox or [])
+    d._inbox.cursor = cursor
+    d._store.sent_log = deque(maxlen=agentd.SENT_LOG_CAP)
+    d._store._chathistory = store
     d.cfg = SimpleNamespace(send_md=True)
-    d._bot_me = {'id': 555000, 'first_name': 'ТестБот'}
+    d._core._bot_me = {'id': 555000, 'first_name': 'ТестБот'}
     d.log = _LOG
     return d
 
@@ -283,11 +284,11 @@ check('_bot_cannot: 500 — БЕЗ фолбэка',
 
 d = make_daemon(user=FakeUser(), user_state='connected')
 check('_route_user_api: connected — клиент',
-      d._route_user_api() is d.user_api)
-d._user_state = 'error'
+      d._route_user_api() is d._user.user_api)
+d._user._user_state = 'error'
 check('_route_user_api: error — None', d._route_user_api() is None)
-d._user_state = 'connected'
-d.user_api = None
+d._user._user_state = 'connected'
+d._user.user_api = None
 check('_route_user_api: клиент None — None', d._route_user_api() is None)
 
 
@@ -299,15 +300,15 @@ r = d.op_send({'chat': 42, 'text': 'привет'})
 check('send: бот успешен — вызов бота, account=bot',
       d.api.calls[0][0] == 'send_message'
       and r['account'] == 'bot' and r['message_id'] == 501
-      and not d.user_api.calls)
-rec = d.sent_log[-1]
+      and not d._user.user_api.calls)
+rec = d._store.sent_log[-1]
 check('send: журнал sent — метка account=bot', rec.get('account') == 'bot')
 
 d.api.exc_queue = [TelegramError('Forbidden: bot was blocked', 403)]
 r = d.op_send({'chat': 42, 'text': 'привет'})
 check('send: 403 бота — фолбэк на аккаунт (account=user)',
       r['account'] == 'user' and r['message_id'] == 901
-      and d.user_api.calls[0][0] == 'send_message')
+      and d._user.user_api.calls[0][0] == 'send_message')
 check('send: фолбэк — аудит «маршрутизация» в логе',
       any('маршрутизация' in m for m in _LOGCAP.msgs))
 
@@ -315,26 +316,26 @@ d.api.exc_queue = [TelegramError('Bad Request: chat not found', 400)]
 r = d.op_send({'chat': 42, 'text': 'привет'})
 check('send: 400 (чат не найден) — фолбэк на аккаунт',
       r['account'] == 'user')
-rec = d.sent_log[-1]
+rec = d._store.sent_log[-1]
 check('send: журнал sent — метка account=user', rec.get('account') == 'user')
 
 d.api.exc_queue = [TelegramError('Too Many Requests', 429)]
-n_user = len(d.user_api.calls)
+n_user = len(d._user.user_api.calls)
 try:
     d.op_send({'chat': 42, 'text': 'привет'})
     check('send: 429 — ошибка наверх, БЕЗ фолбэка', False)
 except TelegramError:
     check('send: 429 — ошибка наверх, БЕЗ фолбэка',
-          len(d.user_api.calls) == n_user)
+          len(d._user.user_api.calls) == n_user)
 
 d.api.exc_queue = [TelegramError('Forbidden', 403)]
-d._user_state = 'error'
+d._user._user_state = 'error'
 try:
     d.op_send({'chat': 42, 'text': 'привет'})
     check('send: клиент не подключён — ошибка бота наверх', False)
 except TelegramError:
     check('send: клиент не подключён — ошибка бота наверх', True)
-d._user_state = 'connected'
+d._user._user_state = 'connected'
 
 
 # 4. send: предмаршрутизация @username/+телефон ------------------------------------
@@ -342,15 +343,15 @@ d._user_state = 'connected'
 d = make_daemon(user=FakeUser(), user_state='connected')
 r = d.op_send({'chat': '@someone', 'text': 'привет'})
 check('send: @username — сразу аккаунт (бот не дёргался)',
-      not d.api.calls and d.user_api.calls[0] == ('send_message',
+      not d.api.calls and d._user.user_api.calls[0] == ('send_message',
                                                   '@someone', 'привет')
       and r['account'] == 'user')
 r = d.op_send({'chat': '+79001234567', 'text': 'привет'})
 check('send: +телефон — сразу аккаунт',
       r['account'] == 'user'
-      and d.user_api.calls[-1][1] == '+79001234567')
+      and d._user.user_api.calls[-1][1] == '+79001234567')
 
-d.user_api = None
+d._user.user_api = None
 try:
     d.op_send({'chat': '@someone', 'text': 'привет'})
     check('send: @username без клиента — честная ошибка', False)
@@ -370,13 +371,13 @@ d.api.exc_queue = [TelegramError('Forbidden', 403)]
 r = d.op_send_media({'kind': 'photo', 'chat': 42, 'source': '/tmp/a.jpg'})
 check('send_media: 403 — фолбэк send_photo на аккаунт',
       r['account'] == 'user'
-      and d.user_api.calls[-1][0] == 'send_photo')
+      and d._user.user_api.calls[-1][0] == 'send_photo')
 r = d.op_send_media({'kind': 'sticker', 'chat': '@someone',
                      'source': 'CAADAgOD'})
 check('send_media: sticker + @username — предмаршрутизация',
       r['account'] == 'user'
-      and d.user_api.calls[-1][0] == 'send_sticker')
-rec = d.sent_log[-1]
+      and d._user.user_api.calls[-1][0] == 'send_sticker')
+rec = d._store.sent_log[-1]
 check('send_media: журнал — метка account и media-тип',
       rec.get('account') == 'user' and rec.get('origin') == 'media')
 try:
@@ -398,19 +399,19 @@ r = d.op_edit({'chat': 42, 'mid': 8, 'text': 'правка'})
 check('edit: caption-ошибка — edit_message_caption бота, account=bot',
       d.api.calls[-1][0] == 'edit_message_caption' and r['account'] == 'bot'
       and not any(c[0] == 'edit_message_text'
-                  for c in d.user_api.calls))
+                  for c in d._user.user_api.calls))
 # чужое сообщение бот не правит (403) — фолбэк на аккаунт
 d.api.exc_queue = [TelegramError('Forbidden', 403)]
 r = d.op_edit({'chat': 42, 'mid': 9, 'text': 'правка'})
 check('edit: 403 — фолбэк edit_message_text на аккаунт',
       r['account'] == 'user'
-      and d.user_api.calls[-1][0] == 'edit_message_text')
+      and d._user.user_api.calls[-1][0] == 'edit_message_text')
 
 d.api.exc_queue = [TelegramError('Forbidden', 403)]
 r = d.op_delete({'chat': 42, 'mid': 7})
 check('delete: 403 — фолбэк delete_message на аккаунт',
       r['account'] == 'user'
-      and d.user_api.calls[-1][0] == 'delete_message')
+      and d._user.user_api.calls[-1][0] == 'delete_message')
 d.api.exc_queue = []
 r = d.op_delete({'chat': 42, 'mid': 8})
 check('delete: бот успешен — account=bot, mark_deleted',
@@ -423,7 +424,7 @@ d.api.exc_queue = [TelegramError('Forbidden', 403)]
 r = d.op_react({'chat': 42, 'mid': 7, 'emoji': '👍'})
 check('react: 403 — фолбэк на аккаунт',
       r['account'] == 'user'
-      and d.user_api.calls[-1][0] == 'set_message_reaction')
+      and d._user.user_api.calls[-1][0] == 'set_message_reaction')
 # react-аудит (запрос владельца 2026-12-22): строка в логе при
 # КАЖДОЙ реакции — раньше успешная реакция ботом не оставляла
 # следа в journal.log (виден был только фолбэк-маршрутизация)
@@ -443,7 +444,7 @@ d.api.exc_queue = [TelegramError('Not enough rights', 403)]
 r = d.op_pin({'chat': 42, 'mid': 7})
 check('pin: 403 (нет прав) — фолбэк pin на аккаунт',
       r['account'] == 'user'
-      and d.user_api.calls[-1] == ('pin_chat_message', 42, 7))
+      and d._user.user_api.calls[-1] == ('pin_chat_message', 42, 7))
 r = d.op_unpin({'chat': 42, 'mid': 7})
 check('unpin mid: бот успешен — account=bot',
       r['account'] == 'bot' and d.api.calls[-1][0] == 'unpin_chat_message')
@@ -455,12 +456,12 @@ d.api.exc_queue = [TelegramError('Forbidden', 403)]
 r = d.op_forward({'mode': 'forward', 'to': 43, 'from': 42, 'mid': 5})
 check('forward: 403 — фолбэк forward_message на аккаунт',
       r['account'] == 'user'
-      and d.user_api.calls[-1] == ('forward_message', 42, 43, 5))
+      and d._user.user_api.calls[-1] == ('forward_message', 42, 43, 5))
 r = d.op_forward({'mode': 'forward', 'to': '@someone', 'from': 42,
                   'mid': 5})
 check('forward: @username — предмаршрутизация (бот не дёргался)',
       r['account'] == 'user'
-      and d.user_api.calls[-1] == ('forward_message', 42, '@someone', 5))
+      and d._user.user_api.calls[-1] == ('forward_message', 42, '@someone', 5))
 n_bot = len([c for c in d.api.calls if c[0] == 'copy_message'])
 try:
     d.op_forward({'mode': 'copy', 'to': '@someone', 'from': 42, 'mid': 5})
@@ -489,13 +490,13 @@ check('chats: бот-стор — chats/total_unread как раньше',
 check('chats: аккаунт подключён — поле dialogs',
       isinstance(r.get('dialogs'), list)
       and r['dialogs'][0]['id'] == 333
-      and d.user_api.calls[-1][0] == 'get_dialogs')
-d.user_api = None
+      and d._user.user_api.calls[-1][0] == 'get_dialogs')
+d._user.user_api = None
 r = d.op_chats({})
 check('chats: без аккаунта — поля dialogs нет',
       'dialogs' not in r and r['total_unread'] == 2)
 d2 = make_daemon(user=FakeUser(), user_state='connected', inbox=inbox)
-d2.user_api.exc_queue = [UserApiError('нет сети')]
+d2._user.user_api.exc_queue = [UserApiError('нет сети')]
 r = d2.op_chats({})
 check('chats: аккаунт недоступен — бот-часть честная, dialogs опущен',
       'dialogs' not in r and r['total_unread'] == 3)
@@ -509,19 +510,19 @@ out = d.op_chat_history({'chat': 555, 'query': 'встречу'})
 check('chat_history: чат вне стора — live-выгрузка с аккаунта',
       'источник: аккаунт владельца' in out
       and 'ответ про встречу' in out
-      and d.user_api.calls[0] == ('export_history', 555, 200))
+      and d._user.user_api.calls[0] == ('export_history', 555, 200))
 out = d.op_chat_history({'chat': 555})
 check('chat_history: live без фильтров — окно = limit (50)',
-      d.user_api.calls[-1] == ('export_history', 555, 50)
+      d._user.user_api.calls[-1] == ('export_history', 555, 50)
       and 'первое сообщение' in out)
 out = d.op_chat_history({'chat': 555, 'author': '777'})
 check('chat_history: live-фильтр author по ID',
       'ответ про встречу' in out and 'первое сообщение' not in out)
-n_calls = len(d.user_api.calls)
+n_calls = len(d._user.user_api.calls)
 out = d.op_chat_history({'chat': 555, 'media': 'any'})
 check('chat_history: media-фильтр — live НЕ подключаем (стор-концепт)',
       'Ничего не найдено' in out
-      and len(d.user_api.calls) == n_calls)
+      and len(d._user.user_api.calls) == n_calls)
 out = d.op_chat_history({'chat': 555, 'query': 'такой-фразы-нет'})
 check('chat_history: live 0 — подсказка про поиск без chat',
       'Ничего не найдено' in out
@@ -529,13 +530,13 @@ check('chat_history: live 0 — подсказка про поиск без chat
 out = d.op_chat_history({'query': 'встречу'})
 check('chat_history: глобальный поиск 0 — подсказки нет (уже глобально)',
       'Ничего не найдено' in out and 'без chat' not in out)
-d.user_api = None
+d._user.user_api = None
 out = d.op_chat_history({'chat': 555})
 check('chat_history: без аккаунта — пустой стор-результат с подсказкой',
       'Ничего не найдено' in out and 'аккаунт владельца' not in out
       and 'без chat' in out)
-d.user_api = FakeUser()
-d.user_api.exc_queue = [UserApiError('Чат 555 не найден или недоступен')]
+d._user.user_api = FakeUser()
+d._user.user_api.exc_queue = [UserApiError('Чат 555 не найден или недоступен')]
 try:
     d.op_chat_history({'chat': 555})
     check('chat_history: ошибка выгрузки — CommandError честным текстом',
@@ -587,22 +588,22 @@ d = make_daemon(user=FakeUser(), user_state='connected')
 r = d.op_send({'chat': 42, 'text': 'привет', 'account': 'bot'})
 check('send account=bot: бот, account=bot',
       d.api.calls[-1][0] == 'send_message' and r['account'] == 'bot'
-      and not d.user_api.calls)
+      and not d._user.user_api.calls)
 d.api.exc_queue = [TelegramError('Forbidden', 403)]
-n_user = len(d.user_api.calls)
+n_user = len(d._user.user_api.calls)
 try:
     d.op_send({'chat': 42, 'text': 'привет', 'account': 'bot'})
     check('send account=bot: 403 — ошибка наверх, БЕЗ фолбэка', False)
 except TelegramError:
     check('send account=bot: 403 — ошибка наверх, БЕЗ фолбэка',
-          len(d.user_api.calls) == n_user)
+          len(d._user.user_api.calls) == n_user)
 d.api.exc_queue = []
 
 d2 = make_daemon(user=FakeUser(), user_state='connected')
 r = d2.op_send({'chat': 42, 'text': 'привет', 'account': 'user'})
 check('send account=user: аккаунт сразу (бот не дёргался)',
       not d2.api.calls
-      and d2.user_api.calls[0] == ('send_message', 42, 'привет')
+      and d2._user.user_api.calls[0] == ('send_message', 42, 'привет')
       and r['account'] == 'user')
 
 d3 = make_daemon(user=None, user_state='disabled')
@@ -640,14 +641,14 @@ r = d7.op_send_media({'kind': 'photo', 'chat': 42, 'source': '/tmp/a.jpg',
                       'account': 'user'})
 check('send_media account=user: аккаунт (бот не дёргался)',
       not d7.api.calls and r['account'] == 'user'
-      and d7.user_api.calls[-1][0] == 'send_photo')
+      and d7._user.user_api.calls[-1][0] == 'send_photo')
 
 d8 = make_daemon(user=FakeUser(), user_state='connected')
 r = d8.op_forward({'mode': 'forward', 'to': 43, 'from': 42, 'mid': 5,
                    'account': 'user'})
 check('forward account=user: аккаунт (бот не дёргался)',
       not d8.api.calls and r['account'] == 'user'
-      and d8.user_api.calls[-1] == ('forward_message', 42, 43, 5))
+      and d8._user.user_api.calls[-1] == ('forward_message', 42, 43, 5))
 try:
     d8.op_forward({'mode': 'copy', 'to': 43, 'from': 42, 'mid': 5,
                    'account': 'user'})
