@@ -1933,9 +1933,12 @@ class OpsMixin:
         # клиентски только базовые фильтры (query/author/since/
         # until): пагинация (before_id), медиа и regex — концепции
         # персистентного стора, при них live не подключаем.
-        if (not rows and req.get('chat') is not None
-                and not regex and before_id is None and reply_to is None
-                and media is None):
+        # Условие вынесено в имя (п149): длинный BoolOp в тесте if —
+        # R0916; поведение идентично (and-короткое замыкание).
+        can_attach_live = (not rows and req.get('chat') is not None
+                           and not regex and before_id is None
+                           and reply_to is None and media is None)
+        if can_attach_live:
             live = self._chat_history_live(req.get('chat'), query,
                                            author, since, until, limit)
             if live is not None:
