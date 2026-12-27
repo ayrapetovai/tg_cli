@@ -100,9 +100,8 @@ def _secrets_list(ctx, ui, secret_fields):
 @command('secrets', 'secrets list|set <поле>|delete <поле>',
          'Секреты (keyring, сервис tg-harness; п103 уровень 1): '
          'list — что задано; set <поле> — скрытый ввод значения; '
-         'delete <поле> — удалить. Очистку легаси-полей из '
-         'конфига делает скрипт migrate_secrets.py в корне '
-         'репозитория')
+         'delete <поле> — удалить. Легаси-поля старых конфигов '
+         'игнорируются')
 def cmd_secrets(ctx, args, ui):
     import getpass
 

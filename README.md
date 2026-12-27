@@ -130,7 +130,7 @@ SQLite), `user.session*`,
 
 Токен живёт только в keyring: переменная окружения
 `TELEGRAM_BOT_TOKEN` не читается, plaintext-поля config.json
-игнорируются (очистка — скрипт `migrate_secrets.py`).
+игнорируются.
 
 ## User-режим: вход под аккаунтом (MTProto)
 
@@ -406,7 +406,7 @@ Backend'ы автодополнения: readline (Unix) или pyreadline3 (Win
 |---|---|
 | `login` | сохранить токен и проверить его (getMe); токен — скрытый prompt (через командную строку запрещён); если токен уже есть — повторный вход по сохранённому |
 | `logout` | удалить токен из keyring |
-| `secrets list\|set\|delete` | секреты (keyring, сервис `tg-harness`): что задано; записать (скрытый ввод); удалить; очистку легаси-полей из конфига делает скрипт `migrate_secrets.py` |
+| `secrets list\|set\|delete` | секреты (keyring, сервис `tg-harness`): что задано; записать (скрытый ввод); удалить; легаси-поля старых конфигов игнорируются |
 | `user <подкоманда>` | user-режим (MTProto): `status`, `api [api_id]` (api_hash — скрытый prompt), `login` (телефон — prompt), `logout`, `on\|off`, `throttle [мин] [макс]` (анти-flood пауза) |
 | `status` | настройки сессии (токен маскируется, показан бэкенд) |
 | `demo [on\|off]` | переключить офлайн-симуляцию |
@@ -971,10 +971,7 @@ test_installer).
 `user_api_hash`, `user_phone`, `agent_auth`, `harness.api_key`,
 `harness.websearch_api_key`. Управление — команда `secrets`
 (list/set/delete); легаси-поля в конфиге (null-заглушки или
-plaintext) игнорируются кодом, а их очистку (с переносом
-нетрывиальных значений в keyring) делает скрипт `python
-migrate_secrets.py` (разовая админ-операция; демон на старте не
-мигрирует).
+plaintext) игнорируются кодом.
 
 Лимиты историй (независимые друг от друга; значение ≤0 — лимит выключен):
 - `history_max_mb` / `history_max_messages` — память истории сессии REPL
@@ -1489,9 +1486,7 @@ icacls %USERPROFILE%\.tg_cli /inheritance:r
 - Секреты хранятся **только в keyring ОС** (сервис `tg-harness`):
   токен бота, api_id/api_hash/телефон user-режима, auth-токен
   демона, ключи API (harness/websearch). В конфиге секретных
-  полей нет вовсе; легаси-поля старых конфигов игнорируются,
-  очистку с переносом значений в keyring делает скрипт
-  `python migrate_secrets.py` (разово; демон не мигрирует на старте).
+  полей нет вовсе; легаси-поля старых конфигов игнорируются.
   keyring — обязательная зависимость: `pip install keyring`.
 - Ввод секретов — только скрытым prompt'ом (`login`, `user api`,
   `secrets set`): через командную строку запрещён (argv виден всем

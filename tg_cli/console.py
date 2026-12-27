@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Консольный вывод точек входа (cli.main, installer.py,
-migrate_secrets.py)."""
+"""Консольный вывод точек входа (cli.main, installer.py)."""
 
 import sys
 

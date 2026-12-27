@@ -10,9 +10,7 @@ Config — чтение секрета только из keyring (plaintext-по
 сеттеры (чистая запись в keyring, config.json не меняется),
 secret_status, ensure_agent_auth, delete_secret, clear_token,
 set_user_api (int-преобразование api_id), KeyringStore без пакета
-keyring — понятный SecretError. Очистка легаси-полей из config.json —
-скрипт migrate_secrets.py (корень репозитория): проверки в
-tests/test_migrate_secrets.py.
+keyring — понятный SecretError.
 
 Запуск: python test_secrets_store.py (cwd не важен)."""
 import json

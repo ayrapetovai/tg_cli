@@ -152,9 +152,8 @@ def install_dependencies():
     """Автоустановка обязательных зависимостей: pip install -r
     requirements.txt (единственный источник правды; сейчас — keyring).
     Решение владельца 2026-12-23: установщик ставит зависимости сам —
-    сценарий обновления git pull → installer.py install →
-    migrate_secrets.py, без отдельного шага pip. Возвращает (ok,
-    описание)."""
+    сценарий обновления git pull → installer.py install, без
+    отдельного шага pip. Возвращает (ok, описание)."""
     req = REPO_DIR / 'requirements.txt'
     cmd = [sys.executable, '-m', 'pip', 'install', '-r', str(req)]
     try:
