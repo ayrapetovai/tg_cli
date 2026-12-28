@@ -6,7 +6,9 @@ chat_to_dict: has_photo (признак фото); get_chat_about: Full-сущн
 (GetFullUser/GetFullChannel/GetFullChat — стабы, Telethon не нужен).
 
 Покрытие: бот-путь (поля, урезание описания, permissions), фолбэк
-(403/400), БЕЗ фолбэка (429/таймаут/клиент не подключён), без chat —
+(403/400), БЕЗ фолбэка (429/таймаут), bot-режим — понятная ошибка
+недоступного чата (требование владельца 2026-12-28) и транзиентные
+как есть, ошибка аккаунта в dual-режиме наверх, без chat —
 CommandError, белый список и схема тула, chat_to_dict (private/
 supergroup/channel/group/unknown; фото есть/пустое/нет),
 get_chat_about (user/channel/группа/ошибка/запрещённая сущность).
@@ -164,15 +166,62 @@ except TelegramError:
     check('chat_info: таймаут — БЕЗ фолбэка',
           not d._user.user_api.calls)
 
-# 5. Бот 403, клиент не подключён — ошибка бота наверх ------------------------------
+# 5. Bot-режим: чат боту недоступен — понятная ошибка
+#    (требование владельца 2026-12-28; не сырая ошибка Telegram) ----
 
+d = make_daemon(user=None)                 # user-клиента нет вовсе
+d.api.exc_queue = [TelegramError('Bad Request: chat not found', 400)]
+try:
+    d.op_chat_info({'chat': _CHAT_ID})
+    check('chat_info: bot-режим, 400 — CommandError', False)
+except agentd.CommandError as e:
+    msg = str(e)
+    check('chat_info: bot-режим, 400 — понятная: чат, причина, '
+          'user-клиент',
+          'chat_info' in msg and str(_CHAT_ID) in msg
+          and 'user-клиент не подключён' in msg and 'Bad Request' in msg)
 d = make_daemon(user=FakeUser(), user_state='error')
+d.api.exc_queue = [TelegramError('Forbidden: bot was kicked', 403)]
+try:
+    d.op_chat_info({'chat': _CHAT_ID})
+    check('chat_info: клиент не подключён — понятная ошибка', False)
+except agentd.CommandError:
+    check('chat_info: клиент не подключён — понятная ошибка', True)
+
+# транзиентная ошибка (429) — не «чат недоступен»: как есть
+d = make_daemon(user=None)
+d.api.exc_queue = [TelegramError('Too Many Requests', 429)]
+try:
+    d.op_chat_info({'chat': _CHAT_ID})
+    check('chat_info: bot-режим, 429 — TelegramError как есть', False)
+except agentd.CommandError:
+    check('chat_info: bot-режим, 429 — TelegramError как есть', False)
+except TelegramError:
+    check('chat_info: bot-режим, 429 — TelegramError как есть', True)
+
+# dual-режим: аккаунт подключён, но чат недоступен и ему — ошибка
+# аккаунта наверх (не оборачивается bot-веткой)
+class FailUser(FakeUser):
+    """Аккаунт тоже не видит чат."""
+
+    def get_chat(self, chat):
+        self.calls.append(('get_chat', chat))
+        raise user_api.UserApiError('Чат не найден или недоступен')
+
+
+d = make_daemon(user=FailUser())
 d.api.exc_queue = [TelegramError('Forbidden', 403)]
 try:
     d.op_chat_info({'chat': _CHAT_ID})
-    check('chat_info: клиент не подключён — ошибка бота наверх', False)
-except TelegramError:
-    check('chat_info: клиент не подключён — ошибка бота наверх', True)
+    check('chat_info: dual, аккаунт тоже не видит — его ошибка наверх',
+          False)
+except agentd.CommandError:
+    # bot-обёртка не должна срабатывать: аккаунт был подключён
+    check('chat_info: dual, аккаунт тоже не видит — его ошибка наверх',
+          False)
+except user_api.UserApiError:
+    check('chat_info: dual, аккаунт тоже не видит — его ошибка наверх',
+          True)
 
 # 6. Без chat — CommandError --------------------------------------------------------
 

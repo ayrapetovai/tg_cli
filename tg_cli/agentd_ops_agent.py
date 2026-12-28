@@ -14,7 +14,8 @@ from .commands import CommandError, default_download_dir
 from .agentd_interaction import SentExtra
 from .agentd_updates import _agent_msg
 from .agentd_util import (ASK_TIMEOUT_DEFAULT, ASK_TIMEOUT_MAX,
-                          BATCH_CAP, BATCH_OPS, RAW_RING)
+                          BATCH_CAP, BATCH_OPS, RAW_RING,
+                          _bot_cannot)
 
 # п162: curated-набор полей чата для выдачи chat_info модели
 # (предсказуемо из двух источников: полный Bot API Chat и
@@ -616,7 +617,10 @@ class OpsAgentMixin:
         аккаунт владельца (§5.2 rev: read-оп, повтор безопасен):
         chat_to_dict + get_chat_about (Full-сущность: описание —
         в базовых сущностях поля about нет). Поле account — источник
-        данных. Квитанция: _chat_info_view."""
+        данных. Bot-режим + чат боту недоступен — понятная ошибка
+        (требование владельца 2026-12-28: «любой чат» — при
+        подключённом аккаунте; без него — объяснение вместо сырой
+        ошибки Telegram). Квитанция: _chat_info_view."""
         chat = req.get('chat')
         if chat is None:
             raise CommandError('chat_info: нужен chat')
@@ -628,9 +632,22 @@ class OpsAgentMixin:
                 data['description'] = about
             return data
 
-        data, account = self._bot_else_user(
-            'chat_info', lambda: self.api.get_chat(chat), user_call,
-            chat=chat)
+        try:
+            data, account = self._bot_else_user(
+                'chat_info', lambda: self.api.get_chat(chat), user_call,
+                chat=chat)
+        except TelegramError as e:
+            # понятная ошибка — только «чат боту недоступен» (400/403)
+            # без аккаунта; транзиентные (429/таймаут) и ошибки
+            # аккаунта — как есть
+            if _bot_cannot(e) and self._route_user_api() is None:
+                raise CommandError(
+                    f'chat_info: чат {chat} недоступен боту '
+                    f'({str(e)[:120]}); user-клиент не подключён — в '
+                    'bot-режиме информация только о чатах, где состоит '
+                    'бот; для любого чата нужен dual-режим (agent '
+                    'status → user_login)') from None
+            raise
         return _chat_info_view(data or {}, account)
 
     def op_send_later(self, req):
