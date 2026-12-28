@@ -470,15 +470,23 @@ def _parse_shell_timeout(arguments):
 
 
 def _run_env(chat_id):
-    """Окружение ребёнка (shell/python общий): TGCLI_CHAT_ID (если чат)
-    и PYTHONIOENCODING=utf-8. Перенос дословный из shell_run/python_run.
+    """Окружение ребёнка (shell/python общий): TGCLI_CHAT_ID (если чат),
+    PYTHONIOENCODING=utf-8, NO_COLOR=1. Перенос дословный из
+    shell_run/python_run.
     п44: Python-дети в pipe по умолчанию пишут ANSI
     (cp1251) — модель видит кракозябры; принуждаем utf-8 stdio детей
-    (на POSIX и так utf-8 — присваивание no-op)."""
+    (на POSIX и так utf-8 — присваивание no-op).
+    п160: NO_COLOR — pwsh 7.x и другие дети, уважающие NO_COLOR
+    (rg, git-delta), перестают рендерить ANSI в pipe: escape-коды —
+    токен-налог модели и накопление в истории сессии (диагностика
+    2026-12-28: ~15 последовательностей на вывод netstat); фолбэк
+    powershell.exe 5.1 ANSI в pipe и так не рисует — переменная
+    для него безвредна."""
     env = os.environ.copy()
     if chat_id:
         env['TGCLI_CHAT_ID'] = str(chat_id)
     env['PYTHONIOENCODING'] = 'utf-8'
+    env['NO_COLOR'] = '1'
     return env
 
 

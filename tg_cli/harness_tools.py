@@ -53,7 +53,7 @@ from .harness_proc import (CODE_MAX_BYTES, CODE_PREVIEW_CHARS,
                            _live_register, _live_unregister, _LIVE_LOCK,
                            _LIVE_PROCS, _new_kill_job, _NO_WINDOW,
                            _PS_KNOWN_PATHS, _PS_UTF8_PREFIX,
-                           _resolve_ps_spawn, _shell_preview,
+                           _resolve_ps_spawn, _run_env, _shell_preview,
                            _shell_spawn, _SHELL_SPAWN_CACHE, _win_cps,
                            kill_live_procs, prime_shell, python_run,
                            shell_run, shell_tool_name)
@@ -84,7 +84,7 @@ __all__ = [
      '_RedirectRecorder', '_SHELL_SPAWN_CACHE', '_SsrfBlocked', '_WEBSEARCH_PROVIDERS', '_addr_is_public',
      '_assign_to_job', '_check_url_ssrf', '_close_job', '_cp_garbage_score', '_decode_shell_output',
      '_http_error_text', '_kill_tree', '_live_register', '_live_unregister', '_new_kill_job',
-     '_open_with_chain_fix', '_resolve_host_addrs', '_resolve_ps_spawn', '_shell_preview', '_shell_spawn',
+     '_open_with_chain_fix', '_resolve_host_addrs', '_resolve_ps_spawn', '_run_env', '_shell_preview', '_shell_spawn',
      '_tavily_search', '_win_cps', 'file_snapshots', 'kill_live_procs', 'prime_shell', 'system_chain',
      'web_execute', 'web_fetch', 'web_search',
 ]

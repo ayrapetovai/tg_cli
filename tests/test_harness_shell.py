@@ -16,7 +16,8 @@ powershell.exe 5.1; результат кешируется (новый pwsh —
 (остановка + честная ошибка), усечение большого вывода (весь в
 временный файл + превью), рабочий каталог (аргумент; доступ по всей
 системе — confinement снят 2026-12-18),
-окружение TGCLI_CHAT_ID и PYTHONIOENCODING=utf-8 у детей, маппинг
+окружение TGCLI_CHAT_ID, PYTHONIOENCODING=utf-8 и NO_COLOR=1 (п160:
+pwsh не рисует ANSI в pipe) у детей, маппинг
 имён платформ (win32/darwin/linux), argv-запуск и UTF-8-префикс
 PS (прецедент п44), п114-выбор (нет pwsh → powershell.exe; pwsh
 в PATH / в известном пути → pwsh; кеширование — один раз),
@@ -144,6 +145,33 @@ check('shell: абсолютный workdir вне — разрешён',
 #    — PS $env:ИМЯ, POSIX $VAR)
 r = execute(SHELL_TOOL, {'command': env_cmd}, WD, opts=ExecOpts(chat_id='42'))
 check('shell: TGCLI_CHAT_ID в окружении', '42' in r)
+
+# 5b. п160: NO_COLOR=1 у детей (общий _run_env shell/python): юнит —
+#     словарь функции; E2E — ребёнок видит переменную; Windows —
+#     команда, рисующая цвета (таблица/warning pwsh), не оставляет
+#     ANSI-кодов в результате (диагностика 2026-12-28: ~15
+#     последовательностей на вывод netstat — токен-налог модели)
+_env160 = harness_tools._run_env('42')
+check('п160: _run_env — NO_COLOR=1 (наряду с TGCLI_CHAT_ID/'
+      'PYTHONIOENCODING)',
+      _env160.get('NO_COLOR') == '1'
+      and _env160.get('TGCLI_CHAT_ID') == '42'
+      and _env160.get('PYTHONIOENCODING') == 'utf-8')
+if IS_WIN:
+    r = execute(SHELL_TOOL, {'command': 'echo $env:NO_COLOR'}, WD)
+    check('п160: ребёнок видит NO_COLOR=1 (E2E)',
+          r.strip().endswith('1'))
+    r = execute(SHELL_TOOL,
+                {'command': "Write-Warning 'cvet'; Get-Process "
+                            '| Select-Object -First 1 '
+                            '| Format-Table -AutoSize'}, WD)
+    check('п160: рисующая цвета команда — без ANSI-кодов в результате',
+          'exit code: 0' in r and 'ProcessName' in r
+          and '\x1b' not in r)
+else:
+    r = execute(SHELL_TOOL, {'command': 'echo $NO_COLOR'}, WD)
+    check('п160: ребёнок видит NO_COLOR=1 (E2E)',
+          r.strip().endswith('1'))
 
 # 6. Ошибочные аргументы
 try:
