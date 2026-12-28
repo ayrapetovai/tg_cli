@@ -228,11 +228,12 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
             lines.append(f'Токены сегодня: {h._usage.budget.total_today()} '
                          f'(кэш {h._usage.budget.cached_today()}), '
                          f'служебные: {svc_net} (кэш {svc_cached})')
-        # п161: окно скоростей — генерация/чтение (ток/с)
+        # п161: окно скоростей — tg/pp (терминология llama.cpp:
+        # text generation / prompt processing), т/с
         gen, read_s, speed_n = h._usage.speed.summary()
         if speed_n:
-            lines.append(f'Скорость: генерация {gen} токен/с, '
-                         f'чтение {read_s} токен/с (вызовов {speed_n})')
+            lines.append(f'Скорость: tg {gen} т/с, pp {read_s} т/с '
+                         f'(вызовов {speed_n})')
         else:
             lines.append('Скорость: нет данных')
         # заполненность контекста: этот чат + максимум по сессиям
