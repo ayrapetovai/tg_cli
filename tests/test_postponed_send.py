@@ -331,13 +331,14 @@ user_api_schedule.message_to_dict = lambda m, e: {'message_id': m.id}
 try:
     out = obj.schedule_message(7, 'текст', 1234567890.0, reply_to=5,
                                parse_mode='HTML')
-    check('UserApi.schedule_message: entity/text/reply_to/schedule/'
-          'parse_mode HTML→html',
+    check('UserApi.schedule_message: entity/text/reply_to/schedule '
+          '(tz-aware UTC — п167 live-фикс)/parse_mode HTML→html',
           rec['entity'] == ('entity', 7) and rec['text'] == 'текст'
           and rec['reply_to'] == 5
           and isinstance(rec['schedule'], datetime.datetime)
+          and rec['schedule'].tzinfo is not None
           and rec['schedule'] == datetime.datetime.fromtimestamp(
-              1234567890.0)
+              1234567890.0, tz=datetime.timezone.utc)
           and rec['parse_mode'] == 'html'
           and out == {'message_id': 42})
     obj.schedule_message(7, 't', 1234567890.0)

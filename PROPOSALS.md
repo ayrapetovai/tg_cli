@@ -8577,7 +8577,7 @@ agentd_ops_data.py, agentd_tools.py, agentd_harness.py,
 user_api_base.py, harness_prompts.py) — 10.00/10; полная регрессия —
 75/75 зелёная. Версия 1.48.326→1.48.327.
 
-## п167. Тул postponed_send — штатная отложенная отправка Telegram (2026-12-28; реализовано v1.48.328, закрыто)
+## п167. Тул postponed_send — штатная отложенная отправка Telegram (2026-12-28; реализовано v1.48.328, timezone-фикс v1.48.329, закрыто)
 
 Контекст: инвентарь непокрытой функциональности Telegram-клиента
 (вопрос владельца 2026-12-28): нативная отложенная отправка —
@@ -8599,11 +8599,11 @@ SENT_ORIGINS); формат времени in/at как у schedule.
 - user_api_schedule.py (новый модуль — разгрузка user_api.py,
   C0302/R0904, прецедент п152): UserApi.schedule_message(chat_id,
   text, send_at, reply_to, parse_mode) — messages.sendMessage со
-  schedule_date (Telethon send_message schedule=), parse_mode как у
-  send_message ('HTML' → 'html'), FloodWait отрабатывается
-  (retry_on_flood); демо MockUserApi.schedule_message; user_api.py —
-  миксины подключены к UserApi/MockUserApi, пути импорта потребителей
-  не меняются;
+  schedule_date (Telethon send_message schedule=), в Telethon уходит
+  tz-aware UTC (см. live-фикс ниже), parse_mode как у send_message
+  ('HTML' → 'html'), FloodWait отрабатывается (retry_on_flood); демо
+  MockUserApi.schedule_message; user_api.py — миксины подключены к
+  UserApi/MockUserApi, пути импорта потребителей не меняются;
 - agentd_ops_send.py (новый модуль — разгрузка OpsAgentMixin,
   R0904, прецедент п152): send-операции (op_send, op_forward,
   op_send_later, op_send_media) + _postponed_when + op_postponed_send;
@@ -8631,6 +8631,17 @@ SENT_ORIGINS); формат времени in/at как у schedule.
   отправке не участвует, ровно одно из in/at, однократная, кнопки не
   поддерживаются, подтверждение при вызове).
 
+Live-фикс (v1.48.329, живая проверка 2026-12-28): первая живая проба
+показала сдвиг отправки на +3 ч (Москва UTC+3) — сообщение «уехало»
+на 3 часа вперёд и не отправилось вовремя. Причина: Telethon наивный
+datetime трактует как UTC (tl.tlobject._datetime_to_timestamp: «If no
+timezone is specified, it is assumed to be in utc zone»), а
+UserApi.schedule_message передавал наивный локальный
+datetime.fromtimestamp(send_at). Фикс: tz-aware UTC
+datetime.fromtimestamp(send_at, tz=datetime.timezone.utc) —
+абсолютное время совпадает с unix send_at, сдвиг 0. Стаб-тест
+дополнён проверкой tzinfo/aware-UTC.
+
 Тесты: tests/test_postponed_send.py — новый (31 проверка: квитанция и
 обёртка in/at, reply_to, журнал sent origin postponed, ровно одно из
 in/at, мусор/прошлое/слишком близко/слишком далеко — CommandError,
@@ -8645,4 +8656,4 @@ SENT_ORIGINS дополнен 'postponed'.
 agentd_ops_send.py, agentd_ops.py, agentd_ops_main.py, agentd_tools.py,
 agentd_harness.py, user_api.py, user_api_schedule.py,
 harness_prompts.py) — 10.00/10; полная регрессия — 76/76 зелёная.
-Версия 1.48.327→1.48.328.
+Версия 1.48.327→1.48.328; timezone-фикс 1.48.328→1.48.329.

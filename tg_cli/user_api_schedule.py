@@ -18,12 +18,17 @@ class UserApiScheduleMixin:
         send_message schedule=): сообщение отправляет сам Telegram в
         назначенное время; демон в срабатывании не участвует.
         send_at — unix-время строго в будущем (guards — на стороне
-        вызывающего, _postponed_when); parse_mode — как у
-        send_message ('HTML' → Telethon 'html'). FloodWait
-        отрабатывается как на отправке."""
+        вызывающего, _postponed_when); в Telethon уходит tz-aware UTC
+        (наивный datetime Telethon трактует как UTC — иначе сдвиг на
+        offset пояса); parse_mode — как у send_message ('HTML' →
+        Telethon 'html'). FloodWait отрабатывается как на отправке."""
         entity = self._entity(chat_id)
         self._throttle()
-        when = datetime.datetime.fromtimestamp(send_at)
+        # tz-aware UTC (п167 live-фикс): Telethon наивный datetime
+        # трактует как UTC (tl.tlobject._datetime_to_timestamp) —
+        # наивный локальный дал бы сдвиг на offset пояса (живьём +3 ч)
+        when = datetime.datetime.fromtimestamp(
+            send_at, tz=datetime.timezone.utc)
         msg = self._tl_call(lambda: self._rt.client.send_message(
             entity, text,
             reply_to=int(reply_to) if reply_to else None,
