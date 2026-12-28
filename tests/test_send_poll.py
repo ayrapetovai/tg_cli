@@ -19,8 +19,8 @@ v2, не реализовано); результаты — через аккау
    (legacy correct_option — одиночный индекс), open_period 5–
    2628000, close_date от-now 5..2628000, open_period/close_date
    не вместе, explanation ≤200 только с quiz, description ≤1024),
-   гейт «только от бота» (account="user" — ошибка), @username/
-   +телефон — бот не адресует; журнал исходящих origin=poll,
+   опрос — только от бота (параметр account убран, п165),
+   @username/+телефон — бот не адресует; журнал исходящих origin=poll,
    media=poll. op_poll_results — аккаунт не подключён — честная
    ошибка; иначе passthrough user_api.poll_results.
 3. user_api.poll_results: разбор ответа GetPollResults — семейство
@@ -266,12 +266,10 @@ rejects = (
     ({'chat': 1, 'question': 'Q', 'options': 'A|B'}, 'массив строк'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B' * 101]},
      'слишком длинный'),
-    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
-      'account': 'user'}, 'только от бота'),
     ({'chat': '@user', 'question': 'Q', 'options': ['A', 'B']},
      'не адресует'),
-    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'], 'quiz': True},
-     'correct_option_ids'),
+    ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
+      'quiz': True}, 'correct_option_ids'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'], 'quiz': True,
       'correct_option_ids': [5]}, 'вне диапазона'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],

@@ -3,8 +3,7 @@
 
 Чистые данные: имена и алиасы тулз (HARNESS_TOOL_NAMES /
 HARNESS_TOOL_OP_ALIAS) и HARNESS_TOOL_SCHEMAS в формате OpenAI
-function calling (_tool/_account_prop). Реэкспорт из agentd.py
-сохранён."""
+function calling (_tool). Реэкспорт из agentd.py сохранён."""
 
 import sys
 
@@ -56,20 +55,6 @@ def _tool(name, desc, props, required=()):
                                         'required': list(required)}}}
 
 
-def _account_prop(extra=''):
-    """Свойство «account» для тулз-отправителей (send/send_media/
-    forward): явный выбор аккаунта-отправителя вместо авто-
-    маршрутизации демоном (§5.2 rev, решение владельца 2026-12-20)."""
-    return {'type': 'string',
-            'enum': ['auto', 'bot', 'user'],
-            'description': ('от чьего имени отправить: auto — демон '
-                            'выбирает сам (бот первый, при его ошибке '
-                            '403/400 — аккаунт владельца); bot — только '
-                            'бот (ошибка финальна, без фолбэка); user — '
-                            'только аккаунт владельца. По умолчанию '
-                            'auto' + extra)}
-
-
 def _shell_tool_schema():
     """Схема шелл-тула платформы (п113, решение владельца
     2026-12-24): имя = имя шелла (Windows powershell / macOS zsh /
@@ -117,7 +102,6 @@ HARNESS_TOOL_SCHEMAS = [
            'reply_to': {'type': 'integer',
                         'description': 'номер сообщения, на которое '
                                        'отвечать (цитата)'},
-           'account': _account_prop(),
            # п119 (решение владельца 2026-12-25): кнопки-опрос —
            # стиль «варианты в тексте, номера в кнопках»
            'buttons': {'type': 'array',
@@ -134,9 +118,12 @@ HARNESS_TOOL_SCHEMAS = [
                                       'варианта — в сообщении, не в '
                                       'кнопке. Не более 10 кнопок; '
                                       'демон сам расставит их по '
-                                      'рядам. Только бот-режим '
-                                      '(account="user" — ошибка; при '
-                                      'auto бот финален). После '
+                                      'рядам. Только для чатов, куда '
+                                      'отправка идёт от бота (чат '
+                                      'назначения от аккаунта '
+                                      'владельца — ошибка: user-'
+                                      'аккаунт нажатия кнопок не '
+                                      'получает). После '
                                       'ответа на опрос (нажатие '
                                       'кнопки или любое сообщение '
                                       'в чате, кроме слэш-команд) '
@@ -157,8 +144,7 @@ HARNESS_TOOL_SCHEMAS = [
            'source': {'type': 'string',
                       'description': 'путь к файлу на компьютере'},
            'caption': {'type': 'string'},
-           'reply_to': {'type': 'integer'},
-           'account': _account_prop()},
+           'reply_to': {'type': 'integer'}},
           ('kind', 'chat', 'source')),
     # п138: нативные опросы (имя инструмента «survey» — решением
     # владельца 2026-12-26; результаты — survey_results через аккаунт)
@@ -330,8 +316,12 @@ HARNESS_TOOL_SCHEMAS = [
           {'to': {'type': 'integer', 'description': 'куда'},
            'from': {'type': 'integer', 'description': 'откуда'},
            'mid': {'type': 'integer'},
-           'mode': {'type': 'string', 'enum': ['forward', 'copy']},
-           'account': _account_prop(' (для mode=copy — только bot)')},
+           'mode': {'type': 'string', 'enum': ['forward', 'copy'],
+                    'description': 'copy — без шапки пересылки; только '
+                                   'от бота (copyMessage — метод Bot '
+                                   'API; чат назначения от аккаунта '
+                                   'владельца — ошибка, перешли '
+                                   'через forward)'}},
           ('to', 'from', 'mid')),
     _tool('export_records', 'Выгрузить все записи чата из inbox',
           {'chat': {'type': 'integer'}}, ('chat',)),

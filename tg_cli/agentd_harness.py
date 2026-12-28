@@ -490,7 +490,32 @@ class HarnessMixin:
                        if str(req.get('mode') or 'forward') == 'copy'
                        else 'Пересылка')
             preview = self._forward_preview(req)
+        # Пометка аккаунта-отправителя (решение владельца
+        # 2026-12-28, п165): «от какого аккаунта будет отправка» —
+        # в карточке подтверждения видно до нажатия
+        acct = self._confirm_account_line(op, req)
+        if acct:
+            preview += f'\nОтправка: {acct}'
         return chat, section, preview
+
+    def _confirm_account_line(self, op, req):
+        """Пометка аккаунта для карточки подтверждения: маршрутизация
+        _send_route по целевому чату (решение владельца 2026-12-28:
+        квитанция на подтверждение содержит пометку от какого
+        аккаунта будет отправка). survey — всегда бот; send_later —
+        очередь отложенной отправки шлёт через Bot API. schedule —
+        отправки здесь нет (задание сработает потом) — None."""
+        if op == 'survey':
+            return 'от бота'
+        if op == 'send_later':
+            return 'от бота (очередь отложенной отправки)'
+        if op not in ('send', 'send_media', 'forward'):
+            return None
+        chat = req.get('chat') if op in ('send', 'send_media') \
+            else req.get('to')
+        if chat is None:
+            return None
+        return self._route_note(self._send_route(chat))
 
     def _harness_confirm_dispatch(self, op, req):
         """Гейт доставочных тулов и постановки задания (п95, решение

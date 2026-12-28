@@ -395,19 +395,23 @@ class OpsAgentMixin:
                 'usage': result.get('usage')}
 
     def op_send(self, req):
-        """op_send: отправка сообщения в чат (команда agent send)."""
+        """op_send: отправка сообщения в чат (команда agent send).
+
+        Аккаунт выбирает демон по чату назначения (_send_route,
+        решение владельца 2026-12-28): чат владельца — от аккаунта,
+        бот-зона — от бота, незнакомый чат — бот первый с фолбэком.
+        Квитанция — поле account (кто реально отправил)."""
         chat = req['chat']
-        account_pref = self._account_pref(req, 'send')
-        # п119: кнопки-опрос — валидация + inline-клавиатура; гейт
-        # бота: user-аккаунт нажатия кнопок не получает, а фолбэк
-        # auto на аккаунт потерял бы клавиатуру — бот финален
+        # п119: кнопки-опрос — валидация + inline-клавиатура; кнопки —
+        # только бот: user-аккаунт нажатия кнопок не получает, а
+        # фолбэк на аккаунт потерял бы клавиатуру — бот финален
         buttons = self._poll_buttons(req)
-        if buttons:
-            if account_pref == 'user':
-                raise CommandError(
-                    'send: кнопки — только от бота (user-аккаунт '
-                    'нажатия кнопок не получает)')
-            account_pref = 'bot'
+        route = self._send_route(chat)
+        if buttons and route == 'user':
+            raise CommandError(
+                'send: кнопки — только от бота; чат назначения уходит '
+                'от аккаунта владельца, а user-аккаунт нажатия кнопок '
+                'не получает')
         # reply_to: плоский параметр схемы тула (модель шлёт плоско)
         # ИЛИ внутри kwargs (CLI --reply-to кладёт туда); API
         # sendMessage его поддерживает (прецедент send_media)
@@ -427,20 +431,25 @@ class OpsAgentMixin:
                 ensure_ascii=False)
         kwargs, need_md = self._md_kwargs(kwargs)
         text = self._md_text(req['text'], need_md)
-        if account_pref == 'bot' and self._user_peer(chat):
-            raise CommandError(
-                'send: получатель @username/+телефон — так бот не '
-                'адресует; нужен аккаунт владельца (account="user")')
-        if self._user_peer(chat):
-            # @username/+телефон — Bot API так не адресует: аккаунт
+        if route == 'user':
+            # зона аккаунта владельца (@username/+телефон Bot API так
+            # не адресует; чат владельца с кем-либо)
             uapi = self._route_user_api()
             if uapi is None:
+                why = ('получатель @username/+телефон — так бот не '
+                       'адресует' if self._user_peer(chat)
+                       else 'чат назначения — не из бот-зоны')
                 raise CommandError(
-                    'send: получатель @username/+телефон — только от '
-                    'аккаунта владельца; user-клиент не подключён '
-                    '(agent status → user_login)')
+                    f'send: {why}; отправка только от аккаунта '
+                    'владельца; user-клиент не подключён (agent '
+                    'status → user_login)')
             msg = uapi.send_message(chat, text, **kwargs)
             account = 'user'
+        elif buttons:
+            # кнопки — бот финален: фолбэк на аккаунт потерял бы
+            # клавиатуру
+            msg = self.api.send_message(chat, text, **kwargs)
+            account = 'bot'
         else:
             msg, account = self._bot_else_user(
                 'send',
@@ -448,7 +457,7 @@ class OpsAgentMixin:
                 # UserApi: parse_mode 'HTML' маппится, лишние kwargs
                 # (reply_markup и пр.) поглощаются — без кнопок
                 lambda u: u.send_message(chat, text, **kwargs),
-                chat=chat, account_pref=account_pref)
+                chat=chat)
         self._mark_sent()
         self._log_sent(chat, msg, req['text'], 'send',
                        SentExtra(reply_to=kwargs.get('reply_to'),
@@ -479,28 +488,25 @@ class OpsAgentMixin:
         Параметры: mode (forward|copy), to — куда, from — откуда,
         mid — номер сообщения-источника.
 
-        Авто-маршрутизация (§5.2 rev): forward — бот первый, 400/403
-        (нет доступа/прав) — фолбэк на аккаунт владельца; to —
-        @username/+телефон — сразу аккаунт (Bot API так не адресует).
-        copy — только бот: copyMessage это метод Bot API, у аккаунта
-        аналога нет (UserApi.copy_message честно отказывает), поэтому
-        username/телефон-получатель для copy — ошибка без попыток.
+        Аккаунт выбирает демон по чату назначения (_send_route,
+        решение владельца 2026-12-28): forward — бот-зона от бота,
+        зона аккаунта — от аккаунта, незнакомый чат — бот первый с
+        фолбэком по _bot_cannot. copy — только бот: copyMessage это
+        метод Bot API, у аккаунта аналога нет; to — чат зоны аккаунта
+        (или @username/+телефон) для copy — ошибка без попыток.
         """
         mode = str(req.get('mode') or 'forward')
         to, frm, mid = req.get('to'), req.get('from'), req.get('mid')
         if to is None or frm is None or mid is None:
             raise CommandError('forward: нужны to (куда), from (откуда), '
                                'mid (номер сообщения)')
-        account_pref = self._account_pref(req, 'forward')
-        if account_pref == 'bot' and self._user_peer(to):
+        route = self._send_route(to)
+        if mode == 'copy' and route == 'user':
             raise CommandError(
-                'forward: получатель @username/+телефон — так бот не '
-                'адресует; нужен аккаунт владельца (account="user")')
-        if mode == 'copy' and account_pref == 'user':
-            raise CommandError(
-                'forward copy: copyMessage — метод Bot API; у аккаунта '
-                'владельца аналога нет — mode=forward или account=bot')
-        if self._user_peer(to):
+                'forward copy: copyMessage — метод Bot API; чат '
+                'назначения уходит от аккаунта владельца, у которого '
+                'аналога нет — mode=forward')
+        if route == 'user':
             if mode == 'copy':
                 raise CommandError(
                     'forward copy: получатель @username/+телефон — '
@@ -508,10 +514,13 @@ class OpsAgentMixin:
                     'перешли через forward')
             uapi = self._route_user_api()
             if uapi is None:
+                why = ('получатель @username/+телефон — так бот не '
+                       'адресует' if self._user_peer(to)
+                       else 'чат назначения — не из бот-зоны')
                 raise CommandError(
-                    'forward: получатель @username/+телефон — только от '
-                    'аккаунта владельца; user-клиент не подключён '
-                    '(agent status → user_login)')
+                    f'forward: {why}; отправка только от аккаунта '
+                    'владельца; user-клиент не подключён (agent '
+                    'status → user_login)')
             resp = uapi.forward_message(frm, to, mid)
             account = 'user'
         else:
@@ -524,8 +533,7 @@ class OpsAgentMixin:
                 return u.forward_message(frm, to, mid)
 
             resp, account = self._bot_else_user('forward', bot_call,
-                                                user_call, chat=to,
-                                                account_pref=account_pref)
+                                                user_call, chat=to)
         resp = resp if isinstance(resp, dict) else {}
         self._log_sent(to, resp, f'({mode} {frm}:{mid})', 'forward',
                        SentExtra(account=account))
@@ -734,7 +742,10 @@ class OpsAgentMixin:
         return {'chat_id': chat, 'action': 'typing'}
 
     def op_send_media(self, req):
-        """op_send_media: отправка медиа-сообщения (kind — тип медиа)."""
+        """op_send_media: отправка медиа-сообщения (kind — тип медиа).
+
+        Аккаунт выбирает демон по чату назначения (_send_route,
+        решение владельца 2026-12-28): как у op_send."""
         kind = req.get('kind')
         chat = req['chat']
         src = req['source']
@@ -746,7 +757,7 @@ class OpsAgentMixin:
         # остался бы plain (как и было); честнее не заявлять разметку
         if kind not in ('photo', 'document', 'voice', 'sticker'):
             raise CommandError(f'неизвестный тип медиа: {kind!r}')
-        account_pref = self._account_pref(req, 'send_media')
+        route = self._send_route(chat)
 
         def bot_call():
             if kind == 'photo':
@@ -769,23 +780,22 @@ class OpsAgentMixin:
                 return u.send_voice(chat, src, caption, reply_id, silent)
             return u.send_sticker(chat, src, reply_id, silent)
 
-        if account_pref == 'bot' and self._user_peer(chat):
-            raise CommandError(
-                'send_media: получатель @username/+телефон — так бот не '
-                'адресует; нужен аккаунт владельца (account="user")')
-        if self._user_peer(chat):
-            # @username/+телефон — Bot API так не адресует: аккаунт
+        if route == 'user':
+            # зона аккаунта владельца (@username/+телефон Bot API так
+            # не адресует; чат владельца с кем-либо)
             uapi = self._route_user_api()
             if uapi is None:
+                why = ('получатель @username/+телефон — так бот не '
+                       'адресует' if self._user_peer(chat)
+                       else 'чат назначения — не из бот-зоны')
                 raise CommandError(
-                    'send_media: получатель @username/+телефон — только '
-                    'от аккаунта владельца; user-клиент не подключён '
-                    '(agent status → user_login)')
+                    f'send_media: {why}; отправка только от аккаунта '
+                    'владельца; user-клиент не подключён (agent '
+                    'status → user_login)')
             msg, account = user_call(uapi), 'user'
         else:
             msg, account = self._bot_else_user(
-                'send_media', bot_call, user_call, chat=chat,
-                account_pref=account_pref)
+                'send_media', bot_call, user_call, chat=chat)
         self._mark_sent()
         self._log_sent(chat, msg, caption or f'[{kind}]', 'media',
                        SentExtra(reply_to=reply_id, media=kind,

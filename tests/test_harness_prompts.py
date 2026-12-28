@@ -68,12 +68,16 @@ check('админ-промпт: обычный финал — текст, дем
       '(п85, решение владельца 2026-12-21)',
       'delivered to the chat automatically' in SYSTEM_PROMPT_ADMIN
       and 'no send call needed' in SYSTEM_PROMPT_ADMIN)
-check('админ-промпт: send — для контроля (чат/цитата/account/'
-      'квитанция) (п85)',
+check('админ-промпт: send — для контроля (чат/цитата/квитанция) (п85)',
       'another chat' in SYSTEM_PROMPT_ADMIN
       and 'reply_to' in SYSTEM_PROMPT_ADMIN
-      and 'specific account' in SYSTEM_PROMPT_ADMIN
-      and 'receipt' in SYSTEM_PROMPT_ADMIN)
+      and 'receipt' in SYSTEM_PROMPT_ADMIN
+      and 'specific account' not in SYSTEM_PROMPT_ADMIN)
+check('админ-промпт: аккаунт выбирает демон по чату назначения — '
+      'параметра account нет (п165, решение владельца 2026-12-28)',
+      'choose the sender account automatically' in SYSTEM_PROMPT_ADMIN
+      and 'there is no "account" parameter' in SYSTEM_PROMPT_ADMIN
+      and 'Отправка:' in SYSTEM_PROMPT_ADMIN)
 check('п85: старой формулировки «финал НЕ доставляется» больше нет',
       'NOT delivered to the chat' not in SYSTEM_PROMPT_ADMIN
       and 'send the final result through the send tool' not in

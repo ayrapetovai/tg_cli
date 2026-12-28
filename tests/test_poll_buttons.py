@@ -223,11 +223,10 @@ d.op_send({'chat': '123', 'text': 'без кнопок'})
 check('op_send: без buttons — без reply_markup',
       not api.sent[-1][2].get('reply_markup'))
 try:
-    d.op_send({'chat': '123', 'text': 'q', 'buttons': ['1'],
-               'account': 'user'})
-    check('op_send: account=user + кнопки — ошибка', False)
+    d.op_send({'chat': '-100', 'text': 'q', 'buttons': ['1']})
+    check('op_send: кнопки в чат зоны аккаунта — ошибка', False)
 except CommandError as e:
-    check('op_send: account=user + кнопки — ошибка',
+    check('op_send: кнопки в чат зоны аккаунта — ошибка',
           'только от бота' in str(e))
 try:
     d.op_send({'chat': '123', 'text': 'q', 'buttons': ['1'],
@@ -244,21 +243,22 @@ except CommandError:
     check('op_send: @username + кнопки — ошибка (бот не адресует)',
           True)
 
-# кнопки форсируют бота: авто-маршрутизация не уходит на аккаунт
+# кнопки идут напрямую через Bot API: _bot_else_user не дёргается —
+# фолбэк на аккаунт потерял бы клавиатуру (п119 + п165)
 captured = {}
 
 
 def fake_route(tool, bot_call, user_call, chat=None, account_pref=None):
-    captured['pref'] = account_pref
+    captured['called'] = True
     return {'message_id': 7, 'text': 'ok'}, 'bot'
 
 
 d2, api2 = make_daemon()
 d2._bot_else_user = fake_route
-d2.op_send({'chat': '123', 'text': 'q', 'buttons': ['1']})
-check('op_send: кнопки форсируют account_pref=bot (без фолбэка '
-      'на аккаунт)',
-      captured.get('pref') == 'bot')
+r2b = d2.op_send({'chat': '123', 'text': 'q', 'buttons': ['1']})
+check('op_send: кнопки — прямой вызов бота (_bot_else_user не вызван)',
+      not captured.get('called') and r2b['account'] == 'bot'
+      and api2.sent[-1][0] == '123')
 
 # реестр: потолок — старые записи вытесняются
 d3, api3 = make_daemon()

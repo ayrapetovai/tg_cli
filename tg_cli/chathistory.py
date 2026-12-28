@@ -531,6 +531,33 @@ class ChatHistoryStore(CleanupMixin):
         except (sqlite3.Error, OSError, ValueError, TypeError):
             return False
 
+    def sides(self, chat_id):
+        """(bot_side, mirror_side): есть ли в истории записи двух
+        видов — бот-вида (без маркера account) и зеркальные
+        user-чата (account='user'). Нужно маршрутизации отправки
+        (решение владельца 2026-12-28, п165): чат бота с человеком
+        vs чат владельца с кем-либо. Ошибка/режим ОЗУ —
+        (False, False): демон скажет «не знаю» честно."""
+        if not self._path or chat_id is None:
+            return (False, False)
+        try:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    'SELECT MAX(CASE WHEN json_extract(record, '
+                    '\'$.account\') IS NULL THEN 1 ELSE 0 END), '
+                    'MAX(CASE WHEN json_extract(record, '
+                    '\'$.account\') = \'user\' THEN 1 ELSE 0 END) '
+                    'FROM chat_history WHERE chat_id = ?',
+                    (str(chat_id),)).fetchone()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            return (False, False)
+        if not row:
+            return (False, False)
+        return (bool(row[0]), bool(row[1]))
+
     # ---- метка удаления --------------------------------------------------------
 
     def mark_deleted(self, chat_id, message_id, when=None):

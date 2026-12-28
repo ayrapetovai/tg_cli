@@ -1,17 +1,24 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты авто-маршрутизации тулз (USER_ASISTANCE.md §5.2 rev,
-решение владельца 2026-12-20): одни и те же тулзы для одних и тех же
-действий — аккаунт выбирает демон.
+"""Юнит-тесты маршрутизации тулз (USER_ASISTANCE.md §5.2 rev + п165,
+решение владельца 2026-12-28): одни и те же тулзы для одних и тех же
+действий — аккаунт выбирает демон ВНУТРИ инструмента по чату
+назначения (параметр «account» у тулз УБРАН).
 
-Правила: бот — всегда первый; фолбэк на аккаунт владельца — только
-при ТОЧНЫХ ошибках бота (403/400 — действие не выполнено, повтор
+Правила п165: чат владельца с кем-либо (зеркальные user-записи) — от
+аккаунта владельца; чат бота с другим человеком (бот-записи есть, у
+владельца такого чата нет), личка бота с владельцем и группы, куда
+бот добавлен — от бота; демон о чате ничего не знает — старая
+авто-маршрутизация (бот первый). Фолбэк на аккаунт — только при
+ТОЧНЫХ ошибках бота (403/400 — действие не выполнено, повтор
 безопасен); сеть/таймаут/429 — фолбэка нет (риск двойной отправки);
 @username/+телефон — предмаршрутизация на аккаунт (Bot API так не
 адресует); клиент не подключён — честная ошибка. Квитанция — поле
-account; аудит — journal.log; журнал sent — метка account.
+account; карточка подтверждения — пометка «Отправка: ...» (_route_note);
+аудит — journal.log; журнал sent — метка account.
 
-Покрытие: _bot_cannot (классификация), send/send_media (бот-первым,
-фолбэк, предмаршрутизация), edit/delete/react/pin/unpin/forward,
+Покрытие: _bot_cannot (классификация), _send_route (зоны чата по
+сторонам стора), send/send_media (бот-первым, фолбэк,
+предмаршрутизация), edit/delete/react/pin/unpin/forward,
 chats (стор + диалоги аккаунта), chat_history (live-ветка,
 подсказка при нуле),
 UserApi/MockUserApi.get_dialogs, авторство исходящих от аккаунта
@@ -204,12 +211,15 @@ class FakeUser:
 
 class FakeStore:
     """chathistory: search — заготовленные строки; record — captura
-    исходящих записей; mark_deleted — журнал удалений."""
+    исходящих записей; mark_deleted — журнал удалений; sides — зоны
+    чата для маршрутизации (sides_map: chat_id → (bot, mirror);
+    нет записи — (False, False))."""
 
-    def __init__(self, rows=None):
+    def __init__(self, rows=None, sides_map=None):
         self.rows = list(rows or [])
         self.records = []
         self.deleted = []
+        self.sides_map = dict(sides_map or {})
 
     def search(self, filt=None, extra=None, limit=50):
         return list(self.rows)
@@ -219,6 +229,9 @@ class FakeStore:
 
     def mark_deleted(self, chat, mid):
         self.deleted.append((chat, mid))
+
+    def sides(self, chat_id):
+        return self.sides_map.get(str(chat_id), (False, False))
 
 
 class _LogCap(logging.Handler):
@@ -243,7 +256,7 @@ _LOG.addHandler(_LOGCAP)
 
 
 def make_daemon(bot=None, user=None, user_state='disabled', inbox=None,
-                cursor=0, store=None):
+                cursor=0, store=None, owner_id=None):
     """Голый демон (__new__ — паттерн test_agentd/test_scheduler):
     только атрибуты, которые трогает маршрутизация."""
     d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
@@ -257,6 +270,7 @@ def make_daemon(bot=None, user=None, user_state='disabled', inbox=None,
     d._inbox.cursor = cursor
     d._store.sent_log = deque(maxlen=agentd.SENT_LOG_CAP)
     d._store._chathistory = store
+    d._run.owner_id = owner_id
     d.cfg = SimpleNamespace(send_md=True)
     d._core._bot_me = {'id': 555000, 'first_name': 'ТестБот'}
     d.log = _LOG
@@ -640,88 +654,116 @@ check('MockUserApi.get_dialogs: демо-диалоги',
       and m.get_dialogs(limit=1)[0]['unread'] == 2)
 
 
-# 11. параметр account тулз-отправителей (v1.48.120) -------------------------------
+# 11. Внутренний выбор аккаунта по чату назначения (п165,
+#     решение владельца 2026-12-28: параметр account УБРАН) ---------
 
 _schemas = {t['function']['name']: t['function']['parameters']['properties']
             for t in agentd.HARNESS_TOOL_SCHEMAS}
-check('схема: account есть у send/send_media/forward',
-      all('account' in _schemas.get(n, {})
+check('схема: account больше нет у send/send_media/forward',
+      all('account' not in _schemas.get(n, {})
           for n in ('send', 'send_media', 'forward')))
-check('схема: account — enum auto/bot/user',
-      _schemas['send']['account']['enum'] == ['auto', 'bot', 'user'])
 
-d = make_daemon(user=FakeUser(), user_state='connected')
-r = d.op_send({'chat': 42, 'text': 'привет', 'account': 'bot'})
-check('send account=bot: бот, account=bot',
+# Личка бота с владельцем — от бота
+d = make_daemon(user=FakeUser(), user_state='connected', owner_id=42)
+r = d.op_send({'chat': 42, 'text': 'привет'})
+check('маршрут: личка владельца — от бота',
       d.api.calls[-1][0] == 'send_message' and r['account'] == 'bot'
       and not d._user.user_api.calls)
+
+# Группы: бот состоит — от бота; не состоит — от аккаунта
+store = FakeStore(sides_map={'-1001111': (True, True),    # бот состоит
+                             '-1002222': (False, True)})  # бота нет
+d = make_daemon(user=FakeUser(), user_state='connected', store=store)
+r = d.op_send({'chat': -1001111, 'text': 'в группу'})
+check('маршрут: группа, куда бот добавлен — от бота',
+      d.api.calls[-1][0] == 'send_message' and r['account'] == 'bot')
+r = d.op_send({'chat': -1002222, 'text': 'в группу'})
+check('маршрут: группа не из бот-зоны — от аккаунта',
+      r['account'] == 'user'
+      and d._user.user_api.calls[-1][0] == 'send_message')
+
+# Личный чат: чат владельца приоритетнее чата бота (Prince-кейс:
+# одно число — два разговора: бот↔Принц и владелец↔Принц)
+store = FakeStore(sides_map={'555': (True, True),     # оба знают
+                             '666': (True, False),    # только бот
+                             '777': (False, False)})  # демон не знает
+d = make_daemon(user=FakeUser(), user_state='connected', store=store)
+r = d.op_send({'chat': 555, 'text': 'Принцу'})
+check('маршрут: чат владельца с человеком — от аккаунта (приоритет '
+      'над чатом бота)',
+      r['account'] == 'user'
+      and d._user.user_api.calls[-1][0] == 'send_message')
+r = d.op_send({'chat': 666, 'text': 'незнакомцу'})
+check('маршрут: чат бота с человеком (у владельца нет) — от бота',
+      r['account'] == 'bot' and d.api.calls[-1][0] == 'send_message')
+r = d.op_send({'chat': 777, 'text': 'незнакомый чат'})
+check('маршрут: демон о чате не знает — бот первый (auto)',
+      r['account'] == 'bot')
 d.api.exc_queue = [TelegramError('Forbidden', 403)]
-n_user = len(d._user.user_api.calls)
-try:
-    d.op_send({'chat': 42, 'text': 'привет', 'account': 'bot'})
-    check('send account=bot: 403 — ошибка наверх, БЕЗ фолбэка', False)
-except TelegramError:
-    check('send account=bot: 403 — ошибка наверх, БЕЗ фолбэка',
-          len(d._user.user_api.calls) == n_user)
-d.api.exc_queue = []
-
-d2 = make_daemon(user=FakeUser(), user_state='connected')
-r = d2.op_send({'chat': 42, 'text': 'привет', 'account': 'user'})
-check('send account=user: аккаунт сразу (бот не дёргался)',
-      not d2.api.calls
-      and d2._user.user_api.calls[0] == ('send_message', 42, 'привет')
-      and r['account'] == 'user')
-
-d3 = make_daemon(user=None, user_state='disabled')
-try:
-    d3.op_send({'chat': 42, 'text': 'привет', 'account': 'user'})
-    check('send account=user без клиента — честная ошибка', False)
-except agentd.CommandError as e:
-    check('send account=user без клиента — честная ошибка',
-          'не подключён' in str(e))
-
-d4 = make_daemon(user=FakeUser(), user_state='connected')
-try:
-    d4.op_send({'chat': '@someone', 'text': 'привет', 'account': 'bot'})
-    check('send account=bot + @username — ошибка', False)
-except agentd.CommandError as e:
-    check('send account=bot + @username — ошибка', '@username' in str(e))
-
-d5 = make_daemon(user=FakeUser(), user_state='connected')
-r = d5.op_send({'chat': 42, 'text': 'привет', 'account': 'auto'})
-check('send account=auto: как раньше (бот первый)', r['account'] == 'bot')
-d5.api.exc_queue = [TelegramError('Forbidden', 403)]
-r = d5.op_send({'chat': 42, 'text': 'привет'})
-check('send без account: фолбэк на аккаунт (auto по умолчанию)',
+r = d.op_send({'chat': 777, 'text': 'незнакомый чат'})
+check('маршрут: auto — 403 бота фолбэк на аккаунт (как §5.2)',
       r['account'] == 'user')
 
-d6 = make_daemon(user=FakeUser(), user_state='connected')
+# Зона аккаунта без клиента — честная ошибка
+d = make_daemon(user=None, user_state='disabled', store=store)
 try:
-    d6.op_send({'chat': 42, 'text': 'привет', 'account': 'сервер'})
-    check('send account=неверное значение — ошибка', False)
+    d.op_send({'chat': 555, 'text': 'Принцу'})
+    check('маршрут: зона аккаунта без клиента — честная ошибка', False)
 except agentd.CommandError as e:
-    check('send account=неверное значение — ошибка', 'account' in str(e))
+    check('маршрут: зона аккаунта без клиента — честная ошибка',
+          'не подключён' in str(e))
 
-d7 = make_daemon(user=FakeUser(), user_state='connected')
-r = d7.op_send_media({'kind': 'photo', 'chat': 42, 'source': '/tmp/a.jpg',
-                      'account': 'user'})
-check('send_media account=user: аккаунт (бот не дёргался)',
-      not d7.api.calls and r['account'] == 'user'
-      and d7._user.user_api.calls[-1][0] == 'send_photo')
-
-d8 = make_daemon(user=FakeUser(), user_state='connected')
-r = d8.op_forward({'mode': 'forward', 'to': 43, 'from': 42, 'mid': 5,
-                   'account': 'user'})
-check('forward account=user: аккаунт (бот не дёргался)',
-      not d8.api.calls and r['account'] == 'user'
-      and d8._user.user_api.calls[-1] == ('forward_message', 42, 43, 5))
+# send_media/forward — та же маршрутизация
+d = make_daemon(user=FakeUser(), user_state='connected', store=store)
+r = d.op_send_media({'kind': 'photo', 'chat': 555,
+                     'source': '/tmp/a.jpg'})
+check('send_media: чат владельца — от аккаунта',
+      r['account'] == 'user'
+      and d._user.user_api.calls[-1][0] == 'send_photo')
+r = d.op_send_media({'kind': 'photo', 'chat': 666,
+                     'source': '/tmp/a.jpg'})
+check('send_media: чат бота — от бота',
+      r['account'] == 'bot' and d.api.calls[-1][0] == 'send_photo')
+r = d.op_forward({'mode': 'forward', 'to': 555, 'from': 666, 'mid': 5})
+check('forward: чат владельца — от аккаунта',
+      r['account'] == 'user'
+      and d._user.user_api.calls[-1] == ('forward_message', 666, 555, 5))
 try:
-    d8.op_forward({'mode': 'copy', 'to': 43, 'from': 42, 'mid': 5,
-                   'account': 'user'})
-    check('forward copy + account=user — ошибка (copy только бот)', False)
+    d.op_forward({'mode': 'copy', 'to': 555, 'from': 666, 'mid': 5})
+    check('forward copy: чат зоны аккаунта — ошибка (copy только бот)',
+          False)
 except agentd.CommandError as e:
-    check('forward copy + account=user — ошибка (copy только бот)',
+    check('forward copy: чат зоны аккаунта — ошибка (copy только бот)',
           'copyMessage' in str(e))
+
+# Кнопки: зона аккаунта — ошибка; бот-зона — отправка ботом
+try:
+    d.op_send({'chat': 555, 'text': '1) Да', 'buttons': ['1']})
+    check('send: кнопки в чат зоны аккаунта — ошибка', False)
+except agentd.CommandError as e:
+    check('send: кнопки в чат зоны аккаунта — ошибка',
+          'только от бота' in str(e))
+r = d.op_send({'chat': 666, 'text': '1) Да 2) Нет',
+               'buttons': ['1', '2']})
+check('send: кнопки в чат бота — отправлено ботом',
+      r['account'] == 'bot' and d.api.calls[-1][0] == 'send_message')
+
+# Фолбэк-страховка бот-зоны: бот выбит из группы (400) — аккаунт
+d = make_daemon(user=FakeUser(), user_state='connected',
+                store=FakeStore(sides_map={'-1003333': (True, False)}))
+d.api.exc_queue = [TelegramError('Bad Request: chat not found', 400)]
+r = d.op_send({'chat': -1003333, 'text': 'проверка'})
+check('маршрут: бот-зона, бот не может (400) — фолбэк на аккаунт',
+      r['account'] == 'user')
+
+# Пометка аккаунта в карточке подтверждения (_route_note)
+check('пометка: бот — «от бота»',
+      agentd.AgentDaemon._route_note('bot') == 'от бота')
+check('пометка: аккаунт — «от аккаунта владельца»',
+      agentd.AgentDaemon._route_note('user')
+      == 'от аккаунта владельца')
+check('пометка: auto — бот первый с фолбэком',
+      'при недоступности' in agentd.AgentDaemon._route_note('auto'))
 
 
 # --- итог ------------------------------------------------------------------------

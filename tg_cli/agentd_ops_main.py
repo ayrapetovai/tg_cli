@@ -328,13 +328,19 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         кортежа _md_kwargs)."""
         return md_to_html(text) if need_md else text
 
-    # ---- авто-маршрутизация: бот → аккаунт владельца -------------------------
+    # ---- авто-маршрутизация: выбор аккаунта демоном ---------------------------
     # Решение владельца 2026-12-20 (USER_ASISTANCE.md §5.2 rev): одни и
     # те же тулзы для одних и тех же действий — аккаунт выбирает демон.
-    # Бот — всегда первый; фолбэк на аккаунт — только когда бот ТОЧНО не
-    # может выполнить действие (_bot_cannot: 400/403 — сообщение не
-    # отправлено, повтор безопасен). Сеть/таймаут/429 — фолбэка нет
-    # (состояние неизвестно — риск двойной отправки).
+    # Решение владельца 2026-12-28 (п165): параметр «account» у тулз
+    # УБРАН — аккаунт выбирается внутри инструмента по чату назначения:
+    # чат владельца с кем-либо (зеркальные записи user-вида) — от
+    # аккаунта владельца; чат бота с другим человеком (бот-записи есть,
+    # у владельца такого чата нет), личка бота с владельцем и группы,
+    # куда бот добавлен — от бота. Знакомых чатов нет — старая
+    # авто-маршрутизация (бот первый). Фолбэк на аккаунт — только когда
+    # бот ТОЧНО не может выполнить действие (_bot_cannot: 400/403 —
+    # сообщение не отправлено, повтор безопасен). Сеть/таймаут/429 —
+    # фолбэка нет (состояние неизвестно — риск двойной отправки).
 
     def _route_user_api(self):
         """User-клиент для фолбэка: подключён → UserApi; иначе None."""
@@ -344,41 +350,66 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
             return api
         return None
 
-    @staticmethod
-    def _account_pref(req, tool):
-        """Параметр «account» тула → 'bot'|'user'|None (None — auto,
-        авто-маршрутизация демоном). Неверное значение — CommandError
-        (§5.2 rev, решение владельца 2026-12-20)."""
-        pref = req.get('account')
-        if pref is None:
-            return None
-        pref = str(pref).strip().lower()
-        if pref in ('', 'auto'):
-            return None
-        if pref in ('bot', 'user'):
-            return pref
-        raise CommandError(f'{tool}: account должен быть "auto", "bot" '
-                           f'или "user" (получено {pref!r})')
+    def _send_route(self, chat):
+        """Внутренний выбор аккаунта-отправителя по чату назначения
+        (решение владельца 2026-12-28, п165). Возвращает:
+        'bot' — бот-зона (личка бота с владельцем; чат бота с другим
+        человеком; группа/канал, куда бот добавлен); 'user' — зона
+        аккаунта владельца (чат владельца с кем-либо; группа не из
+        бот-зоны; @username/+телефон — Bot API так не адресует);
+        'auto' — демон о чате ничего не знает (старая схема: бот
+        первый, фолбэк по _bot_cannot). Знание о чате — стор истории:
+        бот-записи (без маркера account) vs зеркальные user-записи
+        (account='user'); чат владельца приоритетнее чата бота
+        (Prince-кейс: одно число — два разговора)."""
+        if self._user_peer(chat):
+            return 'user'
+        try:
+            cid = int(str(chat).strip())
+        except (TypeError, ValueError):
+            return 'user'
+        owner = getattr(self._run, 'owner_id', None)
+        if owner is not None:
+            try:
+                if cid == int(str(owner).strip()):
+                    return 'bot'      # личка бота с владельцем
+            except (TypeError, ValueError):
+                pass
+        ch = getattr(self._store, '_chathistory', None)
+        bot_side, mirror_side = (ch.sides(cid) if ch is not None
+                                 else (False, False))
+        if cid < 0:
+            # группа/канал: бот состоит (бот-записи есть) — от бота;
+            # нет — не из бот-зоны, от аккаунта
+            return 'bot' if bot_side else 'user'
+        # личный чат: чат владельца (зеркало) — от аккаунта; чат бота
+        # с человеком — от бота; демон о чате не знает — auto
+        if mirror_side:
+            return 'user'
+        return 'bot' if bot_side else 'auto'
 
-    def _bot_else_user(self, tool, bot_call, user_call, chat=None,
-                       account_pref=None):
+    @staticmethod
+    def _route_note(route):
+        """Пометка аккаунта для карточки подтверждения (решение
+        владельца 2026-12-28: «квитанция на подтверждение должна
+        содержать пометку от какого аккаунта будет отправка»)."""
+        if route == 'bot':
+            return 'от бота'
+        if route == 'user':
+            return 'от аккаунта владельца'
+        return 'от бота (при недоступности бота — от аккаунта ' \
+               'владельца)'
+
+    def _bot_else_user(self, tool, bot_call, user_call, chat=None):
         """Бот-первым + фолбэк на аккаунт владельца. Возврат:
         (результат, account: 'bot'|'user').
 
         bot_call() — вызов Bot API; user_call(uapi) — вызов UserApi.
-        account_pref (§5.2 rev): 'user' — только аккаунт (не подключён
-        — честная ошибка); 'bot' — только бот (ошибка финальна, без
-        фолбэка); None/'auto' — бот первый, фолбэк по _bot_cannot.
-        Аудит — logs.jsonl."""
-        if account_pref == 'user':
-            uapi = self._route_user_api()
-            if uapi is None:
-                raise CommandError(
-                    f'{tool}: только от аккаунта владельца; user-клиент '
-                    'не подключён (agent status → user_login)')
-            return user_call(uapi), 'user'
-        if account_pref == 'bot':
-            return bot_call(), 'bot'
+        Бот первый; фолбэк по _bot_cannot (400/403 — действие не
+        выполнено, повтор безопасен); сеть/таймаут/429 — фолбэка нет
+        (состояние неизвестно). Выбор «бот или аккаунт» по чату —
+        _send_route (решение владельца 2026-12-28). Аудит —
+        logs.jsonl."""
         try:
             return bot_call(), 'bot'
         except TelegramError as e:
@@ -680,11 +711,6 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
         имени аккаунта владельца — v2, не реализована) и только id
         чата (@username/+телефон — так бот не адресует). Перенос
         дословный из op_send_poll."""
-        account_pref = self._account_pref(req, 'send_poll')
-        if account_pref == 'user':
-            raise CommandError(
-                'send_poll: опросы — только от бота (отправка от имени '
-                'аккаунта владельца не реализована)')
         chat = req['chat']
         if self._user_peer(chat):
             raise CommandError(
