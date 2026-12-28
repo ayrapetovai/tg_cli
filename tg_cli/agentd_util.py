@@ -33,7 +33,8 @@ SENT_TEXT_CAP = 200
 # origin — путь отправки: значение записи журнала и фильтр op_sent
 # (неизвестный origin — ошибка с перечнем допустимых)
 SENT_ORIGINS = frozenset({'send', 'media', 'answer', 'schedule',
-                          'queue', 'edit', 'forward', 'poll'})
+                          'queue', 'edit', 'forward', 'poll',
+                          'postponed'})
 
 # Потолок диалогов аккаунта в туле chats (защита от тяжёлой выдачи:
 # модель просит список, а не всю историю аккаунта)
@@ -60,6 +61,14 @@ CONTACTS_LIMIT_CAP = 200          # жёсткий потолок limit
 # (Telethon get_participants пагинированный); потолок как у contacts
 CHAT_MEMBERS_LIMIT_DEFAULT = 20   # участников по умолчанию
 CHAT_MEMBERS_LIMIT_CAP = 200      # жёсткий потолок limit
+
+# Отложенная отправка — тул postponed_send (п167, решение владельца
+# 2026-12-28): guards времени. Минимум запаса — сервер Telegram
+# отклоняет слишком близкое время (SCHEDULE_DATE_INVALID); потолок
+# горизонта — лимит планировщика Telegram (~366 суток). Точные
+# значения сверяются живьём.
+POSTPONED_MIN_LEAD_SEC = 30       # минимальный запас времени, сек
+POSTPONED_MAX_HORIZON_SEC = 366 * 86400   # потолок горизонта
 
 
 def _contact_norm(s):

@@ -1151,7 +1151,8 @@ names19 = [t['function']['name'] for t in agentd.HARNESS_TOOL_SCHEMAS]
 assert 'sent' in names19, names19
 assert 'sent' in agentd.BATCH_OPS
 assert agentd.SENT_ORIGINS == {'send', 'media', 'answer', 'schedule',
-                               'queue', 'edit', 'forward', 'poll'}
+                               'queue', 'edit', 'forward', 'poll',
+                               'postponed'}
 sch19 = [t for t in agentd.HARNESS_TOOL_SCHEMAS
          if t['function']['name'] == 'sent'][0]
 assert set(sch19['function']['parameters']['properties']['origin']

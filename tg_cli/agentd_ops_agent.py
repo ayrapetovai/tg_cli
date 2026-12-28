@@ -1,9 +1,10 @@
-"""Оперативные op_*-операции демона: статусы, диагностика,
-отправка, расписание (OpsAgentMixin).
+"""Оперативные op_*-операции демона: статусы, диагностика, опрос/
+ожидание, ask, закрепления, chat_info, расписание (OpsAgentMixin).
 
 Перенос дословно из agentd_ops.py (п152, C0302 — размер
-модуля); ре-экспорт через фасад agentd_ops.py."""
-import json
+модуля); ре-экспорт через фасад agentd_ops.py. п167 (R0904 —
+потолок методов миксина): send-операции вынесены в
+agentd_ops_send.py (SendOpsMixin)."""
 import os
 import threading
 import time
@@ -11,7 +12,6 @@ from pathlib import Path
 
 from .api import TelegramError
 from .commands import CommandError, default_download_dir
-from .agentd_interaction import SentExtra
 from .agentd_updates import _agent_msg
 from .agentd_util import (ASK_TIMEOUT_DEFAULT, ASK_TIMEOUT_MAX,
                           BATCH_CAP, BATCH_OPS, RAW_RING,
@@ -50,7 +50,8 @@ def _chat_info_view(data, account):
 
 
 class OpsAgentMixin:
-    """Оперативные op_*-операции: статусы, диагностика, отправка, расписание.
+    """Оперативные op_*-операции: статусы, диагностика, закрепления,
+    chat_info, расписание (send-операции — SendOpsMixin, п167).
 
     Перенос из OpsMixin (R0904 — п150); приватные хелперы — в OpsMixin."""
 
@@ -398,154 +399,6 @@ class OpsAgentMixin:
                 'iterations': result.get('iterations'),
                 'usage': result.get('usage')}
 
-    def op_send(self, req):
-        """op_send: отправка сообщения в чат (команда agent send).
-
-        Аккаунт выбирает демон по чату назначения (_send_route,
-        решение владельца 2026-12-28): чат владельца — от аккаунта,
-        бот-зона — от бота, незнакомый чат — бот первый с фолбэком.
-        Квитанция — поле account (кто реально отправил)."""
-        chat = req['chat']
-        # п119: кнопки-опрос — валидация + inline-клавиатура; кнопки —
-        # только бот: user-аккаунт нажатия кнопок не получает, а
-        # фолбэк на аккаунт потерял бы клавиатуру — бот финален
-        buttons = self._poll_buttons(req)
-        route = self._send_route(chat)
-        if buttons and route == 'user':
-            raise CommandError(
-                'send: кнопки — только от бота; чат назначения уходит '
-                'от аккаунта владельца, а user-аккаунт нажатия кнопок '
-                'не получает')
-        # reply_to: плоский параметр схемы тула (модель шлёт плоско)
-        # ИЛИ внутри kwargs (CLI --reply-to кладёт туда); API
-        # sendMessage его поддерживает (прецедент send_media)
-        kwargs = dict(req.get('kwargs') or {})
-        if buttons and 'reply_markup' in kwargs:
-            raise CommandError(
-                'send: buttons и reply_markup одновременно не бывают '
-                '(две клавиатуры не склеиваются)')
-        reply_to = req.get('reply_to')
-        if reply_to is not None:
-            kwargs['reply_to'] = reply_to
-        if buttons:
-            # reply_markup — JSON-строка (транспорт call — urlencode;
-            # стиль confirm-кнопок и CLI --buttons)
-            kwargs['reply_markup'] = json.dumps(
-                {'inline_keyboard': self._poll_rows(buttons)},
-                ensure_ascii=False)
-        kwargs, need_md = self._md_kwargs(kwargs)
-        text = self._md_text(req['text'], need_md)
-        if route == 'user':
-            # зона аккаунта владельца (@username/+телефон Bot API так
-            # не адресует; чат владельца с кем-либо)
-            uapi = self._route_user_api()
-            if uapi is None:
-                why = ('получатель @username/+телефон — так бот не '
-                       'адресует' if self._user_peer(chat)
-                       else 'чат назначения — не из бот-зоны')
-                raise CommandError(
-                    f'send: {why}; отправка только от аккаунта '
-                    'владельца; user-клиент не подключён (agent '
-                    'status → user_login)')
-            msg = uapi.send_message(chat, text, **kwargs)
-            account = 'user'
-        elif buttons:
-            # кнопки — бот финален: фолбэк на аккаунт потерял бы
-            # клавиатуру
-            msg = self.api.send_message(chat, text, **kwargs)
-            account = 'bot'
-        else:
-            msg, account = self._bot_else_user(
-                'send',
-                lambda: self.api.send_message(chat, text, **kwargs),
-                # UserApi: parse_mode 'HTML' маппится, лишние kwargs
-                # (reply_markup и пр.) поглощаются — без кнопок
-                lambda u: u.send_message(chat, text, **kwargs),
-                chat=chat)
-        self._mark_sent()
-        self._log_sent(chat, msg, req['text'], 'send',
-                       SentExtra(reply_to=kwargs.get('reply_to'),
-                                 account=account))
-        if buttons:
-            # п119: реестр опросных клавиатур — нажатие погасит
-            # кнопки (_drop_poll_kbd в потоке опроса)
-            mid = (msg or {}).get('message_id')
-            if mid is not None:
-                with self.lock:
-                    if len(self._ui._poll_kb) >= self._POLL_KB_CAP:
-                        self._ui._poll_kb.pop(next(iter(self._ui._poll_kb)),
-                                          None)
-                    self._ui._poll_kb[(str(chat), mid)] = True
-        return {'chat_id': chat,
-                'message_id': (msg or {}).get('message_id'),
-                'date': (msg or {}).get('date'),
-                # эхо: текст из ответа API (фолбэк — отправленный);
-                # клиент сверяет его со своим — искажения пути видны
-                'text': (msg or {}).get('text') or req['text'],
-                # кто отправил (авто-маршрутизация §5.2 rev): модель
-                # честно доводит это владельцу
-                'account': account}
-
-    def op_forward(self, req):
-        """Пересылка (forwardMessage) или копия (copyMessage, без шапки).
-
-        Параметры: mode (forward|copy), to — куда, from — откуда,
-        mid — номер сообщения-источника.
-
-        Аккаунт выбирает демон по чату назначения (_send_route,
-        решение владельца 2026-12-28): forward — бот-зона от бота,
-        зона аккаунта — от аккаунта, незнакомый чат — бот первый с
-        фолбэком по _bot_cannot. copy — только бот: copyMessage это
-        метод Bot API, у аккаунта аналога нет; to — чат зоны аккаунта
-        (или @username/+телефон) для copy — ошибка без попыток.
-        """
-        mode = str(req.get('mode') or 'forward')
-        to, frm, mid = req.get('to'), req.get('from'), req.get('mid')
-        if to is None or frm is None or mid is None:
-            raise CommandError('forward: нужны to (куда), from (откуда), '
-                               'mid (номер сообщения)')
-        route = self._send_route(to)
-        if mode == 'copy' and route == 'user':
-            raise CommandError(
-                'forward copy: copyMessage — метод Bot API; чат '
-                'назначения уходит от аккаунта владельца, у которого '
-                'аналога нет — mode=forward')
-        if route == 'user':
-            if mode == 'copy':
-                raise CommandError(
-                    'forward copy: получатель @username/+телефон — '
-                    'copyMessage это метод Bot API (только id); '
-                    'перешли через forward')
-            uapi = self._route_user_api()
-            if uapi is None:
-                why = ('получатель @username/+телефон — так бот не '
-                       'адресует' if self._user_peer(to)
-                       else 'чат назначения — не из бот-зоны')
-                raise CommandError(
-                    f'forward: {why}; отправка только от аккаунта '
-                    'владельца; user-клиент не подключён (agent '
-                    'status → user_login)')
-            resp = uapi.forward_message(frm, to, mid)
-            account = 'user'
-        else:
-            def bot_call():
-                if mode == 'copy':
-                    return self.api.copy_message(frm, to, mid)
-                return self.api.forward_message(frm, to, mid)
-
-            def user_call(u):
-                return u.forward_message(frm, to, mid)
-
-            resp, account = self._bot_else_user('forward', bot_call,
-                                                user_call, chat=to)
-        resp = resp if isinstance(resp, dict) else {}
-        self._log_sent(to, resp, f'({mode} {frm}:{mid})', 'forward',
-                       SentExtra(account=account))
-        return {'mode': mode, 'chat_id': to,
-                'message_id': resp.get('message_id'),
-                'date': resp.get('date'),
-                'account': account}
-
     def op_pin(self, req):
         """Закрепить сообщение.
 
@@ -680,17 +533,6 @@ class OpsAgentMixin:
                     data['description'] = about
         return _chat_info_view(data, account)
 
-    def op_send_later(self, req):
-        """op_send_later: отложенная отправка (send_at — в расписание)."""
-        rec = {'send_at': req['send_at'], 'chat': req['chat'],
-               'text': req['text'], 'kwargs': req.get('kwargs') or {},
-               'tries': 0}
-        with self.lock:
-            self._run.queue.append(rec)
-            # Реестр (п108.2): обещанная отправка переживает рестарт
-            self._rt_save_queue()
-        return {'chat_id': rec['chat'], 'send_at': rec['send_at']}
-
     def op_schedule(self, req):
         """Инструмент schedule (п54 v2): задания планировщика —
         задача для харнеса (автономный ход). Только админ (явная
@@ -744,67 +586,3 @@ class OpsAgentMixin:
         chat = req['chat']
         self.api.send_chat_action(chat)
         return {'chat_id': chat, 'action': 'typing'}
-
-    def op_send_media(self, req):
-        """op_send_media: отправка медиа-сообщения (kind — тип медиа).
-
-        Аккаунт выбирает демон по чату назначения (_send_route,
-        решение владельца 2026-12-28): как у op_send."""
-        kind = req.get('kind')
-        chat = req['chat']
-        src = req['source']
-        caption = req.get('caption')
-        reply_id = req.get('reply_to')
-        silent = bool(req.get('silent'))
-        # Подпись не трогаем: send_photo/document/voice не принимают
-        # parse_mode ни в Bot API, ни в UserApi — markdown в подписи
-        # остался бы plain (как и было); честнее не заявлять разметку
-        if kind not in ('photo', 'document', 'voice', 'sticker'):
-            raise CommandError(f'неизвестный тип медиа: {kind!r}')
-        route = self._send_route(chat)
-
-        def bot_call():
-            if kind == 'photo':
-                return self.api.send_photo(chat, src, caption,
-                                           reply_id, silent)
-            if kind == 'document':
-                return self.api.send_document(chat, src, caption,
-                                              reply_id, silent)
-            if kind == 'voice':
-                return self.api.send_voice(chat, src, caption,
-                                           reply_id, silent)
-            return self.api.send_sticker(chat, src, reply_id, silent)
-
-        def user_call(u):
-            if kind == 'photo':
-                return u.send_photo(chat, src, caption, reply_id, silent)
-            if kind == 'document':
-                return u.send_document(chat, src, caption, reply_id, silent)
-            if kind == 'voice':
-                return u.send_voice(chat, src, caption, reply_id, silent)
-            return u.send_sticker(chat, src, reply_id, silent)
-
-        if route == 'user':
-            # зона аккаунта владельца (@username/+телефон Bot API так
-            # не адресует; чат владельца с кем-либо)
-            uapi = self._route_user_api()
-            if uapi is None:
-                why = ('получатель @username/+телефон — так бот не '
-                       'адресует' if self._user_peer(chat)
-                       else 'чат назначения — не из бот-зоны')
-                raise CommandError(
-                    f'send_media: {why}; отправка только от аккаунта '
-                    'владельца; user-клиент не подключён (agent '
-                    'status → user_login)')
-            msg, account = user_call(uapi), 'user'
-        else:
-            msg, account = self._bot_else_user(
-                'send_media', bot_call, user_call, chat=chat)
-        self._mark_sent()
-        self._log_sent(chat, msg, caption or f'[{kind}]', 'media',
-                       SentExtra(reply_to=reply_id, media=kind,
-                                 account=account))
-        return {'chat_id': chat,
-                'message_id': (msg or {}).get('message_id'),
-                'date': (msg or {}).get('date'),
-                'account': account}

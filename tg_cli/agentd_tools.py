@@ -28,7 +28,7 @@ HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'save_media', 'edit_message', 'delete',
     'react', 'pin', 'unpin', 'pinned', 'forward',
     'export_records', 'sent', 'chats', 'chat_info', 'chat_members',
-    'contacts',
+    'contacts', 'postponed_send',
     'status', 'restart',
     'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
@@ -138,6 +138,40 @@ HARNESS_TOOL_SCHEMAS = [
                                       'предпочитай этот стиль '
                                       'текстовому списку'}},
           ('text',)),
+    _tool('postponed_send', 'Отложить отправку сообщения штатными '
+                            'средствами Telegram: сообщение отправит '
+                            'сам Telegram в назначенное время (демон в '
+                            'отправке не участвует — переживёт её '
+                            'перезапуск и выключение). Только аккаунт '
+                            'владельца (Bot API метода планирования не '
+                            'имеет); в чистом bot-режиме честная '
+                            'ошибка. Время — ровно одно из in/at '
+                            '(форматы как у schedule); однократная '
+                            '(every не поддерживается — повторяемость '
+                            'это schedule). Кнопки НЕ '
+                            'поддерживаются: отправка от аккаунта, а '
+                            'user-аккаунт нажатия кнопок не получает. '
+                            'Подтверждение владельцем — при вызове '
+                            'тула (карточка как у send + время '
+                            'отправки)',
+           {'chat': {'type': 'integer',
+                     'description': 'id чата; если пропущен — текущий '
+                                    'чат хода'},
+            'text': {'type': 'string'},
+            'reply_to': {'type': 'integer',
+                         'description': 'номер сообщения, на которое '
+                                        'отвечать (цитата)'},
+            'in': {'type': 'string',
+                   'description': 'через N + единицу s/m/h/d — ЛЮБОЕ '
+                                  'целое (30s, 15m, 2h, 1d); ровно '
+                                  'одно из in/at'},
+            'at': {'type': 'string',
+                   'description': 'в конкретное время: HH:MM '
+                                  '(сегодня/завтра), ДД.ММ.ГГГГ '
+                                  'ЧЧ:ММ или ГГГГ-ММ-ДД ЧЧ:ММ, день '
+                                  'недели ЧЧ:ММ («понедельник '
+                                  '09:30»); ровно одно из in/at'}},
+           ('text',)),
     _tool('send_media', 'Отправить медиа: фото/документ/голосое/стикер',
           {'kind': {'type': 'string',
                     'enum': ['photo', 'document', 'voice', 'sticker']},
@@ -344,7 +378,8 @@ HARNESS_TOOL_SCHEMAS = [
           {'chat': {'type': 'integer'}}, ('chat',)),
     _tool('sent', 'Журнал исходящих: хвост отправленных сообщений — '
                   'диагностика доставки (дошло ли и каким путём: '
-                  'send/media/answer/schedule/queue/edit/forward/poll)',
+                  'send/media/answer/schedule/queue/edit/forward/poll/'
+                  'postponed)',
           {'limit': {'type': 'integer',
                     'description': 'сколько последних записей '
                                    '(1..200, по умолчанию 50)'},

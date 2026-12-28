@@ -37,7 +37,7 @@ _TURN_SUMMARY_SHELL = {'shell', shell_tool_name()}   # имя платформы
 # — не работа (итог от тула остаётся как есть — решение владельца
 # 2026-12-25). Текст-наррация рядом с таким вызовом строкой остаётся.
 _TURN_SUMMARY_DELIVERY = frozenset({'send', 'send_media', 'forward',
-                                    'survey'})
+                                    'survey', 'postponed_send'})
 _TURN_SUMMARY_CATEGORIES = (
     (('read', 'glob', 'grep', 'view_image'), 'изучаю файлы'),
     (('python',), 'выполняю код'),
@@ -301,8 +301,8 @@ class HarnessMixin:
         дословный из _harness_tool. Возврат req (возможно, копия с
         chat)."""
         if op in ('send', 'pin', 'unpin', 'pinned', 'survey',
-                  'survey_results', 'chat_info', 'chat_members') \
-                and 'chat' not in req:
+                  'survey_results', 'chat_info', 'chat_members',
+                  'postponed_send') and 'chat' not in req:
             cur = getattr(self._turn_ctx, '_harness_chat', None)
             if cur is None:
                 raise CommandError(f'{op}: нет chat и нет контекста '
@@ -403,12 +403,14 @@ class HarnessMixin:
             # веб-инструмент (websearch — под дневным потолком)
             return self._tool_web(op, arguments)
         if op in ('send', 'send_media', 'forward', 'send_later',
-                  'survey'):
+                  'survey', 'postponed_send'):
             # п95: задача на подтверждение (решение владельца
             # 2026-12-22: все доставочные тулы — send/send_media/
             # forward/send_later; send_later подтверждается при
             # постановке в очередь; op_* — прямой путь CLI; п138:
-            # survey — доставочный (опрос уходит в чат))
+            # survey — доставочный (опрос уходит в чат)); п167:
+            # postponed_send — доставочный (подтверждение при
+            # вызове; в момент отправки демон не участвует)
             return self._harness_confirm_dispatch(op, req)
         if op == 'schedule':
             # п95: подтверждение — постановка задания (add; решение
@@ -438,6 +440,7 @@ class HarnessMixin:
         _harness_confirm_dispatch (цепочка if/elif по op): целевой
         чат и превью по тулу. send/send_later — текст; send_media —
         тип/файл/подпись; survey (п138) — вопрос + варианты;
+        postponed_send (п167) — текст + время отправки;
         forward — номер/источник (человекочитаемое имя, если
         резолвится); schedule — инструкция + время."""
         if op in ('send', 'send_later'):
@@ -485,6 +488,19 @@ class HarnessMixin:
                                or '').strip()) or None
                 section, preview = None, \
                     self._schedule_edit_preview(req, job)
+        elif op == 'postponed_send':
+            # п167: штатная отложенная отправка — превью: текст +
+            # время отправки (битое время — ошибка ДО карточки:
+            # _postponed_when роняет CommandError)
+            chat = req.get('chat')
+            section = 'Отложенная отправка'
+            preview = str(req.get('text') or '')
+            when = self._postponed_when(req)
+            tail = ''
+            if str(req.get('in') or '').strip():
+                delta = scheduler_mod.format_delta(when, now=time.time())
+                tail = f' ({delta})' if delta else ''
+            preview += f'\nКогда: {scheduler_mod.format_when(when)}{tail}'
         else:                                    # forward
             chat = req.get('to')
             section = ('Копия'
@@ -510,6 +526,9 @@ class HarnessMixin:
             return 'от бота'
         if op == 'send_later':
             return 'от бота (очередь отложенной отправки)'
+        if op == 'postponed_send':
+            return ('от аккаунта (штатная отложенная отправка '
+                    'Telegram — отправит сам Telegram)')
         if op not in ('send', 'send_media', 'forward'):
             return None
         chat = req.get('chat') if op in ('send', 'send_media') \

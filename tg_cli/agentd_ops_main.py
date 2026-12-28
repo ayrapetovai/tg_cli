@@ -1,6 +1,6 @@
 """OpsMixin — приватные хелперы op_*-операций и формат выдачи;
-базы OpsAgentMixin/OpsDataMixin импортируются из
-agentd_ops_agent.py / agentd_ops_data.py.
+базы OpsAgentMixin/OpsDataMixin/SendOpsMixin импортируются из
+agentd_ops_agent.py / agentd_ops_data.py / agentd_ops_send.py.
 
 Перенос дословно из agentd_ops.py (п152, C0302 — размер
 модуля); ре-экспорт через фасад agentd_ops.py."""
@@ -22,12 +22,13 @@ from .agentd_chathistory_fmt import (CHAT_HISTORY_MEDIA_TYPES,
                                      _regex_matched_fields)
 from .agentd_ops_agent import OpsAgentMixin
 from .agentd_ops_data import OpsDataMixin
+from .agentd_ops_send import SendOpsMixin
 from .agentd_util import (STATUS_MODEL_PROBE_SEC, _USER_STATE_RU,
                           _bot_cannot, _fmt_uptime)
 
 
 
-class OpsMixin(OpsAgentMixin, OpsDataMixin):
+class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
     """Миксин AgentDaemon: методы работают с состоянием демона через self."""
 
     # ---- п119: кнопки-опрос send-тула (решение владельца ----------

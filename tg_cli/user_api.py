@@ -10,11 +10,11 @@ TelegramClient и asyncio-цикл живут в отдельном daemon-по�
 Модуль разделён на подмодули (п152, C0302 — размер модуля):
 user_api_base.py (UserApiError, ленивый _telethon, _LoopThread,
 конверторы словарей), user_api_media.py (UserApiMediaMixin),
-user_api_mock.py (MockUserApiCoreMixin, MockUserApiMediaMixin).
-UserApi, UserApiMessagesMixin, MockUserApiMessagesMixin и
-MockUserApi остаются здесь — тест test_user_chat_action парсит
-этот файл. Ре-экспорт ниже — пути импорта потребителей не
-меняются.
+user_api_mock.py (MockUserApiCoreMixin, MockUserApiMediaMixin),
+user_api_schedule.py (отложенная отправка, п167 —
+UserApiScheduleMixin, MockUserApiScheduleMixin). UserApi и
+миксины остаются здесь — тест test_user_chat_action парсит
+этот файл; ре-экспорт сохраняет пути импорта потребителей.
 """
 
 import atexit
@@ -36,6 +36,8 @@ from .user_api_base import (UserApiError, _LoopThread,
 from .user_api_media import UserApiMediaMixin
 from .user_api_mock import (MockUserApiCoreMixin,
                             MockUserApiMediaMixin, _MockUserState)
+from .user_api_schedule import (MockUserApiScheduleMixin,
+                                UserApiScheduleMixin)
 
 
 class UserApiMessagesMixin:
@@ -374,7 +376,8 @@ class _UserRT:
 
 
 # ---- UserApi -------------------------------------------------------------------
-class UserApi(UserApiMessagesMixin, UserApiMediaMixin):
+class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
+              UserApiScheduleMixin):
     """Синхронный фасад над Telethon: методы в стиле Bot API.
 
     session_path — файл сессии Telethon (лежит на диске, повторный вход
@@ -919,7 +922,8 @@ class MockUserApiMessagesMixin:
 # ---- демо-режим user API --------------------------------------------------------
 class MockUserApi(MockUserApiCoreMixin,
                   MockUserApiMessagesMixin,
-                  MockUserApiMediaMixin):
+                  MockUserApiMediaMixin,
+                  MockUserApiScheduleMixin):
     """Демо: симуляция user-режима без сети и Telethon."""
 
     def __init__(self):

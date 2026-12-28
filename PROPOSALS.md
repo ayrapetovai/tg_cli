@@ -8576,3 +8576,73 @@ User — без ключа.
 agentd_ops_data.py, agentd_tools.py, agentd_harness.py,
 user_api_base.py, harness_prompts.py) — 10.00/10; полная регрессия —
 75/75 зелёная. Версия 1.48.326→1.48.327.
+
+## п167. Тул postponed_send — штатная отложенная отправка Telegram (2026-12-28; реализовано v1.48.328, закрыто)
+
+Контекст: инвентарь непокрытой функциональности Telegram-клиента
+(вопрос владельца 2026-12-28): нативная отложенная отправка —
+сообщение отправляет сам Telegram в назначенное время, демон в
+отправке не участвует (переживает её перезапуск и выключение) — не
+покрыта тулзами харнеса. Механизм — MTProto messages.sendMessage со
+schedule_date (Telethon send_message schedule=); только аккаунт
+владельца — Bot API метода планирования не имеет. Решения владельца
+2026-12-28: кнопки не нужны (если модель передаст buttons —
+CommandError); в журнал sent писать (origin 'postponed' в
+SENT_ORIGINS); формат времени in/at как у schedule.
+
+Реализация:
+- agentd_util.py: 'postponed' в SENT_ORIGINS; константы guards —
+  POSTPONED_MIN_LEAD_SEC (30 с — сервер Telegram отклоняет слишком
+  близкое время, SCHEDULE_DATE_INVALID) и POSTPONED_MAX_HORIZON_SEC
+  (366 суток — потолок планировщика Telegram); значения уточняются
+  живьём;
+- user_api_schedule.py (новый модуль — разгрузка user_api.py,
+  C0302/R0904, прецедент п152): UserApi.schedule_message(chat_id,
+  text, send_at, reply_to, parse_mode) — messages.sendMessage со
+  schedule_date (Telethon send_message schedule=), parse_mode как у
+  send_message ('HTML' → 'html'), FloodWait отрабатывается
+  (retry_on_flood); демо MockUserApi.schedule_message; user_api.py —
+  миксины подключены к UserApi/MockUserApi, пути импорта потребителей
+  не меняются;
+- agentd_ops_send.py (новый модуль — разгрузка OpsAgentMixin,
+  R0904, прецедент п152): send-операции (op_send, op_forward,
+  op_send_later, op_send_media) + _postponed_when + op_postponed_send;
+  OpsMixin (agentd_ops_main.py) и фасад agentd_ops.py дополнены
+  (SendOpsMixin);
+- _postponed_when (agentd_ops_send.py): ровно одно из in/at
+  (parse_duration/parse_at — форматы schedule), guards минимального
+  запаса и потолка горизонта; ScheduleError → CommandError;
+- op_postponed_send (agentd_ops_send.py): порядок проверок — кнопки
+  → время → аккаунт-проверка (_route_user_api) → вызов; аккаунт не
+  подключён — честная ошибка (Bot API без планирования); markdown как
+  у send (cfg.send_md: md → HTML); журнал sent — origin 'postponed',
+  SentExtra(account='user'); квитанция {chat_id, message_id, send_at,
+  when_str, text, account: 'user'};
+- agentd_tools.py: HARNESS_TOOL_NAMES + схема postponed_send (chat/
+  text/reply_to/in/at, required text); описание тула sent дополнено
+  (origin postponed в перечне путей);
+- agentd_harness.py: postponed_send в доставочный список
+  _harness_confirm_dispatch и _TURN_SUMMARY_DELIVERY, в _default_chat;
+  _confirm_preview — раздел «Отложенная отправка» (текст + «Когда:» +
+  дельта для in); _confirm_account_line — «от аккаунта (штатная
+  отложенная отправка Telegram — отправит сам Telegram)»; битое время
+  — ошибка до карточки (_postponed_when роняет CommandError);
+- harness_prompts.py: абзац про postponed_send (аккаунт-only, демон в
+  отправке не участвует, ровно одно из in/at, однократная, кнопки не
+  поддерживаются, подтверждение при вызове).
+
+Тесты: tests/test_postponed_send.py — новый (31 проверка: квитанция и
+обёртка in/at, reply_to, журнал sent origin postponed, ровно одно из
+in/at, мусор/прошлое/слишком близко/слишком далеко — CommandError,
+кнопки — CommandError, без chat/text — CommandError, аккаунт не
+подключён — понятная ошибка, ошибка аккаунта наверх, подтверждение
+(превью + строка аккаунта; битое время — ошибка до карточки),
+_default_chat, белый список + схема, UserApi.schedule_message со
+стабами Telethon, демо-режим MockUserApi). tests/test_agentd.py —
+SENT_ORIGINS дополнен 'postponed'.
+
+Проверки: pylint (agentd_util.py, agentd_ops_agent.py,
+agentd_ops_send.py, agentd_ops.py, agentd_ops_main.py, agentd_tools.py,
+agentd_harness.py, user_api.py, user_api_schedule.py,
+harness_prompts.py) — 10.00/10; полная регрессия — 76/76 зелёная.
+Версия 1.48.327→1.48.328.
