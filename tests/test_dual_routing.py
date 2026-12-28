@@ -474,32 +474,55 @@ except agentd.CommandError as e:
                    if c[0] == 'copy_message']) == n_bot)
 
 
-# 7. chats: стор бота + диалоги аккаунта -------------------------------------------
+# 7. chats: единый список объектов чата (п163) -------------------------------------
 
 inbox = [
     {'chat_id': 111, 'chat': 'Чат один', 'text': 'а'},
     {'chat_id': 111, 'chat': 'Чат один', 'text': 'б'},
     {'chat_id': 222, 'chat': 'Чат два', 'text': 'в'},
 ]
-d = make_daemon(user=FakeUser(), user_state='connected', inbox=inbox,
-                cursor=1)
+
+
+class OverlapUser(FakeUser):
+    """Диалоги с чужим id (111) — дубликат бот-стора."""
+
+    def get_dialogs(self, limit=50):
+        self.calls.append(('get_dialogs', limit))
+        return [{'id': 111, 'title': 'Чат один (аккаунт)',
+                 'type': 'supergroup', 'unread': 5}]
+
+
+d = make_daemon(user=FakeUser(), user_state='connected', inbox=inbox)
 r = d.op_chats({})
-check('chats: бот-стор — chats/total_unread как раньше',
-      r['total_unread'] == 2 and len(r['chats']) == 2
-      and r['chats'][0]['chat_id'] == 111)
-check('chats: аккаунт подключён — поле dialogs',
-      isinstance(r.get('dialogs'), list)
-      and r['dialogs'][0]['id'] == 333
+by_id = {c['chat_id']: c for c in r['chats']}
+check('chats: единый список — объекты с chat_id, сортировка по имени',
+      [c['chat_id'] for c in r['chats']] == [333, 222, 111])
+check('chats: source — бот-стор = bot, диалоги = user',
+      by_id[111]['source'] == 'bot' and by_id[333]['source'] == 'user'
       and d._user.user_api.calls[-1][0] == 'get_dialogs')
+check('chats: объект диалога — title/type/username',
+      by_id[333]['title'] == 'Друг' and by_id[333]['type'] == 'private'
+      and by_id[333]['username'] == 'friend'
+      and by_id[111]['title'] == 'Чат один')
 d._user.user_api = None
 r = d.op_chats({})
-check('chats: без аккаунта — поля dialogs нет',
-      'dialogs' not in r and r['total_unread'] == 2)
+check('chats: без аккаунта — список только из бот-стора (source=bot)',
+      len(r['chats']) == 2
+      and all(c['source'] == 'bot' for c in r['chats']))
 d2 = make_daemon(user=FakeUser(), user_state='connected', inbox=inbox)
 d2._user.user_api.exc_queue = [UserApiError('нет сети')]
 r = d2.op_chats({})
-check('chats: аккаунт недоступен — бот-часть честная, dialogs опущен',
-      'dialogs' not in r and r['total_unread'] == 3)
+check('chats: аккаунт недоступен — бот-часть честная, без диалогов',
+      len(r['chats']) == 2
+      and all(c['source'] == 'bot' for c in r['chats']))
+d3 = make_daemon(user=OverlapUser(), user_state='connected', inbox=inbox)
+r = d3.op_chats({})
+by_id = {c['chat_id']: c for c in r['chats']}
+check('chats: дубликат схлопнут — source bot+user, title/type из '
+      'диалогов',
+      len(r['chats']) == 2 and by_id[111]['source'] == 'bot+user'
+      and by_id[111]['title'] == 'Чат один (аккаунт)'
+      and by_id[111]['type'] == 'supergroup')
 
 
 # 8. chat_history: live-ветка с аккаунта -------------------------------------------

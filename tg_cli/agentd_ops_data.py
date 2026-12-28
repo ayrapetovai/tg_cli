@@ -275,42 +275,60 @@ class OpsDataMixin:
                     'allowed': sorted(self._guards.stranger_ok)}
 
     def op_chats(self, req):
-        """Чаты: бот-стор (inbox) + диалоги аккаунта владельца.
-
-        Dual-режим (§5.2 rev): chats — одна тулза на оба источника.
-        chats — чаты бот-потока (стор inbox: всего/непрочитанных);
-        dialogs — диалоги аккаунта владельца (UserApi.get_dialogs:
-        id/название/тип/непрочитанные), поле есть только при
-        подключённом user-клиенте. total_unread — по бот-потоку.
-        """
+        """Чаты: единый список объектов чата (п163, требование
+        владельца 2026-12-28: «chats должен просто возвращать
+        объекты чата, с chat_id»). Источники: бот-стор (inbox) и
+        диалоги аккаунта владельца (UserApi.get_dialogs, потолок
+        CHATS_DIALOGS_CAP) — при подключённом user-клиенте. Объект:
+        chat_id, title, type/username (когда известны — из
+        диалогов), source: 'bot'|'user'|'bot+user'. Дубликаты по
+        chat_id схлопываются (title — из диалогов, он перспективнее
+        владельцу). Сортировка — по названию."""
+        by_id = {}
         with self.lock:
             lines = list(self._inbox.inbox)
-            read = min(self._inbox.cursor, len(lines))
-        by_chat = {}
-        for i, d in enumerate(lines):
-            cid = d.get('chat_id')
-            e = by_chat.setdefault(str(cid), {'chat_id': cid,
-                                              'title': d.get('chat') or '',
-                                              'total': 0, 'unread': 0})
-            e['total'] += 1
-            if not e['title'] and d.get('chat'):
-                e['title'] = d['chat']
-            if i >= read:
-                e['unread'] += 1
-        chats_list = sorted(by_chat.values(),
-                            key=lambda e: (-e['unread'], str(e['chat_id'])))
-        out = {'total_unread': sum(e['unread'] for e in chats_list),
-               'chats': chats_list}
+        for rec in lines:
+            cid = rec.get('chat_id')
+            e = by_id.setdefault(str(cid), {'chat_id': cid, 'title': '',
+                                            'src': set()})
+            e['src'].add('bot')
+            if not e['title'] and rec.get('chat'):
+                e['title'] = rec['chat']
         uapi = self._route_user_api()
         if uapi is not None:
             try:
-                out['dialogs'] = uapi.get_dialogs(limit=CHATS_DIALOGS_CAP)
+                dialogs = uapi.get_dialogs(limit=CHATS_DIALOGS_CAP)
             except Exception:
-                # аккаунт недоступен (сеть/FloodWait исчерпан) — бот-
-                # часть остаётся честной, dialogs опускаем
+                # аккаунт недоступен (сеть/FloodWait исчерпан) —
+                # бот-часть остаётся честной
                 self.log.warning('chats: диалоги аккаунта не получены',
                                  exc_info=True)
-        return out
+                dialogs = []
+            for dg in dialogs:
+                cid = dg.get('id')
+                e = by_id.setdefault(str(cid), {'chat_id': cid,
+                                                'title': '', 'src': set()})
+                e['src'].add('user')
+                if dg.get('title'):
+                    e['title'] = dg['title']
+                for key in ('type', 'username'):
+                    if dg.get(key):
+                        e[key] = dg[key]
+        out = []
+        for e in by_id.values():
+            src = e.pop('src')
+            obj = {'chat_id': e['chat_id']}
+            if e.get('title'):
+                obj['title'] = e['title']
+            for key in ('type', 'username'):
+                if e.get(key):
+                    obj[key] = e[key]
+            obj['source'] = ('bot+user' if src == {'bot', 'user'}
+                             else next(iter(src)))
+            out.append(obj)
+        out.sort(key=lambda o: (str(o.get('title') or '').lower(),
+                                str(o['chat_id'])))
+        return {'chats': out}
 
     def op_contacts(self, req):
         """Адресная книга аккаунта владельца (срез «контакты»,

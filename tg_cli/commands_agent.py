@@ -755,11 +755,13 @@ def _agent_download(ctx, args, ui):
 
 
 def _agent_chats(ctx, args, ui):
-    """agent chats: inbox по чатам — какие чаты ждут и сколько в каждом.
+    """agent chats: единый список чатов (п163) — объекты чата с
+    chat_id из бот-стора и диалогов аккаунта владельца (dual-режим).
 
-    Сгруппировать все сообщения inbox по chat_id: всего и непрочитано
-    (сверх cursor). Сортировка — по непрочитанным убыв. Маршрутизация при
-    нескольких чатах: прочитай chat_id сообщения и отправь в тот же чат
+    Объект: chat_id, title, type/username (когда известны), source
+    (bot/user/bot+user); дубликаты по chat_id схлопнуты, сортировка —
+    по названию; chat_id находится по имени. Маршрутизация при
+    нескольких чатах: прочитай chat_id и отправь в тот же чат
     (agent send <chat_id> ...); agent wait --chat ID — проснуться на его
     сообщении (вернутся все непрочитанные — не фильтр, п45).
     """
@@ -767,9 +769,7 @@ def _agent_chats(ctx, args, ui):
         raise CommandError('У chats нет аргументов (см. help agent)')
     from . import agentd
     resp = agentd.client_call(ctx.config, 'chats')
-    _agent_out({'ok': True,
-                'total_unread': resp.get('total_unread', 0),
-                'chats': resp.get('chats', [])})
+    _agent_out({'ok': True, 'chats': resp.get('chats', [])})
 
 
 def _agent_stop(ctx, args, ui):

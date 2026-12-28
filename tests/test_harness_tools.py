@@ -169,7 +169,7 @@ check('цикл: ответ после инструмента отправлен
 hist = d._core.harness.sessions.get(CHAT).history
 tool_msgs = [m for m in hist if m['role'] == 'tool']
 check('цикл: результат op в истории', tool_msgs and
-      'total_unread' in tool_msgs[0]['content'])
+      '"chats"' in tool_msgs[0]['content'])
 check('цикл: схема инструментов админа верная', llm.calls[0]['tools']
       == agentd.HARNESS_TOOL_SCHEMAS)
 

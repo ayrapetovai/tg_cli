@@ -358,8 +358,8 @@ except agentd.CommandError as e:
     print('8. flag админа OK: отказ —', e)
 
 r = call('chats')
-assert r['total_unread'] == 0, r
 assert len(r['chats']) == 2, r
+assert all('chat_id' in c and 'source' in c for c in r['chats']), r
 print('9. chats OK:', r)
 
 r = call('export_records', chat=111)
