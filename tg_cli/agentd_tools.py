@@ -28,7 +28,8 @@ from .harness_tools import shell_tool_name
 HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'save_media', 'edit_message', 'delete',
     'react', 'pin', 'unpin', 'pinned', 'forward',
-    'export_records', 'sent', 'chats', 'contacts', 'status', 'restart',
+    'export_records', 'sent', 'chats', 'chat_info', 'contacts',
+    'status', 'restart',
     'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
     'chat_history', 'chat_stats', 'schedule',
@@ -314,6 +315,16 @@ HARNESS_TOOL_SCHEMAS = [
           {'chat': {'type': 'integer',
                     'description': 'id чата; если пропущен — текущий '
                                    'чат хода'}},
+          ()),
+    _tool('chat_info', 'Информация о чате (getChat): тип, название/'
+                       'имя, username, описание (bio), наличие фото, '
+                       'настройки. Бот — полный объект Chat; если бот '
+                       'не в чате (400/403) — данные аккаунта '
+                       'владельца (полей меньше). Поле account — '
+                       'источник данных',
+           {'chat': {'type': 'integer',
+                     'description': 'id чата; если пропущен — текущий '
+                                    'чат хода'}},
           ()),
     _tool('forward', 'Переслать или скопировать сообщение (mode)',
           {'to': {'type': 'integer', 'description': 'куда'},

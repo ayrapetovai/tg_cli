@@ -8256,3 +8256,60 @@ agentd_ops_main.py) — 10.00/10; полная регрессия — зелён
 Версия 1.48.318→1.48.319; формулировки строки статуса
 (tg/pp, т/с) — v1.48.320.
 
+## п162. Тул chat_info: информация о чате — бот getChat + фолбэк на аккаунт (2026-12-28; реализовано v1.48.321, закрыто)
+
+Запрос владельца (2026-12-28) после инвентаризации непокрытых
+тулзами возможностей Telegram-библиотек: «Давай сделаем
+инструмент chat_info для бота, будет вызывать getChat»; уточнение
+там же: «Если user аккаунт доступен, этот инструмент должен
+возвращать информацию по любому чату» — фолбэк на аккаунт
+владельца по конвенции §5.2 rev (read-оп: повтор безопасен,
+аудит — журнал).
+
+Реализация:
+
+- op_chat_info (agentd_ops_agent.py): бот-первым через хелпер
+  _bot_else_user (бот getChat — полный объект Chat; при его
+  ошибке 400/403 — аккаунт: chat_to_dict + get_chat_about);
+  сеть/таймаут/429 — БЕЗ фолбэка (общее правило _bot_cannot);
+  квитанция — _chat_info_view: curated-набор полей (type/title/
+  first_name/last_name/username/slow_mode_delay/
+  has_protected_content/linked_chat_id) + description (урезано
+  500) + has_photo + permissions (если есть); поле account —
+  источник ('bot'|'user');
+- chat_to_dict (user_api_base.py): признак has_photo — photo
+  есть у User (UserProfilePhoto), Channel и Chat (ChatPhoto);
+  пустые варианты (Empty-классы без photo_id) и None — без
+  признака. Описание НЕ здесь: в базовых сущностях User/
+  Channel/Chat поля about нет (TL-схема; проба установленного
+  Telethon 2026-12-28: about только в Full-вариантах);
+- UserApi.get_chat_about (user_api.py): about/bio через Full-
+  сущности — users.GetFullUserRequest / channels.
+  GetFullChannelRequest / messages.GetFullChatRequest(entity.id);
+  сущность в запрос передаётся как есть (конвенция клиентского
+  кода Telethon этой сборки); ошибка/нет доступа — '' (chat_info
+  не падает из-за описания); чат не найден (_entity) —
+  UserApiError наверх; MockUserApi — демо-версия;
+- схема и белый список: 'chat_info' в HARNESS_TOOL_NAMES +
+  схема (параметр chat; пропущен — текущий чат хода: кортеж
+  _default_chat в agentd_harness.py); неадминам доступен (read-
+  информация, как pinned/sent/chats).
+
+Решения (владелец, 2026-12-28): вариант (б) — путь аккаунта
+обогащается (описание через Full-сущности отдельным запросом,
+признак фото — в chat_to_dict), а не минимальный (а) только с
+идентификацией; curated-набор полей вместо всех скалярных
+(предсказуемо для модели).
+
+Тесты: tests/test_chat_info.py (новый — 29 проверок: бот-путь и
+урезание описания, фолбэк 403/400, БЕЗ фолбэка 429/таймаут/
+клиент не подключён, CommandError без chat, белый список и
+схема, chat_to_dict (фото есть/пустое/нет; private/supergroup/
+channel/group/unknown), get_chat_about (user/channel/группа/
+ошибка запроса/запрещённая сущность/чат не найден), MockUserApi).
+
+Проверки: pylint (user_api_base.py, user_api.py,
+agentd_ops_agent.py, agentd_tools.py, agentd_harness.py,
+__init__.py) — 10.00/10; полная регрессия — зелёная.
+Версия 1.48.320→1.48.321.
+

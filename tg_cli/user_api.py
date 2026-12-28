@@ -60,6 +60,36 @@ class UserApiMessagesMixin:
         """get_chat: чат (dict в стиле Bot API)."""
         return chat_to_dict(self._entity(chat_id))
 
+    def get_chat_about(self, chat_id):
+        """about/bio чата (п162): во Full-сущности — users.
+        GetFullUser / channels.GetFullChannel / messages.GetFullChat
+        (в базовых User/Channel/Chat поля about нет — TL-схема);
+        сущность в запрос передаётся как есть (конвенция клиентского
+        кода Telethon). Ошибка или нет доступа — '' (chat_info не
+        падает из-за описания)."""
+        entity = self._entity(chat_id)
+        self._throttle()
+        _, _, functions, types, _ = _telethon()
+
+        async def _fetch():
+            if isinstance(entity, types.User):
+                return await self._rt.client(
+                    functions.users.GetFullUserRequest(entity))
+            if isinstance(entity, types.Channel):
+                return await self._rt.client(
+                    functions.channels.GetFullChannelRequest(entity))
+            if isinstance(entity, types.Chat):
+                return await self._rt.client(
+                    functions.messages.GetFullChatRequest(entity.id))
+            return None
+
+        try:
+            full = self._tl_call(_fetch, retry_on_flood=True)
+        except Exception:
+            return ''
+        about = getattr(full, 'about', None)
+        return str(about) if about else ''
+
     def get_chat_member_count(self, chat_id):
         """get_chat_member_count: число участников (get_participants)."""
         entity = self._entity(chat_id)
@@ -798,6 +828,12 @@ class MockUserApiMessagesMixin:
                     'title': 'Демо-канал'}
         return {'id': chat_id, 'type': 'private',
                 'first_name': f'Чат {chat_id}'}
+
+    def get_chat_about(self, chat_id):
+        """Демо: get_chat_about — описание из демо-данных (п162)."""
+        if str(chat_id) == '-1009876543210':
+            return 'Демо-канал: описание (п162).'
+        return ''
 
     def get_chat_member_count(self, chat_id):
         """Демо: get_chat_member_count — фиксированное число участников."""

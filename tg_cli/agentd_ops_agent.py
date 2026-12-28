@@ -16,6 +16,32 @@ from .agentd_updates import _agent_msg
 from .agentd_util import (ASK_TIMEOUT_DEFAULT, ASK_TIMEOUT_MAX,
                           BATCH_CAP, BATCH_OPS, RAW_RING)
 
+# п162: curated-набор полей чата для выдачи chat_info модели
+# (предсказуемо из двух источников: полный Bot API Chat и
+# chat_to_dict аккаунта — у аккаунта полей меньше, поле account
+# в выдаче это помечает).
+_CHAT_INFO_FIELDS = ('type', 'title', 'first_name', 'last_name',
+                     'username', 'slow_mode_delay',
+                     'has_protected_content', 'linked_chat_id')
+
+
+def _chat_info_view(data, account):
+    """Chat (бот) или chat_to_dict+about (аккаунт) → компактный вид
+    для модели: curated-поля + description (урезано) + has_photo +
+    permissions (если есть). account — источник ('bot'|'user')."""
+    view = {'account': account, 'id': data.get('id')}
+    for key in _CHAT_INFO_FIELDS:
+        val = data.get(key)
+        if val is not None:
+            view[key] = val
+    desc = data.get('description')
+    if desc:
+        view['description'] = str(desc)[:500]
+    view['has_photo'] = bool(data.get('photo') or data.get('has_photo'))
+    perms = data.get('permissions')
+    if isinstance(perms, dict):
+        view['permissions'] = perms
+    return view
 
 
 class OpsAgentMixin:
@@ -583,6 +609,29 @@ class OpsAgentMixin:
                            'text': (d.get('text') or '')[:500],
                            'media': d.get('media'),
                            'author': d.get('author')}}
+
+    def op_chat_info(self, req):
+        """Информация о чате (п162): бот getChat — полный объект
+        Chat; при его ошибке (400/403 — бот не в чате/нет прав) —
+        аккаунт владельца (§5.2 rev: read-оп, повтор безопасен):
+        chat_to_dict + get_chat_about (Full-сущность: описание —
+        в базовых сущностях поля about нет). Поле account — источник
+        данных. Квитанция: _chat_info_view."""
+        chat = req.get('chat')
+        if chat is None:
+            raise CommandError('chat_info: нужен chat')
+
+        def user_call(uapi):
+            data = uapi.get_chat(chat)
+            about = uapi.get_chat_about(chat)
+            if about:
+                data['description'] = about
+            return data
+
+        data, account = self._bot_else_user(
+            'chat_info', lambda: self.api.get_chat(chat), user_call,
+            chat=chat)
+        return _chat_info_view(data or {}, account)
 
     def op_send_later(self, req):
         """op_send_later: отложенная отправка (send_at — в расписание)."""

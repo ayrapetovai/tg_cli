@@ -93,6 +93,14 @@ def chat_to_dict(c):
     else:  # ChatForbidden и прочее
         d.update(type='unknown', title=getattr(c, 'title', None)
                  or getattr(c, 'first_name', '') or '')
+    # п162 (решение владельца): признак фото — photo есть у User
+    # (UserProfilePhoto), Channel и Chat (ChatPhoto); пустые варианты
+    # (Empty-классы без photo_id) и None — без признака. Описание
+    # (about) НЕ здесь: в базовых сущностях User/Channel/Chat поля
+    # about нет (TL-схема) — отдельный запрос UserApi.get_chat_about.
+    photo = getattr(c, 'photo', None)
+    if getattr(photo, 'photo_id', None):
+        d['has_photo'] = True
     return d
 
 
