@@ -13,6 +13,7 @@ import json
 import os
 import threading
 import time
+from collections import deque
 
 from .harness_llm import _usage_int
 from .harness_prompts import SYSTEM_PROMPT_ADMIN, SYSTEM_PROMPT_USER
@@ -515,6 +516,59 @@ class TokenBudget:
                     continue
                 self._used[str(k)] = used
                 self._cached[str(k)] = cached
+
+
+# п161: окно усреднения скоростей — последние N вызовов (решение
+# владельца 2026-12-28: «окно среднего» — скользящее окно, а не
+# «с момента старта» и не дневное)
+SPEED_WINDOW = 50
+
+
+class SpeedStats:
+    """Окно скоростей вызовов модели (п161): последние SPEED_WINDOW
+    вызовов (чистая память — рестарт демона обнуляет окно). Источник —
+    блок timings нормализованного ответа (сервер basalt сам считает
+    фазы: prompt_ms — чтение промпта, predicted_ms — генерация);
+    питается из ходов (_complete_checked), служебные вызовы
+    (суммаризация) в окно не входят.
+
+    Среднее — взвешенное (sum(токены)/sum(мс)×1000), а не среднее
+    скоростей вызовов: короткие вызовы не искажают картину.
+    Тиминги без данных/с нулевыми длительностями — в окно не идут."""
+
+    def __init__(self, window=None):
+        self._calls = deque(maxlen=window or SPEED_WINDOW)
+        self._lock = threading.Lock()
+
+    def add(self, timings):
+        """Один вызов: timings — подмножество нормализации (dict) или
+        None/мусор. Нет данных — no-op."""
+        if not isinstance(timings, dict):
+            return
+        try:
+            rec = (float(timings['prompt_n']), float(timings['prompt_ms']),
+                   float(timings['predicted_n']),
+                   float(timings['predicted_ms']))
+        except (KeyError, TypeError, ValueError):
+            return
+        if min(rec) <= 0:
+            return
+        with self._lock:
+            self._calls.append(rec)
+
+    def summary(self):
+        """(генерация ток/с, чтение ток/с, число вызовов) — взвешенное
+        среднее по окну. Пустое окно — (0.0, 0.0, 0)."""
+        with self._lock:
+            calls = list(self._calls)
+        if not calls:
+            return 0.0, 0.0, 0
+        pn = sum(c[0] for c in calls)
+        pm = sum(c[1] for c in calls)
+        dn = sum(c[2] for c in calls)
+        dm = sum(c[3] for c in calls)
+        return (round(dn / dm * 1000, 1), round(pn / pm * 1000, 1),
+                len(calls))
 
 
 class WebSearchBudget:

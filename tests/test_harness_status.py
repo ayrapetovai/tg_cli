@@ -4,7 +4,9 @@
 Проверяет: op_status при включённом харнесе несёт поле harness
 (модель, сессии, токены за день, служебные токены); счётчики растут
 по мере обработки; total_today суммирует пользователей; при
-выключенном харнесе поля нет.
+выключенном харнесе поля нет. п161: поля скоростей (speed_gen/
+speed_read — взвешенное среднее окна, speed_calls) — питается
+timings ходов; до обработки — нули.
 
 Запуск: python test_harness_status.py (cwd не важен).
 """
@@ -131,6 +133,9 @@ check('статус: до обработки — нули',
       and h.get('cached_today') == 0 and h.get('service_cached') == 0)
 check('статус: до обработки — контексты пусты',
       h.get('contexts') == {} and h.get('context_max_pct') == 0.0)
+check('п161: до обработки — скорости нули',
+      h.get('speed_gen') == 0.0 and h.get('speed_read') == 0.0
+      and h.get('speed_calls') == 0)
 
 # 2. После сообщения: сессия и токены растут
 resp = {'text': 'ок', 'tool_calls': [],
@@ -160,6 +165,25 @@ d2._core.harness._usage.budget = b
 h = d2.op_status({})['harness']
 check('п71: tokens_today — нетто', h['tokens_today'] == 15)
 check('п71: cached_today — кэш-чтения', h['cached_today'] == 30)
+
+# 3c. п161: скорости в op_status — окно питается таймингами ходов
+# (40 ток / 800 мс = 50.0 ток/с генерация; 100 / 200 мс = 500.0 чтение)
+resp_speed = {'text': 'ок', 'tool_calls': [],
+              'usage': {'prompt_tokens': 30, 'completion_tokens': 12,
+                        'total_tokens': 42},
+              'timings': {'prompt_n': 100, 'prompt_ms': 200.0,
+                          'predicted_n': 40, 'predicted_ms': 800.0}}
+d3, api3 = make()
+d3._core.harness._llm.client = FakeLLM(resp_speed)
+threading.Thread(target=d3._harness_loop, daemon=True).start()
+d3._process_updates([upd(15)])
+check('п161: обработка дошла', wait_for(lambda: api3.sent))
+h = d3.op_status({})['harness']
+check('п161: генерация — взвешенное среднее окна',
+      h['speed_gen'] == 50.0)
+check('п161: чтение — взвешенное среднее окна',
+      h['speed_read'] == 500.0)
+check('п161: счётчик вызовов окна', h['speed_calls'] == 1)
 
 # 4. Выключен — поля нет
 d_off, _ = make(harness_on=False)

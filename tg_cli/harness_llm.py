@@ -297,6 +297,26 @@ def _cached_tokens(usage):
     return _usage_int(usage.get('cached_tokens'))
 
 
+# п161: поля timings, достаточные для усреднения скоростей (окно
+# SpeedStats): чтение промпта — prompt_n/prompt_ms, генерация —
+# predicted_n/predicted_ms (сервер basalt считает фазы сам)
+_TIMINGS_KEYS = ('prompt_n', 'prompt_ms', 'predicted_n', 'predicted_ms')
+
+
+def _timings_subset(t):
+    """Блок timings ответа провайдера → подмножество для скоростей
+    (п161). Блока нет/мусор (другие провайдеры timings не шлют) —
+    None; нечисловые поля отбрасываются."""
+    if not isinstance(t, dict):
+        return None
+    out = {}
+    for k in _TIMINGS_KEYS:
+        v = t.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[k] = v
+    return out or None
+
+
 def _normalize_calls(msg):
     """tool_calls сообщения → нормализованный список (id/name/
     arguments; кривой JSON аргументов — оставляем строкой). Перенос
@@ -367,6 +387,8 @@ class LLMClient:
 
         {'text': строка|None,
          'tool_calls': [{'id', 'name', 'arguments'}],
+         'timings': None|{'prompt_n', 'prompt_ms', 'predicted_n',
+                          'predicted_ms'},
          'usage': {'prompt_tokens', 'completion_tokens', 'total_tokens',
                    'cached_tokens'}}
 
@@ -471,6 +493,7 @@ class LLMClient:
         cached = max(0, cached)
         return {'text': text,
                 'tool_calls': tool_calls,
+                'timings': _timings_subset(resp.get('timings')),
                 'usage': {'prompt_tokens': prompt,
                           'completion_tokens': completion,
                           'total_tokens': total,

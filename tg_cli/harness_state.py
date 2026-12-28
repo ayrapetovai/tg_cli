@@ -20,6 +20,8 @@ CompactOpts. Холдеры >5 полей — dataclass (генерируемы�
 import threading
 from dataclasses import dataclass
 
+from .harness_logic import SpeedStats
+
 
 class _HarnessLLM:
     """LLM-клиенты и параметры генерации (п154 R0902)."""
@@ -57,8 +59,8 @@ class _HarnessCompaction:
 
 
 class _HarnessUsage:
-    """Учёт токенов: дневной потолок, служебный расход, реестр
-    (п154 R0902)."""
+    """Учёт токенов: дневной потолок, служебный расход, реестр,
+    окно скоростей вызовов (п161) (п154 R0902)."""
 
     def __init__(self, budget, usage_store):
         self.budget = budget              # TokenBudget или None (без потолка)
@@ -66,6 +68,7 @@ class _HarnessUsage:
         self.service_usage = {'prompt_tokens': 0, 'completion_tokens': 0,
                               'total_tokens': 0, 'cached_tokens': 0}
         self._usage_lock = threading.Lock()   # лок служебного учёта
+        self.speed = SpeedStats()         # окно скоростей (п161)
 
 
 class _HarnessInstructions:

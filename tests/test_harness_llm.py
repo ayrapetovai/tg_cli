@@ -5,7 +5,8 @@
   1. Контракт нормализации на сценарном транспорте: текст, tool_calls
      (валидный и кривой JSON в arguments), content-список, пустой
      текст, ошибка провайдера в 200, пустые choices, мусор, usage;
-     поле payload температуры (п57).
+     поле payload температуры (п57); timings — числовое подмножество
+     для окна скоростей (п161).
   2. Реальный путь urllib на локальном HTTP-сервере-заглушке:
      200 (полный цикл complete + URL/auth/тело запроса), 401 (ключ
      отклонён), 500 (сообщение провайдера), не-JSON, таймаут.
@@ -206,6 +207,32 @@ c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=capture_transpo
 c.complete([{'role': 'user', 'content': 'hi'}])
 check('п57: температура не задана — поля в payload нет',
       'temperature' not in seen_payloads[-1])
+
+# 1j. п161: timings провайдера — числовое подмножество для усреднения
+# скоростей; блока нет/мусор/нет полей скоростей — None (другие
+# провайдеры timings не шлют)
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
+    {'choices': [{'message': {'content': 'x'}}],
+     'timings': {'prompt_n': 100, 'prompt_ms': 250.0,
+                 'predicted_n': 20, 'predicted_ms': 400.0,
+                 'prompt_per_second': 400.0, 'cache_n': 50}})))
+r = c.complete([])
+check('п161: timings — числовое подмножество',
+      r['timings'] == {'prompt_n': 100, 'prompt_ms': 250.0,
+                       'predicted_n': 20, 'predicted_ms': 400.0})
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
+    MSG(content='x'))))
+check('п161: блока timings нет — None',
+      c.complete([])['timings'] is None)
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
+    {'choices': [{'message': {'content': 'x'}}], 'timings': 'мусор'})))
+check('п161: timings — мусор, None',
+      c.complete([])['timings'] is None)
+c = LLMClient('http://x/v1', 'k', 'm', opts=ClientOpts(transport=scripted(
+    {'choices': [{'message': {'content': 'x'}}],
+     'timings': {'cache_n': 5, 'read_ms': 10.0}})))
+check('п161: timings без полей скоростей — None',
+      c.complete([])['timings'] is None)
 
 # 1j. Уровень усилия размышлений (п111): поле payload — только когда
 #     effort передан (значение вычисляет харнес: лишь ходы админа)

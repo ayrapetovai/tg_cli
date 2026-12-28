@@ -127,7 +127,8 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
 
         п71: пользовательские и служебные — нетто (вал минус
         кэш-чтения); кэш-чтения — отдельными полями
-        (cached_today / service_cached)."""
+        (cached_today / service_cached). п161: скорости — speed_gen/
+        speed_read (ток/с, взвешенное среднее окна) и speed_calls."""
         svc = self._core.harness._usage.service_usage
         svc_cached = svc.get('cached_tokens') or 0
         out = {
@@ -140,6 +141,11 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
                 0, (svc.get('total_tokens') or 0) - svc_cached),
             'service_cached': svc_cached,
         }
+        # п161: окно скоростей — генерация/чтение (ток/с)
+        gen, read_s, speed_n = self._core.harness._usage.speed.summary()
+        out['speed_gen'] = gen
+        out['speed_read'] = read_s
+        out['speed_calls'] = speed_n
         # Заполненность контекста по сессиям (решение владельца
         # 2026-12-20): оценка запроса против потолка компактификации
         # (pct); роль — последнего хода (session.role, после
@@ -210,8 +216,8 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
 
     def _status_harness_lines(self, cid, author_id):
         """Харнес-секция сводки /status: модель/сессии, токены,
-        контекст, проба модели. Перенос дословный из _status_summary
-        (п156 R0914)."""
+        скорости, контекст, проба модели. Перенос дословный из
+        _status_summary (п156 R0914)."""
         h = self._core.harness
         svc = h._usage.service_usage
         svc_cached = svc.get('cached_tokens') or 0
@@ -222,6 +228,13 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin):
             lines.append(f'Токены сегодня: {h._usage.budget.total_today()} '
                          f'(кэш {h._usage.budget.cached_today()}), '
                          f'служебные: {svc_net} (кэш {svc_cached})')
+        # п161: окно скоростей — генерация/чтение (ток/с)
+        gen, read_s, speed_n = h._usage.speed.summary()
+        if speed_n:
+            lines.append(f'Скорость: генерация {gen} токен/с, '
+                         f'чтение {read_s} токен/с (вызовов {speed_n})')
+        else:
+            lines.append('Скорость: нет данных')
         # заполненность контекста: этот чат + максимум по сессиям
         max_pct = 0.0
         for c in h.sessions.chats():

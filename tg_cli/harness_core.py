@@ -604,12 +604,15 @@ class Harness:
         исключение получает число завершённых раундов инструментов.
         effort (п111) передаётся клиенту только когда задан: вызовы
         complete(messages, tools=None) без нового kw не ломаются
-        (FakeLLM тестов)."""
+        (FakeLLM тестов). п161: timings ответа — в окно скоростей."""
         try:
             if effort is not None:
-                return self._llm.client.complete(msgs, tools=tools,
-                                            effort=effort)
-            return self._llm.client.complete(msgs, tools=tools)
+                resp = self._llm.client.complete(msgs, tools=tools,
+                                                 effort=effort)
+            else:
+                resp = self._llm.client.complete(msgs, tools=tools)
+            self._usage.speed.add(resp.get('timings'))
+            return resp
         except TurnInterrupted as e:
             if e.iterations is None:
                 e.iterations = iterations
