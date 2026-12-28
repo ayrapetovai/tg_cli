@@ -11,7 +11,10 @@ chat_to_dict: has_photo (признак фото); get_chat_about: Full-сущн
 как есть, ошибка аккаунта в dual-режиме наверх, без chat —
 CommandError, белый список и схема тула, chat_to_dict (private/
 supergroup/channel/group/unknown; фото есть/пустое/нет),
-get_chat_about (user/channel/группа/ошибка/запрещённая сущность).
+get_chat_about (user/channel/группа/ошибка/запрещённая сущность),
+bio-дополнение (требование 2026-12-28: бот-путь + description с
+аккаунта; не перезаписывает; аккаунт не видит чат — база стоит;
+bot-режим — без дополнения) и независимость от allow-списка.
 
 Запуск: python test_chat_info.py (cwd не важен).
 """
@@ -59,17 +62,20 @@ _CHAT_BOT = {
 
 class FakeBot:
     """Bot API: get_chat с записью вызовов; exc_queue — исключения по
-    очереди (пусто — успех)."""
+    очереди (пусто — успех); payload — возвращаемый Chat (по умолчанию
+    _CHAT_BOT)."""
 
-    def __init__(self):
+    def __init__(self, payload=None):
         self.calls = []
         self.exc_queue = []
+        self.payload = payload
 
     def get_chat(self, chat):
         self.calls.append(('get_chat', chat))
         if self.exc_queue:
             raise self.exc_queue.pop(0)
-        return dict(_CHAT_BOT)
+        return dict(self.payload
+                    if self.payload is not None else _CHAT_BOT)
 
 
 class FakeUser:
@@ -416,6 +422,76 @@ check('MockUserApi.get_chat_about: демо-канал — описание',
       m.get_chat_about('-1009876543210') == 'Демо-канал: описание (п162).')
 check('MockUserApi.get_chat_about: прочий чат — пустая строка',
       m.get_chat_about('333333333') == '')
+
+# 11. Bio-дополнение: база от бота + description с аккаунта
+#     (требование владельца 2026-12-28: приват-чат — Bot API
+#     description не отдаёт; аккаунт запрашивается напрямую,
+#     allow-список на поиск не влияет) ------------------------------------
+
+_PRIVATE_BOT = {'id': 716828753, 'type': 'private',
+                'first_name': 'Artem', 'username': 'elqelinho',
+                'photo': {'small_file_id': 's', 'file_id': 'f'}}
+
+
+class BioUser(FakeUser):
+    """Аккаунт с известным bio."""
+
+    def get_chat_about(self, chat):
+        self.calls.append(('get_chat_about', chat))
+        return 'bio с аккаунта'
+
+
+# бот успешен (приват-чат, описания нет) + аккаунт доступен —
+# bio добавлено, account остаётся источником базы
+d = make_daemon(bot=FakeBot(payload=_PRIVATE_BOT), user=BioUser())
+r = d.op_chat_info({'chat': 716828753})
+check('bio-дополнение: бот-путь — description добавлен с аккаунта',
+      r['account'] == 'bot' and r['description'] == 'bio с аккаунта'
+      and r['first_name'] == 'Artem' and r['has_photo'] is True)
+check('bio-дополнение: get_chat_about аккаунта вызван',
+      ('get_chat_about', 716828753) in d._user.user_api.calls)
+
+# у бота есть описание (группа) — аккаунт не перезаписывает и не
+# дёргается лишний раз
+d = make_daemon(user=BioUser())
+r = d.op_chat_info({'chat': _CHAT_ID})
+check('bio-дополнение: у бота есть описание — не перезаписано, '
+      'аккаунт не дёргался',
+      r['description'].startswith('описание группы ')
+      and not any(c[0] == 'get_chat_about'
+                  for c in d._user.user_api.calls))
+
+# аккаунт не видит чат (об ошибка) — база стоит, падения нет
+class NoBioUser(FakeUser):
+    """Аккаунт не может получить about."""
+
+    def get_chat_about(self, chat):
+        self.calls.append(('get_chat_about', chat))
+        raise user_api.UserApiError('Чат не найден или недоступен')
+
+
+d = make_daemon(bot=FakeBot(payload=_PRIVATE_BOT), user=NoBioUser())
+r = d.op_chat_info({'chat': 716828753})
+check('bio-дополнение: аккаунт не видит чат — база без description, '
+      'без падения',
+      r['account'] == 'bot' and 'description' not in r
+      and r['first_name'] == 'Artem')
+
+# bot-режим (аккаунта нет) — приват без description (дополнять нечем)
+d = make_daemon(bot=FakeBot(payload=_PRIVATE_BOT), user=None)
+r = d.op_chat_info({'chat': 716828753})
+check('bio-дополнение: bot-режим — без description (дополнять нечем)',
+      r['account'] == 'bot' and 'description' not in r)
+
+# allow-список не влияет на поиск информации (требование владельца
+# 2026-12-28): чата в allow-списке нет — информация всё равно
+# возвращается (оп не читает allow-список)
+d = make_daemon(bot=FakeBot(payload=_PRIVATE_BOT), user=BioUser())
+d._run.filt_allow = ['-999999']
+r = d.op_chat_info({'chat': 716828753})
+check('allow-список: чат вне списка — информация возвращается '
+      '(bio-дополнение работает)',
+      r['account'] == 'bot' and r['description'] == 'bio с аккаунта')
 
 print()
 if FAILED:

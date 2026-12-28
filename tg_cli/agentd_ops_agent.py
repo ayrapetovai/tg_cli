@@ -616,11 +616,16 @@ class OpsAgentMixin:
         Chat; при его ошибке (400/403 — бот не в чате/нет прав) —
         аккаунт владельца (§5.2 rev: read-оп, повтор безопасен):
         chat_to_dict + get_chat_about (Full-сущность: описание —
-        в базовых сущностях поля about нет). Поле account — источник
-        данных. Bot-режим + чат боту недоступен — понятная ошибка
-        (требование владельца 2026-12-28: «любой чат» — при
-        подключённом аккаунте; без него — объяснение вместо сырой
-        ошибки Telegram). Квитанция: _chat_info_view."""
+        в базовых сущностях поля about нет). Bio-дополнение
+        (требование владельца 2026-12-28): если результат от бота и
+        описания нет (приват-чат — Bot API description не отдаёт), а
+        аккаунт доступен — description берётся с аккаунта
+        (get_chat_about). Аккаунт запрашивается напрямую: allow-
+        список на поиск информации о чате НЕ влияет (бот-путь —
+        знание Telegram-стороны, аккаунт-путь — диалоги аккаунта).
+        Bot-режим + чат боту недоступен — понятная ошибка. Поле
+        account — источник базовых данных. Квитанция:
+        _chat_info_view."""
         chat = req.get('chat')
         if chat is None:
             raise CommandError('chat_info: нужен chat')
@@ -648,7 +653,20 @@ class OpsAgentMixin:
                     'бот; для любого чата нужен dual-режим (agent '
                     'status → user_login)') from None
             raise
-        return _chat_info_view(data or {}, account)
+        data = data or {}
+        # Bio-дополнение: база от бота, описания нет (приват-чат) —
+        # about с аккаунта. Аккаунт не видит чат (ошибка) — база
+        # стоит; account == 'user' — about уже в user_call.
+        if account == 'bot' and not data.get('description'):
+            uapi = self._route_user_api()
+            if uapi is not None:
+                try:
+                    about = uapi.get_chat_about(chat)
+                except Exception:
+                    about = ''
+                if about:
+                    data['description'] = about
+        return _chat_info_view(data, account)
 
     def op_send_later(self, req):
         """op_send_later: отложенная отправка (send_at — в расписание)."""
