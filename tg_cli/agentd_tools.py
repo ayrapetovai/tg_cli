@@ -8,7 +8,7 @@ function calling (_tool/_account_prop). Реэкспорт из agentd.py
 
 import sys
 
-from .agentd_util import SENT_ORIGINS
+from .agentd_util import CHATS_SORTS, CHATS_TYPES, SENT_ORIGINS
 from .harness_tools import shell_tool_name
 
 # Инструменты харнеса для модели (фазы 8, 10–12): subset ops демона для
@@ -347,11 +347,31 @@ HARNESS_TOOL_SCHEMAS = [
                       'description': 'фильтр по пути отправки'}},
           ()),
     _tool('chats', 'Единый список чатов: объекты чата (chat_id, '
-                   'title, type, username, source: bot/user/bot+user) '
-                   'из бот-стора и диалогов аккаунта владельца '
-                   '(при подключённом аккаунте); дубликаты схлопнуты, '
-                   'сортировка по названию — chat_id находится по '
-                   'имени', {}),
+                   'title, type, username, unread, source: '
+                   'bot/user/bot+user) из бот-стора и диалогов '
+                   'аккаунта владельца; дубликаты схлопнуты. Поиск: '
+                   'query — подстрока в title/username/chat_id '
+                   '(регистр не важен)',
+           {'query': {'type': 'string',
+                      'description': 'поиск: подстрока в title/'
+                                     'username/chat_id (регистр не '
+                                     'важен)'},
+            'type': {'type': 'string',
+                     'enum': sorted(CHATS_TYPES),
+                     'description': 'фильтр по типу чата'},
+            'unread_only': {'type': 'boolean',
+                            'description': 'только чаты с '
+                                           'непрочитанными'},
+            'sort': {'type': 'string',
+                     'enum': list(CHATS_SORTS),
+                     'description': 'сортировка: title (по имени, по '
+                                    'умолчанию), unread (сначала '
+                                    'непрочитанные), id (по chat_id)'},
+            'limit': {'type': 'integer',
+                      'description': 'потолок выдачи после '
+                                     'фильтрации (1..200; по '
+                                     'умолчанию — без потолка)'}},
+           ()),
     _tool('contacts', 'Адресная книга аккаунта владельца (MTProto '
                       'contacts.GetContacts): поиск по релевантности '
                       '(query — имя, username или телефон) или список '

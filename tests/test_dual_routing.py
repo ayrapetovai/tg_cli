@@ -474,13 +474,14 @@ except agentd.CommandError as e:
                    if c[0] == 'copy_message']) == n_bot)
 
 
-# 7. chats: единый список объектов чата (п163) -------------------------------------
+# 7. chats: единый список объектов чата + параметры поиска (п163/п164) -------------
 
 inbox = [
     {'chat_id': 111, 'chat': 'Чат один', 'text': 'а'},
     {'chat_id': 111, 'chat': 'Чат один', 'text': 'б'},
     {'chat_id': 222, 'chat': 'Чат два', 'text': 'в'},
 ]
+# cursor=2: непрочитано — 111:0, 222:1 (бот-стор); диалог 333:2
 
 
 class OverlapUser(FakeUser):
@@ -492,7 +493,8 @@ class OverlapUser(FakeUser):
                  'type': 'supergroup', 'unread': 5}]
 
 
-d = make_daemon(user=FakeUser(), user_state='connected', inbox=inbox)
+d = make_daemon(user=FakeUser(), user_state='connected', inbox=inbox,
+                cursor=2)
 r = d.op_chats({})
 by_id = {c['chat_id']: c for c in r['chats']}
 check('chats: единый список — объекты с chat_id, сортировка по имени',
@@ -504,25 +506,66 @@ check('chats: объект диалога — title/type/username',
       by_id[333]['title'] == 'Друг' and by_id[333]['type'] == 'private'
       and by_id[333]['username'] == 'friend'
       and by_id[111]['title'] == 'Чат один')
+check('chats: unread — из диалога и сверх cursor бот-стора',
+      by_id[333]['unread'] == 2 and by_id[222]['unread'] == 1
+      and by_id[111]['unread'] == 0)
+check('chats: query — подстрока в title (регистр не важен)',
+      [c['chat_id'] for c in d.op_chats(
+          {'query': 'ДРУГ'})['chats']] == [333])
+check('chats: query — подстрока в username',
+      [c['chat_id'] for c in d.op_chats(
+          {'query': 'FRIEND'})['chats']] == [333])
+check('chats: query — подстрока в chat_id',
+      [c['chat_id'] for c in d.op_chats({'query': '33'})['chats']]
+      == [333])
+check('chats: query — несколько совпадений (title «чат»)',
+      [c['chat_id'] for c in d.op_chats(
+          {'query': 'чат'})['chats']] == [222, 111])
+check('chats: type — фильтр по типу (объекты без типа отсеиваются)',
+      [c['chat_id'] for c in d.op_chats(
+          {'type': 'private'})['chats']] == [333])
+check('chats: unread_only — только с непрочитанными',
+      [c['chat_id'] for c in d.op_chats(
+          {'unread_only': True})['chats']] == [333, 222])
+check('chats: sort=unread — сначала непрочитанные',
+      [c['chat_id'] for c in d.op_chats(
+          {'sort': 'unread'})['chats']] == [333, 222, 111])
+check('chats: sort=id — по chat_id возр.',
+      [c['chat_id'] for c in d.op_chats({'sort': 'id'})['chats']]
+      == [111, 222, 333])
+check('chats: limit — потолок выдачи после сортировки',
+      [c['chat_id'] for c in d.op_chats({'limit': 2})['chats']]
+      == [333, 222])
+for bad, kw in (('type', {'type': 'xyz'}), ('sort', {'sort': 'xyz'}),
+                ('limit-строка', {'limit': 'abc'}),
+                ('limit>200', {'limit': 300})):
+    try:
+        d.op_chats(kw)
+        check(f'chats: некорректный {bad} — CommandError', False)
+    except agentd.CommandError:
+        check(f'chats: некорректный {bad} — CommandError', True)
 d._user.user_api = None
 r = d.op_chats({})
 check('chats: без аккаунта — список только из бот-стора (source=bot)',
-      len(r['chats']) == 2
+      [c['chat_id'] for c in r['chats']] == [222, 111]
       and all(c['source'] == 'bot' for c in r['chats']))
-d2 = make_daemon(user=FakeUser(), user_state='connected', inbox=inbox)
+d2 = make_daemon(user=FakeUser(), user_state='connected', inbox=inbox,
+                 cursor=2)
 d2._user.user_api.exc_queue = [UserApiError('нет сети')]
 r = d2.op_chats({})
 check('chats: аккаунт недоступен — бот-часть честная, без диалогов',
-      len(r['chats']) == 2
+      [c['chat_id'] for c in r['chats']] == [222, 111]
       and all(c['source'] == 'bot' for c in r['chats']))
-d3 = make_daemon(user=OverlapUser(), user_state='connected', inbox=inbox)
+d3 = make_daemon(user=OverlapUser(), user_state='connected', inbox=inbox,
+                 cursor=2)
 r = d3.op_chats({})
 by_id = {c['chat_id']: c for c in r['chats']}
-check('chats: дубликат схлопнут — source bot+user, title/type из '
-      'диалогов',
+check('chats: дубликат схлопнут — source bot+user, title/type/unread '
+      'из диалогов',
       len(r['chats']) == 2 and by_id[111]['source'] == 'bot+user'
       and by_id[111]['title'] == 'Чат один (аккаунт)'
-      and by_id[111]['type'] == 'supergroup')
+      and by_id[111]['type'] == 'supergroup'
+      and by_id[111]['unread'] == 5)
 
 
 # 8. chat_history: live-ветка с аккаунта -------------------------------------------

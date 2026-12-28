@@ -12,12 +12,30 @@ from .agentd_interaction import SentExtra
 from .api import PollConfig, PollExtra, TelegramError
 from .commands import CommandError
 from .user_api import UserApiError
-from .agentd_util import (CHATS_DIALOGS_CAP, CONTACTS_CACHE_TTL,
-                          CONTACTS_LIMIT_CAP,
+from .agentd_util import (CHATS_DIALOGS_CAP, CHATS_SORTS, CHATS_TYPES,
+                          CONTACTS_CACHE_TTL, CONTACTS_LIMIT_CAP,
                           CONTACTS_LIMIT_DEFAULT, SENT_ORIGINS,
                           _looks_like_caption_error,
                           _rank_contacts)
 
+
+def _chats_sort_key(obj, sort):
+    """Ключ сортировки выдачи chats (п164): unread — непрочитанные
+    убыв. (tie-break — title, затем chat_id); id — chat_id возр.;
+    title (по умолчанию) — название, затем chat_id. chat_id может
+    быть str (бот-стор) — ключ устойчив к смешению (числовые id
+    идут перед строковыми)."""
+    cid = obj['chat_id']
+    try:
+        cid_key = (0, int(cid), '')
+    except (TypeError, ValueError):
+        cid_key = (1, 0, str(cid))
+    title = str(obj.get('title') or '').lower()
+    if sort == 'unread':
+        return (-obj['unread'], title, cid_key)
+    if sort == 'id':
+        return cid_key
+    return (title, cid_key)
 
 
 class OpsDataMixin:
@@ -274,48 +292,109 @@ class OpsDataMixin:
                                   for a, e in self._guards.strangers.items()],
                     'allowed': sorted(self._guards.stranger_ok)}
 
-    def op_chats(self, req):
-        """Чаты: единый список объектов чата (п163, требование
-        владельца 2026-12-28: «chats должен просто возвращать
-        объекты чата, с chat_id»). Источники: бот-стор (inbox) и
-        диалоги аккаунта владельца (UserApi.get_dialogs, потолок
-        CHATS_DIALOGS_CAP) — при подключённом user-клиенте. Объект:
-        chat_id, title, type/username (когда известны — из
-        диалогов), source: 'bot'|'user'|'bot+user'. Дубликаты по
-        chat_id схлопываются (title — из диалогов, он перспективнее
-        владельцу). Сортировка — по названию."""
+    def _chats_opts(self, req):
+        """Разбор и валидация параметров chats (п164): query —
+        подстрока поиска (title/username/chat_id, регистр не важен);
+        type — CHATS_TYPES; unread_only; sort — CHATS_SORTS; limit —
+        1..200 (0/отсутствует — без потолка). Неизвестные type/sort —
+        CommandError с перечнем допустимых (конвенция op_sent
+        origin). Возврат: (q, t, s, limit, unread_only)."""
+        q = req.get('query')
+        q = str(q).strip().lower() if q is not None else ''
+        t = req.get('type')
+        t = str(t) if t is not None else None
+        if t is not None and t not in CHATS_TYPES:
+            raise CommandError(
+                f'chats: неизвестный type: {t!r} (допустимы: '
+                + ', '.join(sorted(CHATS_TYPES)) + ')')
+        s = str(req.get('sort') or 'title')
+        if s not in CHATS_SORTS:
+            raise CommandError(
+                f'chats: неизвестный sort: {s!r} (допустимы: '
+                + ', '.join(CHATS_SORTS) + ')')
+        try:
+            limit = int(req.get('limit') or 0)
+        except (TypeError, ValueError):
+            raise CommandError('chats: limit — целое число') from None
+        if limit and not 1 <= limit <= 200:
+            raise CommandError('chats: limit — в пределах 1..200')
+        return q, t, s, limit, bool(req.get('unread_only'))
+
+    def _chats_collect(self):
+        """Собрать единый словарь по chat_id (п163): chat_id/title/
+        src/unread (+ type/username, когда известны — из диалогов).
+        Источники: бот-стор (inbox; unread — записи сверх cursor) и
+        диалоги аккаунта (unread — из диалога, перспектива владельца;
+        при слиянии он приоритетнее бот-стора)."""
         by_id = {}
         with self.lock:
             lines = list(self._inbox.inbox)
-        for rec in lines:
+            read = min(self._inbox.cursor, len(lines))
+        for i, rec in enumerate(lines):
             cid = rec.get('chat_id')
             e = by_id.setdefault(str(cid), {'chat_id': cid, 'title': '',
-                                            'src': set()})
+                                            'src': set(), 'unread': 0})
             e['src'].add('bot')
+            if i >= read:
+                e['unread'] += 1
             if not e['title'] and rec.get('chat'):
                 e['title'] = rec['chat']
         uapi = self._route_user_api()
-        if uapi is not None:
-            try:
-                dialogs = uapi.get_dialogs(limit=CHATS_DIALOGS_CAP)
-            except Exception:
-                # аккаунт недоступен (сеть/FloodWait исчерпан) —
-                # бот-часть остаётся честной
-                self.log.warning('chats: диалоги аккаунта не получены',
-                                 exc_info=True)
-                dialogs = []
-            for dg in dialogs:
-                cid = dg.get('id')
-                e = by_id.setdefault(str(cid), {'chat_id': cid,
-                                                'title': '', 'src': set()})
-                e['src'].add('user')
-                if dg.get('title'):
-                    e['title'] = dg['title']
-                for key in ('type', 'username'):
-                    if dg.get(key):
-                        e[key] = dg[key]
+        if uapi is None:
+            return by_id
+        try:
+            dialogs = uapi.get_dialogs(limit=CHATS_DIALOGS_CAP)
+        except Exception:
+            # аккаунт недоступен (сеть/FloodWait исчерпан) —
+            # бот-часть остаётся честной
+            self.log.warning('chats: диалоги аккаунта не получены',
+                             exc_info=True)
+            return by_id
+        for dg in dialogs:
+            cid = dg.get('id')
+            e = by_id.setdefault(str(cid), {'chat_id': cid, 'title': '',
+                                            'src': set(), 'unread': 0})
+            e['src'].add('user')
+            if dg.get('title'):
+                e['title'] = dg['title']
+            for key in ('type', 'username'):
+                if dg.get(key):
+                    e[key] = dg[key]
+            e['unread'] = int(dg.get('unread') or 0)
+        return by_id
+
+    def op_chats(self, req):
+        """Чаты: единый список объектов чата (п163 + параметры п164,
+        требования владельца 2026-12-28: «chats должен просто
+        возвращать объекты чата, с chat_id»; «берем все, и
+        unread_only и sort»).
+
+        Источники: бот-стор (inbox) и диалоги аккаунта владельца
+        (get_dialogs, потолок CHATS_DIALOGS_CAP) — при подключённом
+        user-клиенте. Объект: chat_id, title, type/username (когда
+        известны — из диалогов), unread, source: 'bot'|'user'|
+        'bot+user'. Дубликаты по chat_id схлопнуты (title и unread —
+        из диалогов: перспектива владельца).
+
+        Параметры (п164): query — подстрока в title/username/chat_id
+        (регистр не важен); type — фильтр по типу (объекты бот-стора
+        без типа при активном фильтре отсеиваются); unread_only —
+        только unread > 0; sort — title (по умолчанию)/unread
+        (сначала непрочитанные)/id; limit — потолок выдачи после
+        фильтрации (1..200; по умолчанию — без потолка, список
+        ограничен потолком диалогов). Разбор — _chats_opts, сборка —
+        _chats_collect, сортировка — _chats_sort_key."""
+        q, t, s, limit, unread_only = self._chats_opts(req)
         out = []
-        for e in by_id.values():
+        for e in self._chats_collect().values():
+            if q and not (q in str(e.get('title') or '').lower()
+                          or q in str(e.get('username') or '').lower()
+                          or q in str(e['chat_id'])):
+                continue
+            if t is not None and e.get('type') != t:
+                continue
+            if unread_only and not e['unread']:
+                continue
             src = e.pop('src')
             obj = {'chat_id': e['chat_id']}
             if e.get('title'):
@@ -323,11 +402,13 @@ class OpsDataMixin:
             for key in ('type', 'username'):
                 if e.get(key):
                     obj[key] = e[key]
+            obj['unread'] = e['unread']
             obj['source'] = ('bot+user' if src == {'bot', 'user'}
                              else next(iter(src)))
             out.append(obj)
-        out.sort(key=lambda o: (str(o.get('title') or '').lower(),
-                                str(o['chat_id'])))
+        out.sort(key=lambda o: _chats_sort_key(o, s))
+        if limit:
+            out = out[:limit]
         return {'chats': out}
 
     def op_contacts(self, req):

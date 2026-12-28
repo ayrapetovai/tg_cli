@@ -8387,3 +8387,50 @@ tests/test_harness_tools.py — маркер истории '"chats"'.
 harness_prompts.py, commands_agent.py, __init__.py) — 10.00/10;
 полная регрессия — зелёная. Версия 1.48.323→1.48.324.
 
+## п164. chats — параметры поиска: query/type/unread_only/sort/limit (2026-12-28; реализовано v1.48.325, закрыто)
+
+Контекст: п163 (единый список объектов чата) — и владелец спросил
+бота: «Какие параметры можно добавить к инструменту chats, чтобы
+сделать его удобнее для поиска?» (бот предложил: фильтры
+query/type/unread_only, навигация limit/offset, сортировка,
+include_dialogs/include_bot_chats). Решения владельца
+(2026-12-28): «include_dialogs/include_bot_chats не делаем»; на
+вопрос «должен ли query матчить ещё и chat_id как строку» — «да»;
+«берем все, и unread_only и sort».
+
+Реализация:
+
+- параметры op_chats (agentd_ops_data.py): query — регистро-
+  независимая подстрока в title/username/chat_id (strip); type —
+  фильтр по CHATS_TYPES (объекты бот-стора без типа при активном
+  фильтре отсеиваются); unread_only — только unread > 0; sort —
+  title (по умолчанию, по имени) / unread (сначала непрочитанные,
+  tie-break title и chat_id) / id (по chat_id возр.); limit —
+  потолок выдачи после фильтрации (1..200; по умолчанию — без
+  потолка, список ограничен потолком диалогов CHATS_DIALOGS_CAP=
+  50). Неизвестные type/sort — CommandError с перечнем допустимых
+  (конвенция op_sent origin). Разбор/валидация — _chats_opts;
+  сборка списка — _chats_collect; сортировка — _chats_sort_key;
+- unread возвращён в объект (необходимые данные для unread_only/
+  sort): бот-стор — записи сверх cursor; диалоги — из get_dialogs
+  (перспектива владельца); при слиянии (bot+user) — приоритет
+  у диалогов. Объект: chat_id, title, type/username (когда
+  известны), unread, source ('bot'|'user'|'bot+user');
+- константы CHATS_TYPES/CHATS_SORTS (agentd_util.py, рядом с
+  CHATS_DIALOGS_CAP); схема тула (agentd_tools.py) — параметры и
+  enum; промпт харнеса (harness_prompts.py) — обновлён (query
+  находит по имени); CLI agent chats — без изменений (без
+  аргументов, полный список; параметры — для тула харнеса).
+
+Тесты: tests/test_dual_routing.py секция 7 — расширена (20
+проверок: единый список и сортировка по имени, source, поля
+диалога, unread из обоих источников, query по title/username/
+chat_id/регистр/несколько совпадений, фильтр type, unread_only,
+sort unread/id, limit, некорректные type/sort/limit — CommandError,
+без аккаунта, аккаунт недоступен, слияние с unread из диалогов).
+
+Проверки: pylint (agentd_ops_data.py, agentd_util.py,
+agentd_tools.py, harness_prompts.py, commands_agent.py,
+__init__.py) — 10.00/10; полная регрессия — зелёная.
+Версия 1.48.324→1.48.325.
+
