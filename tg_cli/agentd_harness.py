@@ -301,7 +301,8 @@ class HarnessMixin:
         дословный из _harness_tool. Возврат req (возможно, копия с
         chat)."""
         if op in ('send', 'pin', 'unpin', 'pinned', 'survey',
-                  'survey_results', 'chat_info') and 'chat' not in req:
+                  'survey_results', 'chat_info', 'chat_members') \
+                and 'chat' not in req:
             cur = getattr(self._turn_ctx, '_harness_chat', None)
             if cur is None:
                 raise CommandError(f'{op}: нет chat и нет контекста '

@@ -2,8 +2,9 @@
 """Юнит-тесты тула chat_info (п162): информация о чате — бот getChat
 первым, фолбэк на аккаунт владельца при 400/403 (§5.2 rev: read-оп,
 повтор безопасен); нормализация выдачи модели (_chat_info_view);
-chat_to_dict: has_photo (признак фото); get_chat_about: Full-сущность
-(GetFullUser/GetFullChannel/GetFullChat — стабы, Telethon не нужен).
+chat_to_dict: has_photo (признак фото), member_count (п166);
+get_chat_about: Full-сущность (GetFullUser/GetFullChannel/GetFullChat —
+стабы, Telethon не нужен).
 
 Покрытие: бот-путь (поля, урезание описания, permissions), фолбэк
 (403/400), БЕЗ фолбэка (429/таймаут), bot-режим — понятная ошибка
@@ -57,6 +58,8 @@ _CHAT_BOT = {
     'photo': {'small_file_id': 's1', 'file_id': 'f1'},
     'slow_mode_delay': 60, 'has_protected_content': True,
     'permissions': {'can_send_messages': True},
+    # п166: getChat супергруппы/каналов отдаёт member_count
+    'member_count': 42,
 }
 
 
@@ -88,7 +91,7 @@ class FakeUser:
         self.calls.append(('get_chat', chat))
         return {'id': _CHAT_ID, 'type': 'supergroup',
                 'title': 'Тест-группа', 'username': 'test_group',
-                'has_photo': True}
+                'has_photo': True, 'member_count': 7}
 
     def get_chat_about(self, chat):
         self.calls.append(('get_chat_about', chat))
@@ -126,6 +129,8 @@ check('chat_info: фото, настройки, permissions',
       r['has_photo'] is True and r['slow_mode_delay'] == 60
       and r['has_protected_content'] is True
       and r['permissions'] == {'can_send_messages': True})
+check('chat_info: member_count — бот-путь (п166)',
+      r['member_count'] == 42)
 
 # 2. Бот 403 — фолбэк на аккаунт --------------------------------------------------
 
@@ -142,6 +147,8 @@ check('chat_info: аккаунт — поля и описание из Full',
       and r['description'] == 'описание с аккаунта')
 check('chat_info: аккаунт — bot-полей нет (permissions/slow_mode)',
       'permissions' not in r and 'slow_mode_delay' not in r)
+check('chat_info: member_count — аккаунт-путь (п166)',
+      r['member_count'] == 7)
 
 # 3. Бот 400 (чат не найден) — фолбэк ----------------------------------------------
 
@@ -268,6 +275,9 @@ try:
     d1 = user_api_base.chat_to_dict(u)
     check('chat_to_dict: private без фото — без has_photo',
           d1['type'] == 'private' and 'has_photo' not in d1)
+    check('chat_to_dict: private — без member_count (п166: у User '
+          'participants_count нет)',
+          'member_count' not in d1)
     u.photo = SimpleNamespace(photo_id=123)
     d2 = user_api_base.chat_to_dict(u)
     check('chat_to_dict: User с фото — has_photo',
@@ -282,9 +292,13 @@ try:
     c.megagroup = True
     c.username = None                     # поле есть всегда (Telethon)
     c.photo = SimpleNamespace(photo_id=7)
+    c.participants_count = 100            # п166: у Channel есть
     d4 = user_api_base.chat_to_dict(c)
     check('chat_to_dict: Channel (supergroup) с фото',
           d4['type'] == 'supergroup' and d4['has_photo'] is True)
+    check('chat_to_dict: Channel — member_count из participants_count '
+          '(п166)',
+          d4['member_count'] == 100)
     c.megagroup = False
     d5 = user_api_base.chat_to_dict(c)
     check('chat_to_dict: Channel (канал) — type channel',
@@ -295,6 +309,14 @@ try:
     d6 = user_api_base.chat_to_dict(g)
     check('chat_to_dict: Chat (группа) без фото',
           d6['type'] == 'group' and 'has_photo' not in d6)
+    check('chat_to_dict: Chat без participants_count — без '
+          'member_count (п166)',
+          'member_count' not in d6)
+    g.participants_count = 5
+    d6b = user_api_base.chat_to_dict(g)
+    check('chat_to_dict: Chat с participants_count — member_count '
+          '(п166)',
+          d6b['member_count'] == 5)
     f = SimpleNamespace(id=5)             # ChatForbidden и прочее
     d7 = user_api_base.chat_to_dict(f)
     check('chat_to_dict: неизвестный тип — unknown, без фото',

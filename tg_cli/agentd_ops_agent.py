@@ -20,10 +20,14 @@ from .agentd_util import (ASK_TIMEOUT_DEFAULT, ASK_TIMEOUT_MAX,
 # п162: curated-набор полей чата для выдачи chat_info модели
 # (предсказуемо из двух источников: полный Bot API Chat и
 # chat_to_dict аккаунта — у аккаунта полей меньше, поле account
-# в выдаче это помечает).
+# в выдаче это помечает). п166: member_count — число участников
+# (_bot_else_user оба источника дают: Bot API getChat — супергруппы/
+# каналы; chat_to_dict аккаунта — participants_count сущности);
+# у личных чатов и базовых групп Bot API поля не отдаёт — ключа нет.
 _CHAT_INFO_FIELDS = ('type', 'title', 'first_name', 'last_name',
                      'username', 'slow_mode_delay',
-                     'has_protected_content', 'linked_chat_id')
+                     'has_protected_content', 'linked_chat_id',
+                     'member_count')
 
 
 def _chat_info_view(data, account):

@@ -55,6 +55,12 @@ CONTACTS_CACHE_TTL = 600.0        # возраст кеша, сек (10 мину
 CONTACTS_LIMIT_DEFAULT = 20       # потолок выдачи по умолчанию
 CONTACTS_LIMIT_CAP = 200          # жёсткий потолок limit
 
+# Список участников чата — тул chat_members (п166, решение владельца
+# 2026-12-28): лимит — защита от тяжёлого перебора больших групп
+# (Telethon get_participants пагинированный); потолок как у contacts
+CHAT_MEMBERS_LIMIT_DEFAULT = 20   # участников по умолчанию
+CHAT_MEMBERS_LIMIT_CAP = 200      # жёсткий потолок limit
+
 
 def _contact_norm(s):
     """Нормализация для поиска по контактам: нижний регистр, схлоп

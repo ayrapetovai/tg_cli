@@ -101,6 +101,13 @@ def chat_to_dict(c):
     photo = getattr(c, 'photo', None)
     if getattr(photo, 'photo_id', None):
         d['has_photo'] = True
+    # п166: число участников — participants_count есть у Channel и
+    # Chat (доп. запроса не нужно); у User/ChatForbidden поля нет —
+    # ключа не будет (как member_count у Bot API getChat: только
+    # супергруппы/каналы/группы)
+    pc = getattr(c, 'participants_count', None)
+    if pc:
+        d['member_count'] = pc
     return d
 
 

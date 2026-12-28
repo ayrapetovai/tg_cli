@@ -8526,3 +8526,53 @@ agentd_ops_agent.py, agentd_tools.py, agentd_harness.py,
 harness_prompts.py, harness_logic.py, agentd_harness_turn.py,
 config_mixins.py) — 10.00/10; полная регрессия — 74/74 зелёная.
 Версия 1.48.325→1.48.326.
+
+## п166. chat_info: member_count; тул chat_members — список участников чата (2026-12-28; реализовано v1.48.327, закрыто)
+
+Контекст: инвентарь непокрытой функциональности Telegram-клиента
+(вопрос владельца 2026-12-28): управление чатами/участниками не
+покрыто тулзами харнеса. Владелец выбрал вариант A+C: member_count в
+chat_info (A) + отдельный тул chat_members (C).
+
+Вариант A — member_count в chat_info:
+- agentd_ops_agent.py: _CHAT_INFO_FIELDS дополнен member_count;
+- user_api_base.py: chat_to_dict — member_count из participants_count
+  сущности (Channel/Chat — доп. запроса не нужно; User/ChatForbidden
+  поля не имеют — ключа нет);
+- оба источника _bot_else_user дают поле: Bot API getChat —
+  супергруппы/каналы (у личных чатов и базовых групп Bot API поля не
+  отдаёт — ключа нет); аккаунт — participants_count сущности.
+
+Вариант C — тул chat_members:
+- agentd_ops_data.py: op_chat_members — ТОЛЬКО аккаунт владельца
+  (UserApi.list_chat_members, MTProto get_participants); Bot API
+  участников не перечисляет в принципе (getChatMember — статус одного
+  известного id), бот-фолбэка нет: аккаунт не подключён — честная
+  ошибка (паттерн contacts); FloodWait перечисления отрабатывается в
+  обёртке (retry_on_flood);
+- limit — защита от тяжёлого перебора больших групп: по умолчанию 20,
+  потолок 200 (agentd_util.py: CHAT_MEMBERS_LIMIT_DEFAULT/CAP;
+  нецелое — CommandError, 0 и ниже — нижняя граница 1);
+- запись участника — user_to_dict ({id, first_name, last_name,
+  username, is_bot}); квитанция: {chat_id, count, limit, members};
+  чат не найден/недоступен — ошибка аккаунта наверх (UserApiError);
+- agentd_tools.py: HARNESS_TOOL_NAMES + схема (chat — если пропущен,
+  текущий чат хода; limit); схема chat_info дополнена (member_count +
+  отсылка к chat_members);
+- agentd_harness.py: chat_members в _default_chat (нет chat — текущий
+  чат хода);
+- harness_prompts.py: абзац про chat_members (аккаунт-only, limit,
+  member_count — через chat_info).
+
+Тесты: tests/test_chat_members.py — новый (14 проверок: квитанция и
+вызов обёртки, limit по умолчанию/потолок/нижняя граница/нецелое, без
+chat, аккаунт не подключён/в error — понятная ошибка, Bot API не
+дёргается, ошибка аккаунта наверх, белый список + схема, демо-режим
+MockUserApi). tests/test_chat_info.py — member_count бот-пути и
+аккаунт-пути; chat_to_dict: Channel/Chat с participants_count,
+User — без ключа.
+
+Проверки: pylint (agentd_util.py, agentd_ops_agent.py,
+agentd_ops_data.py, agentd_tools.py, agentd_harness.py,
+user_api_base.py, harness_prompts.py) — 10.00/10; полная регрессия —
+75/75 зелёная. Версия 1.48.326→1.48.327.

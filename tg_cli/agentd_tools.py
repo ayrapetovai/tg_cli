@@ -27,7 +27,8 @@ from .harness_tools import shell_tool_name
 HARNESS_TOOL_NAMES = frozenset({
     'send', 'send_media', 'save_media', 'edit_message', 'delete',
     'react', 'pin', 'unpin', 'pinned', 'forward',
-    'export_records', 'sent', 'chats', 'chat_info', 'contacts',
+    'export_records', 'sent', 'chats', 'chat_info', 'chat_members',
+    'contacts',
     'status', 'restart',
     'flag',
     'strangers', 'allow_stranger', 'sessions', 'session_history',
@@ -304,14 +305,30 @@ HARNESS_TOOL_SCHEMAS = [
           ()),
     _tool('chat_info', 'Информация о чате (getChat): тип, название/'
                        'имя, username, описание (bio), наличие фото, '
-                       'настройки. Бот — полный объект Chat; если бот '
-                       'не в чате (400/403) — данные аккаунта '
-                       'владельца (полей меньше). Поле account — '
-                       'источник данных',
+                       'настройки, число участников (member_count — у '
+                       'групп/каналов/супергрупп). Бот — полный объект '
+                       'Chat; если бот не в чате (400/403) — данные '
+                       'аккаунта владельца (полей меньше). Поле '
+                       'account — источник данных. Список участников — '
+                       'отдельный тул chat_members',
            {'chat': {'type': 'integer',
                      'description': 'id чата; если пропущен — текущий '
                                     'чат хода'}},
           ()),
+    _tool('chat_members', 'Список участников чата: id, first_name, '
+                          'last_name, username, is_bot. Читает аккаунт '
+                          'владельца (MTProto get_participants) — Bot '
+                          'API участников не перечисляет, это '
+                          'аккаунт-only тул; в чистом bot-режиме '
+                          'честная ошибка. limit — защита от тяжёлого '
+                          'перебора больших групп',
+           {'chat': {'type': 'integer',
+                     'description': 'id чата; если пропущен — текущий '
+                                    'чат хода'},
+            'limit': {'type': 'integer',
+                      'description': 'потолок числа участников '
+                                     '(1..200, по умолчанию 20)'}},
+           ()),
     _tool('forward', 'Переслать или скопировать сообщение (mode)',
           {'to': {'type': 'integer', 'description': 'куда'},
            'from': {'type': 'integer', 'description': 'откуда'},

@@ -12,10 +12,11 @@ from .agentd_interaction import SentExtra
 from .api import PollConfig, PollExtra, TelegramError
 from .commands import CommandError
 from .user_api import UserApiError
-from .agentd_util import (CHATS_DIALOGS_CAP, CHATS_SORTS, CHATS_TYPES,
-                          CONTACTS_CACHE_TTL, CONTACTS_LIMIT_CAP,
-                          CONTACTS_LIMIT_DEFAULT, SENT_ORIGINS,
-                          _looks_like_caption_error,
+from .agentd_util import (CHAT_MEMBERS_LIMIT_CAP,
+                          CHAT_MEMBERS_LIMIT_DEFAULT, CHATS_DIALOGS_CAP,
+                          CHATS_SORTS, CHATS_TYPES, CONTACTS_CACHE_TTL,
+                          CONTACTS_LIMIT_CAP, CONTACTS_LIMIT_DEFAULT,
+                          SENT_ORIGINS, _looks_like_caption_error,
                           _rank_contacts)
 
 
@@ -463,6 +464,39 @@ class OpsDataMixin:
         else:
             out['items'] = items[:limit]
         return out
+
+    def op_chat_members(self, req):
+        """Список участников чата (п166, вариант C; решение владельца
+        2026-12-28): ТОЛЬКО аккаунт владельца (UserApi.
+        list_chat_members — MTProto get_participants); Bot API
+        участников не перечисляет в принципе (getChatMember — статус
+        одного известного id), поэтому бот-фолбэка нет: аккаунт не
+        подключён — честная ошибка (паттерн contacts). FloodWait
+        перечисления отрабатывается в обёртке (retry_on_flood).
+        limit — защита от тяжёлого перебора больших групп: по
+        умолчанию CHAT_MEMBERS_LIMIT_DEFAULT, потолок
+        CHAT_MEMBERS_LIMIT_CAP. Запись участника — user_to_dict
+        ({id, first_name, last_name, username, is_bot}). Чат не
+        найден/недоступен — ошибка аккаунта наверх (UserApiError)."""
+        chat = req.get('chat')
+        if chat is None:
+            raise CommandError('chat_members: нужен chat')
+        uapi = self._route_user_api()
+        if uapi is None:
+            raise CommandError(
+                'chat_members: только аккаунт владельца (Bot API '
+                'участников не перечисляет); user-клиент не подключён '
+                '(agent status → user_login)')
+        try:
+            limit = (int(req['limit']) if req.get('limit') is not None
+                     else CHAT_MEMBERS_LIMIT_DEFAULT)
+        except (TypeError, ValueError):
+            raise CommandError(
+                'chat_members: limit должен быть целым числом') from None
+        limit = max(1, min(limit, CHAT_MEMBERS_LIMIT_CAP))
+        members = uapi.list_chat_members(chat, limit=limit)
+        return {'chat_id': chat, 'count': len(members),
+                'limit': limit, 'members': members}
 
     def op_export_records(self, req):
         """op_export_records: выгрузка записей истории чата."""
