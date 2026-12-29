@@ -456,6 +456,11 @@ check('тулз: заголовок с фильтром query', 'query=' in out)
 d5._harness_tool('delete', {'chat': 100, 'mid': 1})
 out = d5._harness_tool('chat_history', {'query': 'Привет мир'})
 check('delete-хук: метка «[удалено:» в выдаче', '[удалено:' in out)
+# п174: флаг deleted=True/False — на каждой записи выдачи
+check('п174: удалённая запись — deleted=True', 'deleted=True' in out)
+out2q = d5._harness_tool('chat_history', {'query': 'второе сообщение'})
+check('п174: живая запись — deleted=False',
+      'deleted=False' in out2q and 'deleted=True' not in out2q)
 rs = rows(TMP / 'd5' / 'chat_history.db')
 check('delete-хук: запись физически в истории (не удалена)',
       len(rs) == 2)

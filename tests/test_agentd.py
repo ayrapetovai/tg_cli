@@ -3137,6 +3137,46 @@ except user_api.UserApiError:
 print('39. п171 OK: chat_id 0 — маршрутизация user, зеркало под 0, '
       '_peer разворачивает 0 в self-peer')
 
+# 40. п174: события удаления аккаунт-клиента (message_deleted) →
+#      метка deleted_at в истории; self-peer → «0» (как зеркало,
+#      п171); мусор и пустые события — пропуск без падения
+class _Ch40:
+    """Фейковый стор истории: журнал mark_deleted."""
+
+    def __init__(self):
+        self.marks = []
+
+    def mark_deleted(self, chat_id, message_id, when=None):
+        self.marks.append((str(chat_id), int(message_id)))
+        return 1
+
+
+d40 = _mk38(42, None, [])
+ch40 = _Ch40()
+r40 = d40._drain_deletions([
+    {'message_deleted': {'chat_id': 42, 'message_ids': [188467]}},
+    {'message_deleted': {'chat_id': 100, 'message_ids': [5, 6]}},
+], ch40)
+assert r40 == 3, r40
+assert ch40.marks == [('0', 188467), ('100', 5), ('100', 6)], ch40.marks
+# мусор и пустые события — пропуск
+r40b = d40._drain_deletions([
+    {'message': {}}, 'строка',
+    {'message_deleted': {}},
+    {'message_deleted': {'chat_id': None, 'message_ids': [1]}},
+    {'message_deleted': {'chat_id': 7, 'message_ids': []}},
+], ch40)
+assert r40b == 0 and len(ch40.marks) == 3
+# без аккаунта (uid None) — self-peer не разворачивается, id как есть
+d40b = _mk38(None, None, [])
+ch40b = _Ch40()
+d40b._drain_deletions([{'message_deleted': {'chat_id': 42,
+                                            'message_ids': [1]}}],
+                      ch40b)
+assert ch40b.marks == [('42', 1)], ch40b.marks
+print('40. п174 OK: message_deleted → метка истории; self-peer → «0»; '
+      'мусор — пропуск')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 # п53 ч.2 → реестр: offset демона — meta agentd_offset в runtime.db

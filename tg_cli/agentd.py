@@ -529,6 +529,45 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             d['account'] = 'user'
             ch.record(d)
 
+    def _drain_deletions(self, items, ch):
+        """п174 (решение владельца 2026-12-30): события удаления из
+        аккаунт-клиента (Telethon MessageDeleted → 'message_deleted'
+        в очереди) → метка deleted_at в записях истории (mark_deleted
+        — запись ФИЗИЧЕСКИ не удаляется). Источник — только аккаунт:
+        Bot API событий об удалениях чужих сообщений не даёт
+        (сверено с чейнджлогом). chat_id события — peer в контуре
+        аккаунта; self-peer (id == id аккаунта) разворачивается в
+        SAVED_MESSAGES_CHAT_ID ('0') — та же подстановка, что у
+        зеркала (_drain_mirror_items, п171). Метка по
+        (chat_id, message_id): в группах id общие для контуров —
+        помечаются и зеркальные, и бот-записи; в личке с ботом
+        только зеркальная (id-пространства различаются — бот-запись
+        того же сообщения не сматчится, ограничение принято).
+        Возврат: число помеченных записей."""
+        with self.lock:
+            uid = (getattr(self._user, '_user_info', None)
+                   or {}).get('id')
+        total = 0
+        for u in items:
+            if not isinstance(u, dict):
+                continue
+            ev = u.get('message_deleted')
+            if not isinstance(ev, dict):
+                continue
+            cid = ev.get('chat_id')
+            mids = ev.get('message_ids') or []
+            if cid is None or not mids:
+                continue
+            cid = (str(SAVED_MESSAGES_CHAT_ID)
+                   if uid is not None and str(cid) == str(uid)
+                   else str(cid))
+            n = sum(ch.mark_deleted(cid, mid) for mid in mids)
+            if n:
+                self.log.info('удаление: история — помечено записей: '
+                              '%s (чат=%s)', n, cid)
+            total += n
+        return total
+
     def _user_drain_once(self):
         """Один виток дренажа очереди user-апдейтов (число вычерпанного).
 
@@ -564,11 +603,16 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # перенос дословный)
         self._drain_log_actions(items)
         ch = getattr(self._store, '_chathistory', None)
-        if (ch is not None
-                and getattr(self.cfg, 'harness_mirror_user_chats', True)):
-            # зеркало user-чатов в историю (_drain_mirror_items,
-            # перенос дословный)
-            self._drain_mirror_items(items, ch)
+        if ch is not None:
+            # п174: события удаления → метка в истории
+            # (_drain_deletions) — независимо от флага зеркала: в
+            # группах id общие для контуров, метка ложится и на
+            # бот-записи
+            self._drain_deletions(items, ch)
+            if getattr(self.cfg, 'harness_mirror_user_chats', True):
+                # зеркало user-чатов в историю (_drain_mirror_items,
+                # перенос дословный)
+                self._drain_mirror_items(items, ch)
         with self.lock:
             self._user._user_drained += n
         return n

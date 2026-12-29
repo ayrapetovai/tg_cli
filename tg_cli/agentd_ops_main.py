@@ -826,9 +826,10 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
     def _format_account_history(self, rows, filt, limit,
                                 truncated_window=False):
         """Live-история → текст построчно; формат как у
-        _format_chathistory (дата | чат | автор | #mid, затем текст),
-        заголовок честно помечает источник (аккаунт владельца, не
-        стор). Фильтры заголовка — SearchFilter (п155 R0917).
+        _format_chathistory (дата | чат | автор | #mid |
+        deleted=False — п174, затем текст), заголовок честно
+        помечает источник (аккаунт владельца, не стор). Фильтры
+        заголовка — SearchFilter (п155 R0917).
         truncated_window — фильтры сужали окно выгрузки: футер
         предупреждает, что старое не проверялось. Пустая выдача —
         подсказка про поиск без chat (чат всегда явный)."""
@@ -850,9 +851,13 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
                 who = str(m.get('author') or m.get('author_id') or '?')
                 if m.get('out'):
                     who += ' [исх.]'
+                # п174: флаг deleted=False — live-выгрузка отдаёт
+                # только живые сообщения (удалённые Telegram не
+                # возвращает); формат единый со стор-веткой
                 lines.append(f'{_fmt_unix(m.get("date"))} | '
                              f'чат {filt.chat} | '
-                             f'{who} | #{m.get("message_id")}')
+                             f'{who} | #{m.get("message_id")} | '
+                             f'deleted=False')
                 text = str(m.get('text') or '')
                 media = m.get('media')
                 if media:
@@ -998,7 +1003,9 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
     def _format_chathistory_row(self, row, pat):
         """Одна запись поиска → список строк (заголовок + текст +
         «[удалено]»). Перенос дословный из _format_chathistory
-        (п156 R0914)."""
+        (п156 R0914). п174 (решение владельца 2026-12-30): в
+        заголовке — флаг deleted=True/False (признак удалённого
+        сообщения; имя и формат — решение владельца)."""
         date, cid, mid, auth, deleted_at, raw = row[:6]
         try:
             rec = json.loads(raw)
@@ -1008,7 +1015,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
         if rec.get('out'):
             who += ' [исх.]'
         line = (f'{_fmt_unix(date)} | чат {cid} | {who} | '
-                f'#{mid}')
+                f'#{mid} | deleted={deleted_at is not None}')
         if pat:
             fields = _regex_matched_fields(rec, pat)
             if fields:
