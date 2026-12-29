@@ -3016,11 +3016,12 @@ print('37. п169 OK: групповое сообщение без автора �
       'потоки в одной помеченной сессии; личный чат — голый chat_id, '
       'как раньше')
 
-# 38. п170: self-peer-диалог («Избранное» / Saved Messages) в туле
-#      chats — заголовок «Favourites (Saved Messages)». Отдельного
-#      имени у этого диалога в Telegram нет: self-peer (peer == id
-#      владельца) приходит в диалогах с именем владельца — бот не мог
-#      найти чат по имени. Идентификатор (chat_id) не меняется.
+# 38. п170+п171: self-peer-диалог («Избранное» / Saved Messages) в туле
+#      chats — заголовок «Favourites (Saved Messages)» и синтетический
+#      chat_id 0 (SAVED_MESSAGES_CHAT_ID). Id self-peer в Telegram
+#      совпадает с id личного чата бота с владельцем — две разные
+#      сущности под одним числом; п171 разводит их синтетическим id,
+#      записи больше не сливаются.
 class _FakeUserApi38:
     def __init__(self, dialogs):
         self._dialogs = dialogs
@@ -3052,26 +3053,89 @@ _INBOX38 = [{'chat_id': '42', 'chat': 'Артем', 'message_id': 1,
              'text': 'х'}]
 _DIALOGS38 = [
     {'id': 42, 'title': 'Артем', 'type': 'private', 'username': '',
-     'unread': 0},                     # self-peer → «Избранное»
+     'unread': 0},                     # self-peer → «Избранное», id 0
     {'id': 100, 'title': 'Peter', 'type': 'private', 'username': '',
      'unread': 3},
 ]
 d38 = _mk38(42, _DIALOGS38, _INBOX38)
 by38 = {str(c['chat_id']): c for c in d38.op_chats({})['chats']}
-assert by38['42']['title'] == 'Favourites (Saved Messages)', by38['42']
-assert by38['42']['source'] == 'bot+user', by38['42']   # слияние с бот-стором
-assert str(by38['42']['chat_id']) == '42', by38['42']   # идентификатор не тронут (без префикса)
+# self-peer — под синтетическим id 0, не сливается с бот-чаем 42
+assert by38['0']['title'] == 'Favourites (Saved Messages)', by38['0']
+assert by38['0']['source'] == 'user', by38['0']
+assert by38['0']['chat_id'] == user_api.SAVED_MESSAGES_CHAT_ID, by38['0']
+# бот-стор (личный чат бота с владельцем) — отдельно, id не тронут
+assert by38['42']['title'] == 'Артем', by38['42']
+assert by38['42']['source'] == 'bot', by38['42']
 assert by38['100']['title'] == 'Peter', by38['100']     # чужие не трогаем
 # поиск по имени находит «Избранное»
 r38q = d38.op_chats({'query': 'favourites'})
-assert [str(c['chat_id']) for c in r38q['chats']] == ['42'], r38q
+assert [str(c['chat_id']) for c in r38q['chats']] == ['0'], r38q
 # аккаунта нет (user_api None) — бот-стор как раньше, без подстановки
 d38b = _mk38(None, None, list(_INBOX38))
 by38b = {str(c['chat_id']): c for c in d38b.op_chats({})['chats']}
 assert by38b['42']['title'] == 'Артем', by38b['42']
-print('38. п170 OK: self-peer в chats — «Favourites (Saved Messages)» '
-      '(поиск по имени находит); chat_id не тронут; без аккаунта — '
-      'бот-стор как раньше')
+print('38. п170+п171 OK: self-peer в chats — «Favourites (Saved '
+      'Messages)» с chat_id 0 (отдельно от бот-часа 42); без аккаунта '
+      '— бот-стор как раньше')
+
+# 39. п171: синтетический chat_id 0 («Избранное») разводит self-peer
+#      и личный чат бота с владельцем по всем слоям:
+#      _send_route → 'user'; зеркало истории пишет под '0';
+#      user_api._peer разворачивает 0 в self-peer (id владельца).
+class _Ch39:
+    """Фейковый стор истории: запись/проверка наличия."""
+
+    def __init__(self):
+        self.rows = []
+
+    def has(self, chat_id, message_id):
+        return any(str(r.get('chat_id')) == str(chat_id)
+                   and r.get('message_id') == message_id
+                   for r in self.rows)
+
+    def record(self, d):
+        self.rows.append(d)
+
+
+# 39.1 маршрутизация: 0 — только аккаунт; личный чат бота — бот
+d39 = _mk38(42, None, [])
+d39._run.owner_id = 42
+assert d39._send_route('0') == 'user', d39._send_route('0')
+assert d39._send_route(0) == 'user'
+assert d39._send_route('42') == 'bot'      # личка бота с владельцем
+# 39.2 зеркало: self-peer-сообщение → chat_id '0', чужие — как есть
+ch39 = _Ch39()
+u_self = {'message': {'chat': {'id': 42, 'type': 'private',
+                               'first_name': 'Артем'},
+                      'from': {'id': 42, 'first_name': 'Артем'},
+                      'message_id': 10, 'date': 1.0,
+                      'text': 'заметка'}}
+u_other = {'message': {'chat': {'id': 100, 'type': 'private',
+                                'first_name': 'Peter'},
+                       'from': {'id': 100, 'first_name': 'Peter'},
+                       'message_id': 5, 'date': 2.0,
+                       'text': 'привет'}}
+d39._drain_mirror_items([u_self, u_other], ch39)
+assert ch39.rows[0]['chat_id'] == '0', ch39.rows[0]
+assert ch39.rows[0]['account'] == 'user'
+assert ch39.rows[1]['chat_id'] == '100', ch39.rows[1]
+# 39.3 user_api: 0 → self-peer (id владельца), остальные — как есть
+api39 = user_api.UserApi.__new__(user_api.UserApi)
+api39._rt = type('RT', (), {'self_id': 42})()
+assert api39._peer('0') == 42
+assert api39._peer(0) == 42
+assert api39._peer('123') == 123
+assert api39._peer('@user') == '@user'
+# lazy-путь без клиента — понятная ошибка (аккаунт не подключён)
+api39b = user_api.UserApi.__new__(user_api.UserApi)
+api39b._rt = type('RT', (), {'self_id': None, 'client': None})()
+try:
+    api39b._peer('0')
+    raise AssertionError('ожидался UserApiError')
+except user_api.UserApiError:
+    pass
+print('39. п171 OK: chat_id 0 — маршрутизация user, зеркало под 0, '
+      '_peer разворачивает 0 в self-peer')
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)

@@ -11,7 +11,7 @@ from . import chathistory
 from .agentd_interaction import SentExtra
 from .api import PollConfig, PollExtra, TelegramError
 from .commands import CommandError
-from .user_api import UserApiError
+from .user_api import SAVED_MESSAGES_CHAT_ID, UserApiError
 from .agentd_util import (CHAT_MEMBERS_LIMIT_CAP,
                           CHAT_MEMBERS_LIMIT_DEFAULT, CHATS_DIALOGS_CAP,
                           CHATS_SAVED_TITLE, CHATS_SORTS, CHATS_TYPES,
@@ -354,15 +354,20 @@ class OpsDataMixin:
         uid = (getattr(self._user, '_user_info', None) or {}).get('id')
         for dg in dialogs:
             cid = dg.get('id')
+            title = dg.get('title')
+            # п171 (вместо п170-слияния): self-peer (peer == id
+            # владельца) — «Избранное» (Saved Messages). Id этого
+            # диалога в Telegram совпадает с id личного чата бота с
+            # владельцем — две разные сущности под одним числом;
+            # подставляем синтетический SAVED_MESSAGES_CHAT_ID, чтобы
+            # записи не сливались, и явный заголовок (у диалога нет
+            # своего имени — Telegram даёт имя владельца)
+            if uid is not None and str(cid) == str(uid):
+                cid = SAVED_MESSAGES_CHAT_ID
+                title = CHATS_SAVED_TITLE
             e = by_id.setdefault(str(cid), {'chat_id': cid, 'title': '',
                                             'src': set(), 'unread': 0})
             e['src'].add('user')
-            title = dg.get('title')
-            # п170: self-peer (peer == id владельца) — «Избранное»
-            # (Saved Messages); Telegram даёт ему имя владельца, а не
-            # ярлык — подставляем явный заголовок, поиск по имени работает
-            if uid is not None and str(cid) == str(uid):
-                title = CHATS_SAVED_TITLE
             if title:
                 e['title'] = title
             for key in ('type', 'username'):

@@ -15,7 +15,7 @@ from . import chathistory
 from . import scheduler as scheduler_mod
 from .api import TelegramError
 from .commands import CommandError, md_to_html
-from .user_api import UserApiError
+from .user_api import SAVED_MESSAGES_CHAT_ID, UserApiError
 from .agentd_chathistory_fmt import (CHAT_HISTORY_MEDIA_TYPES,
                                      CHATHISTORY_NO_MATCH_HINT,
                                      _chathistory_text, _fmt_unix,
@@ -363,11 +363,14 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
         бот-записи (без маркера account) vs зеркальные user-записи
         (account='user'); чат владельца приоритетнее чата бота
         (Prince-кейс: одно число — два разговора)."""
-        if self._user_peer(chat):
-            return 'user'
         try:
             cid = int(str(chat).strip())
         except (TypeError, ValueError):
+            cid = None
+        # п171: @username/+телефон и синтетический 0 («Избранное») —
+        # Bot API не адресует, только аккаунт владельца
+        if (self._user_peer(chat) or cid is None
+                or cid == SAVED_MESSAGES_CHAT_ID):
             return 'user'
         owner = getattr(self._run, 'owner_id', None)
         if owner is not None:
@@ -525,11 +528,15 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
         text = str(req.get('text') or '').strip()
         if not text:
             raise CommandError('для add нужен текст-инструкция задания')
-        chat = str(req.get('chat') or '').strip()
+        # п171: chat_id может быть 0 («Избранное») — 0 falsy, `or ''`
+        # его съел бы и ошибочно сказал «чат не указан»; разбираем явно
+        raw_chat = req.get('chat')
+        chat = ('' if raw_chat is None else str(raw_chat).strip())
         if not chat:
             # пропущен chat — текущий чат хода (решение 2026-12-21:
             # событие внедряется в сессию чата создания)
-            chat = str(getattr(self._turn_ctx, '_harness_chat', None) or '').strip()
+            cur = getattr(self._turn_ctx, '_harness_chat', None)
+            chat = ('' if cur is None else str(cur).strip())
         if not chat:
             raise CommandError('не указан чат: укажи chat (id чата — '
                                'строка)')

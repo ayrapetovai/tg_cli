@@ -97,7 +97,7 @@ from .harness import (Harness, LLMClient, SessionStore, TokenBudget,
                       WebSearchBudget)
 from .logging_setup import get_logger as _get_log
 from .mcp import McpManager
-from .user_api import UserApi, UserApiError
+from .user_api import SAVED_MESSAGES_CHAT_ID, UserApi, UserApiError
 
 # Миксины (разгрузка 2026-12-22; п152 батч 3 — 2026-12-27): методы
 # AgentDaemon — в них; тики слиты в lifecycle (вариант B владельца
@@ -495,6 +495,9 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         """Зеркало user-чатов в историю (ch) — перенос дословный из
         _user_drain_once. Гейт (_chathistory + mirror-флаг) — у
         вызывающей стороны."""
+        with self.lock:
+            uid = (getattr(self._user, '_user_info', None)
+                   or {}).get('id')
         for u in items:
             if not isinstance(u, dict):
                 continue
@@ -506,6 +509,15 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 continue
             if d is None or d.get('ttl'):
                 continue
+            # п171: self-peer (id чата == id владельца) — «Избранное»
+            # (Saved Messages): под синтетическим SAVED_MESSAGES_CHAT_ID,
+            # чтобы зеркало не сливалось с личным чатом бота с
+            # владельцем (тот же числовой id). До подстановки —
+            # дедуп-проверка ниже должна видеть тот же ключ, что и
+            # запись, поэтому замена до has().
+            if (uid is not None
+                    and str(d.get('chat_id')) == str(uid)):
+                d['chat_id'] = str(SAVED_MESSAGES_CHAT_ID)
             # исходящее (телефон владельца): отправка самого
             # демона уже записана (_chathistory_record_out) —
             # зеркальная запись того же сообщения была бы

@@ -29,9 +29,9 @@ from .api import _demo_fallback_peer
 
 # Ре-экспорт из подмодулей (разделение выше): сохраняет
 # исходную поверхность импорта модуля.
-from .user_api_base import (UserApiError, _LoopThread,
-                            _fwd_header_result, _telethon,
-                            _load_entity_names, chat_to_dict,
+from .user_api_base import (SAVED_MESSAGES_CHAT_ID, UserApiError,
+                            _LoopThread, _fwd_header_result,
+                            _telethon, _load_entity_names, chat_to_dict,
                             message_to_dict, user_to_dict)
 from .user_api_media import UserApiMediaMixin
 from .user_api_mock import (MockUserApiCoreMixin,
@@ -373,6 +373,10 @@ class _UserRT:
         self.update_id = 0
         self.atexit_done = False
         self.closing = False
+        # п171: id владельца (self-peer) — лениво из get_me, кэш на
+        # время жизни клиента; нужен для разворота
+        # SAVED_MESSAGES_CHAT_ID → настоящий peer
+        self.self_id = None
 
 
 # ---- UserApi -------------------------------------------------------------------
@@ -570,10 +574,30 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
         if s.startswith('@') or s.startswith('+'):
             return s  # username или телефон — строкой (int() съест '+'!)
         try:
-            return int(s)
+            cid = int(s)
         except ValueError:
             raise UserApiError(f'Не удалось разобрать чат: {chat_id!r} '
                                '(нужен id, @username или +телефон)') from None
+        if cid == SAVED_MESSAGES_CHAT_ID:
+            return self._self_peer()   # п171: «Избранное» → self-peer
+        return cid
+
+    def _self_peer(self):
+        """SAVED_MESSAGES_CHAT_ID → self-peer (id владельца), п171.
+
+        Id берётся лениво из get_me (кэш в _rt.self_id — на время
+        жизни клиента). Вызов только из синхронных методов (не из
+        loop-потока: get_me ушёл бы в тот же цикл и повесился)."""
+        if self._rt.self_id is None:
+            if self._rt.client is None:
+                raise UserApiError('user-клиент не подключён '
+                                   '(«Избранное» требует аккаунта)')
+            me = self.get_me_quiet()
+            if not me or me.get('id') is None:
+                raise UserApiError('не удалось получить id аккаунта '
+                                   '(«Избранное» требует аккаунта)')
+            self._rt.self_id = me['id']
+        return self._rt.self_id
 
     def _entity(self, chat_id):
         peer = self._peer(chat_id)
