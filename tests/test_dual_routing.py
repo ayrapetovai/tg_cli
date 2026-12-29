@@ -208,6 +208,9 @@ class FakeUser:
     def get_me_quiet(self):
         return {'id': 777, 'first_name': 'Тест'}
 
+    def send_chat_action(self, chat, action='typing'):
+        return self._call('send_chat_action', chat, action)
+
 
 class FakeStore:
     """chathistory: search — заготовленные строки; record — captura
@@ -764,6 +767,205 @@ check('пометка: аккаунт — «от аккаунта владель
       == 'от аккаунта владельца')
 check('пометка: auto — бот первый с фолбэком',
       'при недоступности' in agentd.AgentDaemon._route_note('auto'))
+
+
+# 12. п172: «Избранное» (chat_id 0) во тулах + перевод назначения -------------------
+#      Живой кейс 2026-12-30: forward из Избранного в личку бота с
+#      владельцем — фолбэк на аккаунт получал тот же id и пересылал
+#      в свой self-чат вместо диалога с ботом. п172: from=0 — сразу
+#      аккаунт (бот не дёргается); назначение лички бота с владельцем
+#      переводится в контур аккаунта (peer = id бота); остальные тулы
+#      чат 0 обрабатывают без round-tripa к боту.
+
+# 12.1 _bot_else_user: chat 0 — сразу аккаунт, бот не дёргается
+d = make_daemon(user=FakeUser(), user_state='connected', owner_id=42)
+r = d.op_react({'chat': 0, 'mid': 7, 'emoji': '👍'})
+check('react: chat 0 — сразу аккаунт (бот не вызывался)',
+      r['account'] == 'user'
+      and d._user.user_api.calls[-1] == ('set_message_reaction', 0, 7,
+                                         '👍')
+      and not d.api.calls)
+# строка '0' (модель шлёт строкой) — то же
+r = d.op_react({'chat': '0', 'mid': 8, 'emoji': '🔥'})
+check('react: chat "0" (строка) — сразу аккаунт',
+      r['account'] == 'user'
+      and d._user.user_api.calls[-1] == ('set_message_reaction', '0', 8,
+                                         '🔥'))
+# нет аккаунта — честная ошибка
+d = make_daemon(user=None, user_state='disabled', owner_id=42)
+try:
+    d.op_react({'chat': 0, 'mid': 7, 'emoji': '👍'})
+    check('react: chat 0, нет аккаунта — ошибка', False)
+except agentd.CommandError as e:
+    check('react: chat 0, нет аккаунта — ошибка',
+          'Избранное' in str(e) and not d.api.calls)
+
+# 12.2 forward: from=0 — сразу аккаунт + перевод назначения
+d = make_daemon(user=FakeUser(), user_state='connected', owner_id=42)
+# to=42 — личка бота с владельцем: в контуре аккаунта это self-чат,
+# цель — диалог аккаунта с ботом (peer = id бота; _bot_me в
+# make_daemon: id 555000)
+r = d.op_forward({'mode': 'forward', 'to': 42, 'from': 0,
+                  'mid': 188385})
+check('forward: from=0, to=личка владельца — цель на id бота, бот не '
+      'дёргался',
+      r['account'] == 'user' and r['chat_id'] == 42
+      and d._user.user_api.calls[-1] == ('forward_message', 0, 555000,
+                                         188385)
+      and not d.api.calls)
+# to — не личка владельца: перевод не нужен
+r = d.op_forward({'mode': 'forward', 'to': 43, 'from': '0', 'mid': 5})
+check('forward: from=0, to=43 — цель как есть',
+      d._user.user_api.calls[-1] == ('forward_message', '0', 43, 5))
+# to — @username: как есть (Bot API так не адресует, аккаунт — да)
+r = d.op_forward({'mode': 'forward', 'to': '@someone', 'from': 0,
+                  'mid': 5})
+check('forward: from=0, to=@username — как есть',
+      r['account'] == 'user'
+      and d._user.user_api.calls[-1] == ('forward_message', 0, '@someone',
+                                         5))
+# нет аккаунта — честная ошибка
+d = make_daemon(user=None, user_state='disabled', owner_id=42)
+try:
+    d.op_forward({'mode': 'forward', 'to': 43, 'from': 0, 'mid': 5})
+    check('forward: from=0, нет аккаунта — ошибка', False)
+except agentd.CommandError as e:
+    check('forward: from=0, нет аккаунта — ошибка',
+          'Избранное' in str(e) and not d.api.calls)
+# copy + from=0 — ошибка (у аккаунта аналога copyMessage нет)
+d = make_daemon(user=FakeUser(), user_state='connected', owner_id=42)
+try:
+    d.op_forward({'mode': 'copy', 'to': 43, 'from': 0, 'mid': 5})
+    check('forward copy: from=0 — ошибка (аналога у аккаунта нет)',
+          False)
+except agentd.CommandError as e:
+    check('forward copy: from=0 — ошибка (аналога у аккаунта нет)',
+          'аналога' in str(e) or 'copyMessage' in str(e))
+
+# 12.3 forward: фолбэк на аккаунт (бот 403) — назначение переводится
+d = make_daemon(user=FakeUser(), user_state='connected', owner_id=42)
+d.api.exc_queue = [TelegramError('Forbidden', 403)]
+r = d.op_forward({'mode': 'forward', 'to': 42, 'from': 43, 'mid': 5})
+check('forward: фолбэк, to=личка владельца — цель на id бота',
+      r['account'] == 'user'
+      and d.api.calls[0] == ('forward_message', 43, 42, 5)
+      and d._user.user_api.calls[-1] == ('forward_message', 43, 555000,
+                                         5))
+# фолбэк, to — не личка: перевод не нужен (существующие тесты §6
+# покрыты owner_id=None — там перевод не срабатывает)
+d = make_daemon(user=FakeUser(), user_state='connected')
+d.api.exc_queue = [TelegramError('Forbidden', 403)]
+r = d.op_forward({'mode': 'forward', 'to': 43, 'from': 42, 'mid': 5})
+check('forward: фолбэк, чужой чат — цель как есть',
+      d._user.user_api.calls[-1] == ('forward_message', 42, 43, 5))
+
+# 12.4 _account_dst
+d = make_daemon(owner_id=42)
+check('_account_dst: личка владельца — id бота',
+      d._account_dst(42, 'x') == 555000)
+check('_account_dst: строка "42" — id бота',
+      d._account_dst('42', 'x') == 555000)
+check('_account_dst: чужой чат — как есть',
+      d._account_dst(43, 'x') == 43)
+check('_account_dst: группа — как есть',
+      d._account_dst(-100123, 'x') == -100123)
+check('_account_dst: @username — как есть',
+      d._account_dst('@someone', 'x') == '@someone')
+check('_account_dst: нет owner_id — как есть',
+      make_daemon()._account_dst(42, 'x') == 42)
+
+# 12.5 typing: chat 0 — индикатор от аккаунта
+d = make_daemon(user=FakeUser(), user_state='connected')
+r = d.op_typing({'chat': 0})
+check('typing: chat 0 — индикатор от аккаунта (бот не вызывался)',
+      r.get('account') == 'user'
+      and d._user.user_api.calls[-1] == ('send_chat_action', 0, 'typing')
+      and not d.api.calls)
+d = make_daemon(user=None, user_state='disabled')
+try:
+    d.op_typing({'chat': '0'})
+    check('typing: chat 0, нет аккаунта — ошибка', False)
+except agentd.CommandError as e:
+    check('typing: chat 0, нет аккаунта — ошибка',
+          'Избранное' in str(e))
+
+# 12.6 chat_members/pinned/unpin-all: chat 0 — честные ошибки;
+#      unpin mid — через аккаунт (_bot_else_user)
+d = make_daemon(user=FakeUser(), user_state='connected')
+try:
+    d.op_chat_members({'chat': 0})
+    check('chat_members: chat 0 — ошибка (self-чат)', False)
+except agentd.CommandError as e:
+    check('chat_members: chat 0 — ошибка (self-чат)',
+          'участников' in str(e))
+try:
+    d.op_pinned({'chat': 0})
+    check('pinned: chat 0 — ошибка', False)
+except agentd.CommandError as e:
+    check('pinned: chat 0 — ошибка', 'Избранное' in str(e))
+try:
+    d.op_unpin({'chat': 0, 'all': True})
+    check('unpin all: chat 0 — ошибка', False)
+except agentd.CommandError as e:
+    check('unpin all: chat 0 — ошибка', 'Избранное' in str(e))
+r = d.op_unpin({'chat': 0, 'mid': 7})
+check('unpin mid: chat 0 — от аккаунта (бот не вызывался)',
+      r['account'] == 'user'
+      and d._user.user_api.calls[-1] == ('unpin_chat_message', 0, 7)
+      and not d.api.calls)
+
+# 12.7 очередь (send_later): chat 0 — доставка от аккаунта
+class _FakeSched:
+    """Планировщик: заготовленные сработавшие задания + журнал
+    confirm_delivered."""
+
+    def __init__(self, jobs):
+        self.jobs = list(jobs)
+        self.confirmed = []
+
+    def tick(self):
+        jobs, self.jobs = self.jobs, []
+        return jobs
+
+    def confirm_delivered(self, jid, ok):
+        self.confirmed.append((jid, ok))
+
+
+d = make_daemon(user=FakeUser(), user_state='connected')
+d._rt_save_queue = lambda: None
+rec = {'chat': '0', 'text': 'заметка', 'send_at': 0, 'tries': 0}
+d._run.queue = [rec]
+d._queue_tick()
+check('очередь: chat 0 — доставка от аккаунта (бот не вызывался)',
+      d._user.user_api.calls[-1][:2] == ('send_message', '0')
+      and not d._run.queue and not d.api.calls)
+# нет аккаунта — попытка засчитана, запись осталась (повтор)
+d = make_daemon(user=None, user_state='disabled')
+d._rt_save_queue = lambda: None
+rec = {'chat': 0, 'text': 'заметка', 'send_at': 0, 'tries': 0}
+d._run.queue = [rec]
+d._queue_tick()
+check('очередь: chat 0, нет аккаунта — tries+=1, запись осталась',
+      rec.get('tries') == 1 and len(d._run.queue) == 1)
+
+# 12.8 планировщик (schedule text): chat 0 — доставка от аккаунта
+d = make_daemon(user=FakeUser(), user_state='connected')
+sched = _FakeSched([{'id': 1, 'type': 'text', 'chat': '0',
+                     'text': 'напоминание'}])
+d._store.scheduler = sched
+d._schedule_tick()
+check('планировщик: chat 0 — доставка от аккаунта, подтверждено',
+      d._user.user_api.calls[-1][0] == 'send_message'
+      and d._user.user_api.calls[-1][1] == '0'
+      and sched.confirmed == [(1, True)] and not d.api.calls)
+# нет аккаунта — задание осталось активным (confirm False)
+d = make_daemon(user=None, user_state='disabled')
+sched = _FakeSched([{'id': 2, 'type': 'text', 'chat': 0,
+                     'text': 'напоминание'}])
+d._store.scheduler = sched
+d._schedule_tick()
+check('планировщик: chat 0, нет аккаунта — confirm(False)',
+      sched.confirmed == [(2, False)] and not d.api.calls)
 
 
 # --- итог ------------------------------------------------------------------------

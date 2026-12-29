@@ -831,8 +831,20 @@ class LifecycleMixin:
                 done.add(id(rec))
                 continue
             try:
-                msg = self.api.send_message(rec['chat'], rec['text'],
+                # п172: «Избранное» (chat_id 0) — Bot API не
+                # адресует; доставка только от аккаунта владельца
+                if self._saved_messages(rec['chat']):
+                    uapi = self._route_user_api()
+                    if uapi is None:
+                        raise TelegramError(
+                            '«Избранное» (chat_id 0): доставка только '
+                            'от аккаунта владельца; user-клиент не '
+                            'подключён')
+                    msg = uapi.send_message(rec['chat'], rec['text'],
                                             **rec.get('kwargs', {}))
+                else:
+                    msg = self.api.send_message(rec['chat'], rec['text'],
+                                                **rec.get('kwargs', {}))
                 done.add(id(rec))
                 self._log_sent(rec['chat'], msg, rec['text'], 'queue',
                                SentExtra(reply_to=(rec.get('kwargs')
@@ -891,9 +903,24 @@ class LifecycleMixin:
                     continue
                 marked = SCHED_TEXT_MARK + rec['text'] + _sched_late_note(rec)
                 kwargs, need_md = self._md_kwargs({})
-                msg = self.api.send_message(
-                    rec['chat'], self._md_text(marked, need_md),
-                    **kwargs)
+                # п172: «Избранное» (chat_id 0) — Bot API не
+                # адресует; доставка только от аккаунта владельца
+                # (сбой — задание останется активным, повтор на
+                # следующем тике, как при любом сбое доставки)
+                if self._saved_messages(rec['chat']):
+                    uapi = self._route_user_api()
+                    if uapi is None:
+                        raise CommandError(
+                            '«Избранное» (chat_id 0): доставка только '
+                            'от аккаунта владельца; user-клиент не '
+                            'подключён')
+                    msg = uapi.send_message(
+                        rec['chat'], self._md_text(marked, need_md),
+                        **kwargs)
+                else:
+                    msg = self.api.send_message(
+                        rec['chat'], self._md_text(marked, need_md),
+                        **kwargs)
                 self._store.scheduler.confirm_delivered(rec['id'], True)
                 self._log_sent(rec['chat'], msg, marked, 'schedule')
                 self.log.info('планировщик: сработало задание %s '

@@ -430,6 +430,14 @@ class OpsAgentMixin:
         if chat is None:
             raise CommandError('unpin: нужен chat')
         if req.get('all'):
+            # п172: «Избранное» — Bot API не адресует; у аккаунта
+            # аналога unpinAllChatMessages нет (mid — работает:
+            # _bot_else_user уйдёт на аккаунт)
+            if self._saved_messages(chat):
+                raise CommandError(
+                    'unpin all: «Избранное» (chat_id 0) — бот не '
+                    'адресует; unpinAllChatMessages это метод Bot '
+                    'API, у аккаунта аналога нет — укажи mid')
             if not hasattr(self.api, 'unpin_all_chat_messages'):
                 raise CommandError('unpin --all: unpinAllChatMessages — '
                                    'метод Bot API; укажи mid')
@@ -460,6 +468,12 @@ class OpsAgentMixin:
         chat = req.get('chat')
         if chat is None:
             raise CommandError('pinned: нужен chat')
+        # п172: «Избранное» — бот не адресует (getChat.pinned_message
+        # это Bot API); закреплений в user-режиме нет
+        if self._saved_messages(chat):
+            raise CommandError(
+                'pinned: «Избранное» (chat_id 0) — бот не адресует '
+                'этот чат; user-режим закреплений не реализован')
         if not hasattr(self.api, 'unpin_all_chat_messages'):
             raise CommandError('pinned: только bot-режим '
                                '(getChat.pinned_message); user-режим '
@@ -582,7 +596,19 @@ class OpsAgentMixin:
         return {}
 
     def op_typing(self, req):
-        """op_typing: индикатор «печатает…» в чат."""
+        """op_typing: индикатор «печатает…» в чат. п172:
+        «Избранное» (chat_id 0) — Bot API не адресует; индикатор
+        от аккаунта владельца (UserApi.send_chat_action)."""
         chat = req['chat']
+        if self._saved_messages(chat):
+            uapi = self._route_user_api()
+            if uapi is None:
+                raise CommandError(
+                    'typing: «Избранное» (chat_id 0) — индикатор '
+                    'только от аккаунта владельца; user-клиент не '
+                    'подключён (agent status → user_login)')
+            uapi.send_chat_action(chat)
+            return {'chat_id': chat, 'action': 'typing',
+                    'account': 'user'}
         self.api.send_chat_action(chat)
         return {'chat_id': chat, 'action': 'typing'}

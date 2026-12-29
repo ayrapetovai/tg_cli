@@ -493,6 +493,11 @@ class OpsDataMixin:
         chat = req.get('chat')
         if chat is None:
             raise CommandError('chat_members: нужен chat')
+        # п172: «Избранное» (chat_id 0) — self-чат, участников нет
+        if self._saved_messages(chat):
+            raise CommandError(
+                'chat_members: у «Избранного» (chat_id 0) нет '
+                'участников — это self-чат аккаунта')
         uapi = self._route_user_api()
         if uapi is None:
             raise CommandError(

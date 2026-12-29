@@ -404,6 +404,43 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
         return 'от бота (при недоступности бота — от аккаунта ' \
                'владельца)'
 
+    @staticmethod
+    def _saved_messages(chat):
+        """Чат «Избранное» (п171): синтетический chat_id
+        (SAVED_MESSAGES_CHAT_ID). chat приходит из запроса модели —
+        строкой или числом; сравнение через строки."""
+        return (chat is not None
+                and str(chat).strip() == str(SAVED_MESSAGES_CHAT_ID))
+
+    def _account_dst(self, chat, tool):
+        """Перевод назначения в контур аккаунта (п172, живой кейс
+        2026-12-30): личка бота с владельцем (cid == owner_id) — в
+        бот-контуре этот id значит «бот↔владелец», а в контуре
+        аккаунта тот же id — self-чат («Избранное»); диалог аккаунта
+        с ботом — peer = id бота (getMe, кэш _bot_identity). Прочие
+        id одинаковы в обоих контурах (группы/каналы — отрицательные
+        MTProto-id; личный чат владельца с кем-либо — id
+        собеседника); @username/+телефон — без перевода."""
+        try:
+            cid = int(str(chat).strip())
+        except (TypeError, ValueError):
+            return chat
+        owner = getattr(self._run, 'owner_id', None)
+        if owner is None:
+            return chat
+        try:
+            if cid != int(str(owner).strip()):
+                return chat
+        except (TypeError, ValueError):
+            return chat
+        bot_id, _name = self._bot_identity()
+        if bot_id is None:
+            raise CommandError(
+                f'{tool}: не удалось получить id бота (getMe) — '
+                'назначение «личка бота с владельцем» не переведено '
+                'в контур аккаунта')
+        return bot_id
+
     def _bot_else_user(self, tool, bot_call, user_call, chat=None):
         """Бот-первым + фолбэк на аккаунт владельца. Возврат:
         (результат, account: 'bot'|'user').
@@ -413,7 +450,17 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
         выполнено, повтор безопасен); сеть/таймаут/429 — фолбэка нет
         (состояние неизвестно). Выбор «бот или аккаунт» по чату —
         _send_route (решение владельца 2026-12-28). Аудит —
-        logs.jsonl."""
+        logs.jsonl. п172: «Избранное» (chat_id 0) — Bot API не
+        адресует (чат вне бота), попытка бота заведомо пуста — без
+        round-tripa сразу аккаунт владельца."""
+        if self._saved_messages(chat):
+            uapi = self._route_user_api()
+            if uapi is None:
+                raise CommandError(
+                    f'{tool}: «Избранное» (chat_id 0) доступно только '
+                    'от аккаунта владельца; user-клиент не подключён '
+                    '(agent status → user_login)')
+            return user_call(uapi), 'user'
         try:
             return bot_call(), 'bot'
         except TelegramError as e:

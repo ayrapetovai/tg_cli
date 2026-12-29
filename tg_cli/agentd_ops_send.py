@@ -216,7 +216,29 @@ class SendOpsMixin:
                 'forward copy: copyMessage — метод Bot API; чат '
                 'назначения уходит от аккаунта владельца, у которого '
                 'аналога нет — mode=forward')
-        if route == 'user':
+        # п172: источник — «Избранное» (from=0): Bot API не видит
+        # self-чат владельца — попытка бота заведомо пуста (живой
+        # кейс 2026-12-30: фолбэк «chat not found» → аккаунт
+        # получал тот же id и пересылал в свой self-чат вместо
+        # лички бота с владельцем). Сразу аккаунт; назначение —
+        # через перевод в контур аккаунта (_account_dst)
+        if self._saved_messages(frm):
+            if mode == 'copy':
+                raise CommandError(
+                    'forward copy: источник «Избранное» (from=0) — '
+                    'copyMessage это метод Bot API, у аккаунта '
+                    'аналога нет — mode=forward')
+            uapi = self._route_user_api()
+            if uapi is None:
+                raise CommandError(
+                    'forward: «Избранное» (from=0) — источник '
+                    'доступен только аккаунту владельца; user-клиент '
+                    'не подключён (agent status → user_login)')
+            resp = uapi.forward_message(frm, self._account_dst(to,
+                                                              'forward'),
+                                        mid)
+            account = 'user'
+        elif route == 'user':
             if mode == 'copy':
                 raise CommandError(
                     'forward copy: получатель @username/+телефон — '
@@ -240,7 +262,12 @@ class SendOpsMixin:
                 return self.api.forward_message(frm, to, mid)
 
             def user_call(u):
-                return u.forward_message(frm, to, mid)
+                # п172: фолбэк на аккаунт — назначение переводится
+                # в контур аккаунта (_account_dst): личка бота с
+                # владельцем для аккаунта — не этот id (self-чат)
+                return u.forward_message(frm,
+                                         self._account_dst(to, 'forward'),
+                                         mid)
 
             resp, account = self._bot_else_user('forward', bot_call,
                                                 user_call, chat=to)
