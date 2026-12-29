@@ -24,6 +24,11 @@ from .agentd_util import (ANSWER_CHUNK_PAUSE, HARNESS_ERROR_TEXT,
 from .api import TelegramError
 from .harness import (HandleHooks, HandleOpts, LLMError, TurnInterrupted, interrupt_text)
 
+# Маркер ключа сессии группового сообщения без автора (п169): author_id
+# None — запись без from.id. Id Telegram — числовые строки, поэтому
+# маркер с id автора столкнуться не может.
+ANON_SESSION_MARKER = 'anon'
+
 
 class HarnessTurnMixin:
     """Миксин AgentDaemon: методы работают с состоянием демона через self."""
@@ -835,6 +840,22 @@ class HarnessTurnMixin:
             return None
         return text, images
 
+    def _session_key(self, cid, d):
+        """Ключ сессии хода (п101): личный чат — chat_id (один
+        участник); группа — «chat_id:author_id». Групповое сообщение
+        без автора (author_id None — запись без from.id) —
+        «chat_id:anon» (п169, хвост п101): голый ключ в группе был
+        багом — голый ключ означает личный чат, а анонимные потоки
+        смешивались в одну общую сессию (живой кейс: сессия с
+        групповым ключом и контекст 502%). Маркер с id автора не
+        столкнуться: id Telegram — числовые строки."""
+        if d.get('chat_type') in ('group', 'supergroup'):
+            aid_s = d.get('author_id')
+            if aid_s is None:
+                aid_s = ANON_SESSION_MARKER
+            return f'{cid}:{aid_s}'
+        return cid
+
     def _harness_turn_context(self, cid, d):
         """Контекст хода перед запросом: чат для shell (TGCLI_CHAT_ID),
         ключ сессии (п101: изоляция в группах), админ-флаг (п56),
@@ -846,12 +867,9 @@ class HarnessTurnMixin:
         # живут в РАЗНЫХ сессиях (истории не смешиваются: чужие
         # тул-результаты и чужой текст не видны админ-ходу и
         # наоборот). Личный чат — chat_id, как раньше (один
-        # участник). _harness_session/cd — про эту сессию
-        self._turn_ctx._harness_session_key = cid
-        if d.get('chat_type') in ('group', 'supergroup'):
-            aid_s = d.get('author_id')
-            if aid_s is not None:
-                self._turn_ctx._harness_session_key = f'{cid}:{aid_s}'
+        # участник). Без автора — «chat_id:anon» (п169).
+        # _harness_session/cd — про эту сессию
+        self._turn_ctx._harness_session_key = self._session_key(cid, d)
         self._turn_ctx._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
         self._turn_ctx._harness_msg = d       # п58.3/п168: reply_to для download
         n_src = len(d.get('sources') or ())

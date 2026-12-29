@@ -2978,6 +2978,44 @@ print('36. п55.4 OK: voice-воркер — распознавание вне �
       'история+inbox+очередь харнеса; демон остановлен — записи '
       'помечаются в журнале, а не теряются молча')
 
+# 37. п169 (хвост п101): групповое сообщение без автора (author_id
+#      None — запись без from.id) — ключ сессии «chat_id:anon», а не
+#      голый chat_id (голый ключ означает личный чат; анонимные потоки
+#      смешивались в одну общую сессию группы — живой кейс: сессия с
+#      групповым ключом и контекст 502%)
+d37 = _mk26(H26(_Client32(['ок', 'ок', 'ок']), run=RunOpts(max_iters=5)))
+assert d37._session_key('-100', {'chat_type': 'group'}) == '-100:anon'
+assert d37._session_key('-100', {'chat_type': 'supergroup',
+                                 'author_id': None}) == '-100:anon'
+assert d37._session_key('-100', {'chat_type': 'group',
+                                 'author_id': '42'}) == '-100:42'
+assert d37._session_key('100', {'chat_type': 'private'}) == '100'
+assert d37._session_key('777', {}) == '777'   # задача планировщика — без chat_type
+# е2e: два анонимных сообщения группы — ОДНА сессия «-100:anon»,
+#      голого «-100» не существует
+d37._harness_turn('-100', {'message_id': 20, 'text': 'анон 1',
+                           'chat_type': 'group', 'author_id': None,
+                           'admin': False, 'chat': 'Группа'})
+d37._harness_turn('-100', {'message_id': 21, 'text': 'анон 2',
+                           'chat_type': 'group',
+                           'admin': False, 'chat': 'Группа'})
+chats37 = d37._core.harness.sessions.chats()
+assert set(chats37) == {'-100:anon'}, chats37
+assert d37._turn_ctx._harness_session_key == '-100:anon'
+hist37 = chats37['-100:anon'].history
+assert len(hist37) == 4, hist37   # два user-сообщения + два ответа
+assert hist37[0]['content'] == '[сообщение #20 — автор неизвестен] анон 1'
+assert hist37[2]['content'] == '[сообщение #21 — автор неизвестен] анон 2'
+# личный чат без автора — голый chat_id, как раньше
+d37._harness_turn('100', {'message_id': 22, 'text': 'личный',
+                          'chat_type': 'private', 'author_id': None,
+                          'admin': True, 'chat': 'Личка'})
+assert set(d37._core.harness.sessions.chats()) == {'-100:anon', '100'}
+print('37. п169 OK: групповое сообщение без автора — ключ сессии '
+      '«chat_id:anon» (не голый ключ: голый — личный чат); анонимные '
+      'потоки в одной помеченной сессии; личный чат — голый chat_id, '
+      'как раньше')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 # п53 ч.2 → реестр: offset демона — meta agentd_offset в runtime.db

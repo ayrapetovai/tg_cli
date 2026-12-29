@@ -2601,6 +2601,12 @@ _harness_turn_chat, под lock, сброс в finally); _harness_enqueue
 закрыта; следующий админ-ход не видит текст члена как «свой» —
 инъекция через историю сжата до «чужих слов с автором»).
 
+- Групповое сообщение без автора (author_id None — запись без from.id)
+  — ключ «chat_id:anon» (п169): голый ключ означает личный чат;
+  анонимные потоки собираются в одну помеченную сессию (автор
+  неизвестен — изоляция «на авторов» для них невозможна); /status
+  такого сообщения — фолбэк «макс» (сессия «этого чата» не
+  идентифицируется).
 - harness.handle — параметр session_key (None — chat_id):
   сессия get/persist, _bg (held-саммари), maybe_compact/_loop
   chat_key — по skey. Бюджет (ключ author_id), /wipe и контекст
@@ -2635,7 +2641,8 @@ _harness_turn_chat, под lock, сброс в finally); _harness_enqueue
 изоляция чатов между собой — как и была (сессии по чатам).
 
 Тесты: test_agentd.py (секция 32 — автор в маркере, steer-гейт,
-e2e изоляции, /wipe, правило промпта, op_sessions),
+e2e изоляции, /wipe, правило промпта, op_sessions; секция 37 —
+ключ «chat_id:anon» для сообщений группы без автора),
 test_harness_session_store.py (секция 11 — delete_chat),
 test_harness_prompts.py (правило авторитета).
 
