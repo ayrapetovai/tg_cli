@@ -2376,8 +2376,9 @@ print('31. п100 OK: курсор движется по завершённым �
 #      «chat_id:author_id»: истории члена и владельца не смешиваются,
 #      /wipe стирает все сессии чата), правило авторитета в
 #      админ-промпте
-# а. _author_tag: группа — имя+id (+«владелец»), личный чат — пусто
-tag32 = agentd.AgentDaemon._author_tag
+# а. author_tag (agentd_turn_fmt, п168 — вынесено из миксина):
+#      группа — имя+id (+«владелец»), личный чат — пусто
+from tg_cli.agentd_turn_fmt import author_tag as tag32
 assert tag32({'chat_type': 'group', 'author_id': '777',
               'author': 'Саша'}) == ' — автор «Саша» (777)'
 assert tag32({'chat_type': 'supergroup', 'author_id': 42,

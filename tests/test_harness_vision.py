@@ -18,15 +18,17 @@ fetch_message; дисковые download_file/download_message не вызыва
 Юнит fetch_file: успех/HTTP-ошибка/сеть стабом urlopen (паттерн
 test_harness_web), демо-моки без сети и диска.
 
-save_media (п58.2): картинка хода → файл на диске — относительный
-путь от workdir и абсолютный, выбор по name (несколько картинок),
-перезапись со снимком, не-админ — отказ, нет медиа — ошибка,
-e2e через тул-цикл (модель вызывает save_media в ходу).
+download (п168, заменяет save_media п58.2/п58.3): файл сообщения →
+на диск — относительный путь от workdir и абсолютный, быстрый путь
+картинок (байты хода — п58.2), выбор по name (несколько файлов),
+перезапись со снимком, не-админ — отказ, нет источника — ошибка
+(квитанция result — текст, тул не бросает наверх), e2e через тул-цикл.
 
-save_media через ходы (п58.3): ответ на картинку (#636 → «сохрани
-на диск» отдельным сообщением — докачка по file_id) и явный
-message_id (photo/ошибки: не найдено/не картинка/потолок/user-режим
-через fetch_message).
+download через ходы: ответ на файл (#636 → «сохрани на диск»
+отдельным сообщением — докачка по file_id), явный message_id
+(+chat — любой другой чат), фолбэк индекса памяти, маршрутизация
+бот/аккаунт (любая ошибка бота — фолбэк, user-зона — только
+аккаунт, чистый user-режим — download_message).
 
 Запуск: python test_harness_vision.py (cwd не важен).
 """
@@ -381,9 +383,9 @@ start_worker(d)
 d._process_updates([upd_doc(6, 'notes.txt', 'прочитай')])
 ok = wait_for(lambda: api.sent)
 check('не-картинки: скачиваний не было', api.fetches == [])
-check('не-картинки: текст обработан как раньше', ok
+check('не-картинки: текст обработан как раньше (+метка медиа п168)', ok
       and llm.calls[0]['messages'][1]['content'] == '[сообщение #6] '
-                                                    'прочитай')
+      'прочитай [документ: notes.txt]')
 
 # 11b. Статичный стикер без текста — картинка vision (решение
 # владельца 2026-12-23): скачивание по file_id, метка вложения,
@@ -518,7 +520,7 @@ check('MockApi.fetch_file: демо-байты (сеть/диск не трог�
 check('MockUserApi.fetch_message: демо-байты (сеть не трогается)',
       isinstance(MockUserApi().fetch_message(1, 2), bytes))
 
-# ---- save_media (п58.2): картинка хода → файл на диске ----------------------
+# ---- download (п168): файл сообщения → на диск ------------------------------
 
 
 def media_entry(name='pic.png', data=None, mid=20):
@@ -526,104 +528,132 @@ def media_entry(name='pic.png', data=None, mid=20):
             'data': PNG if data is None else data, 'message_id': mid}
 
 
+def turn_rec(mid=20, media='document', file_name='pic.png',
+             file_id='doc1', chat_id=CHAT):
+    """Запись вложения текущего хода (формат _harness_msg: запись
+    inbox/source, п58.3/п168)."""
+    return {'chat_id': chat_id, 'message_id': mid, 'media': media,
+            'file_name': file_name, 'file_id': file_id, 'text': ''}
+
+
 api = FakeAPI()
 d = make_daemon(api)
 d._turn_ctx._harness_chat = CHAT
 d._turn_ctx._harness_is_admin = True
-wd = TMP / 'wd_save'
+wd = TMP / 'wd_download'
 wd.mkdir(exist_ok=True)
 d._core.harness.sessions.get(CHAT).workdir = str(wd)
-d._turn_ctx._harness_media = [media_entry()]
 
-# 13. Запись: относительный путь от workdir, байты верны
-res = d._harness_tool('save_media', {'path': 'sub/pic.png'})
-check('save_media: файл создан (родительские каталоги, байты)',
+# 13. Вложение текущего хода: относительный путь от workdir, байты,
+# квитанция (result=ok + структурные поля — решение владельца
+# 2026-12-29)
+d._turn_ctx._harness_msg = turn_rec()
+res = d._harness_tool('download', {'path': 'sub/pic.png'})
+check('download: файл создан (родительские каталоги, байты)',
       (wd / 'sub' / 'pic.png').read_bytes() == PNG)
-check('save_media: ответ — путь к файлу',
-      os.path.realpath(str(wd / 'sub' / 'pic.png')) in res)
+check('download: квитанция — result=ok + path/size/name/account/source',
+      res.get('result') == 'ok'
+      and res.get('path') == os.path.realpath(str(wd / 'sub' / 'pic.png'))
+      and res.get('size') == len(PNG) and res.get('name') == 'pic.png'
+      and res.get('account') == 'bot'
+      and 'текущее сообщение' in res.get('source', ''))
+check('download: бот-ветка — fetch_file по file_id',
+      api.fetches == ['doc1'])
 
-# 14. Нет медиа в ходе — ошибка (харнес превратит в строку, цикл жив)
+# 14. Быстрый путь фото: байты хода (_harness_media, п58.2) — без
+# повторной докачки (уже скачаны для vision)
+api.fetches.clear()
+d._turn_ctx._harness_msg = turn_rec(mid=21, media='photo',
+                                    file_name=None, file_id='p_big')
+d._turn_ctx._harness_media = [media_entry('photo.jpg', mid=21)]
+res = d._harness_tool('download', {'path': 'fast.png'})
+check('download: фото быстрый путь — байты из памяти (fetch_file не зван)',
+      res.get('result') == 'ok' and api.fetches == []
+      and (wd / 'fast.png').read_bytes() == PNG
+      and 'photo.jpg' in res.get('source', ''))
+
+# 15. Нет источника — ошибка (тул не бросает наверх: текст в result —
+# решение владельца 2026-12-29)
+d._turn_ctx._harness_msg = None
 d._turn_ctx._harness_media = []
-try:
-    d._harness_tool('save_media', {'path': 'x.png'})
-    check('save_media: без медиа — ошибка', False)
-except Exception as e:
-    check('save_media: без медиа — ошибка', 'нет изображения' in str(e))
+res = d._harness_tool('download', {'path': 'x.png'})
+check('download: без источника — текст ошибки в result',
+      'export_records' in res.get('result', ''))
 
-# 15. Не-админ — отказ (явная проверка, как у cd)
+# 16. Не-админ — отказ (явная проверка, как у cd)
 d._turn_ctx._harness_is_admin = False
-d._turn_ctx._harness_media = [media_entry()]
-try:
-    d._harness_tool('save_media', {'path': 'x.png'})
-    check('save_media: не-админ — отказ', False)
-except Exception as e:
-    check('save_media: не-админ — отказ', 'администратор' in str(e))
+d._turn_ctx._harness_msg = turn_rec()
+res = d._harness_tool('download', {'path': 'x.png'})
+check('download: не-админ — отказ в result',
+      'администратор' in res.get('result', ''))
 d._turn_ctx._harness_is_admin = True
 
-# 16. Перезапись — снимок прежней версии (семантика write)
+# 17. Перезапись — снимок прежней версии (семантика write)
 (wd / 'old.png').write_bytes(b'OLD')
-res2 = d._harness_tool('save_media', {'path': 'old.png'})
-check('save_media: перезапись — снимок прежней версии',
-      'snapshot' in res2 and (wd / 'old.png').read_bytes() == PNG)
+res = d._harness_tool('download', {'path': 'old.png'})
+check('download: перезапись — снимок прежней версии',
+      res.get('result') == 'ok'
+      and len(d._store.snapshots.list_snapshots(wd / 'old.png')) == 1
+      and (wd / 'old.png').read_bytes() == PNG)
 
-# 17. Несколько картинок: без name — ошибка со списком; по name — выбор
-d._turn_ctx._harness_media = [media_entry('a.png'),
-                    media_entry('b.jpg', data=b'JPGDATA')]
-try:
-    d._harness_tool('save_media', {'path': 'multi.png'})
-    check('save_media: несколько картинок без name — ошибка', False)
-except Exception as e:
-    check('save_media: несколько без name — ошибка со списком имён',
-          'a.png' in str(e) and 'b.jpg' in str(e))
-d._harness_tool('save_media', {'path': 'multi.png', 'name': 'b.jpg'})
-check('save_media: выбор по name',
-      (wd / 'multi.png').read_bytes() == b'JPGDATA')
-try:
-    d._harness_tool('save_media', {'path': 'x.png', 'name': 'c.png'})
-    check('save_media: неизвестный name — ошибка', False)
-except Exception as e:
-    check('save_media: неизвестный name — ошибка со списком',
-          'доступны' in str(e))
+# 18. Несколько файлов (пачка sources): без name — ошибка со списком;
+# по name — выбор; неизвестный name — ошибка
+d._turn_ctx._harness_msg = {'sources': [
+    turn_rec(mid=30, file_name='a.txt', file_id='fa'),
+    turn_rec(mid=31, media='video', file_name='b.mp4', file_id='fb')]}
+res = d._harness_tool('download', {'path': 'multi.bin'})
+check('download: несколько файлов без name — ошибка со списком имён',
+      'a.txt' in res.get('result', '')
+      and 'b.mp4' in res.get('result', ''))
+res = d._harness_tool('download', {'path': 'multi.bin', 'name': 'b.mp4'})
+check('download: выбор по name',
+      res.get('result') == 'ok' and api.fetches[-1] == 'fb')
+res = d._harness_tool('download', {'path': 'multi.bin', 'name': 'c.bin'})
+check('download: неизвестный name — ошибка со списком доступных',
+      'доступны' in res.get('result', ''))
 
-# 18. Абсолютный путь — работает
-d._turn_ctx._harness_media = [media_entry()]
-abs_p = TMP / 'abs_save.png'
-d._harness_tool('save_media', {'path': str(abs_p)})
-check('save_media: абсолютный путь', abs_p.read_bytes() == PNG)
-d._turn_ctx._harness_media = []
+# 19. Абсолютный путь — работает
+d._turn_ctx._harness_msg = turn_rec()
+abs_p = TMP / 'abs_download.png'
+res = d._harness_tool('download', {'path': str(abs_p)})
+check('download: абсолютный путь',
+      res.get('result') == 'ok' and abs_p.read_bytes() == PNG)
+d._turn_ctx._harness_msg = None
 
-# 19. e2e: картинка в ходе → модель вызывает save_media → файл на диске
+# 20. e2e: документ-не-картинка в ходе (метка «[документ: ...]» —
+# п168, модель видит файл) → модель вызывает download → файл на диске
 api = FakeAPI()
 d = make_daemon(api)
 wd2 = TMP / 'wd_e2e'
 wd2.mkdir(exist_ok=True)
 d._core.harness.sessions.get(CHAT).workdir = str(wd2)
-llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'save_media',
-                           'arguments': {'path': 'e2e.png'}}]),
+llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'download',
+                           'arguments': {'path': 'e2e.txt'}}]),
                text_resp('сохранил')])
 d._core.harness._llm.client = llm
 start_worker(d)
-d._process_updates([upd_doc(21, 'pic.png', 'сохрани на диск')])
+d._process_updates([upd_doc(21, 'report.txt', 'сохрани на диск')])
 ok = wait_for(lambda: api.sent)
-check('save_media e2e: ответ дошёл', ok)
-check('save_media e2e: файл на диске с байтами картинки',
-      (wd2 / 'e2e.png').read_bytes() == PNG)
-check('save_media e2e: байты хода очищены после хода',
+check('download e2e: ответ дошёл', ok)
+check('download e2e: файл на диске (fetch_file по file_id)',
+      (wd2 / 'e2e.txt').read_bytes() == PNG and api.fetches == ['doc1'])
+check('download e2e: текстовый ход — метка медиа (п168)',
+      llm.calls[0]['messages'][1]['content']
+      == '[сообщение #21] сохрани на диск [документ: report.txt]')
+check('download e2e: байты хода очищены после хода',
       d._turn_ctx._harness_media == [])
 
-# ---- save_media через ходы (п58.3): ответ на картинку / message_id ------------
-
-# 20. Ответ на картинку: байты прошлого хода не живём — докачка по
-# file_id из записи inbox (сценарий владельца: картинка в одном
-# сообщении, «сохрани на диск» — ответом на него)
+# 21. Цель ответа: байты прошлого хода не живём — докачка по file_id
+# из записи inbox (сценарий владельца: файл в одном сообщении,
+# «сохрани на диск» — ответом на него)
 api = FakeAPI()
 d = make_daemon(api)
 wd3 = TMP / 'wd_reply'
 wd3.mkdir(exist_ok=True)
 d._core.harness.sessions.get(CHAT).workdir = str(wd3)
-# запись картинки-сообщения — как демон её пишет в inbox
+# запись файла-сообщения — как демон её пишет в inbox
 d._inbox.inbox.append(agentd._agent_msg(upd_doc(636, 'pic.png')))
-llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'save_media',
+llm = FakeLLM([tool_resp([{'id': 'c1', 'name': 'download',
                            'arguments': {'path': 'reply.png'}}]),
                text_resp('сохранил')])
 d._core.harness._llm.client = llm
@@ -634,15 +664,13 @@ d._process_updates([upd(639, {'reply_to_message': {
     'from': {'id': ADMIN_ID, 'first_name': 'Артем'},
     'text': 'pic.png'}}, 'сохрани на диск')])
 ok = wait_for(lambda: api.sent)
-check('save_media ответ: ответ дошёл', ok)
-check('save_media ответ: файл записан (докачка по file_id)',
-      (wd3 / 'reply.png').read_bytes() == PNG)
-check('save_media ответ: fetch_file вызван (сообщение 636)',
-      api.fetches == ['doc1'])
-check('save_media ответ: на диск само ничего не упало',
-      api.disk_calls == [])
+check('download ответ: ответ дошёл', ok)
+check('download ответ: файл записан (докачка по file_id)',
+      (wd3 / 'reply.png').read_bytes() == PNG and api.fetches == ['doc1'])
 
-# 21. Явный message_id: photo — file_id самого большого размера
+# 22. Явный message_id: photo — file_id самого большого размера;
+# chat == текущий чат хода — нормализуется; inbox вытеснен — индекс
+# памяти
 api = FakeAPI()
 d = make_daemon(api)
 wd4 = TMP / 'wd_mid'
@@ -652,68 +680,141 @@ d._turn_ctx._harness_chat = CHAT
 d._turn_ctx._harness_is_admin = True
 d._turn_ctx._harness_msg = None
 d._inbox.inbox.append(agentd._agent_msg(upd_photo(631)))
-d._harness_tool('save_media', {'path': 'by_mid.png', 'message_id': 631})
-check('save_media message_id: файл записан',
-      (wd4 / 'by_mid.png').read_bytes() == PNG)
-check('save_media message_id: photo → file_id большого размера',
+res = d._harness_tool('download', {'path': 'by_mid.png',
+                                   'message_id': 631, 'chat': 100})
+check('download message_id: файл записан (chat=текущий — нормализация)',
+      res.get('result') == 'ok'
+      and (wd4 / 'by_mid.png').read_bytes() == PNG)
+check('download message_id: photo → file_id большого размера',
       api.fetches == ['p_big'])
+d._counters.media_index['100:632'] = 'p_idx'
+res = d._harness_tool('download', {'path': 'idx.png', 'message_id': 632})
+check('download: inbox вытеснен — file_id из индекса памяти',
+      res.get('result') == 'ok' and api.fetches[-1] == 'p_idx')
 
-# 22. Ошибки источника: не найдено / не картинка / нет ответа / потолок
-try:
-    d._harness_tool('save_media', {'path': 'x.png', 'message_id': 999})
-    check('save_media message_id: не найдено — ошибка', False)
-except Exception as e:
-    check('save_media message_id: не найдено — ошибка',
-          'не найдено' in str(e))
+# 23. Ошибки источника — текст в result (тул не бросает наверх)
+res = d._harness_tool('download', {'path': 'x.png', 'message_id': 999})
+check('download message_id: нет ни в inbox ни в индексе — ошибка',
+      'скачать нельзя' in res.get('result', ''))
 
 d._inbox.inbox.append(agentd._agent_msg(upd(634, {}, 'привет')))
-try:
-    d._harness_tool('save_media', {'path': 'x.png', 'message_id': 634})
-    check('save_media message_id: не картинка — ошибка', False)
-except Exception as e:
-    check('save_media message_id: не картинка — ошибка',
-          'не картинка' in str(e))
+res = d._harness_tool('download', {'path': 'x.png', 'message_id': 634})
+check('download message_id: в сообщении нет файла — ошибка',
+      'нет файла' in res.get('result', ''))
 
 d._turn_ctx._harness_msg = {'reply_to': 634}
-try:
-    d._harness_tool('save_media', {'path': 'x.png'})
-    check('save_media ответ: на не-картинку — ошибка', False)
-except Exception as e:
-    check('save_media ответ: на не-картинку — ошибка',
-          'нет картинки' in str(e))
+res = d._harness_tool('download', {'path': 'x.png'})
+check('download ответ: на не-файл — ошибка',
+      'нет файла' in res.get('result', ''))
 
-d._turn_ctx._harness_msg = None
-try:
-    d._harness_tool('save_media', {'path': 'x.png'})
-    check('save_media: без источника — ошибка с подсказкой', False)
-except Exception as e:
-    check('save_media: без источника — ошибка с подсказкой',
-          'export_records' in str(e))
+res = d._harness_tool('download', {'path': 'x.txt', 'chat': 200})
+check('download chat: chat без message_id — ошибка',
+      'message_id' in res.get('result', ''))
+res = d._harness_tool('download', {'path': 'x.txt', 'chat': 'abc',
+                                   'message_id': 1})
+check('download chat: не-целый chat — ошибка',
+      'целое' in res.get('result', ''))
 
-old_cap = agentd_harness.HARNESS_VISION_MAX_BYTES
-agentd_harness.HARNESS_VISION_MAX_BYTES = 10
-try:
-    d._harness_tool('save_media', {'path': 'x.png', 'message_id': 631})
-    check('save_media: потолок при докачке — ошибка', False)
-except Exception as e:
-    check('save_media: потолок при докачке — ошибка', 'потолок' in str(e))
-finally:
-    agentd_harness.HARNESS_VISION_MAX_BYTES = old_cap
-
-# 23. User-режим: ответ на картинку — fetch_message (чат, message_id)
-api = FakeAPIUser()
+# 24. chat-параметр — любой другой чат (запись inbox этого чата)
+api = FakeAPI()
 d = make_daemon(api)
-wd5 = TMP / 'wd_user_reply'
-wd5.mkdir(exist_ok=True)
-d._core.harness.sessions.get(CHAT).workdir = str(wd5)
-d._inbox.inbox.append(agentd._agent_msg(upd_doc(641, 'pic.png')))
+wd6 = TMP / 'wd_chat'
+wd6.mkdir(exist_ok=True)
+d._core.harness.sessions.get(CHAT).workdir = str(wd6)
 d._turn_ctx._harness_chat = CHAT
 d._turn_ctx._harness_is_admin = True
+d._turn_ctx._harness_msg = None
+d._inbox.inbox.append({'chat_id': '200', 'message_id': 77,
+                       'media': 'document', 'file_name': 'a.txt',
+                       'file_id': 'c200', 'text': ''})
+res = d._harness_tool('download', {'path': 'other.txt', 'chat': 200,
+                                   'message_id': 77})
+check('download chat: файл из другого чата (чат в source)',
+      res.get('result') == 'ok'
+      and (wd6 / 'other.txt').read_bytes() == PNG
+      and 'чат 200' in res.get('source', '')
+      and api.fetches == ['c200'])
+
+# 25. Фолбэк на аккаунт: скачивание — чтение, фолбэк при любой ошибке
+# бота безопасен (решение владельца 2026-12-29)
+class FakeAPIUserDL(FakeAPIUser):
+    """download_message: пишет файл в dest_dir (паттерн Telethon:
+    возврат (path, info), файл именует библиотека)."""
+
+    def download_message(self, chat_id, message_id, dest_dir='.'):
+        self.disk_calls.append(('download_message', chat_id, message_id))
+        p = Path(dest_dir) / 'telethon_named.bin'
+        p.write_bytes(self.fetch_data)
+        return p, {'file_id': str(message_id),
+                   'file_size': len(self.fetch_data)}
+
+
+api = FakeAPI(fail_fetch=True)
+d = make_daemon(api)
+wd7 = TMP / 'wd_fallback'
+wd7.mkdir(exist_ok=True)
+d._core.harness.sessions.get(CHAT).workdir = str(wd7)
+d._turn_ctx._harness_chat = CHAT
+d._turn_ctx._harness_is_admin = True
+d._turn_ctx._harness_msg = turn_rec(mid=40, file_id='doc40')
+d._user.user_api = FakeAPIUserDL()
+d._user._user_state = 'connected'
+_pre_dl = set(Path(tempfile.gettempdir()).glob('tgcli_download_*'))
+res = d._harness_tool('download', {'path': 'fb.bin'})
+check('download фолбэк: аккаунт скачал (бот упал)',
+      res.get('result') == 'ok' and res.get('account') == 'user'
+      and (wd7 / 'fb.bin').read_bytes() == PNG)
+check('download фолбэк: download_message(chat, mid) вызван',
+      d._user.user_api.disk_calls[-1] == ('download_message', CHAT, 40))
+check('download: temp-каталог убран',
+      set(Path(tempfile.gettempdir()).glob('tgcli_download_*')) == _pre_dl)
+
+# 26. User-зона (бота в чате нет): только аккаунт; не подключён —
+# честная ошибка
+api = FakeAPI()
+d = make_daemon(api)
+wd8 = TMP / 'wd_userzone'
+wd8.mkdir(exist_ok=True)
+d._core.harness.sessions.get(CHAT).workdir = str(wd8)
+d._turn_ctx._harness_chat = CHAT
+d._turn_ctx._harness_is_admin = True
+d._turn_ctx._harness_msg = None
+d._inbox.inbox.append({'chat_id': '-100200', 'message_id': 55,
+                       'media': 'video', 'file_name': 'clip.mp4',
+                       'file_id': 'u55', 'text': ''})
+res = d._harness_tool('download', {'path': 'clip.mp4', 'chat': -100200,
+                                   'message_id': 55})
+check('download user-зона: аккаунт не подключён — честная ошибка',
+      'аккаунт' in res.get('result', '') and api.fetches == [])
+d._user.user_api = FakeAPIUserDL()
+d._user._user_state = 'connected'
+res = d._harness_tool('download', {'path': 'clip.mp4', 'chat': -100200,
+                                   'message_id': 55})
+check('download user-зона: аккаунт скачал (бот не при чём)',
+      res.get('result') == 'ok' and res.get('account') == 'user'
+      and (wd8 / 'clip.mp4').read_bytes() == PNG
+      and api.fetches == []
+      and d._user.user_api.disk_calls[-1]
+      == ('download_message', '-100200', 55))
+
+# 27. Чистый user-режим (демон на аккаунте): download_message —
+# главный API (цель ответа: докачка по chat+message_id, inbox не нужен)
+api = FakeAPIUserDL()
+d = make_daemon(api)
+wd9 = TMP / 'wd_user'
+wd9.mkdir(exist_ok=True)
+d._core.harness.sessions.get(CHAT).workdir = str(wd9)
+d._turn_ctx._harness_chat = CHAT
+d._turn_ctx._harness_is_admin = True
+d._inbox.inbox.append(agentd._agent_msg(upd_doc(641, 'pic.png')))
 d._turn_ctx._harness_msg = {'reply_to': 641}
-d._harness_tool('save_media', {'path': 'user_reply.png'})
-check('save_media user-режим: ответ — fetch_message вызван',
-      api.msg_fetches == [(CHAT, 641)]
-      and (wd5 / 'user_reply.png').read_bytes() == PNG)
+res = d._harness_tool('download', {'path': 'user_dl.png'})
+check('download user-режим: download_message(chat, mid) вызван',
+      res.get('result') == 'ok' and res.get('account') == 'user'
+      and (wd9 / 'user_dl.png').read_bytes() == PNG
+      and api.disk_calls[-1] == ('download_message', CHAT, 641))
+check('download user-режим: fetch_file (Bot API) не вызывался',
+      api.fetches == [])
 
 # ---- view_image (п62): файл-картинка с диска → глаза модели -------------------
 

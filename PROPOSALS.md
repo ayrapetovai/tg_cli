@@ -8657,3 +8657,89 @@ agentd_ops_send.py, agentd_ops.py, agentd_ops_main.py, agentd_tools.py,
 agentd_harness.py, user_api.py, user_api_schedule.py,
 harness_prompts.py) — 10.00/10; полная регрессия — 76/76 зелёная.
 Версия 1.48.327→1.48.328; timezone-фикс 1.48.328→1.48.329.
+
+## п168. Тул download — любой файл сообщения на диск (2026-12-29; реализовано v1.48.330, закрыто)
+
+Контекст: инвентарь непокрытой функциональности Telegram-клиента
+(дыры A1–A9; владелец выбрал A1): save_media (п58.2/п58.3) покрывал
+только картинки — документ/видео/голосовое/аудио/анимация/стикер
+тулзами харнеса на диск не клались (CLI `agent download` — отдельная
+ветка, не тронута). Решения владельца 2026-12-29: save_media убрать
+полностью (имена/схема/промпт/тесты); новый тул download — любой
+файл сообщения; маршрутизация автоматическая (чат доступен боту —
+Bot API, иначе аккаунт владельца); возврат модели — поле `result`:
+успех — одно слово «ok» + структурные поля (path/size/name/account/
+source), ошибка — текст в том же поле (тул не бросает наверх);
+без потолка размера (лимиты Telegram); перезапись — снимок прежней
+версии; метка медиа для текстовых ходов с не-картинковым вложением;
+только админ; параметр chat — скачивание из любого другого чата.
+
+Реализация:
+- agentd_download.py (новый модуль — DownloadMixin; прецедент п152/
+  п167: agentd_harness.py у потолка строк): _harness_download (админ-
+  страж; CommandError и любые исключения → {'result': текст} — форма
+  для модели одна); _download_run (путь _resolve как у write:
+  родительские каталоги, снимок прежней версии, temp-каталог аккаунт-
+  ветки убирается всегда; квитанция {result, path, size, name,
+  account, source} + аудит logs.jsonl); источники (порядок п58.2/
+  п58.3 → п168): 1) message_id (+chat — любой другой чат; inbox →
+  запись, вытеснена — file_id из индекса памяти media_index, нет
+  нигде — user-ветка по chat+mid); 2) вложение текущего хода
+  (_harness_msg/sources — выбор по name из метки вложения); 3) цель
+  ответа (reply_to → inbox); маршрутизация (_download_fetch):
+  чистый user-режим (hasattr(api, 'download_message')) — аккаунт
+  главный API; зона _send_route: user (бота в чате нет) — только
+  аккаунт (не подключён — честная ошибка), bot/auto + file_id
+  (сообщение прошло через бота) — Bot API первым, фолбэк на аккаунт
+  при ЛЮБОЙ ошибке (скачивание — чтение, повторных side-эффектов
+  нет); быстрый путь картинок (байты хода _harness_media — уже
+  скачаны для vision, п58.2 — второй раза не качаем); аккаунт-
+  ветка — download_message в temp-каталог (большие файлы на диске,
+  не в памяти; Telethon сам именует файл — перенос по целевому пути);
+- agentd_tools.py: save_media убран из HARNESS_TOOL_NAMES; схема
+  download (path обязателен; chat/message_id/name — описание
+  источников и квитанции); ссылка в view_image (сохранённая download);
+- agentd_harness.py: явная ветка диспетчера op == 'download' ДО
+  op_*-фолбэка (иначе утечёт в op_download с другой семантикой —
+  CLI-команда); блок save_media удалён (три хелпера источника +
+  _harness_save_media + _harness_fetch_image_bytes — осиротел);
+  _harness_inbox_record оставлен (download: цель ответа, номер,
+  другой чат);
+- agentd_harness_turn.py: _input_text_plain — метка медиа для
+  текстового хода с не-картинковым вложением (модель видит, что в
+  сообщении есть файл: «[документ: notes.txt]»); комментарии
+  (быстрый путь download, запись хода);
+- agentd_turn_fmt.py (новый модуль — C0302, прецедент п152):
+  forward_marker/author_tag/media_label/reaction_text — чистые
+  форматтеры перенесены дословно из HarnessTurnMixin (модуль
+  перешагнул 1000 строк после п168); вызовы — импортом;
+  test_agentd.py — автор-тег через новый модуль;
+- agentd.py: импорт DownloadMixin + bases AgentDaemon;
+- agentd_lifecycle.py / agentd_ops_data.py: комментарии
+  save_media → download;
+- harness_prompts.py: абзац save_media → download (источники,
+  маршрутизация, квитанция, путь как у write, снимок).
+
+Тесты: tests/test_harness_vision.py — секция save_media заменена
+секцией download (33 проверки: квитанция result=ok + структурные
+поля, относительный/абсолютный путь, быстрый путь фото (байты
+хода), несколько файлов по name (пачка sources), перезапись +
+снимок, не-админ, без источника, e2e документ-не-картинка + метка
+медиа, e2e цель ответа (докачка по file_id), message_id (chat =
+текущий — нормализация, photo → file_id большого размера),
+фолбэк индекса памяти, ошибки источника — текст в result, chat-
+параметр (другой чат, без message_id, не-целый), фолбэк аккаунта
+(бот упал — download_message, temp-каталог убран), user-зона
+(аккаунт не подключён — ошибка; с аккаунтом — скачал), чистый
+user-режим (download_message главный API)); тест 11 — метка
+медиа текстового хода («[документ: notes.txt]»); test_agentd.py —
+author_tag из agentd_turn_fmt; test_harness_tools.py — комментарий
+белого списка.
+
+Проверки: pylint (agentd_download.py, agentd_turn_fmt.py, agentd.py,
+agentd_harness.py, agentd_harness_turn.py, agentd_tools.py,
+agentd_lifecycle.py, agentd_ops_data.py, harness_prompts.py) —
+R0901 agentd.py 9/7: существующий долг (и до п168 был 8/7 —
+миксин-архитектура; углублён +1 миксином DownloadMixin — доложено
+владельцу); полная регрессия — 76/76 зелёная.
+Версия 1.48.329→1.48.330.

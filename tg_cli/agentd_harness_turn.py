@@ -13,6 +13,8 @@ from collections import deque
 from .agentd_harness import (_TURN_SUMMARY_ARROW, _TURN_SUMMARY_DELIVERY,
                              _TURN_SUMMARY_TOTAL_CAP, _split_tg_text,
                              _turn_summary_line)
+from .agentd_turn_fmt import (author_tag, forward_marker, media_label,
+                              reaction_text)
 from .agentd_util import (ANSWER_CHUNK_PAUSE, HARNESS_ERROR_TEXT,
                           HARNESS_MERGE_HARD_CAP, HARNESS_MERGE_MAX,
                           HARNESS_SEND_RETRIES, HARNESS_SEND_RETRY_DELAY,
@@ -307,8 +309,9 @@ class HarnessTurnMixin:
         Текст и картинки берутся из ВСЕХ сообщений (_harness_input_text
         и _harness_images работают по sources — порядок прихода
         сохранён). Осевой — последнее сообщение: message_id/reply_to/
-        медиа-поля указывают на самое свежее (save_media «текущее
-        сообщение» п58.2-п58.3 и контекст ответа — про него).
+        медиа-поля указывают на самое свежее (download «текущее
+        сообщение» п168 — раньше save_media п58.2-п58.3; контекст
+        ответа — про него).
         ask_slot — у каждого ask-сообщения свой: собираем в ask_slots
         (ответ уйдёт всем CLI-клиентам пачки)."""
         merged = dict(sources[-1])
@@ -527,11 +530,11 @@ class HarnessTurnMixin:
         mime — по расширению записи (photo — JPEG от Telegram,
         документ — расширение file_name).
 
-        п58.2: байты успешно скачанных картинок копятся в
-        self._turn_ctx._harness_media (сброс в начале каждого хода) — для
-        инструмента save_media: модель может записать картинку
-        текущего сообщения на диск по явному запросу (автоматически
-        на диск ничего не пишется — privacy п58.1 сохраняется).
+        п58.2/п168: байты успешно скачанных картинок копятся в
+        self._turn_ctx._harness_media (сброс в начале каждого хода) —
+        для тула download: быстрый путь (картинка уже скачана для
+        vision — на диск пишется без повторной докачки); автоматически
+        на диск ничего не пишется — privacy п58.1 сохраняется.
         """
         # п152 (батч 3, паттерн п55.1): ленивое чтение — тесты
         # патчат agentd_harness.HARNESS_VISION_MAX_BYTES; from-импорт
@@ -571,7 +574,7 @@ class HarnessTurnMixin:
                                'url': f'data:{mime};base64,{base64.b64encode(data).decode("ascii")}'})
                 self._turn_ctx._harness_media.append(
                     {'name': name, 'mime': mime, 'data': data,
-                     'message_id': s.get('message_id')})   # п58.2: save_media
+                     'message_id': s.get('message_id')})   # п58.2/п168: download — быстрый путь
                 self.log.info('harness: изображение чат=%s сообщение=%s '
                               'имя=%s mime=%s байт=%s',
                               cid, s.get('message_id'), name, mime, size)
@@ -582,69 +585,6 @@ class HarnessTurnMixin:
                                  'сообщение=%s: %s',
                                  cid, s.get('message_id'), e)
         return images, notes
-
-    def _forward_marker(self, d):
-        """Маркер пересылки для модели (запрос владельца 2026-12-22):
-        «[переслано: ...]». С источником — «[переслано: оригинал —
-        чат C, сообщение #M, от <имя>]» (forward_chat/forward_mid — из
-        Bot API для каналов, из зеркала для личного чата — фикс
-        v1.48.180; автор — решение владельца 2026-12-22: из записи
-        зеркала, автор ОРИГИНАЛА); без источника — честное
-        «[переслано: источник оригинала не определён]» — модель не
-        спутает копию с оригиналом."""
-        if not d.get('forwarded'):
-            return ''
-        if (d.get('forward_chat') is not None
-                and d.get('forward_mid') is not None):
-            src = (f'[переслано: оригинал — чат {d["forward_chat"]}, '
-                   f'сообщение #{d["forward_mid"]}')
-            author = d.get('forward_author')
-            if author:
-                src += f', от {author}'
-            return src + '] '
-        return '[переслано: источник оригинала не определён] '
-
-    @staticmethod
-    def _author_tag(d):
-        """Автор в маркере сообщения (п101, слой идентичности —
-        решение владельца 2026-12-22): в ГРУППОВЫХ чатах модель
-        должна видеть, чьи слова — команды даёт только владелец
-        (пометка «владелец»; авторитет — в правиле промпта).
-        Личный чат — '' (один участник: метка была бы шумом).
-        author_id — из Telegram (подделать нельзя); имя —
-        отображаемое имя записи (_agent_msg); когда имя совпало с
-        id (фолбэк _agent_msg) — только id без кавычек."""
-        if d.get('chat_type') not in ('group', 'supergroup'):
-            return ''
-        aid = d.get('author_id')
-        aid_s = str(aid) if aid is not None else None
-        name = d.get('author')
-        owner = ', владелец' if d.get('admin') else ''
-        if aid_s and name and name != aid_s:
-            return f' — автор «{name}» ({aid_s}{owner})'
-        if aid_s:
-            return f' — автор {aid_s}{owner}'
-        if name:
-            return f' — автор «{name}»'
-        return ' — автор неизвестен'
-
-    def _media_label(self, d):
-        """Метка медиа без текста («[видео: IMG_1885.mp4]») — для
-        пересланных медиа-сообщений: модель должна видеть, что за
-        сообщение (запрос владельца 2026-12-22). Ключи — как в
-        записи (Bot API); метки русские (как _REPLY_TYPE_LABELS,
-        п63); неизвестный тип — сырое значение."""
-        media = d.get('media')
-        if not media:
-            return ''
-        labels = {'photo': 'изображение', 'document': 'документ',
-                  'video_note': 'голосовое сообщение',
-                  'voice': 'голосовое сообщение', 'audio': 'аудио',
-                  'animation': 'анимация', 'video': 'видео',
-                  'sticker': 'стикер'}
-        label = labels.get(media, media)
-        name = d.get('file_name')
-        return f'[{label}: {name}]' if name else f'[{label}]'
 
     def _input_text_batch(self, srcs):
         """Слитный ход п64 (sources): текст каждого сообщения — своей
@@ -671,27 +611,6 @@ class HarnessTurnMixin:
                     'непрерывное сообщение]')
             return '\n'.join([head] + lines)
         return '\n'.join(lines)
-
-    def _reaction_text(self, d):
-        """п110 (решение владельца 2026-12-25): реакция — строка для
-        модели (кто на какое сообщение какую реакцию поставил);
-        перенос дословный из _harness_input_text."""
-        mid = d.get('message_id')
-        who = d.get('author')
-        aid = d.get('author_id')
-        if who and aid:
-            who_s = f'«{who}» ({aid})'
-        elif who:
-            who_s = f'«{who}»'
-        elif aid:
-            who_s = str(aid)
-        else:
-            who_s = '?'
-        head = f'[сообщение #{mid}: ' if mid is not None else '['
-        emo = (d.get('reaction') or '').strip()
-        if emo:
-            return f'{head}реакция от {who_s} — {emo}]'
-        return f'{head}{who_s} убрал реакцию]'
 
     def _harness_input_text(self, d):
         """Текст сообщения для харнеса: расшифровка голосового, иначе
@@ -723,10 +642,10 @@ class HarnessTurnMixin:
             # слитный ход п64 — _input_text_batch (перенос дословный)
             return self._input_text_batch(srcs)
         # п110 (решение владельца 2026-12-25): реакция — строка для
-        # модели — _reaction_text (перенос дословный);
+        # модели — reaction_text (agentd_turn_fmt, п168);
         # _harness_answer больше не съедает её пустым текстом
         if d.get('type') == 'reaction':
-            return self._reaction_text(d)
+            return reaction_text(d)
         # п119 (решение владельца 2026-12-25): нажатие опросной
         # кнопки — строка для модели (номер варианта + сообщение-
         # контекст); клавиатуру демон гасит на приёме
@@ -746,17 +665,18 @@ class HarnessTurnMixin:
             head = (f'[нажатие кнопки «{data}» на сообщении #{mid}'
                     if data else
                     f'[нажатие кнопки на сообщении #{mid}')
-            return head + self._author_tag(d) + ']'
+            return head + author_tag(d) + ']'
         return '[нажатие кнопки]'
 
     def _input_text_plain(self, d):
         """Текст сообщения: расшифровка голосового, иначе текст;
         метка «[сообщение #N]» (п101), маркер пересылки, префикс
         ответа; медиа без текста — '' (молчаливый пропуск), кроме
-        пересланного (маркер + метка медиа). Перенос дословный из
-        _harness_input_text (п153 R0911)."""
+        пересланного (маркер + метка медиа); текст + медиа — метка
+        медиа (п168: модель видит, что в сообщении есть файл).
+        Перенос дословный из _harness_input_text (п153 R0911)."""
         text = (d.get('transcript') or d.get('text') or '').strip()
-        fwd = self._forward_marker(d)
+        fwd = forward_marker(d)
         if not text:
             if fwd:
                 # пересланное медиа без текста — строка с маркером и
@@ -764,19 +684,25 @@ class HarnessTurnMixin:
                 # модели — запрос владельца 2026-12-22)
                 mid0 = d.get('message_id')
                 head0 = (f'[сообщение #{mid0}'
-                         f'{self._author_tag(d)}] '
+                         f'{author_tag(d)}] '
                          if mid0 is not None else '')
-                return head0 + fwd + self._media_label(d)
+                return head0 + fwd + media_label(d)
             return ''
         mid = d.get('message_id')
         # п101: в групповых чатах маркер несёт автора сообщения
-        head = (f'[сообщение #{mid}{self._author_tag(d)}] '
+        head = (f'[сообщение #{mid}{author_tag(d)}] '
                 if mid is not None else '')
         head += fwd
         if d.get('reply_to'):
             frag = d.get('reply_text') or ''
             head += (f'[ответ на #{d["reply_to"]}: «{frag}»] ' if frag
                      else f'[ответ на #{d["reply_to"]}] ')
+        # п168: метка не-картинкового вложения — модель видит, что в
+        # сообщении есть файл (тул download): документ/видео/
+        # голосовое/анимация/стикер. Картинки (фото/документ-картинка/
+        # статичный стикер) видны частями запроса — метка не нужна
+        if d.get('media') and _agent_image_info(d) is None:
+            text += ' ' + media_label(d)
         return head + text
 
     def _harness_answer(self, cid, d, steer_out=None):
@@ -901,7 +827,7 @@ class HarnessTurnMixin:
             # метка номера сообщения — как у текста (mid для react;
             # п101: в группах — с автором)
             mid = d.get('message_id')
-            mark = (f'[сообщение #{mid}{self._author_tag(d)}] '
+            mark = (f'[сообщение #{mid}{author_tag(d)}] '
                     if mid is not None else '')
             text = mark + '[приложено изображение: ' + ', '.join(
                 im['name'] for im in images) + ']'
@@ -927,7 +853,7 @@ class HarnessTurnMixin:
             if aid_s is not None:
                 self._turn_ctx._harness_session_key = f'{cid}:{aid_s}'
         self._turn_ctx._harness_is_admin = bool(d.get('admin'))    # п56: cd только админу
-        self._turn_ctx._harness_msg = d       # п58.3: reply_to для save_media
+        self._turn_ctx._harness_msg = d       # п58.3/п168: reply_to для download
         n_src = len(d.get('sources') or ())
         self.log.info('harness: запрос чат=%s сообщение=%s админ=%s%s',
                       cid, d.get('message_id'), bool(d.get('admin')),

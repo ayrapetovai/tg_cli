@@ -29,6 +29,7 @@ agentd_updates.py. Разгрузка файла (п152 батч 3 — 2026-12-2
 решение владельца 2026-12-22): константы и хелперы — agentd_util.py,
 схемы тулз — agentd_tools.py, маршрутизация харнеса — agentd_harness.py
 (HarnessMixin), ход харнеса — agentd_harness_turn.py (HarnessTurnMixin),
+тул download — agentd_download.py (DownloadMixin, п168),
 операции op_* — agentd_ops.py (OpsMixin), жизненный цикл и тики —
 agentd_lifecycle.py (LifecycleMixin; тики слиты — вариант B п152),
 взаимодействие — agentd_interaction.py (InteractionMixin); AgentDaemon
@@ -102,6 +103,7 @@ from .user_api import UserApi, UserApiError
 # AgentDaemon — в них; тики слиты в lifecycle (вариант B владельца
 # 2026-12-27). STOP_COMMANDS/DAEMON_COMMANDS определены в
 # agentd_interaction — реэкспорт сохранён (тесты читают/мутируют agentd.X).
+from .agentd_download import DownloadMixin
 from .agentd_harness import HarnessMixin
 from .agentd_harness_turn import HarnessTurnMixin
 from .agentd_interaction import (DAEMON_COMMANDS, STOP_COMMANDS,
@@ -184,7 +186,7 @@ class StartOpts:
 
 # ---- демон --------------------------------------------------------------------
 
-class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMixin, OpsMixin):
+class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMixin, OpsMixin, DownloadMixin):
     """Постоянная сессия: опрос Telegram + сокет-сервер + состояние.
 
     Белый список, админы, промпт-хаки, незнакомцы — та же семантика,

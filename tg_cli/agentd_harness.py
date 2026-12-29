@@ -6,7 +6,6 @@ agentd_harness_turn.py (HarnessTurnMixin, п152 батч 3 — 2026-12-27).
 Методы используют состояние демона через self. Поведение не менялось
 (п50, п64, HARNESS.md)."""
 
-import os
 import json
 import re
 import time
@@ -19,8 +18,11 @@ from .mcp import MCP_TOOL_PREFIX
 # agentd_harness.AGENT_TYPING_REFRESH (тест test_harness_typing мутирует
 # атрибут этого модуля); внутри модуля не используется
 from .agentd_util import AGENT_TYPING_REFRESH  # noqa: F401  # pylint: disable=unused-import
-from .agentd_util import (HARNESS_VISION_MAX_BYTES, TG_TEXT_CAP,
-                          _agent_image_info)
+from .agentd_util import TG_TEXT_CAP
+# HARNESS_VISION_MAX_BYTES — ре-экспорт: agentd_harness_turn.py читает
+# agentd_harness.HARNESS_VISION_MAX_BYTES (тест test_harness_vision
+# мутирует атрибут этого модуля; потолок vision — в ходах)
+from .agentd_util import HARNESS_VISION_MAX_BYTES  # noqa: F401  # pylint: disable=unused-import
 from .agentd_tools import HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS
 from .harness_proc import shell_tool_name
 
@@ -394,7 +396,7 @@ class HarnessMixin:
 
     def _harness_tool_dispatch(self, op, arguments, req):
         """Диспетчеризация проверенного имени инструмента → результат
-        (файлы/веб/подтверждение/schedule/save_media/op_*-алиас).
+        (файлы/веб/подтверждение/schedule/download/op_*-алиас).
         Перенос дословный из _harness_tool (п153 R0911)."""
         if op in harness_tools.TOOL_NAMES:
             # файлово-оболочечный инструмент (вкл. cd) — _tool_files
@@ -419,10 +421,11 @@ class HarnessMixin:
             if str(req.get('action') or '').strip().lower() \
                     in ('add', 'reschedule', 'skip'):
                 return self._harness_confirm_dispatch('schedule', req)
-        if op == 'save_media':
-            # п58.2: картинка текущего сообщения → файл на диске
-            # (ветка демона, не harness_tools: нужны байты хода)
-            return self._harness_save_media(req)
+        if op == 'download':
+            # п168: любой файл сообщения → на диск (ветка демона:
+            # нужны контекст хода и маршрутизация бот/аккаунт;
+            # раньше — save_media п58.2/п58.3, только картинки)
+            return self._harness_download(req)
         fn = getattr(self, 'op_' + HARNESS_TOOL_OP_ALIAS.get(op, op),
                      None)
         if fn is None or not callable(fn):
@@ -741,135 +744,11 @@ class HarnessMixin:
             parts.append(f'Стало: {self._schedule_when_str(req)}')
         return '\n'.join(parts)
 
-    def _save_media_by_id(self, cid, mid_req):
-        """Источник 1: конкретное сообщение по message_id (п58.3) —
-        перенос дословный из _harness_save_media. Возврат (data, src).
-        """
-        d = self._harness_inbox_record(cid, mid_req)
-        if d is None:
-            raise CommandError(f'сообщение {mid_req} не найдено в '
-                               'inbox — проверь номер (инструмент '
-                               'export_records)')
-        if _agent_image_info(d) is None:
-            raise CommandError(f'сообщение {mid_req} — не картинка, '
-                               'сохранять нечего')
-        data = self._harness_fetch_image_bytes(d)
-        src = f'сообщение {mid_req}'
-        return data, src
-
-    def _save_media_current(self, req):
-        """Источник 2: картинка текущего хода (п58.2) — перенос
-        дословный из _harness_save_media. Возврат (data, src)."""
-        media = self._turn_ctx._harness_media
-        name = str(req.get('name') or '').strip()
-        if name:
-            picked = [m for m in media if m['name'] == name]
-            if not picked:
-                raise CommandError(f'нет изображения «{name}» — '
-                                   'доступны: '
-                                   + ', '.join(m['name'] for m in media))
-        elif len(media) > 1:
-            raise CommandError('в сообщении несколько изображений — '
-                               'укажи name: '
-                               + ', '.join(m['name'] for m in media))
-        else:
-            picked = media[:1]
-        data = picked[0]['data']
-        src = f'текущее сообщение ({picked[0]["name"]})'
-        return data, src
-
-    def _save_media_reply(self, cid):
-        """Источник 3: ответ на картинку (п58.3): байты предыдущего
-        хода не живём — докачиваем цель ответа из inbox по file_id.
-        Перенос дословный из _harness_save_media. Возврат (data,
-        src)."""
-        cur = getattr(self._turn_ctx, '_harness_msg', None) or {}
-        rt = cur.get('reply_to')
-        if rt is None:
-            raise CommandError('нет изображения для сохранения: в '
-                               'текущем сообщении картинки нет, '
-                               'ответа на картинку нет — передай '
-                               'message_id (инструмент '
-                               'export_records)')
-        d = self._harness_inbox_record(cid, rt)
-        if d is None:
-            raise CommandError(f'ответ на #{rt}: сообщение не '
-                               'найдено в inbox — сохранять нечего')
-        if _agent_image_info(d) is None:
-            raise CommandError(f'ответ на #{rt}: в том сообщении '
-                               'нет картинки — сохранять нечего')
-        data = self._harness_fetch_image_bytes(d)
-        src = f'ответ на #{rt}'
-        return data, src
-
-    def _harness_save_media(self, req):
-        """save_media (п58.2/п58.3): картинка → файл на диске.
-        Инциденты владельца 2026-12-19: №1 (п58.2) — модель видела
-        картинку (vision), но «сохрани на диск» не смогла: байты
-        живут только в памяти хода (п58.1), пути к файлу нет, write —
-        текст. №2 (п58.3) — админ прислал картинку в одном
-        сообщении, а «сохрани на диск» ответил на него отдельным:
-        save_media не видел байты предыдущего хода («нет изображений
-        в текущем сообщении»).
-
-        Источник картинки (по порядку):
-        1) message_id в аргументах — конкретное сообщение (номер —
-           из export_records);
-        2) картинка текущего хода (self._turn_ctx._harness_media, п58.2) —
-           выбор по name из метки вложения;
-        3) цель ответа — если текущее сообщение есть ответ на
-           картинку (d['reply_to']), байты цели докачиваются.
-
-        Для источников 1/3 — докачка из Telegram (fetch_file/
-        fetch_message — только в память, паттерн п58.1; на диск
-        автоматически ничего не пишется); потолок —
-        HARNESS_VISION_MAX_BYTES. Путь — _resolve (абсолютный или от
-        workdir сессии), родительские каталоги создаются, прежняя
-        версия — снимок (семантика write). Только админ (явная
-        проверка, как у cd — неадмин и так получает промпт без
-        инструментов). Ошибки — CommandError: харнес превратит в
-        строку для модели, цикл не падает; аудит — logs.jsonl."""
-        if not getattr(self._turn_ctx, '_harness_is_admin', False):
-            raise CommandError('save_media доступен только '
-                               'администратору')
-        cid = getattr(self._turn_ctx, '_harness_chat', None)
-        mid_req = req.get('message_id')
-        if mid_req is not None:
-            # 1) конкретное сообщение (п58.3)
-            data, src = self._save_media_by_id(cid, mid_req)
-        elif getattr(self._turn_ctx, '_harness_media', None):
-            # 2) картинка текущего хода (п58.2)
-            data, src = self._save_media_current(req)
-        else:
-            # 3) ответ на картинку (п58.3): байты предыдущего хода не
-            # живём — докачиваем цель ответа из inbox по file_id
-            data, src = self._save_media_reply(cid)
-        abs_path = harness_tools._resolve(req.get('path'),
-                                          self._harness_cwd())
-        existed = os.path.exists(abs_path)
-        snap_id = None
-        if existed:
-            snap_id = self._store.snapshots.snapshot(abs_path)
-        try:
-            parent = os.path.dirname(abs_path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            with open(abs_path, 'wb') as f:
-                f.write(data)
-        except OSError as e:
-            raise CommandError(f'не удалось записать файл: {e}') from e
-        self.log.info('harness save_media: чат=%s источник=%s путь=%s '
-                      'байт=%s%s',
-                      cid, src, abs_path, len(data),
-                      f' (snapshot {snap_id})' if snap_id else '')
-        word = 'Wrote' if existed else 'Created'
-        tail = f' (snapshot {snap_id})' if snap_id else ''
-        return f'{word} file successfully: {abs_path}{tail}'
-
     def _harness_inbox_record(self, cid, message_id):
-        """Запись inbox по (чат, message_id) — для save_media (п58.3):
-        цель ответа или явный номер сообщения. Inbox правит poll-цикл
-        — поиск под lock; с конца (свежие сообщения вероятнее)."""
+        """Запись inbox по (чат, message_id) — для download (п168;
+        раньше save_media п58.3): цель ответа, явный номер сообщения
+        или номер в другом чате. Inbox правит poll-цикл — поиск под
+        lock; с конца (свежие сообщения вероятнее)."""
         try:
             mid = int(message_id)
         except (TypeError, ValueError):
@@ -913,26 +792,6 @@ class HarnessMixin:
                         top = max(top, i + 1)
                         break
             self._inbox.cursor = top
-
-    def _harness_fetch_image_bytes(self, d):
-        """Байты картинки из записи inbox: скачивание только в память
-        (паттерн п58.1: bot — fetch_file по file_id, user-режим —
-        fetch_message), потолок HARNESS_VISION_MAX_BYTES. Проблема —
-        CommandError (строка для модели, цикл не падает)."""
-        if hasattr(self.api, 'download_message'):   # user-режим
-            data = self.api.fetch_message(d['chat_id'], d['message_id'])
-        elif d.get('file_id'):                      # bot: file_id
-            data = self.api.fetch_file(d['file_id'])
-        else:
-            raise CommandError('в записи нет file_id — скачивать нечего')
-        if data is None:
-            raise CommandError('скачивать нечего (в сообщении нет медиа)')
-        if len(data) > HARNESS_VISION_MAX_BYTES:
-            mib = 1024 * 1024
-            raise CommandError(f'изображение слишком большое '
-                               f'({len(data) // mib} МБ — потолок '
-                               f'{HARNESS_VISION_MAX_BYTES // mib} МБ)')
-        return data
 
     def _bot_names(self):
         """Имена бота для гейта адресации в группах (п68): getMe при
