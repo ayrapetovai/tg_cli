@@ -14,10 +14,10 @@ from .commands import CommandError
 from .user_api import UserApiError
 from .agentd_util import (CHAT_MEMBERS_LIMIT_CAP,
                           CHAT_MEMBERS_LIMIT_DEFAULT, CHATS_DIALOGS_CAP,
-                          CHATS_SORTS, CHATS_TYPES, CONTACTS_CACHE_TTL,
-                          CONTACTS_LIMIT_CAP, CONTACTS_LIMIT_DEFAULT,
-                          SENT_ORIGINS, _looks_like_caption_error,
-                          _rank_contacts)
+                          CHATS_SAVED_TITLE, CHATS_SORTS, CHATS_TYPES,
+                          CONTACTS_CACHE_TTL, CONTACTS_LIMIT_CAP,
+                          CONTACTS_LIMIT_DEFAULT, SENT_ORIGINS,
+                          _looks_like_caption_error, _rank_contacts)
 
 
 def _chats_sort_key(obj, sort):
@@ -351,13 +351,20 @@ class OpsDataMixin:
             self.log.warning('chats: диалоги аккаунта не получены',
                              exc_info=True)
             return by_id
+        uid = (getattr(self._user, '_user_info', None) or {}).get('id')
         for dg in dialogs:
             cid = dg.get('id')
             e = by_id.setdefault(str(cid), {'chat_id': cid, 'title': '',
                                             'src': set(), 'unread': 0})
             e['src'].add('user')
-            if dg.get('title'):
-                e['title'] = dg['title']
+            title = dg.get('title')
+            # п170: self-peer (peer == id владельца) — «Избранное»
+            # (Saved Messages); Telegram даёт ему имя владельца, а не
+            # ярлык — подставляем явный заголовок, поиск по имени работает
+            if uid is not None and str(cid) == str(uid):
+                title = CHATS_SAVED_TITLE
+            if title:
+                e['title'] = title
             for key in ('type', 'username'):
                 if dg.get(key):
                     e[key] = dg[key]

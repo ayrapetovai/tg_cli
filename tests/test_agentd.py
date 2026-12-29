@@ -3016,6 +3016,63 @@ print('37. п169 OK: групповое сообщение без автора �
       'потоки в одной помеченной сессии; личный чат — голый chat_id, '
       'как раньше')
 
+# 38. п170: self-peer-диалог («Избранное» / Saved Messages) в туле
+#      chats — заголовок «Favourites (Saved Messages)». Отдельного
+#      имени у этого диалога в Telegram нет: self-peer (peer == id
+#      владельца) приходит в диалогах с именем владельца — бот не мог
+#      найти чат по имени. Идентификатор (chat_id) не меняется.
+class _FakeUserApi38:
+    def __init__(self, dialogs):
+        self._dialogs = dialogs
+
+    def get_dialogs(self, limit=50):
+        return self._dialogs
+
+
+def _mk38(owner_id, dialogs, inbox):
+    d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    agentd._init_state(d)
+    d.log = logging.getLogger('tg_cli.test38')
+    d.log.addHandler(logging.NullHandler())
+    d.log.propagate = False
+    d.lock = threading.RLock()
+    d._user._user_info = ({'id': owner_id, 'first_name': 'Артем',
+                           'username': ''} if owner_id is not None
+                          else None)
+    d._user._user_state = ('connected' if owner_id is not None
+                           else 'disabled')
+    d._user.user_api = (_FakeUserApi38(dialogs) if dialogs is not None
+                        else None)
+    d._inbox.inbox = inbox
+    d._inbox.cursor = len(inbox)
+    return d
+
+
+_INBOX38 = [{'chat_id': '42', 'chat': 'Артем', 'message_id': 1,
+             'text': 'х'}]
+_DIALOGS38 = [
+    {'id': 42, 'title': 'Артем', 'type': 'private', 'username': '',
+     'unread': 0},                     # self-peer → «Избранное»
+    {'id': 100, 'title': 'Peter', 'type': 'private', 'username': '',
+     'unread': 3},
+]
+d38 = _mk38(42, _DIALOGS38, _INBOX38)
+by38 = {str(c['chat_id']): c for c in d38.op_chats({})['chats']}
+assert by38['42']['title'] == 'Favourites (Saved Messages)', by38['42']
+assert by38['42']['source'] == 'bot+user', by38['42']   # слияние с бот-стором
+assert str(by38['42']['chat_id']) == '42', by38['42']   # идентификатор не тронут (без префикса)
+assert by38['100']['title'] == 'Peter', by38['100']     # чужие не трогаем
+# поиск по имени находит «Избранное»
+r38q = d38.op_chats({'query': 'favourites'})
+assert [str(c['chat_id']) for c in r38q['chats']] == ['42'], r38q
+# аккаунта нет (user_api None) — бот-стор как раньше, без подстановки
+d38b = _mk38(None, None, list(_INBOX38))
+by38b = {str(c['chat_id']): c for c in d38b.op_chats({})['chats']}
+assert by38b['42']['title'] == 'Артем', by38b['42']
+print('38. п170 OK: self-peer в chats — «Favourites (Saved Messages)» '
+      '(поиск по имени находит); chat_id не тронут; без аккаунта — '
+      'бот-стор как раньше')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 # п53 ч.2 → реестр: offset демона — meta agentd_offset в runtime.db

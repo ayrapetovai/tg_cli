@@ -48,6 +48,12 @@ CHATS_DIALOGS_CAP = 50
 # с перечнем допустимых (конвенция op_sent origin)
 CHATS_TYPES = ('private', 'group', 'supergroup', 'channel')
 CHATS_SORTS = ('title', 'unread', 'id')
+# п170 (решение владельца 2026-12-30): заголовок self-peer-диалога
+# («Избранное» / Saved Messages) в туле chats. Отдельного имени у
+# этого диалога в Telegram нет — self-peer (peer == id владельца)
+# приходит в диалогах с именем владельца; демон подставляет явный
+# ярлык, чтобы бот находил чат по имени. chat_id не меняется.
+CHATS_SAVED_TITLE = 'Favourites (Saved Messages)'
 
 # Адресная книга аккаунта — тул contacts (срез «контакты», решение
 # владельца 2026-12-20): гибрид — кеш в демоне с TTL + fresh=true
