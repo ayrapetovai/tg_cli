@@ -44,6 +44,18 @@ INCHAT_COMMANDS = ('download', 'history', 'quit', 'exit', 'help',
 # короткая подсказка в баннере chatting: перечисление команд — задача /help
 INCHAT_BANNER = 'В чате есть команды — справка: /help, выход: /exit.'
 
+# п187.1: режим набора аргументов — спеки ОБЯЗАТЕЛЬНЫХ аргументов команд
+# чата: команда -> кортеж (имя, тип, дефолт|None). Только обязательные
+# (правило владельца: опциональные аргументы режима набора не триггерят —
+# берётся значение по умолчанию). Типы: 'id' — целое, 'emoji' — непустое,
+# 'text' — любая строка дословно. Дефолт — значение для пустой строки
+# (решение 1; в текущем наборе дефолтов нет — механизм на будущее).
+_INCHAT_ARG_SPECS = {
+    'edit': (('message_id', 'id', None), ('text', 'text', None)),
+    'delete': (('message_id', 'id', None),),
+    'react': (('message_id', 'id', None), ('emoji', 'emoji', None)),
+}
+
 
 def _inchat_resolve(word):
     """Разбор команды чата: точное имя или уникальный префикс.
@@ -371,11 +383,108 @@ def _chatting_unknown_cmd(word, amb, ui):
                  'список команд: /help')
 
 
-def _chatting_command(ctx, chat, ui, buf, text):
+def _collect_prompt(name, spec, args, idx):
+    """Приглашение режима набора аргументов: накапливает введённое —
+    '(/edit message_id=123 text=) →' (пример владельца). Аргументы после
+    текущего не показаны — появятся в следующих приглашениях."""
+    parts = [f'/{name}']
+    for j in range(idx):
+        parts.append(f'{spec[j][0]}={args[j]}')
+    parts.append(f'{spec[idx][0]}=')
+    return '(' + ' '.join(parts) + ') →'
+
+
+def _collect_read_line(flow, prompt):
+    """Строка ввода режима набора аргументов: тот же редактор, что и
+    REPL (история отключена — решение 4: значения аргументов в ↑/↓ не
+    попадают), pending — входящие перерисовывают строку как обычно.
+    None — отмена команды (Ctrl+C / EOF; решение 2: сессия chatting
+    продолжается)."""
+    try:
+        if flow.editor is not None:
+            return flow.editor.read_line(prompt, history=None,
+                                         pending=flow.pending,
+                                         erase_on_enter=True)
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        sys.stdout.write('\n')
+        return None
+
+
+def _chatting_collect_args(flow, ui, name, given):
+    """п187.1: режим набора аргументов — добор недостающих обязательных
+    аргументов команды чата. Решения владельца: пустая строка — дефолт
+    из спека (решение 1) или ошибка + повторное приглашение того же
+    аргумента (решение 6); невалидное значение — ошибка + повтор;
+    Ctrl+C / EOF — отмена (решение 2, возврат None).
+
+    Значения уходят хендлеру списком — без склейки строки и повторного
+    tokenize: текст дословно (кавычки не снимаются)."""
+    spec = _INCHAT_ARG_SPECS[name]
+    args = list(given)
+    for idx in range(len(given), len(spec)):
+        aname, atype, default = spec[idx]
+        while True:
+            line = _collect_read_line(flow, _collect_prompt(name, spec,
+                                                            args, idx))
+            if line is None:
+                return None                      # Ctrl+C / EOF — отмена
+            val = line if atype == 'text' else line.strip()
+            if not val.strip():                  # пустая строка
+                if default is None:
+                    ui.error(f'{aname}: значение не введено — '
+                             'введите ещё раз')
+                    continue
+                val = default                    # решение 1: дефолт
+            elif atype == 'id':                  # валидация по типу
+                try:
+                    int(val)
+                except ValueError:
+                    ui.error(f'{aname} должен быть целым числом, '
+                             f'получено: {val!r} — введите ещё раз')
+                    continue
+            args.append(val)
+            break
+    return args
+
+
+def _chatting_dispatch(ses, flow, name, args):
+    """Диспетч команды чата по хендлерам (п187.1: вынесен из
+    _chatting_command — режим набора аргументов добавил диспетчу
+    веток сверх max-branches)."""
+    ctx, chat, ui = ses.ctx, ses.chat, ses.ui
+    try:
+        if name == 'download':
+            _inchat_download(ctx, chat, args, ui, flow.buf)
+        elif name == 'photo':
+            _inchat_photo(ctx, chat, args, ui, flow.buf)
+        elif name == 'chat':
+            _inchat_chat(ctx, chat, ui)
+        elif name == 'members':
+            _inchat_members(ctx, chat, args, ui, flow.buf)
+        elif name == 'edit':
+            _inchat_edit(ctx, chat, args, ui)
+        elif name == 'delete':
+            _inchat_delete(ctx, chat, args, ui)
+        elif name == 'react':
+            _inchat_react(ctx, chat, args, ui)
+        elif name == 'help':
+            _inchat_help(ui)
+        else:
+            _inchat_history(flow.buf, args, ui)
+    except (CommandError, TelegramError) as e:
+        ui.error(e)
+
+
+def _chatting_command(ses, flow, text):
     """Команда чата (строка с '/'): резолв + диспетч download/photo/
     chat/members/edit/delete/react/help, по умолчанию — history.
-    Перенос дословный из cmd_chatting. Возврат False — выход из
-    REPL (quit/exit), True — продолжить."""
+    Возврат False — выход из REPL (quit/exit), True — продолжить.
+    п187.1: рефакторинг — вместо ctx/chat/ui/buf сессия (ses: ctx/ui/
+    chat) и поток (flow: buf/editor/pending): режим набора недостающих
+    обязательных аргументов (_INCHAT_ARG_SPECS + _chatting_collect_args)
+    нужны редактор и очередь pending; диспетч — _chatting_dispatch."""
+    ui = ses.ui
     toks = tokenize(text[1:])
     word = toks[0].lower() if toks else ''
     name, amb = _inchat_resolve(word)
@@ -384,27 +493,16 @@ def _chatting_command(ctx, chat, ui, buf, text):
     if name is None:
         _chatting_unknown_cmd(word, amb, ui)
         return True
-    try:
-        if name == 'download':
-            _inchat_download(ctx, chat, toks[1:], ui, buf)
-        elif name == 'photo':
-            _inchat_photo(ctx, chat, toks[1:], ui, buf)
-        elif name == 'chat':
-            _inchat_chat(ctx, chat, ui)
-        elif name == 'members':
-            _inchat_members(ctx, chat, toks[1:], ui, buf)
-        elif name == 'edit':
-            _inchat_edit(ctx, chat, toks[1:], ui)
-        elif name == 'delete':
-            _inchat_delete(ctx, chat, toks[1:], ui)
-        elif name == 'react':
-            _inchat_react(ctx, chat, toks[1:], ui)
-        elif name == 'help':
-            _inchat_help(ui)
-        else:
-            _inchat_history(buf, toks[1:], ui)
-    except (CommandError, TelegramError) as e:
-        ui.error(e)
+    args = toks[1:]
+    spec = _INCHAT_ARG_SPECS.get(name)
+    if spec is not None and len(args) < len(spec):
+        # режим набора аргументов (п187.1): добор недостающих
+        # обязательных аргументов интерактивно
+        args = _chatting_collect_args(flow, ui, name, args)
+        if args is None:
+            ui.dim(f'/{name}: команда отменена')
+            return True
+    _chatting_dispatch(ses, flow, name, args)
     return True
 
 
@@ -685,9 +783,9 @@ def _chatting_loop(ses, flow, out, hist, thread):
             text = line.strip()
             if text.startswith('/'):
                 # команда чата: собеседнику не уходит, обрабатывает клиент
-                # — _chatting_command (перенос дословный)
-                if not _chatting_command(ses.ctx, ses.chat, ses.ui,
-                                         flow.buf, text):
+                # — _chatting_command (п187.1: сессия + поток вместо
+                # ctx/chat/ui/buf)
+                if not _chatting_command(ses, flow, text):
                     break
                 continue
             if not text or text.lower() in ('exit', 'quit', '/exit',
