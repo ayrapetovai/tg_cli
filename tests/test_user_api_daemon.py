@@ -1,22 +1,28 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тест п185.1: DaemonUserApi — тонкий клиент демона.
+"""Юнит-тест п185.1 (+нюансы п185.3): DaemonUserApi — тонкий клиент
+демона.
 
 Проверяет: whitelist (⊆ публичные методы UserApi; жизненный цикл/
-поток событий/internals — вне), форвардинг через user_call (params/
-результат/пер-call таймаут, восстановление кортежа (path, info)),
-маппинг ошибок (SessionNotRunning/CommandError → UserApiError),
-контракт hasattr-стражей (read_notify, get_user_profile_photos —
-False, как до п185), маршрутизацию (_daemon_user_connected:
-connected/error/нет user_login/демон мёртв/demo; _make_user_api:
-DaemonUserApi при живом демоне, локальный UserApi иначе), op_user_call
-демона (whitelist/подключён/прокидывание args-kwargs/аудит send_*:
-origin send/media/poll, account='user'; не-send — без записи;
-ошибки UserApi — проброс) и резолв диспетчером (getattr op_).
+поток событий/internals/bytes-метод — вне), форвардинг через user_call
+(params/результат/пер-call таймаут, восстановление кортежа
+(path, info)), маппинг ошибок (SessionNotRunning/CommandError →
+UserApiError), контракт hasattr-стражей (read_notify,
+get_user_profile_photos — False, как до п185), маршрутизацию
+(_daemon_user_connected: connected/error/нет user_login/демон мёртв/
+demo; _make_user_api: DaemonUserApi при живом демоне, локальный
+UserApi иначе), op_user_call демона (whitelist/подключён/
+прокидывание args-kwargs/аудит send_*: origin send/media/poll,
+account='user'; не-send — без записи; ошибки UserApi — проброс) и
+резолв диспетчером (getattr op_). п185.3: нормализация dest_dir
+(относительный → абсолютный, cwd REPL), JSON-конвенция результата
+user_call (Path/datetime → JSON; bytes — ValueError), аудит
+пер-call таймаутов (дефолт ≥ внутренних потолков + запас).
 """
 import logging
 import os
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
 from tg_cli import commands_common, commands_core
+from tg_cli.agentd_ops_user import _json_safe
 from tg_cli.commands_common import CommandError, _daemon_user_connected
 from tg_cli.user_api import UserApi, UserApiError
 from tg_cli.user_api_daemon import (DaemonUserApi, USER_API_PASSTHROUGH,
@@ -40,7 +47,8 @@ _public = {n for n in dir(UserApi)
 _missing = sorted(set(USER_API_PASSTHROUGH) - _public)
 assert not _missing, f'методы whitelist не в UserApi: {_missing}'
 for _excl in ('connect', 'close', 'is_authorized', 'login', 'drain_queue',
-              'get_updates', 'resolve_forward', 'set_my_commands'):
+              'get_updates', 'resolve_forward', 'set_my_commands',
+              'fetch_message'):   # п185.3: bytes — вне JSON-конвенции
     assert _excl not in USER_API_PASSTHROUGH, _excl
 print('1. п185.1 OK: whitelist ⊆ публичные методы UserApi '
       f'({len(USER_API_PASSTHROUGH)} шт.); жизненный цикл/поток/'
@@ -304,4 +312,65 @@ print('5. п185.1 OK: op_user_call — whitelist/подключён/прокид
       'аудит send_* (send/media/poll, account=user); не-send — без '
       'записи; ошибки — проброс; op виден диспетчеру')
 
-print('п185.1 ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')
+# 6. п185.3: нормализация dest_dir (относительный → абсолютный, cwd
+#    REPL — демон не резолвит против своего cwd); JSON-конвенция
+#    результата user_call (Path/datetime → JSON; bytes — ValueError);
+#    аудит пер-call таймаутов (дефолт ≥ внутренних потолков + запас)
+agentd.client_call = _fake_client_call
+try:
+    api6 = DaemonUserApi(_FakeConfig())
+    # позиционный dest_dir → абсолютный (cwd REPL)
+    api6.download_message(1, 2, 'tmp')
+    assert _calls[-1][2]['args'][2] == str(Path('tmp').resolve())
+    # kwargs dest_dir → абсолютный
+    api6.download_message(1, 2, dest_dir='x')
+    assert _calls[-1][2]['kwargs']['dest_dir'] == str(Path('x').resolve())
+    # абсолютный — как есть (разделители не трогает)
+    api6.download_message(1, 2, 'C:/tmp/dl')
+    assert _calls[-1][2]['args'][2] == 'C:/tmp/dl'
+    # download_file: dest_dir — второй позиционный
+    api6.download_file('fid', 'rel')
+    assert _calls[-1][2]['args'][1] == str(Path('rel').resolve())
+    # без dest_dir — аргументы как есть
+    api6.download_message(1, 2)
+    assert _calls[-1][2]['args'] == [1, 2]
+finally:
+    agentd.client_call = _orig_client_call
+# аудит таймаутов: дефолт ≥ внутренних потолков демона (flood-пауза
+# 120; download_media 120) + запас; export_history — дольше дефолта
+assert _TIMEOUT_DEFAULT >= 120.0 + 30.0
+assert _TIMEOUTS['export_history'] > _TIMEOUT_DEFAULT
+# _json_safe: Path → str; datetime → isoformat; рекурсия; tuple → list
+_p6a = Path('a/b.txt')
+assert _json_safe(_p6a) == str(_p6a)
+assert _json_safe({'p': Path('a'), 'n': [1, 2],
+                   't': (Path('b'), {'s': 1})}) \
+    == {'p': 'a', 'n': [1, 2], 't': ['b', {'s': 1}]}
+assert _json_safe(datetime(2026, 12, 30, 12, 0)) == '2026-12-30T12:00:00'
+assert _json_safe('plain') == 'plain' and _json_safe(5) == 5
+try:
+    _json_safe(b'bytes')
+    raise AssertionError('ожидался ValueError для bytes')
+except ValueError as e:
+    assert 'JSON' in str(e)
+# op_user_call: результат санитизирован (Path → str; tuple → list —
+# JSON-форма; клиент восстановит кортеж _TUPLE_RESULTS)
+d6 = _mk42()
+_p6 = Path('dl/f.txt')
+d6._user.user_api = SimpleNamespace(
+    download_message=lambda chat, mid, dest: (_p6, {'file_size': 10}))
+r6 = d6.op_user_call({'method': 'download_message', 'args': [1, 2, 'dl']})
+assert r6 == {'result': [str(_p6), {'file_size': 10}]}, r6
+# bytes-результат — ValueError (явная ошибка, а не падение json.dumps
+# в потоке соединения демона)
+d6._user.user_api = SimpleNamespace(get_chat=lambda chat_id: b'\x00raw')
+try:
+    d6.op_user_call({'method': 'get_chat', 'args': [1]})
+    raise AssertionError('ожидался ValueError для bytes')
+except ValueError:
+    pass
+print('6. п185.3 OK: dest_dir нормализован (cwd REPL; абсолютный — как '
+      'есть); JSON-конвенция (Path/datetime → JSON; bytes — ValueError); '
+      'таймауты: дефолт ≥ потолки+запас')
+
+print('п185.1+п185.3 ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')

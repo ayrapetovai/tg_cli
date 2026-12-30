@@ -9950,3 +9950,64 @@ commands_chatting) 10.00/10; существующий долг виден: C0302
 без изменений), R0901 (agentd.py), R0902 (_UserRT 8/7 — не
 трогал), duplicate-code. Полная регрессия 80/80 зелёная (79 +
 новый test_user_events). Версия 1.48.346 → 1.48.347.
+
+## п185.3. Нюансы passthrough: пути download, таймауты, сериализация (2026-12-30; реализовано v1.48.348, закрыто)
+
+Реализация фазы 3 п185 (план — п185 v4; фаза упрощена —
+passthrough вобрал старый п185.3). Аудит нюансов user_call и их
+закрытие.
+
+Реализация:
+- **Пути download (dest_dir)**: относительный dest_dir резолвится на
+  стороне КЛИЕНТА (DaemonUserApi — cwd REPL), абсолютный — как есть
+  (_DOWNLOAD_DEST_IDX + _abs_dest: download_message — 3-й
+  позиционный/kwargs dest_dir; download_file — 2-й). Без нормализации
+  демон резолвил бы относительный против СВОЕГО cwd (файл не там;
+  дефолт filemsg '.' — cwd REPL); фолбэк резолвит против своего cwd
+  (= REPL) — нормализация унифицирует оба пути (один и тот же
+  результат). Потребители: filemsg (дефолт '.'), /download chatting
+  (дефолт — абсолютный Downloads; аргумент может быть относительным),
+  file/voice (download_file — в user-режиме ошибка file_id — Бот API
+  сущность; поведение на обоих путях идентично).
+- **Пер-call таймауты (аудит)**: _TIMEOUT_DEFAULT 60 → 150 —
+  потолок внутренних ожиданий UserApi демона (flood-пауза send_* —
+  flood_wait_cap 120; download_media — timeout*4 = 120) + запас 30:
+  отправка с flood-паузой не обрывается клиентским таймаутом (сообщение
+  УЖЕ уходит — ошибка на 60-й секунде была бы ложной). export_history
+  — 180 (остался). Серверный socket settimeout(30) (_handle_conn) —
+  PER-I/O-операцию: чистое выполнение op (даже 180-секундное) его не
+  потребляет, ответ отправляется с новым 30-секундным бюджетом — НЕ
+  менять (анализ в комментарии карты таймаутов).
+- **Конвенция сериализации результата**: op_user_call приводит
+  результат к JSON (_json_safe, рекурсивно): Path → str
+  (download_message возвращает Path — json.dumps внутри _send_line
+  упал бы с TypeError: второй try _handle_conn ловит только OSError —
+  поток обрывается без ответа); datetime → isoformat; tuple → list (клиент
+  восстанавливает кортеж — _TUPLE_RESULTS: download_message/
+  download_file); bytes → ValueError (явная ошибка вместо падения
+  json.dumps). Аудит типов результатов whitelist: квитанции send_*,
+  get_chat-семейство, get_dialogs/get_contacts, get_me, poll_results,
+  export_history — JSON-нативны (доказано существующими op демона:
+  op_poll_results/op_send сериализуют те же данные в продакшне);
+  Path — только download_message; bytes — только fetch_message.
+- **fetch_message ВНЕ whitelist** (отклонение от таблицы п185 v4):
+  результат bytes — вне JSON-конвенции; REPL-потребителя нет
+  (vision харнеса читает на стороне демона — agentd_harness_turn).
+  Whitelist: 34 → 33 метода. hasattr-стражи не затронуты.
+- Тесты: test_user_api_daemon.py секция 6 (п185.3): нормализация
+  dest_dir (позиционный/kwargs/абсолютный/отсутствие), аудит
+  таймаутов (дефолт ≥ потолки+запас; export > дефолта), _json_safe
+  (Path/datetime/рекурсия/tuple/bytes), op_user_call — санитизация
+  результата + ValueError на bytes; секция 1 — fetch_message в
+  списке исключений (страж ⊆ публичные сохранён).
+
+Доки: поведение dest_dir прозрачно унифицировано (документировать
+нечего — путь ведёт себя как в фолбэке); USER_ASISTANCE.md и
+help-тексты — п185.4.
+
+Впереди: п185.4 (политика + гард + баннер + доки), п185.5 (bot-опрос
+через кольцо).
+
+Проверки: pylint изменённых файлов — 10.00/10 (user_api_daemon,
+agentd_ops_user, __init__). Полная регрессия 80/80 зелёная. Версия
+1.48.347 → 1.48.348.

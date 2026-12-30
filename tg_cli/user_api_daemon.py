@@ -21,18 +21,57 @@ UserApiError «демон не запущен» (прозрачный перек
 UserApi — п185.4).
 """
 
+from pathlib import Path
+
 from .commands_common import CommandError
 from .user_api import UserApiError
 
-# Таймауты per-call (сек): дефолт + долгие методы (export — полная
-# история с серверов; полный аудит таймаутов — п185.3)
-_TIMEOUT_DEFAULT = 60.0
+# Таймауты per-call (сек): дефолт + долгие методы. Аудит (п185.3):
+# дефолт 150 ≥ потолок внутренних ожиданий UserApi демона (flood-
+# пауза send_* — flood_wait_cap 120; download_media — timeout*4 =
+# 120) + запас 30: отправка с flood-паузой не обрывается
+# клиентским таймаутом (сообщение УЖЕ уходит — ошибка была бы
+# ложной). export_history — полная история с серверов (внутренний
+# 120 + flood-повтор); серверный socket settimeout(30) — PER-I/O-
+# операцию (чистое выполнение op его не потребляет — не менять).
+_TIMEOUT_DEFAULT = 150.0
 _TIMEOUTS = {'export_history': 180.0}
 
 # Методы с кортежным результатом (path, info): JSON сериализует
 # кортеж как массив — прокси восстанавливает кортеж (конвенция
-# сериализации — п185.3)
+# сериализации укреплена п185.3: демон приводит результат к JSON
+# (Path → str, datetime → isoformat), клиент — _TUPLE_RESULTS)
 _TUPLE_RESULTS = frozenset({'download_message', 'download_file'})
+
+# Методы записи на диск: dest_dir — путь на ФС (п185.3): относительный
+# резолвится на стороне КЛИЕНТА (cwd REPL) — иначе его резолвил бы
+# cwd демона (файл не там; дефолт filemsg '.' — cwd REPL). Индекс
+# позиционного dest_dir в сигнатуре UserApi.
+_DOWNLOAD_DEST_IDX = {'download_message': 2, 'download_file': 1}
+
+
+def _abs_dest(method, args, kwargs):
+    """Относительный dest_dir → абсолютный (на стороне клиента, cwd
+    REPL — п185.3): демон резолвил бы относительный путь против СВОЕГО
+    cwd (файл не там); фолбэк резолвит против своего cwd (= REPL) —
+    тот же результат (унификация обоих путей). Абсолютный — как есть
+    (разделители не трогает); не-строка/None — как есть (демон сам
+    переводит в ошибку)."""
+    idx = _DOWNLOAD_DEST_IDX.get(method)
+    if idx is None:
+        return args, kwargs
+    if len(args) > idx and isinstance(args[idx], (str, Path)):
+        p = Path(str(args[idx]))
+        if not p.is_absolute():
+            args = list(args)
+            args[idx] = str(p.resolve())
+    elif ('dest_dir' in kwargs
+          and isinstance(kwargs['dest_dir'], (str, Path))):
+        p = Path(str(kwargs['dest_dir']))
+        if not p.is_absolute():
+            kwargs = dict(kwargs)
+            kwargs['dest_dir'] = str(p.resolve())
+    return args, kwargs
 
 # Поток событий (п185.2): клиентский таймаут вызова user_events —
 # серверное ожидание + запас (socket_timeout вызывающей стороны в
@@ -41,7 +80,10 @@ _EVENTS_POLL_TIMEOUT = 5.0
 _EVENTS_MARGIN = 3.0
 
 # Публичный интерфейс UserApi — whitelist passthrough (п185.1;
-# страж: whitelist ⊆ публичные методы — tests/test_user_api_daemon.py)
+# страж: whitelist ⊆ публичные методы — tests/test_user_api_daemon.py).
+# п185.3: fetch_message ВНЕ — результат bytes (JSON не сериализуется);
+# потребитель REPL отсутствует (vision харнеса читает на стороне
+# демона — agentd_harness_turn).
 USER_API_PASSTHROUGH = frozenset({
     'get_me', 'get_me_quiet',
     'get_chat', 'get_chat_about', 'get_chat_member_count',
@@ -52,7 +94,7 @@ USER_API_PASSTHROUGH = frozenset({
     'pin_chat_message', 'unpin_chat_message', 'leave_chat',
     'send_photo', 'send_document', 'send_voice', 'send_sticker',
     'send_video', 'send_audio', 'send_animation', 'send_video_note',
-    'download_message', 'fetch_message', 'download_file',
+    'download_message', 'download_file',
     'send_poll', 'poll_results', 'export_history',
     'schedule_message',
 })
@@ -142,6 +184,7 @@ class DaemonUserApi:
         Ленивый импорт agentd: agentd_proto → фасад commands
         (цикл импортов на старте)."""
         from . import agentd
+        args, kwargs = _abs_dest(method, args, kwargs)
         params = {'method': method, 'args': list(args),
                   'kwargs': dict(kwargs)}
         timeout = _TIMEOUTS.get(method, self._timeout)

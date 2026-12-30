@@ -1,5 +1,6 @@
-"""User-зона операций сокет-протокола демона (п185.1, п185.2):
-op_user_call — passthrough UserApi (тонкий клиент DaemonUserApi);
+"""User-зона операций сокет-протокола демона (п185.1-п185.3):
+op_user_call — passthrough UserApi (тонкий клиент DaemonUserApi;
+п185.3: результат → _json_safe — JSON-конвенция сериализации);
 op_user_events — поток user-событий для REPL (кольцо + long-pull).
 
 Решение 1 (2026-12-30): унификация функционала — один код UserApi
@@ -24,6 +25,8 @@ threading.Condition (notify хендлера будит ждущий поток 
 пуш (В очередь НЕ класть: дренаж/зеркало истории не затрагиваются).
 """
 import time
+from datetime import datetime
+from pathlib import Path
 
 from .agentd_interaction import SentExtra
 from .agentd_util import USER_EVENT_RING, USER_EVENTS_MAX_WAIT
@@ -63,16 +66,40 @@ def _float_param(value, default):
         return default
 
 
+def _json_safe(value):
+    """Результат → JSON-нативные типы (п185.3, конвенция
+    сериализации): Path → str; datetime → isoformat; dict/list —
+    рекурсивно; tuple — списком (JSON сам сериализует массивом,
+    клиент восстанавливает кортеж — _TUPLE_RESULTS). bytes —
+    ValueError: вне JSON-конвенции (fetch_message вне whitelist —
+    REPL-потребителя нет, vision харнеса читает на стороне демона);
+    явная ошибка лучше падения json.dumps в потоке соединения.
+    Ключи dict — строки (аудит результатов UserApi, п185.3)."""
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, (bytes, bytearray)):
+        raise ValueError('bytes — вне JSON-конвенции сериализации '
+                         '(метод: результат не JSON-нативен)')
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
 class UserOpsMixin:
     """Миксин AgentDaemon: user-зона операций (п185.1, п185.2)."""
 
     def op_user_call(self, req):
         """op_user_call: passthrough UserApi — тонкий клиент демона
         (п185.1). method — публичный метод whitelist; args/kwargs —
-        JSON-безопасные; результат → {'result': ...}. Ошибки
-        (UserApiError — TelegramError) → конверт {'ok': False}
-        (_handle_conn); отказ (не whitelist / клиент не подключён) —
-        CommandError."""
+        JSON-безопасные; результат → {'result': ...} (п185.3:
+        _json_safe — Path/datetime приводятся к JSON; bytes —
+        ValueError). Ошибки (UserApiError — TelegramError) → конверт
+        {'ok': False} (_handle_conn); отказ (не whitelist / клиент не
+        подключён) — CommandError."""
         method = str(req.get('method') or '')
         if method not in USER_API_PASSTHROUGH:
             raise CommandError(
@@ -88,7 +115,7 @@ class UserOpsMixin:
         kwargs = dict(req.get('kwargs') or {})
         result = fn(*args, **kwargs)
         self._audit_user_send(method, args, kwargs, result)
-        return {'result': result}
+        return {'result': _json_safe(result)}
 
     def _audit_user_send(self, method, args, kwargs, result):
         """Аудит send_* (решение б): sent_log + chat_history —
