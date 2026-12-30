@@ -16,9 +16,10 @@ read_notify, get_user_profile_photos — False, как до п185).
 user_events с серверным long-pull.
 
 Ошибки: отказ демона (ok:false) / обрыв соединения → UserApiError
-с текстом демона (REPL ловит TelegramError); демон не запущен →
-UserApiError «демон не запущен» (прозрачный переключ на локальный
-UserApi — п185.4).
+с текстом демона (REPL ловит TelegramError); демон не слушает порт
+(умер/остановлен) → DaemonLostError (подкласс UserApiError): REPL
+прозрачно переключается на локальный UserApi — user.session
+освобождается после смерти демона (п185.4, решение 1).
 """
 
 from pathlib import Path
@@ -100,6 +101,17 @@ USER_API_PASSTHROUGH = frozenset({
 })
 
 
+class DaemonLostError(UserApiError):
+    """Демон не слушает порт (умер/остановлен) в сессии REPL:
+    прозрачный переключ на локальный UserApi (п185.4, решение 1) —
+    user.session освобождается после смерти демона (инвариант
+    владения §9.1). Отличается от UserApiError: отказ демона
+    (ok:false) означает, что демон ЖИВ — это обычная ошибка вызова,
+    фолбэк не нужен. Обрыв соединения посередине вызова (демон убит
+    во время op) — обычная UserApiError: следующий вызов получит
+    отказ порта → DaemonLostError."""
+
+
 class DaemonUserApi:
     """Тонкий клиент демона: интерфейс UserApi → op user_call (п185.1).
 
@@ -109,6 +121,11 @@ class DaemonUserApi:
     (agentd.client_call: одно соединение на запрос); состояние
     REPL-сессии не держит.
     """
+
+    # Маркер маршрутизации через демона (п185.4): баннер chatting —
+    # третья ветка (отметки «прочитано» ring-событий демона, а не
+    # read_notify-колбэк локального UserApi)
+    via_daemon = True
 
     def __init__(self, config, timeout=_TIMEOUT_DEFAULT):
         """Init: конфиг демона (порт/auth/throttle) + дефолт-таймаут."""
@@ -141,7 +158,8 @@ class DaemonUserApi:
         кольца); timeout — серверное ожидание (потолок демона —
         USER_EVENTS_MAX_WAIT); socket_timeout → клиентский таймаут
         (ожидание + запас). allowed_updates игнорируется (кольцо
-        отдаёт все события). Ошибки — UserApiError (текст демона)."""
+        отдаёт все события). Ошибки — UserApiError (текст демона),
+        демон не слушает порт — DaemonLostError (фолбэк, п185.4)."""
         from . import agentd
         wait = float(timeout or 0)
         params = {'after': int(offset) if offset else 0,
@@ -156,7 +174,8 @@ class DaemonUserApi:
             resp = agentd.client_call(self._config, 'user_events', params,
                                       timeout=call_timeout)
         except agentd.SessionNotRunning as e:
-            raise UserApiError(f'демон не запущен: {e}') from None
+            # порт отказал — демон умер/остановлен: фолбэк (п185.4)
+            raise DaemonLostError(f'демон не запущен: {e}') from None
         except CommandError as e:
             raise UserApiError(str(e)) from None
         return resp.get('events') or []
@@ -192,10 +211,11 @@ class DaemonUserApi:
             resp = agentd.client_call(self._config, 'user_call', params,
                                       timeout=timeout)
         except agentd.SessionNotRunning as e:
-            raise UserApiError(f'демон не запущен: {e}') from None
+            # порт отказал — демон умер/остановлен: фолбэк (п185.4)
+            raise DaemonLostError(f'демон не запущен: {e}') from None
         except CommandError as e:
             # демон отказал (ok:false) или соединение разорвано —
-            # с текстом демона
+            # с текстом демона (демон жив: фолбэк не нужен)
             raise UserApiError(str(e)) from None
         result = resp.get('result')
         if method in _TUPLE_RESULTS and isinstance(result, list):

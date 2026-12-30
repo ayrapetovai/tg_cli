@@ -14,6 +14,7 @@ from .commands_common import (CommandError, _chat_and_rest, _int_arg,
                               _pop_flag, _remember_chats, _remember_files,
                               _sender_name)
 from .commands_core import CHAT_ACTIONS, command, resolve_chat_ref
+from .user_api_daemon import DaemonLostError
 
 # ---- команды: сообщения -----------------------------------------------------------
 @command('send', 'send [chat_id] <текст...>',
@@ -328,6 +329,20 @@ def cmd_watch(ctx, args, ui):
             try:
                 updates = ctx.api.get_updates(offset=offset, timeout=chunk,
                                               socket_timeout=chunk + 3)
+            except DaemonLostError:
+                # п185.4: демон умер — прозрачный фолбэк на локальный
+                # UserApi (user.session освобождён); поллинг
+                # продолжается (offset локальный UserApi игнорирует —
+                # курсор кольца не критичен)
+                ui.warn('Демон умер — перехожу на локальный UserApi '
+                        '(user.session освобождён)')
+                try:
+                    ctx.fallback_from_daemon()
+                except CommandError as e:
+                    ui.error(f'Локальный UserApi недоступен — watch '
+                             f'остановлен: {e}')
+                    break
+                continue
             except TelegramError as e:
                 # Сетевой таймаут — не конец света, продолжаем поллинг
                 if getattr(e, 'is_timeout', False):

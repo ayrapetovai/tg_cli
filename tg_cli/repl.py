@@ -16,10 +16,9 @@ import os
 import sys
 
 from . import __version__
-from .commands import (CHAT_ARG_CMDS, FILE_ARG_CMDS,
-                       _user_session_conflict_warning, complete_command_arg,
-                       complete_command_prefix, execute, resolve_command,
-                       tokenize)
+from .commands import (CHAT_ARG_CMDS, FILE_ARG_CMDS, _user_guard_notice,
+                       complete_command_arg, complete_command_prefix,
+                       execute, resolve_command, tokenize)
 from .config import mask_secret_line, mask_token
 from .ui import Colors
 
@@ -225,9 +224,9 @@ def run_repl(ctx, ui):
                  'вход выполнен, login не нужен')
     ui.dim(f'Конфиг: {ctx.config.path} | режим: {mode} | бэкенд: {backend}')
     if ctx.backend == 'user':
-        conflict = _user_session_conflict_warning(ctx)
-        if conflict:
-            ui.warn(conflict)
+        # п185.4: гард п182 — предупреждение конфликта или
+        # информационная строка маршрутизации через демона
+        _user_guard_notice(ctx, ui)
 
     readline = _setup_readline(ctx.config)
     # Мини-редактор на msvcrt — только Windows + живая консоль (не pipe).

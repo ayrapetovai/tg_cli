@@ -27,6 +27,7 @@ from .commands import (CommandError, _int_arg, _members_report,
                        _remember_files, _sender_name, command,
                        default_download_dir, tokenize)
 from .ui import Colors
+from .user_api_daemon import DaemonLostError
 
 
 def _can_use_editor():
@@ -429,11 +430,17 @@ def _chatting_read_line(editor, hist, pending):
 
 def _chatting_banner(api, ui, chat, title):
     """Баннер chatting: название чата + примечание об отметках
-    прочтения. Перенос дословный из cmd_chatting."""
+    прочтения. Перенос дословный из cmd_chatting; п185.4: третья
+    ветка — маршрутизация через демона (отметки ring-событий демона,
+    латентность — мс; DaemonUserApi не имеет read_notify-колбэка)."""
     ui.info(f'chatting: чат {chat}' + (f' «{title}»' if title else '')
             + '. Набранная строка уходит сразу; '
               'Ctrl+C или пустая строка — выход.')
-    if hasattr(api, 'read_notify'):
+    if getattr(api, 'via_daemon', False):
+        ui.dim('   Отправленные сообщения помечаются временем отправки '
+               'и отметкой «прочитано» — через демона (кольцо user-'
+               'событий, латентность — мс).')
+    elif hasattr(api, 'read_notify'):
         ui.dim('   Отправленные сообщения помечаются временем отправки '
                'и отметкой «прочитано» (MTProto).')
     else:
@@ -523,12 +530,41 @@ def _chatting_on_read(chat_id, max_id, ses, flow, out):
             flow.pending.put(f'[{ts}] прочитано (сообщ. #{mid})')
 
 
+def _chatting_fallback(ses):
+    """П185.4: демон умер в chatting-сессии — прозрачный фолбэк на
+    локальный UserApi (user.session освобождается после смерти
+    демона): сброс кеша ctx + обновление снимка сессии (ses.api —
+    снимок: receiver и отправка читают его). False — локальный путь
+    недоступен (нет api_id/api_hash)."""
+    try:
+        ses.ctx.fallback_from_daemon()
+    except CommandError:
+        return False
+    ses.api = ses.ctx.api
+    return True
+
+
+def _chatting_receiver_fallback(ses, flow):
+    """П185.4: DaemonLostError приёмника — демон умер: сессия
+    освобождена, фолбэк на локальный UserApi (приём продолжается —
+    локальный UserApi подключится лениво); фолбэк невозможен (нет
+    api_id/api_hash) — приём остановлен."""
+    if _chatting_fallback(ses):
+        flow.pending.put('(демон умер — перехожу на локальный '
+                         'UserApi, продолжаю приём...)')
+    else:
+        flow.pending.put('(демон умер; локальный UserApi недоступен — '
+                         'приём остановлен)')
+        flow.stop.set()
+
+
 def _chatting_receiver(ses, flow, out):
     """Поток-приёмник: апдейты печатаются по мере поступления, пока
     основной поток ждёт ввода. Чужие чаты и своё эхо
     отфильтровываются. Перенос дословный из cmd_chatting (receiver);
     п185.2: параметр out — ветка message_read (отметки «прочитано»
-    через кольцо демона; латентность — мс)."""
+    через кольцо демона; латентность — мс). п185.4: DaemonLostError —
+    фолбэк на локальный UserApi (приём продолжается)."""
     offset = None
     learned = []   # апдейты целевого чата для реестра файлов
     while not flow.stop.is_set():
@@ -536,6 +572,10 @@ def _chatting_receiver(ses, flow, out):
         try:
             updates = ses.api.get_updates(offset=offset, timeout=2,
                                           limit=100, socket_timeout=5)
+        except DaemonLostError:
+            _chatting_receiver_fallback(ses, flow)
+            flow.stop.wait(1)
+            continue
         except TelegramError as e:
             # сетевая ошибка не фатальна: сообщаем и повторяем
             flow.pending.put(f'(ошибка updates: {e} — повторяю...)')
@@ -653,6 +693,17 @@ def _chatting_loop(ses, flow, out, hist, thread):
             except KeyboardInterrupt:
                 sys.stdout.write('\n')
                 break
+            except DaemonLostError:
+                # п185.4: демон умер — фолбэк на локальный UserApi;
+                # повторить отправку автоматически нельзя (сообщение
+                # могло не уйти) — уведомить и продолжить ввод
+                if not _chatting_fallback(ses):
+                    ses.ui.error('Демон умер и локальный UserApi '
+                                 'недоступен — выход из chatting')
+                    break
+                ses.ui.warn('Демон умер — перехожу на локальный '
+                            'UserApi (сообщение могло не уйти — '
+                            'повторите отправку)')
             except TelegramError as e:
                 ses.ui.error(e)
     finally:

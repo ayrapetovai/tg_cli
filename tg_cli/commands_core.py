@@ -13,7 +13,7 @@ from .api import MockApi, TelegramApi, TelegramError
 from .commands_common import (CommandError, _daemon_user_connected,
                               _looks_like_chat, _new_user_api)
 from .user_api import MockUserApi
-from .user_api_daemon import DaemonUserApi
+from .user_api_daemon import DaemonLostError, DaemonUserApi
 
 @dataclass
 class Command:
@@ -145,6 +145,18 @@ class Context:
         """use_demo: включить/выключить офлайн-симуляцию (demo)."""
         self.demo = bool(on)
         self._api = None
+
+    def fallback_from_daemon(self):
+        """Прозрачный фолбэк при смерти демона в сессии (п185.4,
+        решение 1): сброс кеша клиента — следующий доступ к api
+        перепроверит живость демона (_make_user_api): демон мёртв —
+        локальный UserApi (user.session освобождается после смерти
+        демона, инвариант владения §9.1); демон жив (не успел умереть
+        до перепроверки) — маршрутизация через демона восстановится.
+        Локальный путь недоступен (нет api_id/api_hash) —
+        CommandError."""
+        self._api = None
+        return self.api
 
 
 CHAT_ACTIONS = {'typing', 'upload_photo', 'record_video', 'upload_video',
@@ -425,7 +437,9 @@ def complete_command_arg(config, first_word, token):
 
 
 def execute(ctx, tokens, ui):
-    """Выполнить команду по списку токенов. False → выйти из REPL."""
+    """Выполнить команду по списку токенов. False → выйти из REPL.
+    п185.4: смерть демона в сессии — прозрачный фолбэк на локальный
+    UserApi (user.session освобождён), команда повторяется один раз."""
     if not tokens:
         return True
     word = tokens[0]
@@ -446,16 +460,39 @@ def execute(ctx, tokens, ui):
     elif args and cmd.name in FILE_ARG_CMDS:
         # формат автодополнения 'подсказка/file_id' -> голый file_id
         args[0] = resolve_file_ref(ctx.config, args[0])
+    def _report(e):
+        """Сообщение об ошибке пользователю (CommandError — с
+        usage, TelegramError — с кодом, KeyboardInterrupt —
+        предупреждение; без изменений с п185.4)."""
+        if isinstance(e, CommandError):
+            ui.error(e)
+            if cmd.usage:
+                ui.dim(f'   {cmd.usage}')
+        elif isinstance(e, TelegramError):
+            code = f' (код {e.error_code})' if e.error_code else ''
+            ui.error(f'Telegram API: {e.description}{code}')
+        else:                                    # KeyboardInterrupt
+            ui.warn('Прервано пользователем')
+
     result = None
     try:
         result = cmd.handler(ctx, args, ui)
-    except CommandError as e:
-        ui.error(e)
-        if cmd.usage:
-            ui.dim(f'   {cmd.usage}')
-    except TelegramError as e:
-        code = f' (код {e.error_code})' if e.error_code else ''
-        ui.error(f'Telegram API: {e.description}{code}')
-    except KeyboardInterrupt:
-        ui.warn('Прервано пользователем')
+    except DaemonLostError:
+        # п185.4 (решение 1): демон умер в сессии — user.session
+        # освобождён; прозрачный переключ на локальный UserApi
+        # (уведомление) и повтор команды один раз
+        try:
+            ctx.fallback_from_daemon()
+        except CommandError as e:
+            ui.error(f'Связь с демоном потеряна, и локальный фолбэк '
+                     f'недоступен: {e}')
+            return True
+        ui.warn('Связь с демоном потеряна (демон умер) — user.session '
+                'освобождён; перехожу на локальный UserApi')
+        try:
+            result = cmd.handler(ctx, args, ui)
+        except (CommandError, TelegramError, KeyboardInterrupt) as e:
+            _report(e)
+    except (CommandError, TelegramError, KeyboardInterrupt) as e:
+        _report(e)
     return result is not False

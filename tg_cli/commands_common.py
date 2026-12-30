@@ -84,7 +84,7 @@ def _user_session_conflict_warning(ctx):
     п185.1: демон жив и user-клиент подключён — REPL маршрутизируется
     через демона (DaemonUserApi не открывает user.session): гонка
     невозможна по построению, предупреждения нет (информационная
-    строка — п185.4)."""
+    строка — _user_route_info, п185.4)."""
     if ctx.demo:
         return None
     if not ctx.config.user_login_enabled:
@@ -97,6 +97,36 @@ def _user_session_conflict_warning(ctx):
             'демоном и на выходе получит гонку записей '
             '(database is locked). Останови демона (agent stop) '
             'или работай без --user')
+
+
+def _user_route_info(ctx):
+    """Информационная строка user-режима REPL (п185.4, переработка
+    гарда п182): демон жив и user-клиент подключён — REPL
+    маршрутизируется через демона (DaemonUserApi — тонкий клиент
+    user_call), user.session не открывается локально — гонки нет по
+    построению; гард-предупреждение становится неактуальным. Демон
+    мёртв / user-клиент не подключён — None (локальный UserApi,
+    владение сессией у CLI; конфликт — _user_session_conflict_warning).
+    Текст или None."""
+    if _daemon_user_connected(ctx):
+        return ('user-режим: маршрутизация через демона (тонкий клиент '
+                'DaemonUserApi); user.session — у демона')
+    return None
+
+
+def _user_guard_notice(ctx, ui):
+    """Гард user-режима REPL (п185.4, переработка гарда п182):
+    предупреждение конфликта (демон — владелец user.session,
+    локальный клиент разделит сессию) или, при активной
+    маршрутизации через демона, информационная строка. Вызывается из
+    run_repl и `user on` — одна копия (R0801)."""
+    conflict = _user_session_conflict_warning(ctx)
+    if conflict:
+        ui.warn(conflict)
+        return
+    route = _user_route_info(ctx)
+    if route:
+        ui.dim(route)
 
 
 # ---- вспомогательные функции -------------------------------------------------

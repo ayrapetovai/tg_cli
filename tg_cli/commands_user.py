@@ -7,8 +7,8 @@ _user_*-хелперы. Слои: common, core. Ре-экспорт — commands
 import sys
 
 from .api import TelegramApi, TelegramError, sanitize_secret
-from .commands_common import (CommandError, _user_session_busy_error,
-                              _user_session_conflict_warning)
+from .commands_common import (CommandError, _daemon_user_connected,
+                              _user_guard_notice, _user_session_busy_error)
 from .commands_core import command
 from .config import is_placeholder, mask_token
 from .secrets_store import SecretError
@@ -379,6 +379,18 @@ def _user_logout_cmd(ctx, ui):
                + ('' if removed else ' (файл не найден)'))
 
 
+def _throttle_daemon_note(ctx, ui):
+    """Нюанс политики throttle (п185.4): при живом user-клиенте
+    демона (маршрутизация через демона) анти-flood паузу применяет
+    клиент демона — значения из ТОГО ЖЕ конфига; работающий клиент
+    демона берёт новые значения после переподключения (throttle
+    читается при построении UserApi)."""
+    if _daemon_user_connected(ctx):
+        ui.dim('   Демон держит user-клиент: паузу применяет демон '
+               '(значения — из этого же конфига); работающий клиент '
+               'демона возьмёт их после переподключения')
+
+
 def _user_throttle_cmd(ctx, args, ui):
     """user throttle: анти-flood пауза (показ/выключить/установить).
     Перенос дословный из cmd_user."""
@@ -395,6 +407,7 @@ def _user_throttle_cmd(ctx, args, ui):
     if vals[0].lower() in ('off', '0', 'выкл'):
         ctx.config.set_throttle(0, 0)
         ui.success('Анти-flood пауза выключена')
+        _throttle_daemon_note(ctx, ui)
         return
     try:
         tmin = float(vals[0])
@@ -408,6 +421,7 @@ def _user_throttle_cmd(ctx, args, ui):
     ctx.config.set_throttle(tmin, tmax)
     ui.success(f'Анти-flood пауза: {tmin:g}–{tmax:g} сек между отправками '
                '(user-режим)')
+    _throttle_daemon_note(ctx, ui)
     ui.dim('   Совет: первые дни — немного сообщений, только в свои чаты; '
            'не пиши незнакомцам (см. README, «Анти-flood»)')
 
@@ -429,7 +443,8 @@ _USER_SUBS = {
          'User-режим: вход под аккаунтом (MTProto/Telethon); on/off — '
          'переключение backend команд CLI; login/logout сессию хранят, '
          'backend не трогают; throttle — анти-flood пауза между '
-         'отправками',
+         'отправками; при живом демоне REPL — тонкий клиент демона '
+         '(user_call), user.session — у демона',
          aliases=('acct',))
 def cmd_user(ctx, args, ui):
     """user: подкоманды user-режима (status/api/login/logout/on/off/throttle)."""
@@ -439,9 +454,9 @@ def cmd_user(ctx, args, ui):
         ctx.set_backend('user')
         ui.success('User-режим включён (MTProto). Если ещё не входил — '
                    'user login (телефон запросят prompt\'ом)')
-        conflict = _user_session_conflict_warning(ctx)
-        if conflict:
-            ui.warn(conflict)
+        # п185.4: гард п182 — предупреждение конфликта или
+        # информационная строка маршрутизации через демона
+        _user_guard_notice(ctx, ui)
         return
     if sub in ('off', 'выкл', 'false', '0'):
         ctx.set_backend('bot')
