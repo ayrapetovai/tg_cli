@@ -177,7 +177,13 @@ class UserApiMessagesMixin:
                              retry_on_flood=True)
 
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
-        """send_message: отправить текстовое сообщение (user-режим)."""
+        """send_message: отправить текстовое сообщение (user-режим).
+        п192: после успешной отправки — пуш в кольцо демона (ring-only,
+        events_tap ставит демон; локальный UserApi — tap None, пуша
+        нет). Своё сообщение становится видимым в ленте REPL после
+        перезапуска (реплей кольца) и в других сессиях/тулзах (п188 —
+        своё с тулзы); эхо в отправляющей сессии подавляет п188
+        (sent_msgs / маркер летящей отправки — дублей нет)."""
         entity = self._entity(chat_id)
         self._throttle()
         # parse_mode в стиле Bot API ('HTML') → режим Telethon ('html');
@@ -186,7 +192,9 @@ class UserApiMessagesMixin:
         msg = self._tl_call(lambda: self._rt.client.send_message(
             entity, text, reply_to=int(reply_to) if reply_to else None,
             parse_mode=parse_mode), retry_on_flood=True)
-        return message_to_dict(msg, entity)
+        d = message_to_dict(msg, entity)
+        self._push_ring('message', d)   # п192: своё — в кольцо (реплей)
+        return d
 
     def send_chat_action(self, chat_id, action='typing'):
         """Индикатор «печатает…» (user-режим): разовый SetTypingRequest.
