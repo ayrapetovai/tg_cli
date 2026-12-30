@@ -23,7 +23,7 @@ REPLY_TEXT_LIMIT = 200
 # «[ответ на #682]»); ключи — как в _agent_msg (Bot API
 # reply_to_message)
 _REPLY_TYPE_LABELS = (
-    ('video_note', 'голосовое сообщение'),
+    ('video_note', 'видеосообщение'),
     ('voice', 'голосовое сообщение'),
     ('audio', 'аудио'),
     ('animation', 'анимация'),

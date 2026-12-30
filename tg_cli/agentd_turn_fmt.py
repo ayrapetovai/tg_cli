@@ -63,7 +63,7 @@ def media_label(d):
     if not media:
         return ''
     labels = {'photo': 'изображение', 'document': 'документ',
-              'video_note': 'голосовое сообщение',
+              'video_note': 'видеосообщение',
               'voice': 'голосовое сообщение', 'audio': 'аудио',
               'animation': 'анимация', 'video': 'видео',
               'sticker': 'стикер'}

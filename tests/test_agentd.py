@@ -1313,7 +1313,7 @@ assert agentd._reply_fragment({'document': {}}) == 'документ'
 # фото/голосовое/стикер — метки типа
 assert agentd._reply_fragment({'photo': [{'file_id': 'x'}]}) == 'изображение'
 assert agentd._reply_fragment({'voice': {}}) == 'голосовое сообщение'
-assert agentd._reply_fragment({'video_note': {}}) == 'голосовое сообщение'
+assert agentd._reply_fragment({'video_note': {}}) == 'видеосообщение'
 assert agentd._reply_fragment({'animation': {}}) == 'анимация'
 assert agentd._reply_fragment({'sticker': {}}) == 'стикер'
 # неизвестный тип / user-режим (только номер) / пусто — None: маркер
@@ -2401,6 +2401,18 @@ assert tag32({'chat_type': 'private', 'author_id': '42',
 assert tag32({'chat_type': 'group', 'author_id': '42',
               'author': '42'}) == ' — автор 42'
 assert tag32({'chat_type': 'group'}) == ' — автор неизвестен'
+
+# а2. media_label (agentd_turn_fmt, п178 — исправлена опечатка
+#      video_note): «голосовое сообщение» → «видеосообщение»
+#      (copy-paste с voice); с именем файла — «[метка: имя]»
+from tg_cli.agentd_turn_fmt import media_label as ml32
+assert ml32({'media': 'video_note'}) == '[видеосообщение]'
+assert ml32({'media': 'video_note', 'file_name': 'c.mp4'}) \
+    == '[видеосообщение: c.mp4]'
+assert ml32({'media': 'voice'}) == '[голосовое сообщение]'
+assert ml32({'media': 'video'}) == '[видео]'
+assert ml32({'media': 'неизвестный'}) == '[неизвестный]'
+assert ml32({}) == ''
 
 # б. маркер сообщения: в группе — с автором, личный чат — как раньше
 d32t = _mk19()
