@@ -279,6 +279,39 @@ class ApiSendMixin:
         return self._send_media('sendSticker', 'sticker', chat_id, sticker,
                                 MediaOpts(None, reply_to, silent))
 
+    # п175 (решение владельца 2026-12-30): видео/аудио/анимация/
+    # видеокружок — тонкие обёртки над _send_media (source: URL/
+    # file_id/локальный путь — как у остальных)
+
+    def send_video(self, chat_id, video, caption=None, reply_to=None,
+                   silent=False):
+        """sendVideo: отправка видео (загрузка ≤50 МБ, по file_id —
+        больше)."""
+        return self._send_media('sendVideo', 'video', chat_id, video,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_audio(self, chat_id, audio, caption=None, reply_to=None,
+                   silent=False):
+        """sendAudio: отправка аудио (title/performer — вне объёма
+        п175)."""
+        return self._send_media('sendAudio', 'audio', chat_id, audio,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_animation(self, chat_id, animation, caption=None,
+                       reply_to=None, silent=False):
+        """sendAnimation: отправка анимации (GIF/беззвучное видео)."""
+        return self._send_media('sendAnimation', 'animation', chat_id,
+                                animation,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_video_note(self, chat_id, video_note, reply_to=None,
+                        silent=False):
+        """sendVideoNote: отправка видеокружка (квадратное видео;
+        caption НЕ принимается — Bot API)."""
+        return self._send_media('sendVideoNote', 'video_note', chat_id,
+                                video_note,
+                                MediaOpts(None, reply_to, silent))
+
     def send_poll(self, chat_id, question, options, poll=None, extra=None):
         # Нативный опрос Telegram (п138; п140 — актуализация под Bot API
         # 10.5): poll — PollConfig (флаги опроса), extra — PollExtra
@@ -538,7 +571,10 @@ def _demo_fallback_peer(cid):
 # длинная цепочка if разбита на под-обработчики по категориям; тела
 # перенесены в них дословно)
 _FAKE_SEND_METHODS = ('sendMessage', 'sendPhoto', 'sendDocument',
-                      'sendVoice', 'sendSticker', 'sendPoll')
+                      'sendVoice', 'sendSticker', 'sendPoll',
+                      # п175: видео/аудио/анимация/видеокружок
+                      'sendVideo', 'sendAudio', 'sendAnimation',
+                      'sendVideoNote')
 _FAKE_CHATS_METHODS = ('getChat', 'getChatMemberCount',
                        'getUserProfilePhotos')
 _FAKE_EDITS_METHODS = ('editMessageText', 'editMessageCaption',
@@ -660,7 +696,8 @@ class MockApi(TelegramApi):
 
     def _fake_send(self, method, params):
         """Методы отправки (sendMessage/sendPhoto/sendDocument/
-        sendVoice/sendSticker/sendPoll) — перенос дословный из _fake
+        sendVoice/sendSticker/sendPoll + п175: sendVideo/sendAudio/
+        sendAnimation/sendVideoNote) — перенос дословный из _fake
         (диспетчер гарантирует, что method из _FAKE_SEND_METHODS)."""
         if method == 'sendMessage':
             self._state.message_id += 1
@@ -671,16 +708,31 @@ class MockApi(TelegramApi):
                              'first_name': f'Чат {params.get("chat_id")}'},
                     'text': params.get('text', '')}
 
-        if method in ('sendPhoto', 'sendDocument', 'sendVoice', 'sendSticker'):
+        if method in ('sendPhoto', 'sendDocument', 'sendVoice',
+                      'sendSticker', 'sendVideo', 'sendAudio',
+                      'sendAnimation', 'sendVideoNote'):
             self._state.message_id += 1
             field = {'sendPhoto': 'photo', 'sendDocument': 'document',
-                     'sendVoice': 'voice', 'sendSticker': 'sticker'}[method]
+                     'sendVoice': 'voice', 'sendSticker': 'sticker',
+                     # п175
+                     'sendVideo': 'video', 'sendAudio': 'audio',
+                     'sendAnimation': 'animation',
+                     'sendVideoNote': 'video_note'}[method]
             if field == 'photo':
                 media = [{'file_id': 'DEMOMEDIA', 'file_unique_id': 'demo'}]
             elif field == 'document':
                 media = {'file_id': 'DEMOMEDIA', 'file_name': 'demo_file'}
             elif field == 'voice':
                 media = {'file_id': 'DEMOMEDIA', 'duration': 3}
+            elif field == 'video':
+                media = {'file_id': 'DEMOMEDIA', 'duration': 10}
+            elif field == 'audio':
+                media = {'file_id': 'DEMOMEDIA', 'duration': 3}
+            elif field == 'animation':
+                media = {'file_id': 'DEMOMEDIA', 'duration': 2}
+            elif field == 'video_note':
+                media = {'file_id': 'DEMOMEDIA', 'length': 64,
+                         'duration': 5}
             else:  # sticker
                 media = {'file_id': 'DEMOMEDIA', 'emoji': '😀'}
             cid = params.get('chat_id')
@@ -688,7 +740,8 @@ class MockApi(TelegramApi):
                    'chat': {'id': cid, 'type': 'private',
                             'first_name': f'Чат {cid}'},
                    field: media}
-            if field != 'sticker':
+            # п175: у стикера и видеокружка caption в Bot API нет
+            if field not in ('sticker', 'video_note'):
                 out['caption'] = params.get('caption')
             return out
 

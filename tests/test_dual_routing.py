@@ -95,6 +95,22 @@ class FakeBot:
     def send_sticker(self, chat, src, reply_to=None, silent=False):
         return self._call('send_sticker', chat, src)
 
+    # п175: видео/аудио/анимация/видеокружок
+    def send_video(self, chat, src, caption=None, reply_to=None,
+                   silent=False):
+        return self._call('send_video', chat, src)
+
+    def send_audio(self, chat, src, caption=None, reply_to=None,
+                   silent=False):
+        return self._call('send_audio', chat, src)
+
+    def send_animation(self, chat, src, caption=None, reply_to=None,
+                       silent=False):
+        return self._call('send_animation', chat, src)
+
+    def send_video_note(self, chat, src, reply_to=None, silent=False):
+        return self._call('send_video_note', chat, src)
+
     def edit_message_text(self, chat, mid, text, **kw):
         return self._call('edit_message_text', chat, mid, text)
 
@@ -154,6 +170,22 @@ class FakeUser:
 
     def send_sticker(self, chat, src, reply_to=None, silent=False):
         return self._call('send_sticker', chat, src)
+
+    # п175: видео/аудио/анимация/видеокружок
+    def send_video(self, chat, src, caption=None, reply_to=None,
+                   silent=False):
+        return self._call('send_video', chat, src)
+
+    def send_audio(self, chat, src, caption=None, reply_to=None,
+                   silent=False):
+        return self._call('send_audio', chat, src)
+
+    def send_animation(self, chat, src, caption=None, reply_to=None,
+                       silent=False):
+        return self._call('send_animation', chat, src)
+
+    def send_video_note(self, chat, src, reply_to=None, silent=False):
+        return self._call('send_video_note', chat, src)
 
     def edit_message_text(self, chat, mid, text, **kw):
         return self._call('edit_message_text', chat, mid, text)
@@ -397,8 +429,21 @@ check('send_media: sticker + @username — предмаршрутизация',
 rec = d._store.sent_log[-1]
 check('send_media: журнал — метка account и media-тип',
       rec.get('account') == 'user' and rec.get('origin') == 'media')
+# п175: новые kind'и — диспетч бота (имена методов обёрток)
+for k in ('video', 'audio', 'animation'):
+    d.op_send_media({'kind': k, 'chat': 42, 'source': f'x.{k}'})
+    check(f'send_media: {k} — бот успешен (send_{k})',
+          d.api.calls[-1] == ('send_' + k, 42, f'x.{k}'))
+d.op_send_media({'kind': 'video_note', 'chat': 42, 'source': 'c.mp4'})
+check('send_media: video_note — бот, подпись не передаётся',
+      d.api.calls[-1] == ('send_video_note', 42, 'c.mp4'))
+d.api.exc_queue = [TelegramError('Forbidden', 403)]
+r = d.op_send_media({'kind': 'audio', 'chat': 42, 'source': 'a.mp3'})
+check('send_media: audio 403 — фолбэк send_audio на аккаунт',
+      r['account'] == 'user'
+      and d._user.user_api.calls[-1][0] == 'send_audio')
 try:
-    d.op_send_media({'kind': 'video_note', 'chat': 42, 'source': 'x'})
+    d.op_send_media({'kind': 'gif', 'chat': 42, 'source': 'x'})
     check('send_media: неизвестный тип — ошибка', False)
 except agentd.CommandError:
     check('send_media: неизвестный тип — ошибка', True)

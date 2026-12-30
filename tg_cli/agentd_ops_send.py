@@ -16,6 +16,12 @@ from .commands import CommandError
 from .scheduler import (ScheduleError, format_when, parse_at,
                         parse_duration)
 
+# п175: список типов медиа send_media — единственный источник
+# истины валидации и диспетча op_send_media (имена методов
+# обёрток бота и аккаунта совпадают)
+_SEND_MEDIA_KINDS = ('photo', 'document', 'voice', 'sticker', 'video',
+                     'audio', 'animation', 'video_note')
+
 
 class SendOpsMixin:
     """Миксин AgentDaemon: op_*-операции отправки."""
@@ -291,7 +297,9 @@ class SendOpsMixin:
         return {'chat_id': rec['chat'], 'send_at': rec['send_at']}
 
     def op_send_media(self, req):
-        """op_send_media: отправка медиа-сообщения (kind — тип медиа).
+        """op_send_media: отправка медиа-сообщения (kind — тип медиа:
+        photo/document/voice/sticker + п175 video/audio/animation/
+        video_note).
 
         Аккаунт выбирает демон по чату назначения (_send_route,
         решение владельца 2026-12-28): как у op_send."""
@@ -304,30 +312,27 @@ class SendOpsMixin:
         # Подпись не трогаем: send_photo/document/voice не принимают
         # parse_mode ни в Bot API, ни в UserApi — markdown в подписи
         # остался бы plain (как и было); честнее не заявлять разметку
-        if kind not in ('photo', 'document', 'voice', 'sticker'):
+        if kind not in _SEND_MEDIA_KINDS:
             raise CommandError(f'неизвестный тип медиа: {kind!r}')
         route = self._send_route(chat)
 
         def bot_call():
-            if kind == 'photo':
-                return self.api.send_photo(chat, src, caption,
-                                           reply_id, silent)
-            if kind == 'document':
-                return self.api.send_document(chat, src, caption,
-                                              reply_id, silent)
-            if kind == 'voice':
-                return self.api.send_voice(chat, src, caption,
-                                           reply_id, silent)
-            return self.api.send_sticker(chat, src, reply_id, silent)
+            # п175: sticker/video_note — сигнатура БЕЗ подписи (Bot API
+            # caption не принимает); остальные — единая (chat, src,
+            # caption, reply, silent)
+            if kind in ('sticker', 'video_note'):
+                return getattr(self.api, 'send_' + kind)(chat, src,
+                                                         reply_id,
+                                                         silent)
+            return getattr(self.api, 'send_' + kind)(chat, src, caption,
+                                                     reply_id, silent)
 
         def user_call(u):
-            if kind == 'photo':
-                return u.send_photo(chat, src, caption, reply_id, silent)
-            if kind == 'document':
-                return u.send_document(chat, src, caption, reply_id, silent)
-            if kind == 'voice':
-                return u.send_voice(chat, src, caption, reply_id, silent)
-            return u.send_sticker(chat, src, reply_id, silent)
+            if kind in ('sticker', 'video_note'):
+                return getattr(u, 'send_' + kind)(chat, src, reply_id,
+                                                  silent)
+            return getattr(u, 'send_' + kind)(chat, src, caption,
+                                              reply_id, silent)
 
         if route == 'user':
             # зона аккаунта владельца (@username/+телефон Bot API так

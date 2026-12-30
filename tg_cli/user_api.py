@@ -807,11 +807,14 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
         self._rt.entity_names = _load_entity_names(self._cfg.session_path)
         return me
 
-    def _send_media(self, chat_id, source, force_document, opts):
+    def _send_media(self, chat_id, source, force_document, opts,
+                    extra=None):
         """force_document — отправка файлом (MTProto иначе тип авто-
         определяет); opts — MediaOpts (подпись/ответ/тишина; silent в
         MTProto к файлам не применяется — у send_file нет такого
-        параметра, reply_to поддерживается)."""
+        параметра, reply_to поддерживается); extra — доп. kwargs
+        send_file (п175: video_note/nosound_video — флаги типа
+        медиа)."""
         source = str(source)
         if not (os.path.exists(source)
                 or source.startswith(('http://', 'https://'))):
@@ -823,7 +826,8 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
         msg = self._tl_call(lambda: self._rt.client.send_file(
             entity, source, caption=opts.caption,
             force_document=force_document or None,
-            reply_to=int(opts.reply_to) if opts.reply_to else None),
+            reply_to=int(opts.reply_to) if opts.reply_to else None,
+            **(extra or {})),
             timeout=self._cfg.timeout * 4, retry_on_flood=True)
         return message_to_dict(msg, entity)
 

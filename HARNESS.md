@@ -3558,3 +3558,43 @@ restart с continue=true (квитанция continuation="473734258";
 срабатывал — модель флаг передала сама; ветка покрыта
 юнит-тестами. Первый перезапуск («перезапустись» без плана,
 демон v1.48.282) — тихий (continuation: null), корректно.
+
+
+## п175: send_media — видео/аудио/анимация/видеокружок (2026-12-30, v1.48.336)
+
+Источник: инвентаризация покрытия тулзами функциональности
+клиентов 2026-12-30 — send_media покрывал только
+photo/document/voice/sticker. Реестр — PROPOSALS.md п175;
+владелец 2026-12-30: «оформи задачу п175 и приступай»
+(минимальный объём: только kind'и).
+
+Добавлено в send_media (kind + диспетч обеих сторон):
+- **video** — sendVideo (бот) / send_file (аккаунт); загрузка
+  ботом ≤50 МБ, по file_id — больше;
+- **audio** — sendAudio / send_file; title/performer НЕ
+  вынесены (решение: минимальный объём, при надобности —
+  отдельная фича);
+- **animation** — sendAnimation / send_file + nosound_video
+  (MTProto-флаг анимации, Telethon 1.46 — нативно);
+- **video_note** — sendVideoNote / send_file + video_note=True;
+  квадратное видео (ботом ≤60 сек); подпись НЕ принимается
+  (Bot API sendVideoNote caption не поддерживает) — диспетч
+  передаёт без caption; в журнале sent — метка '[video_note]'
+  (как у стикера).
+
+Диспетч op_send_media — getattr по имени метода (обёртки бота
+и аккаунта — одинаковые имена; кортеж kinds — единственный
+источник истины валидации); sticker/video_note — сигнатура
+без caption. Маршрутизация (п172 _send_route/_account_dst),
+журнал sent (media=kind), фильтр media chat_history и метки
+типов (CHAT_HISTORY_MEDIA_TYPES — все новые типы уже были в
+списке для входящих медиа) — без изменений, наследуются
+бесплатно. Демо-режим: MockApi (+4 метода в _FAKE_SEND_METHODS
+и _fake_send), MockUserApi (+4 квитанции).
+
+Тесты: test_dual_routing секция 5 (диспетч video/audio/
+animation — бот; video_note — без подписи; audio 403 —
+фолбэк на аккаунт; probe неизвестного типа — gif),
+test_mock_api (позитивные проверки 4 методов; sendVideo из
+«неизвестных» убран), test_agentd 19b/19g (журнал
+[video_note], счётчики).

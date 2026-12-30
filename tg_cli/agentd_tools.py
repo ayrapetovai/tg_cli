@@ -172,13 +172,21 @@ HARNESS_TOOL_SCHEMAS = [
                                   'недели ЧЧ:ММ («понедельник '
                                   '09:30»); ровно одно из in/at'}},
            ('text',)),
-    _tool('send_media', 'Отправить медиа: фото/документ/голосое/стикер',
+    _tool('send_media',
+          'Отправить медиа: фото/документ/голосовое/стикер/видео/'
+          'аудио/анимацию (GIF)/видеокружок. Видеокружок (video_'
+          'note) — квадратное видео; подпись к нему и стикеру не '
+          'применяется (Bot API)',
           {'kind': {'type': 'string',
-                    'enum': ['photo', 'document', 'voice', 'sticker']},
+                    'enum': ['photo', 'document', 'voice', 'sticker',
+                             'video', 'audio', 'animation',
+                             'video_note']},
            'chat': {'type': 'integer'},
            'source': {'type': 'string',
                       'description': 'путь к файлу на компьютере'},
-           'caption': {'type': 'string'},
+           'caption': {'type': 'string',
+                       'description': 'подпись (не для sticker и '
+                                      'video_note)'},
            'reply_to': {'type': 'integer'}},
           ('kind', 'chat', 'source')),
     # п138: нативные опросы (имя инструмента «survey» — решением

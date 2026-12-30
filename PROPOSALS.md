@@ -9043,3 +9043,69 @@ True/False.
 прироста п174) и C0302 agentd_ops_main.py (1029/1000, был
 1022 с п172) заявлены владельцу; полная регрессия — 76/76
 зелёная. Версия 1.48.334 → 1.48.335.
+
+
+## п175. send_media: видео/аудио/анимация/видеокружок (2026-12-30; реализовано v1.48.336, закрыто)
+
+Контекст: инвентаризация покрытия тулзами функциональности
+клиентов 2026-12-30: send_media покрывал только
+photo/document/voice/sticker; sendVideo/sendAudio/
+sendAnimation/sendVideoNote (Bot API) и аналогичные типы
+Media (MTProto) — не покрыты ни обёртками, ни тулзом.
+
+Решение владельца 2026-12-30: добавить в send_media типы
+video/audio/animation/video_note; минимальный объём (только
+kind; title/performer у audio и supports_streaming у video —
+не выносить, при надобности — отдельной фичей).
+
+Реализация:
+- api.py: send_video/send_audio/send_animation/
+  send_video_note (тонкие обёртки над _send_media;
+  video_note — без caption: Bot API sendVideoNote подписи не
+  принимает); _FAKE_SEND_METHODS + _fake_send — демо-покрытие
+  новых методов (test_mock_api: sendVideo из «неизвестных»
+  убран);
+- user_api.py: _send_media — проброс доп. kwargs send_file
+  (extra); user_api_media.py: send_video/send_audio/
+  send_animation (nosound_video=True — MTProto-флаг
+  анимации)/send_video_note (video_note=True) — Telethon
+  1.46 поддерживает нативно (сверено: signature send_file);
+- user_api_mock.py: 4 демо-метода;
+- agentd_tools.py: enum kind + описание send_media;
+- agentd_ops_send.py: op_send_media — валидация по
+  _SEND_MEDIA_KINDS (модульная константа — единственный
+  источник истины; в теле метода не держим, чтобы не гнать
+  R0914) + диспетч getattr по имени метода (обёртки бота и
+  аккаунта — совпадающие имена); sticker/video_note —
+  сигнатура без caption (Bot API подписи не принимает);
+- тесты: test_dual_routing секция 5 (диспетч video/audio/
+  animation — бот; video_note — без подписи; audio 403 —
+  фолбэк на аккаунт; probe неизвестного типа — gif; фейки
+  FakeBot/FakeUser +4 метода), test_mock_api (позитивные
+  проверки 4 методов; sendVideo из «неизвестных» убран),
+  test_agentd 19b/19g (журнал [video_note] без подписи,
+  счётчики сдвинуты +1);
+- HARNESS.md — секция п175; версия 1.48.335 → 1.48.336.
+
+Фильтр media в chat_history и метки типов НЕ менялись:
+CHAT_HISTORY_MEDIA_TYPES (agentd_chathistory_fmt) уже
+содержал video/audio/animation/video_note — типы были в
+списке для ВХОДЯЩИХ медиа; исходящие с новыми kind'ами
+попадают в фильтр и метки автоматически.
+
+Проверки: pylint — новый долг R0904 api.py (22/20 публичных
+методов; на HEAD было 18/20 — без нарушения); устранение —
+разделение TelegramApi на миксины (прецеденты п150/п167),
+отдельная задача на решение владельца. R0914 op_send_media
+устранён в ходе работ (_SEND_MEDIA_KINDS в модуль).
+Существующие до п175: C0302 user_api.py (1024 строки на
+HEAD), R0902 user_api.py (8/7). Полная регрессия — 76/76
+зелёная.
+
+Нюансы (зафиксированы): лимиты Bot API — загрузка ≤50 МБ
+(video/audio/animation), по file_id — больше; video_note
+ботом — квадратное ≤60 сек; анимация vs видео — по файлу
+(авто-детект Telethon / явный kind тулза). Маршрутизация
+(п172), журнал sent (media=kind), скачивание (stor уже
+знает типы video/audio/animation/video_note) — без изменений,
+новые kind'и наследуют бесплатно.

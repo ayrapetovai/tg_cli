@@ -992,6 +992,10 @@ class _Api19:
         self.sent19.append((chat, None))
         return {'message_id': 9, 'date': 1002}
 
+    def send_video_note(self, chat, src, reply_id=None, silent=None):
+        self.sent19.append((chat, None))
+        return {'message_id': 11, 'date': 1005}
+
     def edit_message_text(self, chat, mid, text, **kw):
         self.sent19.append((chat, text))
         return {'message_id': mid, 'date': 1003}
@@ -1047,6 +1051,12 @@ assert rec19['origin'] == 'media' and rec19['text'] == 'подпись', rec19
 d19.op_send_media({'kind': 'sticker', 'chat': 43, 'source': 's.webm'})
 rec19 = d19._store.sent_log[-1]
 assert rec19['text'] == '[sticker]' and rec19['chat_id'] == 43, rec19
+# п175: видеокружок — метка вида в журнале (как у стикера, без
+# подписи: Bot API sendVideoNote caption не принимает); чат 45 —
+# чтобы не коллидировать с фильтром «в другой чат» (чат 44) в 19g
+d19.op_send_media({'kind': 'video_note', 'chat': 45, 'source': 'c.mp4'})
+rec19 = d19._store.sent_log[-1]
+assert rec19['text'] == '[video_note]' and rec19['chat_id'] == 45, rec19
 
 # 19c. ответ харнеса: в журнале ОРИГИНАЛ до md-конвертации, API
 # получает конвертированный (журнал — для опознания, не HTML-шум)
@@ -1099,7 +1109,8 @@ for i in range(60):
     d19._log_sent(42, {'message_id': i, 'date': 2000 + i},
                   f'сообщение {i}', 'send')
 total19 = len(d19._store.sent_log)
-assert total19 == 69, total19   # 9 записей точек выше + 60 ниже
+# п175: +1 запись (видеокружок в 19b) — 10 точек выше + 60 ниже
+assert total19 == 70, total19
 resp19 = d19.op_sent({'limit': 10})
 assert resp19['count'] == 10, resp19
 assert resp19['messages'][0]['text'] == 'сообщение 59', resp19
@@ -1112,9 +1123,10 @@ assert resp19['count'] == 1, resp19
 assert resp19['messages'][0]['chat_id'] == 44, resp19
 resp19 = d19.op_sent({'chat': 44})       # числовой — то же самое
 assert resp19['count'] == 1, resp19
-# фильтр по origin: пути считаются по отдельности (63+2+1+1+1+1+1=70;
-# limit 200 — чтобы дефолтная выдача в 50 записей не резала счёт)
-for org19, cnt19 in (('send', 63), ('media', 2), ('answer', 1),
+# фильтр по origin: пути считаются по отдельности (63+3+1+1+1+1+1=71;
+# п175: media 2→3 — видеокружок; limit 200 — чтобы дефолтная выдача
+# в 50 записей не резала счёт)
+for org19, cnt19 in (('send', 63), ('media', 3), ('answer', 1),
                      ('schedule', 1), ('queue', 1), ('edit', 1),
                      ('forward', 1)):
     resp19 = d19.op_sent({'origin': org19, 'limit': 200})
@@ -1130,7 +1142,7 @@ except CE18 as e:
     assert 'send' in str(e) and 'forward' in str(e), e
 assert d19.op_sent({'limit': 0})['count'] == 50     # 0 → дефолт
 assert d19.op_sent({'limit': -5})['count'] == 1     # потолок снизу
-assert d19.op_sent({'limit': 999})['count'] == 70   # 70 записей всего
+assert d19.op_sent({'limit': 999})['count'] == 71   # п175: +видеокружок
 try:
     d19.op_sent({'limit': 'abc'})
     raise AssertionError('ожидалась ошибка: limit')

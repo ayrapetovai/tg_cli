@@ -53,8 +53,24 @@ check('copyMessage: dict с message_id (был провал в хвост True)'
 r = api.call('unpinAllChatMessages', chat_id=111111111)
 check('unpinAllChatMessages: True (в явном списке)', r is True)
 
+# 1b. п175: видео/аудио/анимация/видеокружок — демо-покрытие
+for m, field in (('sendVideo', 'video'), ('sendAudio', 'audio'),
+                 ('sendAnimation', 'animation'),
+                 ('sendVideoNote', 'video_note')):
+    r = api.call(m, chat_id=222222222, **{field: 'DEMOFILE'})
+    check(f'{m}: dict с message_id и полем {field}',
+          isinstance(r, dict) and isinstance(r.get('message_id'), int)
+          and field in r)
+check('sendVideoNote: без caption (Bot API sendVideoNote)',
+      'caption' not in api.call('sendVideoNote', chat_id=1,
+                                video_note='X'))
+check('sendVideo: caption присутствует',
+      api.call('sendVideo', chat_id=1, video='X',
+               caption='подп').get('caption') == 'подп')
+
 # 2. Шумный отказ: неизвестный метод — TelegramError с именем метода
-for bad in ('sendVideo', 'getChatMember', 'опечатка-метода'):
+#    (п175: sendVideo покрыт демо — из списка убран)
+for bad in ('getChatMember', 'опечатка-метода'):
     try:
         api.call(bad, chat_id=1)
         check(f'неизвестный метод {bad}: отказ', False)

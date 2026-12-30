@@ -69,6 +69,39 @@ class UserApiMediaMixin:
         return self._send_media(chat_id, sticker, False,
                                 MediaOpts(None, reply_to, silent))
 
+    # п175 (решение владельца 2026-12-30): видео/аудио/анимация/
+    # видеокружок — Telethon 1.46 send_file нативно: тип определяется
+    # по файлу; nosound_video/video_note — явные MTProto-флаги
+
+    def send_video(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        """send_video: отправить видео (user-режим)."""
+        return self._send_media(chat_id, source, False,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_audio(self, chat_id, source, caption=None, reply_to=None,
+                   silent=False):
+        """send_audio: отправить аудио (user-режим; title/performer —
+        вне объёма п175)."""
+        return self._send_media(chat_id, source, False,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_animation(self, chat_id, source, caption=None,
+                       reply_to=None, silent=False):
+        """send_animation: отправить анимацию (GIF/беззвучное видео,
+        user-режим): nosound_video — MTProto-флаг анимации."""
+        return self._send_media(chat_id, source, False,
+                                MediaOpts(caption, reply_to, silent),
+                                extra={'nosound_video': True})
+
+    def send_video_note(self, chat_id, source, reply_to=None,
+                        silent=False):
+        """send_video_note: отправить видеокружок (user-режим):
+        video_note=True — MTProto-флаг кружка."""
+        return self._send_media(chat_id, source, False,
+                                MediaOpts(None, reply_to, silent),
+                                extra={'video_note': True})
+
     def download_message(self, chat_id, message_id, dest_dir='.'):
         """Скачать медиа из сообщения чата (filemsg)."""
         entity = self._entity(chat_id)
