@@ -306,7 +306,7 @@ try:
 finally:
     agentd.client_call = _orig_client_call
 assert params5[0].get('mirror_after') == 0          # opt-in с нуля
-assert params5[1]['after'] == 21                    # входящий — только настоящий
+assert params5[1]['after'] == 20                    # п191: курсор — последний обработанный id
 assert params5[1]['mirror_after'] == BOT_MIRROR_ID_BASE + 1
 lines5 = []
 while True:

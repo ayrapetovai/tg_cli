@@ -324,6 +324,10 @@ def cmd_watch(ctx, args, ui):
     # Короткие чанки: блокирующий recv короче 2 сек → Ctrl+C interrupt'ит
     # интерпретатор между чанками почти мгновенно.
     chunk = min(interval, 2)
+    # п191: сохранённый offset — «последний обработанный id» (конвенция
+    # курсора fn _bot_events_get); старые значения записаны по конвенции
+    # Bot API (+1) — первый запуск после фикса мог пропустить одно
+    # событие (watch — диагностика, разовый край принят владельцем)
     offset = ctx.config.last_offset or None
     ui.info(f'Слушаю апдейты (Ctrl+C — остановка, чанк {chunk}c)...')
     count = 0
@@ -360,7 +364,12 @@ def cmd_watch(ctx, args, ui):
                 raise
             for u in updates:
                 ui.print(ui.render_update(u))
-                offset = u.get('update_id', 0) + 1
+                # п191: конвенция курсора — «последний обработанный id»
+                # (без +1: фильтр кольца строгий >, прямой Bot API путь
+                # конвертирует адаптер _direct); без id не двигаем
+                uid = u.get('update_id')
+                if uid is not None:
+                    offset = uid
                 count += 1
             if updates:
                 empty_polls = 0

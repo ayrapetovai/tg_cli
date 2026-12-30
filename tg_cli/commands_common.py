@@ -167,26 +167,41 @@ def _bot_events_get(ctx):
     между зондом и вызовом — прямой get_updates внутри fn (фолбэк).
     п190: mirror_offset — курсор зеркала исходящих бота (опц.
     mirror_after op bot_events); прямой путь его игнорирует (Bot API
-    не доставляет боту его собственные сообщения)."""
-    def _direct(offset=None, timeout=0, limit=100,
-                socket_timeout=None, mirror_offset=None):
-        """Прямой getUpdates (сигнатура fn единая — mirror_offset
-        игнорируется: в Bot API своих сообщений бота нет)."""
-        return ctx.api.get_updates(offset=offset, timeout=timeout,
-                                   limit=limit, socket_timeout=socket_timeout)
+    не доставляет боту его собственные сообщения).
+    п191 (решение владельца 2026-12-30, вариант A): курсор fn —
+    «последний обработанный id» (или None): адаптеры кольца
+    (bot_events/user_events — фильтр строгий > after) получают его
+    как есть; прямой путь Bot API конвертирует в свою конвенцию
+    («следующий»: offset=X отдаёт апдейты >= X — конвенция боевого
+    поллера демона). Старая конвенция потребителя (+1) корректна для
+    прямого пути, но в кольце отсеивала соседнее событие."""
+    def _mk_direct(convert):
+        def _direct(offset=None, timeout=0, limit=100,
+                    socket_timeout=None, mirror_offset=None):
+            """Прямой getUpdates (сигнатура fn единая — mirror_offset
+            игнорируется: в Bot API своих сообщений бота нет). п191:
+            convert=True (bot-режим, демона нет) — курсор «последний
+            обработанный id» конвертируется в конвенцию Bot API
+            («следующий»); user-режим (DaemonUserApi — кольцо, строгий
+            > after) и моки (offset игнорируется) — как есть."""
+            return ctx.api.get_updates(
+                offset=(offset + 1) if (convert and offset) else offset,
+                timeout=timeout, limit=limit,
+                socket_timeout=socket_timeout)
+        return _direct
 
     if ctx.demo or ctx.backend != 'bot':
-        return _direct
+        return _mk_direct(False)
     api = ctx.api
     config = ctx.config
 
     def _via_daemon(offset=None, timeout=0, limit=100,
                     socket_timeout=None, mirror_offset=None):
-        """Кольцо демона: after → update_id (offset потребителя);
-        клиентский таймаут — socket_timeout вызывающего, иначе
-        серверное ожидание + запас (потолок ожидания —
-        BOT_EVENTS_MAX_WAIT). п190: mirror_offset (не None) →
-        mirror_after — opt-in курсор синтетики зеркала."""
+        """Кольцо демона: after → update_id (курсор fn — «последний
+        обработанный id», фильтр строгий > after); клиентский таймаут —
+        socket_timeout вызывающего, иначе серверное ожидание + запас
+        (потолок ожидания — BOT_EVENTS_MAX_WAIT). п190: mirror_offset
+        (не None) → mirror_after — opt-in курсор синтетики зеркала."""
         from . import agentd
         wait = float(timeout or 0)
         params = {'after': int(offset) if offset else 0,
@@ -204,15 +219,18 @@ def _bot_events_get(ctx):
                                       timeout=call_timeout)
         except agentd.SessionNotRunning:
             # демон умер между зондом и вызовом — прямой getUpdates
-            # (прозрачный фолбэк)
-            return api.get_updates(offset=offset, timeout=timeout,
-                                   limit=limit, socket_timeout=socket_timeout)
+            # (прозрачный фолбэк); п191: курсор «последний обработанный
+            # id» → конвенция Bot API («следующий»)
+            return api.get_updates(
+                offset=(offset + 1) if offset else None,
+                timeout=timeout, limit=limit,
+                socket_timeout=socket_timeout)
         except CommandError as e:
             raise TelegramError(str(e)) from None
         return resp.get('events') or []
 
     if not _daemon_reachable(ctx):
-        return _direct
+        return _mk_direct(True)
     return _via_daemon
 
 

@@ -323,7 +323,7 @@ finally:
     agentd.client_call = _orig_client_call
 assert state4['n'] == 2                          # пачка + вызов-стоп
 assert ui4.has('print', 'upd 10')                 # апдейт из кольца
-assert last_off4 and last_off4[-1] == 11          # offset = update_id + 1
+assert last_off4 and last_off4[-1] == 10          # п191: offset = последний обработанный id
 print('4. п185.5 OK: watch через кольцо — апдейты печатаются, offset '
       'сохраняется; KeyboardInterrupt — остановка')
 

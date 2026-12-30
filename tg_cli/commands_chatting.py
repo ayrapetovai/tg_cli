@@ -667,16 +667,21 @@ def _chatting_receiver(ses, flow, out):
             continue
         for u in updates:
             uid = u.get('update_id')
-            # п190: курсоры раздельные — входящий offset двигается
-            # только настоящими update_id (иначе прыжок в синтетическую
-            # область обрезал бы входящие фильтром after); зеркало
-            # исходящих бота живёт в своём курсоре mirror_seen
+            # п191 (решение владельца 2026-12-30, вариант A): единая
+            # конвенция курсора — «последний обработанный id» (без +1):
+            # фильтр кольца строгий (> after), последовательные id
+            # проходят (старая конвенция Bot API +1 корректна для
+            # прямого getUpdates, но в кольце отсеивала соседнее
+            # событие — живой тест владельца: потерян второй из двух
+            # ответов). Прямой путь конвертирует адаптер _direct
+            # (commands_common). Зеркало (п190) — отдельный курсор,
+            # та же конвенция; входящий offset синтетикой не двигается
             if uid is None:
-                offset = (offset or 0) + 1
+                offset = (offset or 0) + 1   # защитно: id есть всегда
             elif uid >= BOT_MIRROR_ID_BASE:
                 mirror_seen = max(mirror_seen, uid)
             else:
-                offset = uid + 1
+                offset = uid
             if flow.stop.is_set():
                 break
             _chatting_handle_update(ses, flow, out, u, learned)
