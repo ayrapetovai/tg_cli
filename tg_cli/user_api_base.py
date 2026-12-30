@@ -322,6 +322,78 @@ def _message_media(m, d):
     return None
 
 
+def _reactions_to_list(reactions):
+    """п189: список TL Reaction → [{'emoji': ...}] (стиль Bot API без
+    total_count: MTProto-событие несёт набор реакций, но не числа —
+    счётчики есть только в messages.getReactions). Реакции без
+    emoticon (кастом-эмодзи по document_id) — пропускаются."""
+    out = []
+    for r in reactions or []:
+        emo = getattr(r, 'emoticon', None)
+        if emo:
+            out.append({'emoji': str(emo)})
+    return out
+
+
+def _forward_to_dict(fwd):
+    """п189: Telethon Forward (обёртка MessageFwdHeader, кастомное
+    свойство Message.forward) → стиль Bot API: forward_date + автор
+    (forward_from — id + имя; аноним — forward_sender_name из
+    from_name/post_author). None — пересылки нет."""
+    if fwd is None:
+        return None
+    d = {}
+    date = getattr(fwd, 'date', None)
+    if date:
+        d['forward_date'] = int(date.timestamp())
+    sender = None
+    try:
+        sender = fwd.sender   # ленивое свойство: может пасть
+    except Exception:         # pylint: disable=broad-except — сбой резолва не фатален
+        sender = None
+    if sender is not None:
+        sid = getattr(sender, 'id', None)
+        if sid is not None:
+            ent = {'id': int(sid)}
+            title = (getattr(sender, 'title', None)
+                     or getattr(sender, 'first_name', None))
+            if title:
+                ent['first_name'] = title
+            d['forward_from'] = ent
+    anon = (getattr(fwd, 'from_name', None)
+            or getattr(fwd, 'post_author', None))
+    if anon and 'forward_from' not in d:
+        d['forward_sender_name'] = str(anon)
+    return d or None
+
+
+def _message_details_to_dict(m):
+    """п189: детали для /info в chatting (стиль Bot API): правка,
+    просмотры/пересылки, закреп, via-бот, реакции, пересылка —
+    отдельным словарём (message_to_dict на потолке веток/locals).
+    Зеркало/inbox лишние ключи игнорируют — словарь чуть тяжелее."""
+    d = {}
+    ed = getattr(m, 'edit_date', None)
+    if ed:
+        d['edit_date'] = int(ed.timestamp())
+    for key in ('views', 'forwards'):
+        val = getattr(m, key, None)
+        if val:
+            d[key] = int(val)
+    if getattr(m, 'pinned', None):
+        d['pinned'] = True
+    vb = getattr(m, 'via_bot_id', None)
+    if vb:
+        d['via_bot'] = {'id': int(vb)}
+    rl = _reactions_to_list(getattr(m, 'reactions', None))
+    if rl:
+        d['reactions'] = rl
+    fd = _forward_to_dict(getattr(m, 'forward', None))
+    if fd:
+        d.update(fd)
+    return d
+
+
 def message_to_dict(m, chat=None, names=None):
     """Telethon Message → словарь в стиле Bot API (для ui.render_update).
 
@@ -370,4 +442,5 @@ def message_to_dict(m, chat=None, names=None):
     ttl = getattr(m, 'ttl_period', None)
     if ttl:
         d['ttl'] = int(ttl)
+    d.update(_message_details_to_dict(m))   # п189: детали для /info
     return d

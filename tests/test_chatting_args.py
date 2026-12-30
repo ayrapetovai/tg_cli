@@ -21,9 +21,10 @@ from types import SimpleNamespace
 os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tg_cli.commands_chatting import (_INCHAT_ARG_SPECS,
-                                      _chatting_collect_args,
-                                      _chatting_command, _collect_prompt)
+from tg_cli.chatting_collect import (_INCHAT_ARG_SPECS,
+                                     _chatting_collect_args,
+                                     _collect_prompt)
+from tg_cli.commands_chatting import _chatting_command
 
 
 class _Ui:
