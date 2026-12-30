@@ -7,7 +7,8 @@ _user_*-хелперы. Слои: common, core. Ре-экспорт — commands
 import sys
 
 from .api import TelegramApi, TelegramError, sanitize_secret
-from .commands_common import CommandError, _user_session_busy_error
+from .commands_common import (CommandError, _user_session_busy_error,
+                              _user_session_conflict_warning)
 from .commands_core import command
 from .config import is_placeholder, mask_token
 from .secrets_store import SecretError
@@ -438,6 +439,9 @@ def cmd_user(ctx, args, ui):
         ctx.set_backend('user')
         ui.success('User-режим включён (MTProto). Если ещё не входил — '
                    'user login (телефон запросят prompt\'ом)')
+        conflict = _user_session_conflict_warning(ctx)
+        if conflict:
+            ui.warn(conflict)
         return
     if sub in ('off', 'выкл', 'false', '0'):
         ctx.set_backend('bot')

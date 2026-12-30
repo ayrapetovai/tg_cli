@@ -23,27 +23,49 @@ def _new_user_api(ctx, notify=None):
     return api
 
 
-def _user_session_busy_error(ctx):
-    """Инвариант одного владельца user.session (USER_ASISTANCE.md §9.1).
-
-    Демон с user_login_enabled открывает/создаёт session-файл (Telethon
-    пишет схему при инициализации) — логин/логаут из CLI гнался бы с ним.
-    Демон не запущен (или запущен без user-логина) — файл свободен.
-    Возвращает текст отказа или None.
-    """
+def _daemon_holds_user_session(ctx):
+    """Живой демон с user_login_enabled — владелец user.session
+    (USER_ASISTANCE.md §9.1, инвариант одного владельца)? Демон не
+    запущен (или без user-логина) / не отвечает (таймаут/протокол) /
+    user_login выключен — файл считается свободным: странный сбой не
+    должен блокировать легальный логин/работу."""
     if not ctx.config.user_login_enabled:
-        return None
+        return False
     from . import agentd
     try:
         agentd.client_call(ctx.config, 'status', timeout=5.0)
     except agentd.SessionNotRunning:
-        return None
+        return False
     except Exception:
-        # Демон не отвечает (таймаут/протокол) — считаем файл свободным:
-        # странный сбой не должен блокировать легальный логин
+        return False
+    return True
+
+
+def _user_session_busy_error(ctx):
+    """Отказ login/logout из CLI: демон — владелец user.session, логин/
+    логоаут гнался бы с ним (USER_ASISTANCE.md §9.1). Текст или None."""
+    if _daemon_holds_user_session(ctx):
+        return ('демон работает с user_login_enabled — он владелец '
+                'user.session: останови демона (agent stop), выполни '
+                'команду, затем agent start')
+    return None
+
+
+def _user_session_conflict_warning(ctx):
+    """Предупреждение user-режима REPL (старт с --user или user on):
+    живой демон с user_login_enabled — владелец user.session, два
+    клиента поделят сессию и на выходе получите гонку записей
+    (Telethon при disconnect пишет сущности — 'database is locked').
+    Демо / демон не запущен — файла не касается, предупреждения нет."""
+    if ctx.demo:
         return None
-    return ('демон работает с user_login_enabled — он владелец user.session: '
-            'останови демона (agent stop), выполни команду, затем agent start')
+    if _daemon_holds_user_session(ctx):
+        return ('демон работает с user_login_enabled — он владелец '
+                'user.session: user-режим REPL разделит сессию с '
+                'демоном и на выходе получит гонку записей '
+                '(database is locked). Останови демона (agent stop) '
+                'или работай без --user')
+    return None
 
 
 # ---- вспомогательные функции -------------------------------------------------

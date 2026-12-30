@@ -27,7 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
 from tg_cli.commands import (CommandError, Context,
-                             _user_session_busy_error)
+                             _user_session_busy_error,
+                             _user_session_conflict_warning)
 from tg_cli.config import Config
 from tg_cli.user_api import UserApi, UserApiError
 
@@ -322,6 +323,34 @@ try:
     check('гейт: демон жив с user_login — отказ с инструкцией',
           bool(err) and 'agent stop' in err)
 finally:
+    agentd.client_call = _orig_call
+    config.data['user_login_enabled'] = False
+
+# 9b. REPL-гард user-режима (п182): демон-владелец user.session —
+# предупреждение о гонке записей на выходе (database is locked);
+# демо-режим сессии не касается — предупреждения нет
+config.data['user_login_enabled'] = True
+try:
+    agentd.client_call = _dead_call
+    check('REPL-гард: демон не запущен — предупреждения нет',
+          _user_session_conflict_warning(ctx) is None)
+    agentd.client_call = _live_call
+    warn = _user_session_conflict_warning(ctx)
+    check('REPL-гард: демон жив с user_login — warning с инструкцией',
+          bool(warn) and 'agent stop' in warn
+          and 'database is locked' in warn)
+finally:
+    agentd.client_call = _orig_call
+    config.data['user_login_enabled'] = False
+
+ctx.demo = True
+try:
+    config.data['user_login_enabled'] = True
+    agentd.client_call = _live_call
+    check('REPL-гард: демо — даже при живом демоне предупреждения нет',
+          _user_session_conflict_warning(ctx) is None)
+finally:
+    ctx.demo = False
     agentd.client_call = _orig_call
     config.data['user_login_enabled'] = False
 

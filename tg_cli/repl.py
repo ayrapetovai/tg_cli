@@ -16,7 +16,8 @@ import os
 import sys
 
 from . import __version__
-from .commands import (CHAT_ARG_CMDS, FILE_ARG_CMDS, complete_command_arg,
+from .commands import (CHAT_ARG_CMDS, FILE_ARG_CMDS,
+                       _user_session_conflict_warning, complete_command_arg,
                        complete_command_prefix, execute, resolve_command,
                        tokenize)
 from .config import mask_secret_line, mask_token
@@ -223,6 +224,10 @@ def run_repl(ctx, ui):
         ui.print(f'Токен загружен ({src}): {mask_token(token)} — '
                  'вход выполнен, login не нужен')
     ui.dim(f'Конфиг: {ctx.config.path} | режим: {mode} | бэкенд: {backend}')
+    if ctx.backend == 'user':
+        conflict = _user_session_conflict_warning(ctx)
+        if conflict:
+            ui.warn(conflict)
 
     readline = _setup_readline(ctx.config)
     # Мини-редактор на msvcrt — только Windows + живая консоль (не pipe).

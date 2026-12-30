@@ -9380,3 +9380,58 @@ REPL пойдёт через обычный input() + readline, баговый �
 Проверки: pylint editor.py — 10.00/10 (было 9.86/10). Полная
 регрессия — зелёная (test_editor.py + остальные наборы).
 Версия 1.48.341 → 1.48.342.
+
+## п182. REPL user-режим: гард гонки сессии (демон-владелец user.session) (2026-12-30; реализовано v1.48.343, закрыто)
+
+Источник: сообщение владельца 2026-12-30 — REPL с --user на выходе
+(shutdown) шумит: sqlite3.OperationalError('database is locked') при
+Telethon disconnect плюс предупреждения asyncio «Task was destroyed
+but it is pending» / «Future exception was never retrieved». Указание
+владельца: «чини 2» (гард на входе user-режима; из предложенной пары:
+1 — чистый teardown _LoopThread.stop(), 2 — гард).
+
+Причина — гонка за сессию (USER_ASISTANCE.md §9.1, инвариант одного
+владельца): живой демон с user_login_enabled — владелец user.session
+(pid 10964, state connected). REPL с --user открывает тот же
+SQLite-файл; на выходе UserApi.close() → Telethon disconnect() →
+_save_states_and_entities() пишет кэш сущностей → демон держит
+write-lock → 'database is locked'. Шум asyncio — внутренняя task/
+future Telethon остаётся неразобранной при неудачном disconnect, а
+_LoopThread.stop() гасит loop без чистки pending. Вреда нет: REPL
+завершился корректно, сессия демона не задета (authoritative — у
+демона), теряется лишь in-memory кэш имён REPL-клиента.
+
+Фикс (вариант 2 — гард ДО конфликта):
+- commands_common.py: вынесен общий хелпер _daemon_holds_user_session
+  (user_login_enabled + живость демона через client_call status;
+  демон не запущен / не отвечает / user_login выключен — файл
+  свободен). _user_session_busy_error (отказ login/logout) сохранён
+  дословно — реализован через общий хелпер (сообщение с 'agent stop' —
+  тесты не тронуты). Новый _user_session_conflict_warning(ctx): для
+  user-режима REPL — при живом демоне с user_login_enabled возвращает
+  предупреждение о гонке записей (database is locked на выходе) и
+  инструкцию (agent stop или запуск без --user); демо — None.
+- repl.py run_repl: при ctx.backend == 'user' — предупреждение на
+  старте (покрывает --user) — сразу после строки конфиг/бэкенд, до
+  промпта.
+- commands_user.py cmd_user: предупреждение на `user on` (смена
+  backend на user в рантайме) — тот же хелпер.
+- commands.py: _user_session_conflict_warning re-export через фасад
+  (import + __all__).
+
+Тесты: test_user_login.py секция 9b — 3 проверки (демон не запущен —
+предупреждения нет; демон жив с user_login — warning с 'agent stop' и
+'database is locked'; демо — без предупреждения даже при живом
+демоне). Существующие гейт-проверки (секция 9,
+_user_session_busy_error) сохранены — рефакторинг их не ломает.
+test_user_login.py: 58 проверок зелёная.
+
+Не принято (выбор владельца «чини 2»): вариант 1 — чистый teardown
+_LoopThread.stop() (отмена pending-задач + gather перед остановкой
+loop). Без него шум shutdown остаётся, если проигнорировать
+предупреждение и пойти в гонку — зафиксировано как косметика /
+отдельная задача.
+
+Проверки: pylint изменённых файлов (commands_common, commands, repl,
+commands_user, __init__) — 10.00/10. Полная регрессия 78/78 зелёная.
+Версия 1.48.342 → 1.48.343.
