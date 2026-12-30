@@ -9791,3 +9791,78 @@ whitelist, отдельные op не нужны.
 - **Гонки сессии исчезают по построению**: при маршрутизации REPL не
   открывает свой UserApi — конфликт владения user.session невозможен
   (пока демон жив и connected).
+
+## п185.1. Ядро passthrough: op user_call + DaemonUserApi + маршрутизация + аудит (2026-12-30; реализовано v1.48.346, закрыто)
+
+Реализация фазы 1 п185 (план — п185 v4; решения 1/б). Цель: REPL
+user-режим — тонкий клиент демона: одна и та же команда → один и тот
+же код UserApi на обоих путях (экземпляр демона при живом демоне,
+экземпляр REPL при фолбэке на локальный UserApi — решение 1, условие
+владельца об унификации функционала).
+
+Реализация:
+- Новый модуль user_api_daemon.py: USER_API_PASSTHROUGH — whitelist
+  (34 публичных метода UserApi: send-семейство, edit/delete/react/
+  pin/unpin, get_chat-семейство, dialogs/contacts, typing, медиа,
+  poll, schedule, download, get_me, leave_chat, export_history,
+  fetch_message) + DaemonUserApi — прокси с __getattr__-автофордингом
+  (вызов whitelist → user_call-RPC; вне whitelist → AttributeError —
+  hasattr-стражи сохранены: read_notify/get_user_profile_photos —
+  False, как до п185). Вне whitelist: жизненный цикл (connect/close —
+  no-op, is_authorized — True: маршрутизация только при connected),
+  поток событий (get_updates/drain_queue — п185.2), internals
+  (resolve_forward), n/a (set_my_commands; login — локальный auth
+  флоу). Таймауты per-call: дефолт 60с, export_history — 180с
+  (минимальная карта, полный аудит — п185.3). Кортеж (path, info)
+  восстанавливается после JSON (download_message/download_file).
+  Ошибки: SessionNotRunning → UserApiError («демон не запущен: ...»);
+  CommandError (отказ демона / обрыв соединения) → UserApiError с
+  текстом демона (REPL ловит TelegramError). Ленивый импорт agentd
+  (agentd_proto → фасад commands — цикл импортов на старте).
+  Policy-поля (throttle_min/max, flood_wait_cap) — прямыми, как в
+  UserApi (запись локальна: политика throttle у демона).
+- Демон: новый миксин agentd_ops_user.py (UserOpsMixin) —
+  op_user_call {method, args, kwargs}: валидация whitelist;
+  выполнение на существующем UserApi (_route_user_api — состояние
+  connected; _LoopThread.submit сериализует вызовы в loop-поток);
+  результат → {'result': ...}; ошибки UserApi (TelegramError) —
+  проброс (конверт {'ok': False} строит _handle_conn). Аудит
+  (решение б): send_* → _log_sent (sent_log + chat_history),
+  account='user', origin — существующий путь (send/media/poll —
+  _SEND_AUDIT), текст — args[1]/caption/question; метка ответа НЕ
+  ставится (_mark_sent — отправка REPL не ответ на inbox харнеса).
+  Подключён в OpsMixin (agentd_ops_main.py).
+- Маршрутизация: Context._make_user_api (commands_core.py) — демон
+  жив и user подключён → DaemonUserApi; иначе локальный UserApi
+  (автономность п182 сохраняется; проверка api_id/api_hash — только
+  для локального пути). Новые хелперы commands_common.py:
+  _daemon_user_status (один зонд статуса, блок user_login или None)
+  + _daemon_user_connected (state == 'connected' — не просто
+  enabled; refinement п182-хелпера).
+- Гард п182: _user_session_conflict_warning не срабатывает при
+  активной маршрутизации (state connected — REPL не открывает
+  user.session, гонка невозможна по построению); при не-connected
+  состояниях (error/connecting/awaiting_login) — предупреждение как
+  раньше; busy-ошибка (login/logout) не изменена (демон — владелец
+  сессии). Информационная строка — п185.4.
+- Тесты: tests/test_user_api_daemon.py (5 секций): whitelist ⊆
+  публичные методы UserApi + исключения; форвардинг (params/
+  результат/таймауты/кортеж) + маппинг ошибок + hasattr-стражи;
+  маршрутизация (connected/error/нет user_login/демон мёртв/demo;
+  _make_user_api: прокси/локальный); op_user_call (whitelist/не
+  подключён/прокидывание args-kwargs/аудит send+media+poll/typing и
+  get_chat — без записи/проброс ошибок/резолв диспетчером).
+  test_user_login.py секция 9b обновлена под новую семантику гарда
+  (предупреждение при не-connected состояниях; при connected —
+  маршрутизация, предупреждения нет).
+
+Реализованы решения: 1 (фолбэк + унификация — passthrough), б (аудит
+send_*). Впереди: п185.2 (кольцо user-событий + long-pull +
+message_read), п185.3 (нюансы: пути download, аудит таймаутов),
+п185.4 (политика + гард + доки), п185.5 (bot-опрос через кольцо).
+
+Проверки: pylint изменённых файлов — новые (user_api_daemon,
+agentd_ops_user) 10.00/10; agentd_ops_main — существующий долг C0302
+(1016→1018/1000: +2 строки — импорт и база класса); остальные
+10.00/10. Полная регрессия 79/79 зелёная (78 + новый
+test_user_api_daemon). Версия 1.48.345 → 1.48.346.

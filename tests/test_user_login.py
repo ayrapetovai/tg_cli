@@ -326,19 +326,35 @@ finally:
     agentd.client_call = _orig_call
     config.data['user_login_enabled'] = False
 
-# 9b. REPL-гард user-режима (п182): демон-владелец user.session —
-# предупреждение о гонке записей на выходе (database is locked);
-# демо-режим сессии не касается — предупреждения нет
+# 9b. REPL-гард user-режима (п182; п185.1 — маршрутизация через
+# демона): демон-владелец user.session — предупреждение о гонке
+# записей на выходе (database is locked) при любом НЕ-connect
+# состоянии (файл демоном уже открыт); connected — REPL сессию не
+# открывает (DaemonUserApi): предупреждения нет; демо-режим сессии
+# не касается — предупреждения нет
 config.data['user_login_enabled'] = True
 try:
     agentd.client_call = _dead_call
     check('REPL-гард: демон не запущен — предупреждения нет',
           _user_session_conflict_warning(ctx) is None)
-    agentd.client_call = _live_call
-    warn = _user_session_conflict_warning(ctx)
-    check('REPL-гард: демон жив с user_login — warning с инструкцией',
-          bool(warn) and 'agent stop' in warn
-          and 'database is locked' in warn)
+
+    def _live_state_call(state):
+        def fake(config_, op, params=None, timeout=15.0):
+            return {'pid': 1,
+                    'user_login': {'enabled': True, 'state': state}}
+        return fake
+
+    for _state in ('error', 'connecting', 'awaiting_login'):
+        agentd.client_call = _live_state_call(_state)
+        warn = _user_session_conflict_warning(ctx)
+        check(f'REPL-гард: демон жив, user "{_state}" — warning '
+              'с инструкцией',
+              bool(warn) and 'agent stop' in warn
+              and 'database is locked' in warn)
+    agentd.client_call = _live_state_call('connected')
+    check('REPL-гард (п185.1): user connected — маршрутизация через '
+          ' демона, предупреждения нет',
+          _user_session_conflict_warning(ctx) is None)
 finally:
     agentd.client_call = _orig_call
     config.data['user_login_enabled'] = False

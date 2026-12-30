@@ -41,6 +41,30 @@ def _daemon_holds_user_session(ctx):
     return True
 
 
+def _daemon_user_status(ctx):
+    """Блок user_login из статуса демона или None: демон не запущен /
+    не отвечает / user_login выключен. Один зонд — потребляется
+    маршрутизацией (п185.1) и гардом гонки сессии."""
+    if ctx.demo:
+        return None
+    from . import agentd
+    try:
+        status = agentd.client_call(ctx.config, 'status', timeout=5.0)
+    except Exception:
+        return None
+    return (status or {}).get('user_login') or None
+
+
+def _daemon_user_connected(ctx):
+    """Демон жив и user-клиент подключён (state == 'connected' — не
+    просто enabled; п185.1, решение 1): REPL user-режим — тонкий
+    клиент демона (DaemonUserApi — passthrough user_call, унифицированный
+    код UserApi на обоих путях); иначе локальный UserApi (автономность
+    п182: REPL работает без демона)."""
+    ul = _daemon_user_status(ctx)
+    return bool(ul) and ul.get('state') == 'connected'
+
+
 def _user_session_busy_error(ctx):
     """Отказ login/logout из CLI: демон — владелец user.session, логин/
     логоаут гнался бы с ним (USER_ASISTANCE.md §9.1). Текст или None."""
@@ -56,16 +80,23 @@ def _user_session_conflict_warning(ctx):
     живой демон с user_login_enabled — владелец user.session, два
     клиента поделят сессию и на выходе получите гонку записей
     (Telethon при disconnect пишет сущности — 'database is locked').
-    Демо / демон не запущен — файла не касается, предупреждения нет."""
+    Демо / демон не запущен — файла не касается, предупреждения нет.
+    п185.1: демон жив и user-клиент подключён — REPL маршрутизируется
+    через демона (DaemonUserApi не открывает user.session): гонка
+    невозможна по построению, предупреждения нет (информационная
+    строка — п185.4)."""
     if ctx.demo:
         return None
-    if _daemon_holds_user_session(ctx):
-        return ('демон работает с user_login_enabled — он владелец '
-                'user.session: user-режим REPL разделит сессию с '
-                'демоном и на выходе получит гонку записей '
-                '(database is locked). Останови демона (agent stop) '
-                'или работай без --user')
-    return None
+    if not ctx.config.user_login_enabled:
+        return None
+    ul = _daemon_user_status(ctx)
+    if ul is None or ul.get('state') == 'connected':
+        return None
+    return ('демон работает с user_login_enabled — он владелец '
+            'user.session: user-режим REPL разделит сессию с '
+            'демоном и на выходе получит гонку записей '
+            '(database is locked). Останови демона (agent stop) '
+            'или работай без --user')
 
 
 # ---- вспомогательные функции -------------------------------------------------

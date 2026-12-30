@@ -1,0 +1,125 @@
+"""DaemonUserApi — тонкий клиент демона (п185.1, решение 1).
+
+User-зона passthrough: вызов публичного метода UserApi → op
+user_call демона → тот же код UserApi на стороне демона (унификация
+функционала — один код на обоих путях: экземпляр демона при живом
+демоне, экземпляр REPL при фолбэке на локальный UserApi).
+
+Контракт __getattr__: whitelist USER_API_PASSTHROUGH — форвардинг;
+всё остальное — AttributeError (hasattr-стражи команд сохраняются:
+read_notify, get_user_profile_photos — False, как до п185).
+Вне whitelist: жизненный цикл (connect/close/is_authorized —
+семантика прокси; login — локальный auth-флоу), поток событий
+(get_updates/drain_queue — отдельный механизм, п185.2: кольцо +
+op user_events), internals демона (resolve_forward), n/a для
+user-зоны (set_my_commands).
+
+Ошибки: отказ демона (ok:false) / обрыв соединения → UserApiError
+с текстом демона (REPL ловит TelegramError); демон не запущен →
+UserApiError «демон не запущен» (прозрачный переключ на локальный
+UserApi — п185.4).
+"""
+
+from .commands_common import CommandError
+from .user_api import UserApiError
+
+# Таймауты per-call (сек): дефолт + долгие методы (export — полная
+# история с серверов; полный аудит таймаутов — п185.3)
+_TIMEOUT_DEFAULT = 60.0
+_TIMEOUTS = {'export_history': 180.0}
+
+# Методы с кортежным результатом (path, info): JSON сериализует
+# кортеж как массив — прокси восстанавливает кортеж (конвенция
+# сериализации — п185.3)
+_TUPLE_RESULTS = frozenset({'download_message', 'download_file'})
+
+# Публичный интерфейс UserApi — whitelist passthrough (п185.1;
+# страж: whitelist ⊆ публичные методы — tests/test_user_api_daemon.py)
+USER_API_PASSTHROUGH = frozenset({
+    'get_me', 'get_me_quiet',
+    'get_chat', 'get_chat_about', 'get_chat_member_count',
+    'list_chat_members', 'get_dialogs', 'get_contacts',
+    'send_message', 'send_chat_action',
+    'edit_message_text', 'edit_message_caption', 'delete_message',
+    'set_message_reaction', 'forward_message', 'copy_message',
+    'pin_chat_message', 'unpin_chat_message', 'leave_chat',
+    'send_photo', 'send_document', 'send_voice', 'send_sticker',
+    'send_video', 'send_audio', 'send_animation', 'send_video_note',
+    'download_message', 'fetch_message', 'download_file',
+    'send_poll', 'poll_results', 'export_history',
+    'schedule_message',
+})
+
+
+class DaemonUserApi:
+    """Тонкий клиент демона: интерфейс UserApi → op user_call (п185.1).
+
+    Создаётся маршрутизацией Context._make_user_api, когда демон жив
+    и user-клиент подключён (_daemon_user_connected); иначе —
+    локальный UserApi (автономность п182). Сокет-клиент — на вызов
+    (agentd.client_call: одно соединение на запрос); состояние
+    REPL-сессии не держит.
+    """
+
+    def __init__(self, config, timeout=_TIMEOUT_DEFAULT):
+        """Init: конфиг демона (порт/auth/throttle) + дефолт-таймаут."""
+        self._config = config
+        self._timeout = timeout
+        # policy-поля — прямыми (как в UserApi): чтение безопасно,
+        # запись локальна — политика throttle у демона (тот же конфиг)
+        tmin, tmax = getattr(config, 'throttle', (0.0, 0.0))
+        self.throttle_min, self.throttle_max = tmin, tmax
+        self.flood_wait_cap = 120.0
+
+    # --- жизненный цикл (семантика прокси) -------------------------------
+    def connect(self):
+        """Жизненный цикл: маршрутизация — при подключённом
+        user-клиенте демона; REPL user.session не открывает."""
+
+    def close(self):
+        """Жизненный цикл: клиентом управляет демон — no-op."""
+
+    def is_authorized(self):
+        """Состояние user-клиента демона: маршрутизация — только
+        при connected (п185.1)."""
+        return True
+
+    # --- форвардинг -------------------------------------------------------
+    def __getattr__(self, name):
+        """__getattr__ — только для ненайденных атрибутов. Whitelist —
+        форвардинг через user_call; остальное — AttributeError
+        (контракт hasattr: read_notify и прочие — False)."""
+        if name.startswith('_') or name not in USER_API_PASSTHROUGH:
+            raise AttributeError(
+                f"{type(self).__name__}: '{name}' недоступен "
+                '(whitelist passthrough)')
+
+        def call(*args, **kwargs):
+            """call: форвардинг метода в демон (user_call)."""
+            return self._rpc(name, args, kwargs)
+
+        call.__name__ = name
+        return call
+
+    def _rpc(self, method, args, kwargs):
+        """Один user_call в демон: ошибки → UserApiError (REPL ловит
+        TelegramError); кортежные результаты восстанавливаются.
+        Ленивый импорт agentd: agentd_proto → фасад commands
+        (цикл импортов на старте)."""
+        from . import agentd
+        params = {'method': method, 'args': list(args),
+                  'kwargs': dict(kwargs)}
+        timeout = _TIMEOUTS.get(method, self._timeout)
+        try:
+            resp = agentd.client_call(self._config, 'user_call', params,
+                                      timeout=timeout)
+        except agentd.SessionNotRunning as e:
+            raise UserApiError(f'демон не запущен: {e}') from None
+        except CommandError as e:
+            # демон отказал (ok:false) или соединение разорвано —
+            # с текстом демона
+            raise UserApiError(str(e)) from None
+        result = resp.get('result')
+        if method in _TUPLE_RESULTS and isinstance(result, list):
+            return tuple(result)
+        return result

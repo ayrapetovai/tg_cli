@@ -10,8 +10,10 @@ import shlex
 from dataclasses import dataclass
 
 from .api import MockApi, TelegramApi, TelegramError
-from .commands_common import CommandError, _looks_like_chat, _new_user_api
+from .commands_common import (CommandError, _daemon_user_connected,
+                              _looks_like_chat, _new_user_api)
 from .user_api import MockUserApi
+from .user_api_daemon import DaemonUserApi
 
 @dataclass
 class Command:
@@ -114,6 +116,13 @@ class Context:
         return self._make_bot_api()
 
     def _make_user_api(self):
+        # п185.1 (решение 1): демон жив и user-клиент подключён —
+        # тонкий клиент демона (DaemonUserApi — passthrough user_call;
+        # один код UserApi на обоих путях); иначе локальный UserApi
+        # (автономность п182: REPL работает без демона; проверка
+        # api_id/api_hash — только для локального пути)
+        if _daemon_user_connected(self):
+            return DaemonUserApi(self.config)
         if not self.config.user_api_id or not self.config.user_api_hash:
             raise CommandError(
                 'User-режим: не заданы api_id/api_hash. Получи их на '
