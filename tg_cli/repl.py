@@ -147,8 +147,8 @@ def _msvcrt_arg_hint(cmd, config):
                     '(список — files)')
     if (cmd.name in CHAT_ARG_CMDS
             and not config.runtime.get_chats()):
-        return ([], 'Знакомых чатов нет: копятся из updates/watch/'
-                    'chatting')
+        return ([], 'Знакомых чатов нет: демон наполняет реестр из '
+                    'апдейтов/chats; также updates/watch/chatting')
     return None
 
 

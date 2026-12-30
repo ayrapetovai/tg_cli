@@ -850,6 +850,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         Возвращает число обработанных апдейтов.
         """
         new = 0
+        chats_sync = []   # п184: (chat_id, title) — батч в реестр
         for u in ups:
             self._counters.offset = u.get('update_id', self._counters.offset or 0) + 1
             new += 1
@@ -865,6 +866,12 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             d = _agent_msg(u)
             if d is None:
                 continue   # не сообщение или своё эхо
+            # п184: демон-писатель реестра чатов — собираем чат
+            # апдейта (зеркало REPL _remember_chats: до фильтров —
+            # все чаты апдейтов); запись батчем ПОСЛЕ цикла (SQLite
+            # не замедляет окно кольцо→inbox); chat_id None —
+            # пропускает хелпер
+            chats_sync.append((d.get('chat_id'), d.get('chat')))
             cid_s = (str(d['chat_id'])
                      if d.get('chat_id') is not None else None)
             aid_s = (str(d['author_id'])
@@ -956,6 +963,11 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # обработанные апдейты неподтверждёнными (повторная
             # доставка на старте закрыта)
             self._persist_offset()
+        # п184: чаты батча — в реестр (общая с REPL таблица:
+        # chats/Tab/резолв); после записей inbox — окно гонки цикла
+        # не расширяем; best effort внутри хелпера
+        for _cid, _title in chats_sync:
+            self._chats_registry_remember(_cid, _title)
         return new
 
     def _user_identity(self):

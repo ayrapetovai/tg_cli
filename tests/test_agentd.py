@@ -3201,6 +3201,62 @@ assert ch40b.marks == [('42', 1)], ch40b.marks
 print('40. п174 OK: message_deleted → метка истории; self-peer → «0»; '
       'мусор — пропуск')
 
+# 41. п184 (решение владельца 2026-12-30): демон — писатель реестра
+#      чатов runtime.db.chats, общей таблицы с REPL («чаты демона и
+#      чаты REPL-режима должны быть одними и теми же»): op_chats
+#      синкает собранный список (бот-стор + диалоги аккаунта),
+#      _process_updates запоминает чат из апдейта; REPL читает ту же
+#      таблицу (chats/Tab/резолв). Стабы без cfg (AgentDaemon.__new__)
+#      — op_chats не падает (секции 38/40 — страж пропуска).
+rt41 = TMP / 'rt41'
+rt41.mkdir()
+p41 = rt41 / 'config.json'
+p41.write_text(json.dumps({'token': 'X', 'owner_id': '42',
+                           'agent_port': PORT}), encoding='utf-8')
+ctx41 = SimpleNamespace(config=Config(str(p41)), api=FakeApi())
+d41 = agentd.AgentDaemon(ctx41, None, 'open')
+# аккаунт: диалог Peter + self-peer (id владельца 42 → «Избранное», id 0)
+d41._user._user_info = {'id': 42, 'first_name': 'Артем', 'username': ''}
+d41._user._user_state = 'connected'
+d41._user.user_api = _FakeUserApi38([
+    {'id': 42, 'title': 'Артем', 'type': 'private', 'username': '',
+     'unread': 0},
+    {'id': 100, 'title': 'Peter', 'type': 'private', 'username': '',
+     'unread': 3}])
+# бот-стор: чат 42 (с заголовком) и 500 (без заголовка → в реестр
+# уходит str(id))
+d41._inbox.inbox = [
+    {'chat_id': '42', 'chat': 'Артем', 'message_id': 1, 'text': 'х'},
+    {'chat_id': '500', 'chat': None, 'message_id': 2, 'text': 'у'}]
+d41._inbox.cursor = 2
+r41 = d41.op_chats({})
+assert len(r41['chats']) == 4, r41   # 42/500 (бот) + 0/100 (диалоги)
+# реестр (общая с REPL таблица): записан весь собранный список
+reg41 = d41.cfg.runtime.get_chats()
+assert reg41 == {'42': 'Артем', '500': '500',
+                 '0': 'Favourites (Saved Messages)',
+                 '100': 'Peter'}, reg41
+# апдейт из нового чата 300 — чат в реестре (зеркало REPL
+# _remember_chats: до фильтров)
+d41._process_updates([{'update_id': 7, 'message': {
+    'message_id': 10, 'date': 0,
+    'chat': {'id': 300, 'type': 'private', 'first_name': 'Новый'},
+    'from': {'id': 42, 'first_name': 'Артем'},
+    'text': 'привет'}}])
+reg41 = d41.cfg.runtime.get_chats()
+assert reg41.get('300') == 'Новый', reg41
+# стаб без cfg (AgentDaemon.__new__) — op_chats не падает: синк
+# реестра пропускается
+d41b = _mk38(42, [{'id': 100, 'title': 'Peter', 'type': 'private',
+                   'username': '', 'unread': 0}], [])
+r41b = d41b.op_chats({})
+assert [str(c['chat_id']) for c in r41b['chats']] == ['100'], r41b
+_sh34.rmtree(rt41)
+print('41. п184 OK: демон — писатель реестра чатов: op_chats синкает '
+      'бот-стор + диалоги (пустой заголовок → str(id), self-peer → '
+      '«0»), _process_updates запоминает чат апдейта; стаб без cfg — '
+      'не падает')
+
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)
 # п53 ч.2 → реестр: offset демона — meta agentd_offset в runtime.db

@@ -272,13 +272,15 @@ def cmd_files(ctx, args, ui):
         ui.print(f'  {hint}  →  {fid}')
 
 
-@command('chats', 'chats', 'Список знакомых чатов (из полученных updates)',
+@command('chats', 'chats',
+         'Список знакомых чатов (реестр: демон и updates/watch)',
          aliases=('ls',))
 def cmd_chats(ctx, args, ui):
     """chats: знакомые чаты (реестр)."""
     chats = ctx.config.runtime.get_chats()
     if not chats:
-        ui.warn('Пока нет знакомых чатов — выполни "updates" или "watch"')
+        ui.warn('Пока нет знакомых чатов — демон наполняет реестр из '
+                'апдейтов/chats; также выполни "updates" или "watch"')
         return
 
     def sort_key(kv):
