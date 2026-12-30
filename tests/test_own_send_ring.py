@@ -32,7 +32,7 @@ from types import SimpleNamespace
 os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import tg_cli.user_api as user_api_mod
+import tg_cli.user_api_messages as user_api_messages_mod
 from tg_cli.commands_chatting import _ChattingFlow, _ChattingOut, \
     _chatting_handle_update
 from tg_cli.user_api import UserApi
@@ -41,8 +41,8 @@ from tg_cli.user_api import UserApi
 #    демона): событие ring-only, формат {'date', 'message': d}
 _SENTINEL = {'message_id': 100, 'out': True, 'date': 1234,
              'chat': {'id': 42}, 'text': 'привет'}
-_orig_m2d = user_api_mod.message_to_dict
-user_api_mod.message_to_dict = lambda msg, entity: dict(_SENTINEL)
+_orig_m2d = user_api_messages_mod.message_to_dict
+user_api_messages_mod.message_to_dict = lambda msg, entity: dict(_SENTINEL)
 
 
 class _SendStub:
@@ -81,7 +81,7 @@ try:
     res2 = UserApi.send_message(_SendStub(tap=None), 42, 'привет')
     assert res2 == _SENTINEL, res2
 finally:
-    user_api_mod.message_to_dict = _orig_m2d
+    user_api_messages_mod.message_to_dict = _orig_m2d
 print('1-2. п192 OK: send_message — пуш в кольцо при events_tap '
       '(формат {date, message}), тихий пропуск при tap None')
 

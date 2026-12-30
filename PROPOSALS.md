@@ -10876,3 +10876,48 @@ AttributeError обоих вызовов → деградация + warn; тол
 commands_chatting.py: 10.00/10 (+0.00; broad-except — inline
 disable с обоснованием). Полная регрессия 90/90 зелёная. Версия
 1.48.359 → 1.48.360.
+
+## п194 — долги pylint user_api.py: C0302 (миксин в подмодуль) + R0902 (atexit в __init__)
+
+Долг (преэкзистующий, доложен владельцу ранее): user_api.py —
+C0302 1061/1000 и R0902 (_UserRT 8/7 атрибутов). Модуль дробился
+один раз (п152: base/media/mock/schedule); остаток:
+UserApiMessagesMixin (~316 строк), _UserCfg/_UserRT (~29), UserApi
+(~476), мок-миксин+класс (~194).
+
+Решение владельца 2026-12-30: вариант 1 (UserApiMessagesMixin →
+новый подмодуль) + R1 (убрать гард atexit_done).
+
+Сделано:
+- **user_api_messages.py** (новый): UserApiMessagesMixin дословно
+  (методы аккаунта: чаты/диалоги/контакты/сообщения/печатает/
+  закрепление/выход; п192-пуш в send_message сохранён); импорты из
+  user_api_base; ре-экспорт через фасад user_api.py — пути импорта
+  потребителей не меняются.
+- **user_api.py**: 1061 → 750 строк (C0302 закрыт, запас ~250);
+  ре-экспорт-блок подрезан: chat_to_dict/user_to_dict убраны
+  (потребителей через фасад нет — проверено грепом),
+  _fwd_header_result оставлен (test_agentd дёргает через атрибут
+  user_api._fwd_header_result — pylint потребления вне модуля не
+  видит; inline-disable unused-import с обоснованием).
+- **R1**: _UserRT 8 → 7 атрибутов (atexit_done убран);
+  atexit.register(self.close) переехал в __init__ (один раз на
+  инстанс; close() идемпотентен — для несоединённого инстанса
+  no-op); гард-блок в connect() удалён. Трейд-офф: инстанс
+  держится до выхода процесса (для REPL/демона не важно).
+- **Тесты** (патч-цели следуют за модулем жизни метода — связывание
+  при импорте `from ... import` не отслеживает патч фасада):
+  test_user_chat_action — AST-цепочка send_chat_action обходится
+  теперь по всем модулям user_api* (_class_index; инвариант п55.1
+  «единственно в цепочке» сохранён, n_api — по api.py как прежде);
+  стаб-патч _telethon → user_api_messages. test_chat_info —
+  патч _telethon для get_chat_about → user_api_messages.
+  test_own_send_ring — патч message_to_dict → user_api_messages.
+  Секция chat_to_dict (патч user_api_base._telethon) не тронута —
+  chat_to_dict остался в base.
+- Pylint: user_api.py + user_api_messages.py — 10.00/10;
+  сводка долга регрессии 7 → 5 (too-many-lines 4→3,
+  too-many-instance-attributes 1→0; остальное — преэкзистующие
+  долги других модулей). Полная регрессия 90/90 зелёная. Версия
+  1.48.360 → 1.48.361. Демон в бою — v1.48.360 (клиентский код;
+  перезапуск для консистентности — по команде владельца).

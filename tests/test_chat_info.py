@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tg_cli import agentd
 from tg_cli import user_api
 from tg_cli import user_api_base
+from tg_cli import user_api_messages
 from tg_cli.api import TelegramError
 from tg_cli.user_api import MockUserApi, UserApi
 
@@ -349,9 +350,9 @@ functions_fake = SimpleNamespace(
 types_fake = SimpleNamespace(User=_T.User, Channel=_T.Channel,
                              Chat=_T.Chat)
 rec = {'req': None, 'full': None}
-_orig_user = user_api._telethon
-user_api._telethon = lambda: (None, None, functions_fake, types_fake,
-                              None)
+_orig_user = user_api_messages._telethon
+user_api_messages._telethon = lambda: (None, None, functions_fake,
+                                       types_fake, None)
 
 
 async def _client(req):
@@ -435,7 +436,7 @@ try:
         check('get_chat_about: чат не найден — UserApiError наверх',
               True)
 finally:
-    user_api._telethon = _orig_user
+    user_api_messages._telethon = _orig_user
 
 # 10. MockUserApi: get_chat_about (демо-режим) --------------------------------------
 

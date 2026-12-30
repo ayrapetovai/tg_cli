@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tg_cli import user_api
+from tg_cli import user_api_messages
 from tg_cli.commands import CHAT_ACTIONS
 from tg_cli.user_api import UserApi
 
@@ -69,13 +69,24 @@ def check(name, cond):
 HERE = Path(__file__).resolve().parents[1]
 
 
-# 1. AST: единственное определение в цепочке класса (п150: тело метода
-# живёт в мантии того же модуля — считаем по классу и его базам из
-# этого же файла; дубль где-либо в цепочке по-прежнему валят)
-def _defs_count(path, cls_name):
-    tree = ast.parse(Path(path).read_text(encoding='utf-8'))
-    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
-    if cls_name not in classes:
+# 1. AST: единственное определение в цепочке класса (п150; п194 —
+# цепочка обходится по модулям user_api*: миксины вынесены в
+# подмодули (UserApiMessagesMixin — user_api_messages.py), инвариант
+# «единственно в цепочке» сохранён; ре-экспорты — ImportFrom, не
+# ClassDef, имён классов не дублируют)
+def _class_index(files):
+    """Имя класса -> AST-узел по списку файлов."""
+    idx = {}
+    for p in files:
+        tree = ast.parse(Path(p).read_text(encoding='utf-8'))
+        for n in tree.body:
+            if isinstance(n, ast.ClassDef):
+                idx.setdefault(n.name, n)
+    return idx
+
+
+def _defs_count(index, cls_name):
+    if cls_name not in index:
         return -1
     total = 0
     stack = [cls_name]
@@ -85,9 +96,9 @@ def _defs_count(path, cls_name):
         if name in seen:
             continue
         seen.add(name)
-        node = classes.get(name)
+        node = index.get(name)
         if node is None:
-            continue        # база из другого модуля — вне интереса
+            continue        # база вне проиндексированных файлов
         total += sum(1 for n in node.body
                      if isinstance(n, ast.FunctionDef)
                      and n.name == 'send_chat_action')
@@ -97,9 +108,11 @@ def _defs_count(path, cls_name):
     return total
 
 
-n_user = _defs_count(HERE / 'tg_cli' / 'user_api.py', 'UserApi')
-n_mock = _defs_count(HERE / 'tg_cli' / 'user_api.py', 'MockUserApi')
-n_api = _defs_count(HERE / 'tg_cli' / 'api.py', 'TelegramApi')
+TG_CLI = HERE / 'tg_cli'
+_user_api_idx = _class_index(sorted(TG_CLI.glob('user_api*.py')))
+n_user = _defs_count(_user_api_idx, 'UserApi')
+n_mock = _defs_count(_user_api_idx, 'MockUserApi')
+n_api = _defs_count(_class_index([TG_CLI / 'api.py']), 'TelegramApi')
 check('п55.1: send_chat_action единственно в UserApi', n_user == 1)
 check('п55.1: send_chat_action единственно в MockUserApi', n_mock == 1)
 check('п55.1: send_chat_action единственно в TelegramApi (api.py)',
@@ -122,8 +135,9 @@ def _sreq(*a, **kw):
 
 functions_fake = SimpleNamespace(
     messages=SimpleNamespace(SetTypingRequest=_sreq))
-_orig_telethon = user_api._telethon
-user_api._telethon = lambda: (None, None, functions_fake, types_fake, None)
+_orig_telethon = user_api_messages._telethon
+user_api_messages._telethon = lambda: (None, None, functions_fake,
+                                       types_fake, None)
 
 obj = object.__new__(UserApi)
 obj._entity = lambda chat_id: ('entity', chat_id)
@@ -178,7 +192,7 @@ try:
     check('стабы: неизвестное действие — откат на typing',
           type(a[1]).__name__ == 'SendMessageTypingAction')
 finally:
-    user_api._telethon = _orig_telethon
+    user_api_messages._telethon = _orig_telethon
 
 # 4. Telethon: имена классов карты реально существуют
 try:
