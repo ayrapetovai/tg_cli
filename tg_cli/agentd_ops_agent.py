@@ -12,10 +12,11 @@ from pathlib import Path
 
 from .api import TelegramError
 from .commands import CommandError, default_download_dir
+from .agentd_ops_user import _float_param, _int_param
 from .agentd_updates import _agent_msg
 from .agentd_util import (ASK_TIMEOUT_DEFAULT, ASK_TIMEOUT_MAX,
-                          BATCH_CAP, BATCH_OPS, RAW_RING,
-                          _bot_cannot)
+                          BATCH_CAP, BATCH_OPS, BOT_EVENTS_MAX_WAIT,
+                          RAW_RING, _bot_cannot)
 
 # п162: curated-набор полей чата для выдачи chat_info модели
 # (предсказуемо из двух источников: полный Bot API Chat и
@@ -144,6 +145,54 @@ class OpsAgentMixin:
             ring = list(self._counters.raw_ring)[-limit:]
         return {'count': len(ring), 'capacity': RAW_RING,
                 'updates': ring}
+
+    def op_bot_events(self, req):
+        """op_bot_events: поток bot-событий для REPL (п185.5, решение 5)
+        — хвост raw_ring, long-pull. Запрос: {after? (update_id, 0 —
+        все), limit? (1..RAW_RING, по умолчанию потолок), timeout?
+        (секунд серверного ожидания; потолок BOT_EVENTS_MAX_WAIT)}.
+        Ответ: {'events': [...], 'count', 'discrepancy'} — апдейты
+        после update_id (хронологически); timeout>0 — ожидание на
+        общем буфере self.cond (poller будит немедленно после записи
+        в кольцо). Отставший потребитель (after старше самого старого в
+        полном кольце) — что есть + метка расхождения (конвенция
+        tail). Мотивация: второй потребитель getUpdates с тем же
+        токеном вырывает апдейты у poller-а демона (харнес теряет
+        входящие) — REPL-опрос через кольцо его исключает; записи
+        остаются прямыми (stateless HTTP, конфликтов владения нет)."""
+        after = _int_param(req.get('after'), 0)
+        limit = max(1, min(_int_param(req.get('limit'), RAW_RING),
+                           RAW_RING))
+        timeout = min(max(_float_param(req.get('timeout'), 0.0), 0.0),
+                      BOT_EVENTS_MAX_WAIT)
+        events, discrepancy = self._bot_events_wait(after, timeout)
+        events = events[-limit:]
+        return {'events': events, 'count': len(events),
+                'discrepancy': discrepancy}
+
+    def _bot_events_wait(self, after, timeout):
+        """Долгий pull: ожидание апдейтов после update_id на общем
+        буфере self.cond (= Condition(self.lock), п185.5) — poller
+        (_process_updates) будит ждущий поток соединения немедленно
+        после записи в raw_ring (append под тем же RLock —
+        сериализован с чтением); timeout — предел ожидания (0 — без
+        ожидания). Соседи по буферу (ожидание inbox в op_wait) —
+        ложные пробуждения безвредны: перепроверка предиката. Возврат:
+        (апдейты после update_id, метка расхождения — after старше
+        самого старого в полном кольце)."""
+        deadline = time.monotonic() + timeout
+        with self.cond:
+            while True:
+                events = [e for e in self._counters.raw_ring
+                          if e.get('update_id', 0) > after]
+                if events or timeout <= 0 or time.monotonic() >= deadline:
+                    break
+                self.cond.wait(max(0.05, deadline - time.monotonic()))
+            ring = self._counters.raw_ring
+            oldest = ring[0].get('update_id', 0) if ring else 0
+            discrepancy = (bool(ring) and len(ring) >= RAW_RING
+                           and 0 < after < oldest)
+            return events, discrepancy
 
     def op_download(self, req):
         """Скачивание входящего медиа на диск (agent download).

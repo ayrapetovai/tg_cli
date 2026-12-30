@@ -237,10 +237,13 @@ class _ApiW2:
 
 
 class _CtxW:
-    """Стаб контекста watch: фейковый api + переключатель фолбэка."""
+    """Стаб контекста watch: фейковый api + переключатель фолбэка
+    (п185.5: cmd_watch маршрутизирует поллинг через _bot_events_get —
+    user-режим: прямой api.get_updates без демона)."""
+    demo = False
+    backend = 'user'
 
     def __init__(self, fallback_ok=True):
-        self.demo = False
         self.config = SimpleNamespace(
             last_offset=7, set_last_offset=lambda o: None)
         self.api = _ApiW1()
@@ -291,6 +294,11 @@ class _ApiR2:
 
 
 class _CtxR:
+    # п185.5: receiver маршрутизирует поллинг через _bot_events_get
+    # (user-режим — прямой api.get_updates без демона)
+    demo = False
+    backend = 'user'
+
     def __init__(self, flow):
         self.api = _ApiR1()
         self.calls = 0
@@ -320,6 +328,8 @@ assert any('перехожу на локальный UserApi' in ln for ln in li
 
 
 class _CtxRF:
+    demo = False
+    backend = 'user'
     api = _ApiR1()
 
     def fallback_from_daemon(self):

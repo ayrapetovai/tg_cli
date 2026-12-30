@@ -10,9 +10,9 @@ import tempfile
 from pathlib import Path
 
 from .api import TelegramError
-from .commands_common import (CommandError, _chat_and_rest, _int_arg,
-                              _pop_flag, _remember_chats, _remember_files,
-                              _sender_name)
+from .commands_common import (CommandError, _bot_events_get, _chat_and_rest,
+                              _int_arg, _pop_flag, _remember_chats,
+                              _remember_files, _sender_name)
 from .commands_core import CHAT_ACTIONS, command, resolve_chat_ref
 from .user_api_daemon import DaemonLostError
 
@@ -299,7 +299,11 @@ def cmd_chats(ctx, args, ui):
 def cmd_updates(ctx, args, ui):
     """updates: новые апдейты без потребления offset (alias: inbox)."""
     limit = _int_arg(args, 0, 'limit', default=20)
-    updates = ctx.api.get_updates(offset=None, timeout=0, limit=limit)
+    # п185.5: bot-опрос через кольцо демона (демон доступен — второй
+    # потребитель getUpdates не вырывает апдейты у poller-а); демон
+    # недоступен — прямой вызов (прозрачный фолбэк)
+    get = _bot_events_get(ctx)
+    updates = get(offset=None, timeout=0, limit=limit)
     if not updates:
         ui.print('Новых апдейтов нет')
         return
@@ -327,8 +331,13 @@ def cmd_watch(ctx, args, ui):
     try:
         while True:
             try:
-                updates = ctx.api.get_updates(offset=offset, timeout=chunk,
-                                              socket_timeout=chunk + 3)
+                # п185.5: bot-опрос через кольцо демона (демон
+                # доступен); демон недоступен — прямой вызов
+                # (прозрачный фолбэк; маршрут перепрашивается на
+                # каждой итерации)
+                get = _bot_events_get(ctx)
+                updates = get(offset=offset, timeout=chunk,
+                              socket_timeout=chunk + 3)
             except DaemonLostError:
                 # п185.4: демон умер — прозрачный фолбэк на локальный
                 # UserApi (user.session освобождён); поллинг

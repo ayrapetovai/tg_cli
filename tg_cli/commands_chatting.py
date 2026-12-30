@@ -23,9 +23,9 @@ from collections import deque
 from pathlib import Path
 
 from .api import TelegramError
-from .commands import (CommandError, _int_arg, _members_report,
-                       _remember_files, _sender_name, command,
-                       default_download_dir, tokenize)
+from .commands import (CommandError, _bot_events_get, _int_arg,
+                       _members_report, _remember_files, _sender_name,
+                       command, default_download_dir, tokenize)
 from .ui import Colors
 from .user_api_daemon import DaemonLostError
 
@@ -570,8 +570,13 @@ def _chatting_receiver(ses, flow, out):
     while not flow.stop.is_set():
         t0 = time.monotonic()
         try:
-            updates = ses.api.get_updates(offset=offset, timeout=2,
-                                          limit=100, socket_timeout=5)
+            # п185.5: bot-опрос через кольцо демона (демон доступен —
+            # второй потребитель getUpdates не вырывает апдейты у
+            # poller-а демона); демон недоступен — прямой вызов
+            # (прозрачный фолбэк)
+            get = _bot_events_get(ses.ctx)
+            updates = get(offset=offset, timeout=2, limit=100,
+                          socket_timeout=5)
         except DaemonLostError:
             _chatting_receiver_fallback(ses, flow)
             flow.stop.wait(1)

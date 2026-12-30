@@ -862,6 +862,11 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             new += 1
             with self.lock:
                 self._counters.raw_ring.append(u)   # сырой апдейт — в кольцо (tail)
+                # п185.5: long-pull op bot_events — разбудить ждущих
+                # REPL (общий буфер self.cond = Condition(self.lock):
+                # notify под тем же RLock — append сериализован с
+                # чтением ожиданием; латентность миллисекунды)
+                self.cond.notify_all()
             # п102: служебные события жизни чата → журнал
             # (_log_service_event, перенос дословный)
             self._log_service_event(u)

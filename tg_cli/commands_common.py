@@ -8,7 +8,16 @@ import json
 import re
 import unicodedata
 
+from .api import TelegramError
 from .user_api import UserApi
+
+# Клиентские таймауты bot-опроса через кольцо демона (п185.5):
+# симметрично user_events (п185.2) — socket_timeout вызывающего в
+# приоритете, иначе серверное ожидание + запас; быстрый вызов без
+# ожидания — поллинг-дефолт. Потолок серверного ожидания —
+# BOT_EVENTS_MAX_WAIT (agentd_util).
+_BOT_EVENTS_POLL_TIMEOUT = 5.0
+_BOT_EVENTS_MARGIN = 3.0
 
 class CommandError(Exception):
     """Понятная ошибка пользователя (не баг)."""
@@ -127,6 +136,70 @@ def _user_guard_notice(ctx, ui):
     route = _user_route_info(ctx)
     if route:
         ui.dim(route)
+
+
+def _daemon_reachable(ctx):
+    """Демон доступен (status отвечает) — зонд маршрутизации bot-
+    опроса REPL (п185.5). Демон мёртв / не отвечает — False (прямой
+    вызов). Таймаут короткий: зонд в лупах поллинга (watch/receiver)
+    — итерация не должна висеть на мёртвом/зависшем демоне."""
+    from . import agentd
+    try:
+        agentd.client_call(ctx.config, 'status', timeout=2.0)
+    except Exception:
+        return False
+    return True
+
+
+def _bot_events_get(ctx):
+    """Поллинг bot-событий REPL (п185.5, решение 5): демон доступен —
+    чтение кольца демона (op bot_events, long-pull): второй
+    потребитель getUpdates с тем же токеном вырывает апдейты у
+    poller-а демона (харнес теряет входящие) — опрос через кольцо его
+    исключает; записи остаются прямыми (stateless HTTP, конфликтов
+    владения нет). Демон недоступен — прямой ctx.api.get_updates
+    (прозрачный фолбэк: лупы перепрашивают маршрут на каждой
+    итерации). User/demo-режим — ctx.api.get_updates без изменений
+    (user-путь событий — п185.1-4). Возврат fn(offset=None,
+    timeout=0, limit=100, socket_timeout=None) → список апдейтов;
+    ошибки демона — TelegramError (семантика потребителей:
+    watch/receiver ловят TelegramError); смерть демона между зондом
+    и вызовом — прямой get_updates внутри fn (фолбэк)."""
+    if ctx.demo or ctx.backend != 'bot':
+        return ctx.api.get_updates
+    api = ctx.api
+    config = ctx.config
+
+    def _via_daemon(offset=None, timeout=0, limit=100, socket_timeout=None):
+        """Кольцо демона: after → update_id (offset потребителя);
+        клиентский таймаут — socket_timeout вызывающего, иначе
+        серверное ожидание + запас (потолок ожидания —
+        BOT_EVENTS_MAX_WAIT)."""
+        from . import agentd
+        wait = float(timeout or 0)
+        params = {'after': int(offset) if offset else 0,
+                  'limit': int(limit or 100), 'timeout': wait}
+        if socket_timeout:
+            call_timeout = float(socket_timeout)
+        elif wait:
+            call_timeout = wait + _BOT_EVENTS_MARGIN
+        else:
+            call_timeout = _BOT_EVENTS_POLL_TIMEOUT
+        try:
+            resp = agentd.client_call(config, 'bot_events', params,
+                                      timeout=call_timeout)
+        except agentd.SessionNotRunning:
+            # демон умер между зондом и вызовом — прямой getUpdates
+            # (прозрачный фолбэк)
+            return api.get_updates(offset=offset, timeout=timeout,
+                                   limit=limit, socket_timeout=socket_timeout)
+        except CommandError as e:
+            raise TelegramError(str(e)) from None
+        return resp.get('events') or []
+
+    if not _daemon_reachable(ctx):
+        return api.get_updates
+    return _via_daemon
 
 
 # ---- вспомогательные функции -------------------------------------------------

@@ -291,8 +291,12 @@ class _Api5:
 
 
 flow5 = _ChattingFlow(100, 1)
-ses5 = SimpleNamespace(api=_Api5(flow5), ui=None, chat=42, my_id=99,
-                       ctx=None)
+# п185.5: receiver маршрутизирует поллинг через _bot_events_get(ses.ctx)
+# — ctx-стаб (user-режим: прямой api.get_updates без демона)
+_api5 = _Api5(flow5)
+ses5 = SimpleNamespace(api=_api5, ui=None, chat=42, my_id=99,
+                       ctx=SimpleNamespace(demo=False, backend='user',
+                                           api=_api5))
 out5 = _ChattingOut()
 out5.sent_msgs = {2: 100.0, 3: 100.0, 7: 100.0}
 _chatting_receiver(ses5, flow5, out5)
