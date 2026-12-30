@@ -109,7 +109,7 @@ def _erase_area(r):
     и делает flush один раз — стирание и перепечатка происходят
     в одном кадре, без видимого «стерлось → напечаталось».
     """
-    _move_to(*_visual(r, r.shown_len))       # курсор — к концу контента
+    _move_to(r, *_visual(r, r.shown_len))    # курсор — к концу контента
     if r.area_rows > 1:
         sys.stdout.write(f'\x1b[{r.area_rows - 1}A')
     sys.stdout.write('\r\x1b[J')
@@ -136,7 +136,7 @@ def _redraw(prompt, b, r):
     lim = min(len(r.shown), len(new))
     while p < lim and r.shown[p] == new[p]:
         p += 1
-    _move_to(*_visual(r, p))                # курсор — в точку отличия
+    _move_to(r, *_visual(r, p))             # курсор — в точку отличия
     sys.stdout.write(new[p:])          # хвост поверх старого
     sys.stdout.write('\x1b[J')         # остаток строки и всё ниже
     sys.stdout.flush()
@@ -145,7 +145,7 @@ def _redraw(prompt, b, r):
     r.area_rows = max(1, -(-r.shown_len // r.width))
     # курсор встал естественно после контента; затем на pos
     r.cur_row, r.cur_col = _visual(r, r.shown_len)
-    _move_to(*_visual(r, len(prompt) + b.pos))
+    _move_to(r, *_visual(r, len(prompt) + b.pos))
 
 
 def _flush_pending(pending, prompt, b, r):
@@ -312,7 +312,7 @@ def _extended_key(ch, b, r, prompt, history):
         _redraw(prompt, b, r)
     else:
         # Left/Right/Home/End — только сдвиг курсора
-        _move_to(*_visual(r, len(prompt) + b.pos))
+        _move_to(r, *_visual(r, len(prompt) + b.pos))
 
 
 def _type_char(ch, prompt, b, r):

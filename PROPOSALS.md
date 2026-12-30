@@ -9330,3 +9330,53 @@ total_voters=1 — «создал аккаунт → прочитал аккау
 зачистка: delete — бот 400 → фолбэк аккаунт (account=user),
 сообщение удалено, стор помечен deleted_at. Детали — HARNESS.md
 п180.
+
+## п181. Регресс п151: сигнатура _move_to — REPL падает на Windows (2026-12-30; исправлено v1.48.342, закрыто)
+
+Источник: сообщение владельца 2026-12-30 — REPL падает на старте
+(python main.py --user) с TypeError: «_move_to() missing 1
+required positional argument: 'col'» (editor.py, _redraw →
+_move_to(*_visual(r, p))). Указание владельца: «чини».
+
+Причина — регресс п151 (aff88d5, R0915 — вынос функций-должников
+в модульные функции и классы состояния): до рефакторинга
+move_to/visual были вложенными функциями с nonlocal
+cur_row/cur_col, сигнатура move_to(row, col), вызов
+move_to(*visual(n)) был верен. После выноса — _visual(r, total)
+→ (row, col) и _move_to(r, row, col) (объект состояния ПЕРВЫМ
+аргументом), но места вызова не обновили: _move_to(*_visual(r,
+X)) раскрывался в _move_to(row, col) — терялся первый аргумент r.
+
+Почему unnoticed: путь msvcrt-редактора включается только на
+живой Windows-консоли (readline is None + os.name == 'nt' +
+stdin/stdout tty); тестов на MsvcrtEditor/_move_to/_visual не
+было — п151 прошёл линт и регрессию, интерактивный Windows-путь
+не дёргался.
+
+Фикс (tg_cli/editor.py): во ВСЕХ четырёх местах вызова
+_move_to(*_visual(r, X)) → _move_to(r, *_visual(r, X)):
+_erase_area (курсор к концу контента), _redraw ×2 (точка
+отличия + позиция курсора), _extended_key (сдвиг курсора
+Left/Right/Home/End). Прямые вызовы _visual (r.cur_row,
+r.cur_col = _visual(...)) были верны — не тронуты.
+
+Тесты: новый tests/test_editor.py — 26 проверок. Функциональные:
+_visual (отложенный перенос), _move_to (прямая сигнатура, дельты
+вниз/вверх, тишина на месте), _erase_area и _redraw (первая
+отрисовка + перерисовка хвоста) — вызовы не бросают TypeError и
+дают верное состояние/вывод (ровно сценарий регресса).
+Структурный страж: в исходнике editor.py нет вызова
+_move_to(*_visual( (потеря аргумента r), 4 места с
+_move_to(r, *_visual( (фикс на месте) — регресс signatures
+больше не пройдёт незамеченным. Дыра покрытия закрыта: путь
+msvcrt теперь тестируется (чистый Python: ANSI-коды + состояние,
+подменённый stdout; telethon/msvcrt не нужны).
+
+Обходной путь (до раскатки фикса): pip install pyreadline3 —
+_setup_readline вернёт модуль (не None), use_msvcrt = False,
+REPL пойдёт через обычный input() + readline, баговый редактор
+не задействуется вовсе.
+
+Проверки: pylint editor.py — 10.00/10 (было 9.86/10). Полная
+регрессия — зелёная (test_editor.py + остальные наборы).
+Версия 1.48.341 → 1.48.342.
