@@ -9150,3 +9150,33 @@ send-sticker давала только старые виды; send-file --type
 commands_dispatch.py — без долга); полная регрессия —
 77/77 зелёная (новый файл тестов подхватывается run_all
 глобом test_*.py). Версия 1.48.336 → 1.48.337.
+
+
+## п177. CLI: --type audio → честный sendAudio (2026-12-30; реализовано v1.48.338, закрыто)
+
+Контекст: продолжение п176. Флаг send-file --type audio был
+обходным путём времён, когда kind'а audio ещё не существовало:
+аудиофайл уходил голосовым (→ voice). В п175 kind audio заведён
+(бот → sendAudio, аккаунт → send_file) и проверен вживую
+(#3734), но CLI-маппинг в п176 не трогали (по --type audio
+ответа не последовало — поведение оставили как есть).
+
+Решение владельца 2026-12-30 («делай»): перевести --type audio
+на честный kind audio (музыкальный трек sendAudio).
+
+Реализация:
+- commands_agent_send.py: _send_media_kind — --type audio
+  → 'audio' (вместо 'voice'); комментарий-оговорка и докстринг
+  _send_media_kind обновлены (в списке kind'ов теперь audio);
+- сторона демона не менялась: op send_media принимает kind
+  audio с п175 (sendAudio/send_file); audio подпись ACCEPT
+  (в отличие от sticker/video_note);
+- семантика: send-voice → voice (голосовое сообщение, --tts) —
+  не меняется; send-file --type audio → audio (музыкальный
+  трек). Голосовые по-прежнему доступны через send-voice;
+- тесты: tests/test_send_media_kind.py — проверка «audio →
+  audio» (переворот вместо «audio → voice»); 14 проверок;
+- версия 1.48.337 → 1.48.338.
+
+Проверки: pylint — 10.00/10 (commands_agent_send.py,
+__init__.py — без долга); полная регрессия — 77/77 зелёная.

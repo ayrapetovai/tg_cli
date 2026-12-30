@@ -3617,3 +3617,20 @@ CLI-поверхность agent send-file давала только doc|audio.
   8 kind'ов с п175); _MEDIA_LIMITS — send-file уже 50 МБ
   (лимит загрузки Bot API);
 - тесты: tests/test_send_media_kind.py (14 проверок).
+
+
+## п177: CLI --type audio → честный sendAudio (2026-12-30, v1.48.338)
+
+Источник: продолжение п176 (флаг --type audio был обходным
+путём: audio → voice — пережиток времён до появления kind'а
+audio). Решение владельца 2026-12-30: перевести на честный
+kind audio. Реестр — PROPOSALS.md п177.
+
+- _send_media_kind (commands_agent_send.py): --type audio →
+  'audio' (музыкальный трек sendAudio) вместо 'voice';
+  голосовые по-прежнему доступны через send-voice (kind
+  voice, --tts);
+- сторона демона не менялась (op send_media принимает kind
+  audio с п175; audio подпись принимает);
+- тесты: tests/test_send_media_kind.py (переворот проверки
+  audio → audio).

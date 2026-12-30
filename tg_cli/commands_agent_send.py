@@ -503,8 +503,8 @@ def _send_media_source(ctx, sub, rest, tts):
 
 
 def _send_media_kind(sub, src, is_user, mtype):
-    """Вид send_media-запроса (photo/voice/sticker/document + п176:
-    video/animation/video_note) — перенос дословный из
+    """Вид send_media-запроса (photo/voice/sticker/document/audio +
+    п176: video/animation/video_note) — перенос дословный из
     _agent_send_media."""
     if sub == 'send-photo':
         return 'photo'
@@ -522,14 +522,15 @@ def _send_media_kind(sub, src, is_user, mtype):
                 'укажи file_id или путь к .webp-файлу')
         return 'sticker'
     # send-file
-    if mtype == 'audio':
-        return 'voice'
     if mtype in (None, '', 'doc', 'document'):
         return 'document'
+    # п177 (решение владельца 2026-12-30): --type audio → честный
+    # kind audio (музыкальный трек sendAudio); ранее был обходной
+    # путь: audio → voice (голосовые доступны через send-voice)
+    if mtype == 'audio':
+        return 'audio'
     # п176 (решение владельца 2026-12-30, вариант A): новые типы
-    # из п175 — kind совпадает со значением --type; --type audio
-    # сохраняет текущее поведение (→ voice; перевод на настоящее
-    # аудио sendAudio — на решение владельца, не меняли)
+    # из п175 — kind совпадает со значением --type
     if mtype in ('video', 'animation', 'video_note'):
         return mtype
     raise CommandError(

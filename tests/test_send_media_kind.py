@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
 """Юнит-тесты _send_media_kind (п176: agent send-file --type —
-новые типы медиа из п175; решение владельца 2026-12-30, вариант A).
+новые типы медиа из п175; решение владельца 2026-12-30, вариант A;
+п177: --type audio → честный kind audio/sendAudio).
 
 Проверяет маппинг субкоманда/--type → kind send_media:
-существующие (photo/voice/sticker/document; audio → voice —
-текущее поведение сохранено, перевод на настоящее аудио
-sendAudio — на решение владельца), п176 (video/animation/
-video_note — kind совпадает со значением --type); неизвестный
-тип — CommandError с полным списком; стикер — проверка
-источника (локальный файл; эмодзи — отказ; user-режим —
-только файл).
+существующие (photo/voice/sticker/document; п177: audio →
+audio — музыкальный трек, голосовые доступны через send-voice),
+п176 (video/animation/video_note — kind совпадает со значением
+--type); неизвестный тип — CommandError с полным списком;
+стикер — проверка источника (локальный файл; эмодзи — отказ;
+user-режим — только файл).
 
 Запуск: python test_send_media_kind.py (cwd не важен).
 """
@@ -66,8 +66,8 @@ except CommandError as e:
 for m in (None, '', 'doc', 'document'):
     check(f'send-file --type {m!r} → document',
           _send_media_kind('send-file', 'x.bin', False, m) == 'document')
-check('send-file --type audio → voice (текущее поведение сохранено)',
-      _send_media_kind('send-file', 'a.mp3', False, 'audio') == 'voice')
+check('send-file --type audio → audio (п177: честный sendAudio)',
+      _send_media_kind('send-file', 'a.mp3', False, 'audio') == 'audio')
 
 # 3. п176: новые --type — kind совпадает со значением
 for m in ('video', 'animation', 'video_note'):
