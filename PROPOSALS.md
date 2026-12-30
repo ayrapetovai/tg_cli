@@ -9520,7 +9520,7 @@ commands_send, repl — 10.00/10; agentd — только существующи
 C0302 1033→1045 и R0901, п143). Полная регрессия 78/78 зелёная.
 Версия 1.48.344 → 1.48.345.
 
-## п185. REPL user-режим — тонкий клиент демона: карта маппинга и план доработок (2026-12-30; план — не начата)
+## п185. REPL user-режим — тонкий клиент демона: карта маппинга и план доработок (2026-12-30; план — не начата; v2 — passthrough-схема user_call, решение 1 закрыто)
 
 Источник: инцидент 2026-12-30 — владелец в REPL user-режиме при живом
 демоне (pid 10964, user_login connected) выполнил `updates`:
@@ -9566,130 +9566,168 @@ commands_user.py:460-464), user login (локальный auth-флоу).
   своего подключения; демон должен быть остановлен — гейт п182
   сохраняется).
 
-### Архитектура (целевая)
+### Архитектура (целевая) — passthrough-схема (решение 1, 2026-12-30)
 
-Новый модуль `user_api_daemon.py` — `DaemonUserApi`: прокси,
-реализующий интерфейс UserApi; методы форвардят в op демона через
-agentd.client_call; ошибки демона ({'ok': False, 'error'}) →
-UserApiError/TelegramError с понятным текстом. Маршрутизация в
-Context._make_user_api (commands_core.py): демон жив И user_login
-connected → DaemonUserApi; иначе локальный UserApi (нынешнее
-поведение — автономность п182 сохраняется; проверка — refinement
-хелпера п182 _daemon_holds_user_session: состояние клиента именно
-connected, не enabled).
+Решение владельца 2026-12-30 (точка 1): фолбэк на локальный UserApi —
+да, но функционал для работы с telegram должен быть максимально
+унифицирован — один и тот же код на обоих путях. Причина отказа от
+пословного маппинга на существующие op: op — обёртки демона со своей
+семантикой (op_send — маршрутизация зоны _send_route, md-конвертация,
+аудит sent_log, свои схемы параметров) — одна и та же команда вела бы
+себя по-разному через демона и через фолбэк. Решение: **одна тонкая
+транспортная op `user_call`** (passthrough):
 
-### Карта маппинга: метод UserApi → op демона
+- **Сторона демона**: op `user_call` {method, args, kwargs} —
+  whitelist методов (публичный интерфейс UserApi; валидация имени
+  alnum+_ — паттерн диспетчера op); выполнение на существующем
+  UserApi демона (self._user.user_api — agentd.py:412, тот же класс,
+  что у локального REPL); потокобезопасность — _LoopThread.submit
+  сериализует вызовы в loop-поток (user_api_base.py:64-67);
+  результат — JSON (UserApi — фасад «в стиле Bot API», возвращает
+  словари); ошибка → {'error': текст} → прокси поднимает
+  UserApiError/TelegramError с понятным текстом.
+- **Аудит send_* (решение владельца 2026-12-30, точка б)**: send_*
+  методы логируются внутри user_call (хук sent_log + chat_history —
+  аудит демона; user-отправки REPL видны в agent sent/history).
+- **Сторона клиента**: `DaemonUserApi` (новый модуль
+  user_api_daemon.py) — прокси с __getattr__-автофорвардингом:
+  любой вызов → user_call-RPC (без кода на метод). Whitelist
+  совместим с существующими hasattr-стражами: read_notify/
+  get_user_profile_photos вне whitelist → hasattr = False →
+  chatting/userphoto ведут себя как сейчас.
+- **Маршрутизация** в Context._make_user_api (commands_core.py):
+  демон жив И user_login connected → DaemonUserApi; иначе локальный
+  UserApi (нынешнее поведение — автономность п182 сохраняется;
+  проверка — refinement хелпера п182 _daemon_holds_user_session:
+  состояние клиента именно connected, не enabled).
+- **Унификация**: одна и та же команда → один и тот же код UserApi
+  (экземпляр демона при живом демоне; экземпляр REPL при фолбэке);
+  семантика идентична на обоих путях → фолбэк прозрачен.
 
-Легенда: ✓ — оп существует; ✗ — пробел (нужен новый op);
-~ — частично/решение; n/a — неприменимо в user-зоне.
+### Интерфейс → транспорт (whitelist user_call)
 
-| Метод UserApi | Op демона | Потребитель REPL |
+Легенда: ✓ — через user_call (тот же код UserApi, что у фолбэка);
+✗ — через RPC нельзя (отдельный механизм); прокси — семантика
+прокси.
+
+| Метод UserApi | Транспорт | Потребитель REPL / нюансы |
 |---|---|---|
-| send_message(chat, text, reply_to, silent, **extra) | ✓ op_send (_send_route, kwargs, md-конвертация, sent_log) | send, reply, chatting |
-| forward_message(from, to, mid) | ✓ op_forward | forward |
-| copy_message(from, to, mid) | ✓ op_forward (флаг copy — agentd_ops_send.py:267) | — |
-| edit_message_text / edit_message_caption | ✓ op_edit | edit, chatting (/edit) |
-| delete_message | ✓ op_delete | delete, chatting (/delete) |
-| set_message_reaction | ✓ op_react | chatting (/react) |
-| pin_chat_message / unpin_chat_message | ✓ op_pin / op_unpin | pin / unpin |
-| get_chat | ✓ op_chat_info | chat, users, chatting (/chat) |
-| get_chat_about / get_chat_member_count / list_chat_members | ✓ op_chat_info / op_chat_members | chatting (/members) |
-| send_chat_action | ✓ op_typing (п172) | typing |
-| get_dialogs | ✓ op_chats (+ синк реестра п184) | — (chats читает реестр) |
-| get_contacts | ✓ op_contacts | — |
-| send_photo/document/voice/sticker/video/audio/animation/video_note | ✓ op_send_media | — (медиа-отправки в REPL нет) |
-| send_poll / poll_results | ✓ op_send_poll / op_poll_results | — |
-| schedule_message | ✓ op_schedule | — |
-| download_message / download_file | ✓ op_download (chat+mid или file_id) | file |
-| get_me / get_me_quiet | ~ op_status (user_login.user) ИЛИ новый малый op | whoami (user-режим) |
-| get_updates(offset, timeout, limit) | ✗ кольцо user-событий (новый op) | updates, watch, chatting |
-| leave_chat | ✗ новый op (бэклог C) | leave |
-| export_history (серверный) | ✗ пробел: op_export_records — локальные записи; новый op ИЛИ деградация | agent export (user-режим) |
-| read_notify (атрибут-колбэк) | ✗ push-канала нет — решение (пропуск с пометкой) | chatting (отметки «прочитано») |
+| send_message + все send_* (photo/document/voice/sticker/video/audio/animation/video_note) | ✓ user_call + аудит send_* (решение б) | send, reply, chatting |
+| forward_message / copy_message | ✓ user_call | forward |
+| edit_message_text / edit_message_caption | ✓ user_call | edit, chatting (/edit) |
+| delete_message | ✓ user_call | delete, chatting (/delete) |
+| set_message_reaction | ✓ user_call | chatting (/react) |
+| pin_chat_message / unpin_chat_message | ✓ user_call | pin / unpin |
+| get_chat / get_chat_about / get_chat_member_count / list_chat_members | ✓ user_call | chat, users, chatting (/chat, /members) |
+| send_chat_action | ✓ user_call | typing |
+| get_dialogs / get_contacts | ✓ user_call | — (chats читает реестр) |
+| send_poll / poll_results / schedule_message | ✓ user_call | — |
+| download_message / download_file | ✓ user_call — нюанс: файл качается на ФС демона (тот же хост); dest_dir — абсолютный путь (относительный — ловушка cwd демона); результат (path, info) — конвенция сериализации | file |
+| get_me / get_me_quiet | ✓ user_call | whoami (user-режим) |
+| leave_chat / export_history | ✓ user_call — записи в whitelist, отдельных op не нужно (старые пробелы 2-3 закрыты); export_history — per-call timeout (долгий метод, 60с+; нюанс: socket timeout 30с — agentd.py:1010) | leave / agent export |
+| get_updates / drain_queue | ✗ через user_call нельзя: REPL, читая очередь демона по RPC, украл бы события у дренажа (ломается зеркало истории). Поток отдельно: кольцо хендлеров + op user_events (п185.2) | updates, watch, chatting |
+| read_notify / throttle-атрибуты | ✗ RPC колбэки/политику не перенесёт: read_notify — пропуск (точка 3 — открыта); throttle — политика демона (те же значения конфига) | chatting |
+| connect / close / is_authorized | прокси-семантика: живость демона / no-op / состояние user-клиента | — |
 | set_my_commands | n/a (меню бота — ответственность демона) | — |
-| resolve_forward / drain_queue | n/a (внутренние демону) | — |
-| connect / close / is_authorized | n/a (жизненный цикл прокси = проверка живости демона) | — |
+| resolve_forward / внутренние (_tl_call и пр.) | вне whitelist (внутренности демона) | — |
 | get_user_profile_photos | не в UserApi (hasattr-страж — userphoto бот-only, ошибка сохраняется) | userphoto |
 
-### Пробелы (новые op на стороне демона)
+### Пробелы (новое на стороне демона)
 
-1. **Кольцо user-событий** (главный пробел, фаза 2): вторая копия
+1. **op user_call + whitelist + аудит send_*** (п185.1) — ядро
+   passthrough-схемы.
+2. **Кольцо user-событий** (главный пробел, п185.2): вторая копия
    событий в deque (maxlen — прецедент RAW_RING/op_tail), наполняется
    ХЕНДЛЕРАМИ (реальное время; не дренажом — дренаж потребляет
    очередь в зеркало истории). Формат как в очереди: {'update_id':
    локальный seq, 'date', kind: payload}. Новый op `user_events`
    {limit?, after? (seq), timeout?} — события после seq; прокси
-   get_updates маппит offset→after. Решение: блокирующий timeout vs
-   опрос (рекомендация — короткий timeout, как нынешний
-   get_updates: отзывчивый Ctrl+C у watch).
-2. **leave_chat** (фаза 3): op на user-клиенте демона (метод
-   UserApi.leave_chat существует — user_api.py:339). Простой.
-3. **export_history** (фаза 3, решение владельца): серверная
-   выгрузка через UserApi демона (user_api_media.py:390 существует)
-   = новый op; ИЛИ деградация в user-режиме честной ошибкой
-   (предложение остановить демона). Рекомендация — op.
-4. **read_notify для chatting** (фаза 2, решение): push-канала нет —
+   get_updates маппит offset→after. Решение (точка 4 — открыта):
+   блокирующий timeout vs опрос (рекомендация — короткий timeout,
+   как нынешний get_updates: отзывчивый Ctrl+C у watch).
+3. **read_notify для chatting** (точка 3 — открыта): push-канала нет —
    отметки «прочитано» через демона без опроса невозможны;
    рекомендация — пропуск с честной пометкой в выводе chatting.
 
+Старые пробелы (op leave_chat, op export_history, op get_me,
+copy_message→op_forward) закрыты passthrough-схемой: это записи в
+whitelist, отдельные op не нужны.
+
 ### Фазы реализации (каждая — повышение версии, pylint, регрессия, запись PROPOSALS, коммит)
 
-- **п185.1 — каркас маршрутизации + пишущие op** (ядро): DaemonUserApi
-  (send-семейство, edit/delete/react/pin/unpin, get_chat-семейство,
-  typing, download, chats/contacts/members, медиа, poll, schedule);
-  маршрутизация в _make_user_api; маппинг ошибок (SessionNotRunning →
+- **п185.1 — ядро passthrough** (ядро): op user_call (whitelist +
+  аудит send_* — решение б) + DaemonUserApi (__getattr__-автофординг)
+  + маршрутизация в _make_user_api + фолбэк (решение 1: локальный
+  UserApi при мёртвом демоне) + маппинг ошибок (SessionNotRunning →
   UserApiError с понятным текстом); сохранение hasattr-стражей
-  (userphoto, agent export, read_notify). Тесты: метод→вызов op
-  (фейковый client_call), маршрутизация (жив/мертв демон, user
-  connected/disabled), ошибки. Итог: send/reply/forward/edit/delete/
-  pin/unpin/chat/typing/file работают через демона при живом.
+  (userphoto, agent export, read_notify). Тесты: whitelist ⊆
+  публичные методы (страж), метод→user_call (фейковый client_call),
+  маршрутизация (жив/мертв демон, user connected/disabled), аудит
+  send_*, ошибки. Итог: REPL user-режим = тонкий клиент демона при
+  живом, прозрачный фолбэк при мёртвом.
 - **п185.2 — поток user-событий**: кольцо в демоне (наполнение
   хендлерами) + op user_events + прокси get_updates → updates/watch/
   chatting при живом демоне (чинит инцидент 2026-12-30). read_notify
-  — по решению. Тесты: кольцо (maxlen, seq), op (after/limit/timeout),
-  прокси get_updates, updates/watch через прокси.
-- **п185.3 — закрытие пробелов**: op leave_chat, export_history (op
-  или деградация — по решению), get_me (op_status или малый op),
-  copy_message→op_forward. Тесты на каждый op.
+  — по решению (точка 3). Тесты: кольцо (maxlen, seq), op
+  (after/limit/timeout), прокси get_updates, updates/watch через
+  прокси.
+- **п185.3 — нюансы** (фаза упрощена — passthrough вобрал старый
+  п185.3): пути download (dest_dir абсолютный — валидация + доки),
+  per-call timeout для долгих методов (export_history; нюанс:
+  socket timeout 30с — agentd.py:1010, для долгих op поднять),
+  конвенция сериализации результата (path, info). Тесты по пунктам.
 - **п185.4 — политика и переработка п182**: фолбэк при смерти демона
-  в сессии REPL (рекомендация — прозрачный переключ на локальный
-  UserApi с уведомлением: сессия освобождается после смерти демона);
-  гард п182 (предупреждение run_repl + `user on`) — при активной
-  маршрутизации становится неактуальным → информационная строка
-  «user-режим: маршрутизация через демона»; throttle/анти-flood —
-  политика демона (те же значения конфига), клиентская при
-  маршрутизации неактивна; доки: USER_ASISTANCE.md, help-тексты.
+  в сессии REPL (прозрачный переключ на локальный UserApi с
+  уведомлением: сессия освобождается после смерти демона); гард п182
+  (предупреждение run_repl + `user on`) — при активной маршрутизации
+  становится неактуальным → информационная строка «user-режим:
+  маршрутизация через демона»; throttle/анти-flood — политика демона
+  (те же значения конфига), клиентская при маршрутизации неактивна;
+  доки: USER_ASISTANCE.md, help-тексты.
 
-### Решения владельца (до старта п185.1)
+### Решения владельца
 
-1. Фолбэк при мёртвом/уснувшем демоне: локальный UserApi
-   (рекомендация — сохраняет автономность) ИЛИ честная ошибка.
-2. export_history: новый op (рекомендация) ИЛИ деградация.
-3. read_notify в chatting через демона: пропуск с пометкой
-   (рекомендация — push-канала нет).
-4. Кольцо событий: op с блокирующим timeout (рекомендация —
-   отзывчивость watch) ИЛИ чистый опрос.
-5. Bot-режим: оставить прямым (рекомендация — stateless, без
-   конфликтов) ИЛИ маршрутизировать через демона тоже.
+- **1. Фолбэк — ЗАКРЫТО (2026-12-30)**: фолбэк на локальный UserApi —
+  да; унификация — passthrough-схема user_call (один и тот же код
+  UserApi на обоих путях; условие владельца: «функционал для работы
+  с telegram должен быть максимально унифицирован — использовать
+  один и тот же код»).
+- **Аудит send_* — ЗАКРЫТО (2026-12-30, точка б)**: да — логирование
+  внутри user_call (хук sent_log + chat_history).
+- **2. export_history — ЗАКРЫТО passthrough-схемой (2026-12-30)**:
+  метод идёт через user_call (запись в whitelist), отдельный op не
+  нужен; остался нюанс per-call timeout (долгий метод; п185.3).
+- **3. read_notify в chatting — ОТКРЫТА**: рекомендация — пропуск
+  с пометкой (push-канала нет).
+- **4. Кольцо событий: timeout vs опрос — ОТКРЫТА** (п185.2):
+  рекомендация — блокирующий timeout (отзывчивость watch).
+- **5. Bot-режим — ОТКРЫТ**: рекомендация — оставить прямым
+  (stateless, без конфликтов).
 
 ### Риски и нюансы
 
-- **md-конвертация**: op_send применяет _md_text/_md_kwargs
-  (конвертация на стороне демона) — форматирование текста в REPL
-  через прокси может отличаться от прямого вызова UserApi; проверить
-  в п185.1.
-- **Гейтинг демона**: op имеют собственные стражи (кнопки — только
-  бот и пр.) — REPL их наследует; в user-зоне это правильно
-  (единая безопасность).
-- **Аудит-бонус**: отправка через op → sent_log + chat_history
-  (аудит демона) — user-отправки REPL становятся видны в agent
-  sent/history (сейчас не видны).
+- **Сопровождение whitelist**: при расширении интерфейса UserApi —
+  обновлять список (страж-тест: whitelist ⊆ публичные методы).
+- **Старые риски md-конвертации и гейтинга op исчезли**: passthrough
+  минует op-обёртки (_send_route, _md_text/_md_kwargs, стражи op) —
+  user_call вызывает UserApi напрямую: семантика идентична на обоих
+  путях (в этом смысл унификации). Безопасность: сокет и так под
+  auth-токеном; whitelist не даёт дёргать внутренние методы демона
+  (connect/close/_tl_call — вне списка).
+- **Аудит send_* (решение б)**: логирование внутри user_call —
+  проверить формат записей (поле chat) для аудита демона
+  (sent_log/chat_history): user-отправки REPL должны быть видны в
+  agent sent/history наравне с харнес-отправками.
 - **Живость демона**: вызов прокси при умершем демоне —
-  SessionNotRunning → фолбэк фазы п185.4.
-- **Латентность**: socket round-trip на вызов (~мс, localhost) —
+  SessionNotRunning → фолбэк (решение 1; прозрачный переключ —
+  фаза п185.4).
+- **Латентность**: +1 socket round-trip на вызов (~мс, localhost) —
   приемлемо для интерактивных команд; chatting-receiver (луп
   get_updates timeout=2) — нагрузка на демона сопоставима с нынешним
   дренажом.
+- **Долгие методы**: export_history — per-call timeout; нюанс:
+  socket timeout соединения 30с (agentd.py:1010) — для долгих op
+  поднять (п185.3).
 - **Гонки сессии исчезают по построению**: при маршрутизации REPL не
   открывает свой UserApi — конфликт владения user.session невозможен
   (пока демон жив и connected).
