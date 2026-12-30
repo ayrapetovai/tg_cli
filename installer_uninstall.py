@@ -22,6 +22,7 @@ if str(REPO_DIR) not in sys.path:
 from tg_cli import __version__, agentd, security  # noqa: E402  # pylint: disable=wrong-import-position
 from tg_cli.commands import CommandError  # noqa: E402  # pylint: disable=wrong-import-position
 from tg_cli.config import Config  # pylint: disable=wrong-import-position
+from tg_cli.fs_util import dir_size  # pylint: disable=wrong-import-position
 
 
 
@@ -90,18 +91,6 @@ def daemon_status(config_dir):
         return True, f'проверка дала неожиданный ответ ({e}) — консервативно жив'
 
 
-def _dir_size(path):
-    """Суммарный размер файлов каталога (рекурсивно)."""
-    total = 0
-    for root, _dirs, files in os.walk(path):
-        for f in files:
-            try:
-                total += (Path(root) / f).stat().st_size
-            except OSError:
-                pass
-    return total
-
-
 def _uninstall_config_targets(config_dir):
     """Runtime-цели каталога конфига (перенос дословный из
     collect_uninstall_targets): runtime-файлы (glob'ы) + каталоги
@@ -119,7 +108,7 @@ def _uninstall_config_targets(config_dir):
         for name in RUNTIME_DIRS:
             d = config_dir / name
             if d.is_dir():
-                targets.append((d, _dir_size(d), 'dir'))
+                targets.append((d, dir_size(d), 'dir'))
     return targets
 
 
@@ -135,7 +124,7 @@ def _uninstall_repo_targets(repo_dir):
                     continue  # .git, .venv и прочее — не наше
                 if d == '__pycache__':
                     p = Path(root) / d
-                    targets.append((p, _dir_size(p), 'dir'))
+                    targets.append((p, dir_size(p), 'dir'))
                 else:
                     keep.append(d)
             dirs[:] = keep

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .engines import (marker_path, models_dir, module_available, pip_install,
                       read_marker, write_marker)
+from .fs_util import dir_size
 
 ENGINE_PIP = 'faster-whisper'
 DEFAULT_MODEL = 'small'
@@ -300,18 +301,6 @@ def _model_dirs(config):
     return [p for p in d.iterdir() if p.is_dir()]
 
 
-def _dir_size(path):
-    """Суммарный размер каталога в байтах (ошибки доступа пропускаем)."""
-    total = 0
-    for p in Path(path).rglob('*'):
-        if p.is_file():
-            try:
-                total += p.stat().st_size
-            except OSError:
-                pass
-    return total
-
-
 def remove(config, model=None, notify=None):
     """Удалить модель(ли) — антипод setup.
 
@@ -327,7 +316,7 @@ def remove(config, model=None, notify=None):
     freed = 0
     removed = []
     for p in targets:
-        freed += _dir_size(p)
+        freed += dir_size(p)
         shutil.rmtree(p, ignore_errors=True)
         removed.append(p.name)
     _WM_CACHE.clear()          # сбросить кэш загруженных моделей процесса
