@@ -1,14 +1,17 @@
 """UserApiMediaMixin — медиа (отправка/скачивание),
-результаты опросов, экспорт истории, меню команд, очередь
-апдейтов.
+опросы (создание п180/результаты), экспорт истории, меню
+команд, очередь апдейтов.
 
 Перенос дословно из user_api.py (п152, C0302 — размер
 модуля); ре-экспорт через фасад user_api.py."""
 import os
 import queue
+import random
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
-from .api import MediaOpts
+from .api import MediaOpts, PollConfig, PollExtra
 from .user_api_base import (UserApiError, _telethon, _tl_text,
                             message_to_dict)
 
@@ -33,7 +36,8 @@ def _poll_diag(resp, mid):
 
 
 class UserApiMediaMixin:
-    """Медиа (отправка/скачивание), результаты опросов, экспорт истории, меню команд, очередь апдейтов.
+    """Медиа (отправка/скачивание), опросы (создание п180,
+    результаты), экспорт истории, меню команд, очередь апдейтов.
 
     Перенос из UserApi (R0904 — п150)."""
 
@@ -136,6 +140,128 @@ class UserApiMediaMixin:
         if data is None:
             raise UserApiError('В сообщении нет медиа для скачивания')
         return data
+
+    def send_poll(self, chat_id, question, options, poll=None,
+                  extra=None):
+        """send_poll: нативный опрос от аккаунта (MTProto, п180).
+
+        Рецепт (проверен живьём 2026-12-30, п180): messages.
+        sendMedia + inputMediaPoll, Poll(id=0, hash=0) — сервер
+        трактует нулевые id/hash как «создать новый» и сам
+        присваивает настоящие poll_id/hash (вывод schema-анализа
+        «Poll требует id/hash — создание невозможно» опровергнут
+        живьём; v2-гипотеза п138 была права). PollAnswer.option —
+        UTF-8 байты текста варианта (конвенция подтверждена
+        PollAnswerVoters.option в poll_results — голоса
+        сопоставляются по байтам опции). Маппинг параметров Bot
+        API (PollConfig/PollExtra): is_anonymous=False →
+        public_voters, quiz/multiple/shuffle/hide_results → флаги
+        Poll, open_period → close_period, close_date (epoch) →
+        close_date (datetime UTC), correct_option_ids →
+        InputMediaPoll.correct_answers, explanation → solution,
+        reply_to → InputReplyToMessage, silent → флаг
+        SendMediaRequest. allows_revoting: только False
+        гарантирован (revoting_disabled=True); True/None —
+        дефолт сервера (Telethon не ставит флаг со значением
+        False). description — не применяется: у MTProto Poll нет
+        поля описания (только бот-режим). Квитанция: {message_id,
+        date, chat}; message_id — из ответа (семейство Updates:
+        updates[].message / id самого UpdateShortMessage),
+        фолбэк — скан свежих сообщений (маркер вопроса); не
+        найден — None (опрос уже создан, квитанция честна)."""
+        _, _, functions, types, _ = _telethon()
+        cfg = poll or PollConfig()
+        ext = extra or PollExtra()
+        entity = self._entity(chat_id)
+        self._throttle()
+        mt_poll = types.Poll(
+            id=0, question=types.TextWithEntities(str(question), []),
+            answers=[types.PollAnswer(
+                text=types.TextWithEntities(str(o), []),
+                option=str(o).encode('utf-8')) for o in options],
+            hash=0,
+            public_voters=None if cfg.is_anonymous else True,
+            multiple_choice=cfg.multiple or None,
+            quiz=cfg.quiz or None,
+            shuffle_answers=cfg.shuffle or None,
+            hide_results_until_close=cfg.hide_results or None,
+            revoting_disabled=None if cfg.revote is None
+            else not cfg.revote,
+            close_period=ext.open_period or None,
+            close_date=self._poll_close_date(ext.close_date))
+        req = functions.messages.SendMediaRequest(
+            peer=entity,
+            media=types.InputMediaPoll(
+                poll=mt_poll,
+                correct_answers=list(cfg.correct_option_ids)
+                if cfg.correct_option_ids else None,
+                solution=ext.explanation or None),
+            message='',
+            silent=ext.silent or None,
+            reply_to=types.InputReplyToMessage(
+                reply_to_msg_id=int(ext.reply_to))
+            if ext.reply_to else None,
+            random_id=random.getrandbits(63))
+        resp = self._tl_call(lambda: self._rt.client(req),
+                             timeout=self._cfg.timeout * 4,
+                             retry_on_flood=True)
+        mid = self._poll_resp_msg_id(resp)
+        if mid is None:
+            mid = self._poll_scan_msg_id(entity, str(question))
+        return {'message_id': mid, 'date': int(time.time()),
+                'chat': {'id': chat_id}}
+
+    @staticmethod
+    def _poll_close_date(epoch):
+        """epoch-секунды → datetime (UTC) для Poll.close_date
+        (Telethon сериализует datetime; tz=utc явный — naive он
+        всё равно считает UTC). None/0 — не задано."""
+        if not epoch:
+            return None
+        return datetime.fromtimestamp(int(epoch), tz=timezone.utc)
+
+    def _poll_resp_msg_id(self, resp):
+        """message_id созданного сообщения в ответе sendMedia
+        (семейство Updates): сообщение приезжает в updates[].
+        message (UpdateNewMessage/UpdateEditMessage/...); у
+        UpdateShortMessage/UpdateShortChatMessage .id — id
+        сообщения самого апдейта (их .message — строка текста).
+        None — в ответе не нашли (фолбэк — _poll_scan_msg_id)."""
+        _, _, _, types, _ = _telethon()
+        for u in (getattr(resp, 'updates', None) or []):
+            m = getattr(u, 'message', None)
+            if m is not None and not isinstance(m, str):
+                mid = getattr(m, 'id', None)
+                if mid:
+                    return int(mid)
+            if isinstance(u, (types.UpdateShortMessage,
+                              types.UpdateShortChatMessage)):
+                mid = getattr(u, 'id', None)
+                if mid:
+                    return int(mid)
+        return None
+
+    def _poll_scan_msg_id(self, entity, question):
+        """Фолбэк: в ответе сообщения не было — скан свежих
+        сообщений чата (limit 10, новые первыми): опрос с нашим
+        вопросом (создан только что — наверху ленты; эмпирика
+        п180: ответ sendMedia может не нести сообщение). None —
+        не найден (квитанция честна: message_id=None)."""
+        try:
+            msgs = self._tl_call(lambda: self._rt.client.get_messages(
+                entity, limit=10))
+        except UserApiError:
+            return None
+        for m in (msgs or []):
+            media = getattr(m, 'media', None)
+            pl = getattr(media, 'poll', None) \
+                if media is not None else None
+            if pl is not None and _tl_text(
+                    getattr(pl, 'question', None)) == question:
+                mid = getattr(m, 'id', None)
+                if mid:
+                    return int(mid)
+        return None
 
     def poll_results(self, chat_id, message_id):
         """Результаты опроса через аккаунт (MTProto GetPollResults) — п138.

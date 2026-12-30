@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Юнит-тесты нативных опросов (п138, PROPOSALS.md): Bot API sendPoll —
-создание опроса (бот финален, как кнопки п119; от аккаунта владельца —
-v2, не реализовано); результаты — через аккаунт владельца в dual-
-режиме (Bot API голоса боту не доставляет): user_api.poll_results
+"""Юнит-тесты нативных опросов (п138/п180, PROPOSALS.md): создание —
+dual-маршрутизация (п180: отправитель выбирает демон по чату —
+бот-зона → Bot API sendPoll, зона аккаунта → user_api.send_poll
+через MTProto sendMedia+inputMediaPoll, Poll(id=0, hash=0) —
+сервер присваивает poll_id/hash сам); результаты — через аккаунт
+владельца (Bot API голоса боту не доставляет): user_api.poll_results
 (get_messages → Poll.hash → GetPollResultsRequest → PollResults).
 
 Слой за слоем:
@@ -19,11 +21,20 @@ v2, не реализовано); результаты — через аккау
    (legacy correct_option — одиночный индекс), open_period 5–
    2628000, close_date от-now 5..2628000, open_period/close_date
    не вместе, explanation ≤200 только с quiz, description ≤1024),
-   опрос — только от бота (параметр account убран, п165),
-   @username/+телефон — бот не адресует; журнал исходящих origin=poll,
-   media=poll. op_poll_results — аккаунт не подключён — честная
+   п180: dual-маршрутизация (_send_route по чату: бот-зона / зона
+   аккаунта / auto-фолбэк как у op_send_media), аккаунт не
+   подключён — честная ошибка; description от аккаунта — note в
+   квитанции; журнал исходящих origin=poll, media=poll, account по
+   маршруту. op_poll_results — аккаунт не подключён — честная
    ошибка; иначе passthrough user_api.poll_results.
-3. user_api.poll_results: разбор ответа GetPollResults — семейство
+3. user_api.send_poll (п180): сборка запроса — Poll(id=0, hash=0),
+   PollAnswer.option — UTF-8 байты текста, маппинг флагов Bot API
+   (quiz/multiple/shuffle/hide/revote/close_period/close_date
+   epoch→datetime/public_voters), correct_answers/solution,
+   reply_to → InputReplyToMessage, silent; message_id квитанции —
+   из ответа (updates[].message / id UpdateShortMessage), фолбэк —
+   скан свежих сообщений (маркер вопроса), не найден — None.
+   user_api.poll_results: разбор ответа GetPollResults — семейство
    Updates НЕ имеет вектора messages, сообщение приезжает в
    updates[].message (UpdateNewMessage/...); фолбэк: в ответе
    сообщения нет — повторный fetch (сервер мог прикрепить results
@@ -35,17 +46,19 @@ v2, не реализовано); результаты — через аккау
    владельца) в именах/алиасах (survey→send_poll,
    survey_results→poll_results)/схемах; survey — доставочный тул
    (_DELIVERY_TOOLS, _TURN_SUMMARY_DELIVERY, гейт подтверждения п95
-   с превью «вопрос + варианты», алиас-резолвинг вызова); chat по
-   умолчанию — текущий чат хода (п68/п70); промпт админа ведёт к
-   survey (когда опрос, когда кнопки, голоса не приходят — итоги
-   через survey_results); закрытие опроса (п139): «закрой» =
-   сначала survey_results (итоги), потом delete, честная
-   семантика; SENT_ORIGINS/BATCH_OPS — poll/send_poll/poll_results.
+   с превью «вопрос + варианты», алиас-резолвинг вызова); п180:
+   пометка аккаунта карточки подтверждения — маршрутизация как у
+   send (не «от бота» захардкожено); chat по умолчанию — текущий
+   чат хода (п68/п70); промпт админа ведёт к survey (когда опрос,
+   когда кнопки, голоса не приходят — итоги через survey_results);
+   закрытие опроса (п139): «закрой» = сначала survey_results (итоги),
+   потом delete, честная семантика; SENT_ORIGINS/BATCH_OPS —
+   poll/send_poll/poll_results.
 5. CLI: agent send-poll — парсинг (--options через «|», --public,
    --quiz/--correct N[,N] — п140 массив через запятую, --period,
    --close, --reply-to, --silent, --multi, --revote, --shuffle,
    --hide-results, --explanation, --description), валидация до
-   отправки, сокет-команда send_poll, квитанция.
+   отправки, сокет-команда send_poll, квитанция (п180: account).
 
 Стабы: CaptureApi, FakeAPI, FakeDaemon, SimpleNamespace-клиент
 Telethon. Запуск: python test_send_poll.py (cwd не важен).
@@ -59,6 +72,7 @@ import tempfile
 import threading
 import time
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -70,7 +84,7 @@ os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 from tg_cli import agentd  # noqa: E402
 from tg_cli import user_api  # noqa: E402
 from tg_cli.api import (MockApi, PollConfig, PollExtra,  # noqa: E402
-                        TelegramApi)
+                        TelegramApi, TelegramError)
 from tg_cli.commands import CommandError, _agent_send_poll  # noqa: E402
 from tg_cli.config import Config  # noqa: E402
 from tg_cli.agentd_ops import OpsMixin  # noqa: E402
@@ -81,10 +95,13 @@ from tg_cli.agentd_harness import _TURN_SUMMARY_DELIVERY  # noqa: E402
 from tg_cli.harness import _ADMIN_TOOLS_TAIL, _DELIVERY_TOOLS  # noqa: E402
 from tg_cli import secrets_store  # noqa: E402
 
-# telethon (п77): poll_results строит GetPollResultsRequest — без
+# telethon (п77): poll_results строит GetPollResultsRequest; п180:
+# send_poll строит SendMediaRequest/InputMediaPoll/Poll (ttypes —
+# реальные классы схемы: isinstance в _poll_resp_msg_id) — без
 # Telethon файл пропускается, регрессия не краснеет целиком
 try:
     import telethon  # noqa: F401
+    from telethon.tl import types as ttypes  # noqa: F401
 except ImportError:
     print('SKIP: telethon не установлен — тесты пропущены '
           '(pip install -r requirements-dev.txt)')
@@ -192,7 +209,8 @@ check('MockApi: sendPoll — эхо вопроса/опций (демо живо
 class FakeDaemon(OpsMixin):
     """Голый OpsMixin: состояние демона — вручную (реестр —
     _mark_sent/_log_sent из AgentDaemon, здесь — стабы того же
-    контракта)."""
+    контракта). _run/_store/log — стабы состояния для реальных
+    _send_route/_bot_else_user (п180: маршрутизация опроса)."""
 
     def __init__(self):
         self.api = SimpleNamespace(send_poll=self._send_poll)
@@ -204,6 +222,10 @@ class FakeDaemon(OpsMixin):
         self.user_api = None
         self._user_state = ''
         self._chathistory = None
+        # п180: состояние для _send_route/_bot_else_user
+        self._run = SimpleNamespace(owner_id=None)
+        self._store = SimpleNamespace(_chathistory=None)
+        self.log = SimpleNamespace(info=lambda *a, **k: None)
 
     def _send_poll(self, chat, question, options, poll=None, extra=None):
         self.polls.append((chat, question, options, poll, extra))
@@ -267,7 +289,7 @@ rejects = (
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B' * 101]},
      'слишком длинный'),
     ({'chat': '@user', 'question': 'Q', 'options': ['A', 'B']},
-     'не адресует'),
+     'user-клиент не подключён'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'],
       'quiz': True}, 'correct_option_ids'),
     ({'chat': 1, 'question': 'Q', 'options': ['A', 'B'], 'quiz': True,
@@ -366,6 +388,62 @@ for req in ({'message_id': 2}, {'chat': 1}):
     except CommandError as e:
         check(f'op_poll_results: не указан {list(req)[0]}',
               'не указан' in str(e))
+
+# ---- 2b. op_send_poll: dual-маршрутизация (п180) ------------------------------
+
+# зона аккаунта (@username — Bot API не адресует) → user_api.send_poll
+user_polls = []
+
+
+def _user_send_poll(chat, question, options, poll=None, extra=None):
+    user_polls.append((chat, question, options, poll, extra))
+    return {'message_id': 91, 'date': 3}
+
+
+d.user_api = SimpleNamespace(send_poll=_user_send_poll)
+d._user_state = 'connected'
+r = d.op_send_poll({'chat': '@user', 'question': 'Что выбираем?',
+                    'options': ['A', 'Б'], 'description': 'Описание',
+                    'quiz': True, 'correct_option_ids': [0],
+                    'allows_multiple_answers': True})
+check('op_send_poll (п180): зона аккаунта → user_api.send_poll '
+      '(квитанция account=user)',
+      r['account'] == 'user' and r['message_id'] == 91
+      and r['chat_id'] == '@user' and r['options'] == 2
+      and user_polls and user_polls[0][0] == '@user'
+      and user_polls[0][1] == 'Что выбираем?')
+check('op_send_poll (п180): параметры ушли в user_api (quiz/'
+      'correct/multiple — passthrough PollConfig/PollExtra)',
+      user_polls[0][3].quiz is True
+      and user_polls[0][3].correct_option_ids == [0]
+      and user_polls[0][3].multiple is True
+      and user_polls[0][4].description == 'Описание')
+check('op_send_poll (п180): description от аккаунта — note в '
+      'квитанции (у MTProto-опроса нет поля описания)',
+      'description не применён' in r.get('note', ''))
+check('op_send_poll (п180): журнал — account=user, origin/media poll',
+      d.sent_log[-1]['account'] == 'user'
+      and d.sent_log[-1]['origin'] == 'poll'
+      and d.sent_log[-1]['media'] == 'poll')
+
+# auto-маршрут: бот не может (400) — фолбэк на аккаунт (как op_send)
+d.polls.clear()
+
+
+def _bot_poll_fail(chat, question, options, poll=None, extra=None):
+    raise TelegramError('Bad Request: chat not found', 400)
+
+
+d.api = SimpleNamespace(send_poll=_bot_poll_fail)
+r = d.op_send_poll({'chat': 456, 'question': 'Q?',
+                    'options': ['A', 'Б']})
+check('op_send_poll (п180): auto — бот 400 → фолбэк на аккаунт '
+      '(account=user)',
+      r['account'] == 'user' and r['message_id'] == 91
+      and user_polls[-1][0] == 456)
+check('op_send_poll (п180): description нет — note в квитанции нет',
+      'note' not in r)
+d.api = SimpleNamespace(send_poll=d._send_poll)
 
 # ---- 3. user_api.poll_results: разбор (стабы Telethon) ----------------------
 
@@ -527,6 +605,147 @@ demo = user_api.MockUserApi().poll_results(1, 2)
 check('MockUserApi: poll_results — демо-данные',
       demo['votes'] == [5, 2, 1] and demo['total_voters'] == 8)
 
+# ---- 3b. user_api.send_poll (п180): сборка запроса + message_id -------------
+
+
+class FakeSendClient:
+    """client(request) + get_messages(limit) — стаб send_poll (п180).
+
+    resp — ответ sendMedia; msgs — сообщения для скан-фолбэка."""
+
+    def __init__(self, resp, msgs=None):
+        self._resp = resp
+        self._msgs = msgs
+        self.requests = []
+        self.scans = 0
+
+    def __call__(self, req):
+        self.requests.append(req)
+        return self._resp
+
+    def get_messages(self, entity, limit=None):
+        self.scans += 1
+        return self._msgs if self._msgs is not None else []
+
+
+def make_ua_send(client):
+    """UserApi-стаб для send_poll (п180): _entity/_tl_call/_rt/_cfg/
+    throttle — нулевые (паузы нет, таймаут фиктивный)."""
+    ua = user_api.UserApi.__new__(user_api.UserApi)
+    ua._entity = lambda chat_id: 'ENT'
+    ua._tl_call = lambda fn, **kw: fn()
+    ua._rt = SimpleNamespace(client=client)
+    ua._cfg = SimpleNamespace(timeout=10, notify=None)
+    ua.throttle_min = 0.0
+    ua.throttle_max = 0.0
+    return ua
+
+
+# базовое создание: message_id из updates[].message; рецепт п180
+client_s = FakeSendClient(SimpleNamespace(
+    updates=[SimpleNamespace(message=SimpleNamespace(id=55))]))
+out = make_ua_send(client_s).send_poll(123, 'Что выбираем?',
+                                       ['Да', 'Нет'])
+req = client_s.requests[0]
+check('send_poll (п180): квитанция — message_id из updates[].message',
+      out['message_id'] == 55 and out['chat'] == {'id': 123}
+      and client_s.scans == 0)
+check('send_poll (п180): SendMediaRequest — peer/message пустой/'
+      'random_id',
+      req.peer == 'ENT' and req.message == ''
+      and isinstance(req.random_id, int) and req.random_id > 0
+      and isinstance(req.media, ttypes.InputMediaPoll))
+pl = req.media.poll
+check('send_poll (п180): Poll(id=0, hash=0) — сервер создаёт новый '
+      '(эмпирика п180)',
+      pl.id == 0 and pl.hash == 0)
+check('send_poll (п180): вопрос/варианты — TextWithEntities; '
+      'option — UTF-8 байты текста',
+      pl.question.text == 'Что выбираем?'
+      and [a.text.text for a in pl.answers] == ['Да', 'Нет']
+      and pl.answers[0].option == 'Да'.encode('utf-8')
+      and pl.answers[1].option == 'Нет'.encode('utf-8'))
+check('send_poll (п180): дефолты — флаги не выставлены '
+      '(анонимно/не-викторина/без множественного выбора)',
+      pl.public_voters is None and pl.quiz is None
+      and pl.multiple_choice is None and pl.shuffle_answers is None
+      and pl.hide_results_until_close is None
+      and pl.revoting_disabled is None
+      and pl.close_period is None and pl.close_date is None
+      and req.silent is None and req.reply_to is None
+      and req.media.correct_answers is None
+      and req.media.solution is None)
+
+# полный маппинг флагов Bot API + скан-фолбэк message_id
+q2 = 'Столица?'
+client_s2 = FakeSendClient(SimpleNamespace(updates=[]),
+                           msgs=[SimpleNamespace(
+                               id=77, media=SimpleNamespace(poll=(
+                                   SimpleNamespace(question=(
+                                       SimpleNamespace(text=q2))))))])
+out2 = make_ua_send(client_s2).send_poll(
+    9, q2, ['A', 'Б'],
+    poll=PollConfig(is_anonymous=False, quiz=True,
+                    correct_option_ids=[1], multiple=True,
+                    shuffle=True, hide_results=True, revote=False),
+    extra=PollExtra(open_period=60, reply_to=5, silent=True,
+                    explanation='потому что', description='игнор'))
+req2 = client_s2.requests[0]
+pl2 = req2.media.poll
+check('send_poll (п180): маппинг флагов — public_voters/quiz/'
+      'multiple_choice/shuffle_answers/hide_results_until_close/'
+      'revoting_disabled/close_period',
+      pl2.public_voters is True and pl2.quiz is True
+      and pl2.multiple_choice is True and pl2.shuffle_answers is True
+      and pl2.hide_results_until_close is True
+      and pl2.revoting_disabled is True and pl2.close_period == 60)
+check('send_poll (п180): InputMediaPoll — correct_answers/'
+      'solution (explanation)',
+      req2.media.correct_answers == [1]
+      and req2.media.solution == 'потому что')
+check('send_poll (п180): silent/reply_to — SendMediaRequest '
+      '(InputReplyToMessage)',
+      req2.silent is True and req2.reply_to is not None
+      and req2.reply_to.reply_to_msg_id == 5)
+check('send_poll (п180): message_id — скан-фолбэк (маркер вопроса)',
+      client_s2.scans == 1 and out2['message_id'] == 77)
+
+# close_date: epoch → datetime (UTC) для MTProto Poll
+client_s3 = FakeSendClient(SimpleNamespace(updates=[]))
+make_ua_send(client_s3).send_poll(9, 'Q?', ['A', 'Б'],
+                                  extra=PollExtra(close_date=1700000000))
+pl3 = client_s3.requests[0].media.poll
+check('send_poll (п180): close_date — epoch → datetime (UTC)',
+      pl3.close_date == datetime.fromtimestamp(1700000000,
+                                               tz=timezone.utc))
+
+# UpdateShortMessage: .id — id сообщения самого апдейта
+client_s4 = FakeSendClient(SimpleNamespace(updates=[ttypes.
+                                            UpdateShortMessage(
+                                                id=88, user_id=1,
+                                                message='текст', pts=1,
+                                                pts_count=1,
+                                                date=None)]))
+out4 = make_ua_send(client_s4).send_poll(9, 'Q?', ['A', 'Б'])
+check('send_poll (п180): UpdateShortMessage — message_id = .id '
+      '(скан не нужен)',
+      out4['message_id'] == 88 and client_s4.scans == 0)
+
+# сообщение не найдено нигде — квитанция честна (message_id=None)
+client_s5 = FakeSendClient(SimpleNamespace(updates=[]), msgs=[])
+out5 = make_ua_send(client_s5).send_poll(9, 'Q?', ['A', 'Б'])
+check('send_poll (п180): сообщение не найдено — message_id=None '
+      '(опрос создан, квитанция честна)',
+      out5['message_id'] is None and client_s5.scans == 1)
+
+# демо-режим user API: send_poll
+demo_poll = user_api.MockUserApi().send_poll(1, 'Демо?', ['A', 'Б'])
+check('MockUserApi: send_poll — демо-квитанция (п180)',
+      demo_poll['message_id'] > 0
+      and demo_poll['poll']['question'] == 'Демо?'
+      and [o['text'] for o in demo_poll['poll']['options']]
+      == ['A', 'Б'])
+
 # ---- 4. Харнес: имена/алиасы/схемы/множества/промпт -------------------------
 
 check('HARNESS_TOOL_NAMES: survey/survey_results (имя — решением '
@@ -557,6 +776,10 @@ check('схема survey: options — массив строк; есть quiz/'
 check('схема survey (п140): correct_option_ids — массив целых',
       sv['parameters']['properties']['correct_option_ids']
           ['items']['type'] == 'integer')
+check('схема survey (п180): описание — отправитель выбирает демон '
+      '(маршрутизация по чату), description — только бот-режим',
+      'Отправитель выбирает демон' in sv.get('description', '')
+      and 'только в бот-режиме' in sv.get('description', ''))
 check('схема survey_results: message_id обязателен, chat — опционален',
       svr.get('parameters', {}).get('required') == ['message_id']
       and 'chat' in svr['parameters']['properties'])
@@ -705,6 +928,17 @@ r = d2._harness_confirm_dispatch('survey', {'chat': ADMIN_ID,
 check('гейт: личка админа — освобождение (без уведомления)',
       len(api2.polls) == 1 and not api2.sent)
 
+# п180: пометка аккаунта карточки подтверждения survey — маршрутизация
+# (раньше «от бота» захардкожено): @username — зона аккаунта; чата нет
+# — пометки нет (спрашивать нечего, op донесёт ошибку сам)
+d2, api2 = make_daemon(confirm=False)
+check('карточка подтверждения (п180): survey — пометка аккаунта по '
+      'маршрутизации (_send_route): @username — от аккаунта владельца',
+      d2._confirm_account_line('survey', {'chat': '@user'})
+      == 'от аккаунта владельца')
+check('карточка подтверждения (п180): survey — чата нет — пометки нет',
+      d2._confirm_account_line('survey', {}) is None)
+
 # survey_results — НЕ доставочный (гейт подтверждения не нужен):
 # chat по умолчанию — текущий чат хода (п68/п70), маршрутизация на
 # аккаунт демона
@@ -746,7 +980,7 @@ def run_cli(args):
     def fake_client_call(config, op, params=None, timeout=15.0):
         captured['op'] = op
         captured['params'] = params
-        return {'message_id': 42, 'date': 7,
+        return {'message_id': 42, 'date': 7, 'account': 'bot',
                 'options': len(params.get('options') or [])}
 
     orig = agentd.client_call
@@ -770,9 +1004,9 @@ check('CLI: сокет-команда send_poll (chat/question/options)',
       and capd['params']['options'] == ['A', 'B', 'C']
       and capd['params']['correct_option_ids'] is None
       and capd['params']['allows_multiple_answers'] is False)
-check('CLI: квитанция (message_id/date/options)',
+check('CLI: квитанция (message_id/date/options/account — п180)',
       out['ok'] is True and out['message_id'] == 42
-      and out['options'] == 3)
+      and out['options'] == 3 and out['account'] == 'bot')
 
 capd, out = run_cli(['--options', 'A|B', '--public', '--quiz',
                      '--correct', '1', '77', 'Столица?', '--period',

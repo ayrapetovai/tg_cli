@@ -3634,3 +3634,84 @@ kind audio. Реестр — PROPOSALS.md п177.
   audio с п175; audio подпись принимает);
 - тесты: tests/test_send_media_kind.py (переворот проверки
   audio → audio).
+
+
+## п180: опросы от аккаунта — dual-маршрутизация survey (2026-12-30, v1.48.341)
+
+Источник: запись п138 (v2-гипотеза: «отправка опроса от имени
+аккаунта — sendMedia + InputMediaPoll»). Schema-анализ Telethon
+1.46 дал ложный вывод «нереализуемо» (Poll требует id/hash —
+якобы только для пересылки); владелец 2026-12-30: «Проверь
+имперически, вариант 2». РЕЗУЛЬТАТ: вывод опровергнут —
+создание опроса через аккаунт РАБОТАЕТ, п138 угадала.
+Реестр — PROPOSALS.md п180.
+
+Эмпирика (живой сервер, 2026-12-30, демон остановлен на время
+теста — единственный владелец user.session): messages.sendMedia
++ inputMediaPoll, Poll(id=0, hash=0) — сервер трактует нулевые
+id/hash как «создать новый» и сам присваивает настоящие
+poll_id/hash (тест: poll_id=5305324529516550002,
+poll_hash=806112219; опрос «Да/Нет» в личке с ботом,
+артефакт удалён зачисткой). PollAnswer.option — bytes:
+конвенция — UTF-8 байты текста варианта (подтверждена
+PollAnswerVoters.option в poll_results — голоса сопоставляются
+по байтам опции; сервер принял и любые байты). Ответ sendMedia —
+семейство Updates БЕЗ вектора messages: message_id созданного
+сообщения в ответе не приезжал — квитанцию добывает скан
+свежих сообщений (маркер вопроса).
+
+Реализация:
+- user_api_media.py: UserApiMediaMixin.send_poll(chat_id,
+  question, options, poll, extra) — PollConfig/PollExtra те же,
+  что у Bot API (маршрутизация симметрична op_send_media):
+  Poll(id=0, hash=0), TextWithEntities (plain), option —
+  UTF-8 байты; маппинг флагов: is_anonymous=False →
+  public_voters, quiz/multiple/shuffle/hide_results → одноимённые
+  флаги Poll (multiple_choice/shuffle_answers/
+  hide_results_until_close), open_period → close_period,
+  close_date (epoch) → close_date (datetime UTC), correct_
+  option_ids → InputMediaPoll.correct_answers, explanation →
+  solution, reply_to → InputReplyToMessage, silent → флаг
+  SendMediaRequest. allows_revoting: только False гарантирован
+  (revoting_disabled=True); True/None — дефолт сервера
+  (Telethon не ставит флаг со значением False). description —
+  не применяется (у MTProto Poll нет поля описания). Квитанция
+  {message_id, date, chat}: message_id — из ответа
+  (updates[].message / .id UpdateShortMessage), фолбэк — скан
+  limit=10 (маркер вопроса), не найден — None (опрос уже
+  создан, квитанция честна). Хелперы: _poll_close_date,
+  _poll_resp_msg_id, _poll_scan_msg_id.
+- op_send_poll (agentd_ops_data.py): dual-маршрутизация —
+  _send_route по чату (решение владельца 2026-12-28, как у
+  op_send/op_send_media): бот-зона → Bot API sendPoll; зона
+  аккаунта → user_api.send_poll; auto → бот первый + фолбэк
+  (_bot_else_user); аккаунт не подключён — честная ошибка;
+  квитанция account по маршруту; description от аккаунта —
+  note в квитанции. Валидация/сборка параметров — _poll_params
+  (вынесено: R0914 — маршрутизация добавила локалы).
+  _poll_chat_target удалён (отказ «@username не адресует»
+  утратил смысл: зона аккаунта такие получатели адресует).
+- _confirm_account_line (agentd_harness.py): survey — пометка
+  аккаунта карточки подтверждения через _send_route (раньше
+  «от бота» захардкожено).
+- Схема тула survey (agentd_tools.py): отправитель выбирает
+  демон по чату; description — только бот-режим. Промпт админа
+  (harness_prompts.py): то же. CLI: квитанция + account;
+  докстринг send-poll — маршрутизация.
+- MockUserApi.send_poll — демо-квитанция (п180).
+
+Регрессия: tests/test_send_poll.py — 124 проверки (+23):
+op_send_poll — зона аккаунта (пасsthrough параметров, note
+description, журнал account=user), auto-фолбэк (бот 400 →
+аккаунт); user_api.send_poll — рецепт п180 (Poll id=0/hash=0,
+option — UTF-8 байты, InputMediaPoll), маппинг флагов
+(public_voters/quiz/multiple/shuffle/hide/revoting_disabled/
+close_period), correct_answers/solution, silent/reply_to
+(InputReplyToMessage), close_date epoch→datetime UTC,
+message_id: updates[].message / UpdateShortMessage.id /
+скан-фолбэк / не найден — None; карточка подтверждения —
+маршрутизация; CLI — account в квитанции; MockUserApi.
+Lint: user_api_media/agentd_ops_data/agentd_harness/
+agentd_tools/commands_agent_send/user_api_mock — 10.00/10;
+agentd_ops_main.py — C0302 1016/1000 (структурный долг п143,
+улучшен с 1029 удалением _poll_chat_target).

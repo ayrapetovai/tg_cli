@@ -9247,3 +9247,76 @@ ApiSendMixin 14/20, ApiMediaSendMixin 8/20); целевые тесты
 (test_dual_routing 120/120, test_mock_api 15/15, test_agentd)
 — зелёные; полная регрессия — 77/77 зелёная. Версия
 1.48.339 → 1.48.340.
+
+
+## п180. Опросы от аккаунта: dual-маршрутизация survey (2026-12-30; реализовано v1.48.341)
+
+Источник: запись п138 (v2-гипотеза: «отправка опроса от имени
+аккаунта — sendMedia + InputMediaPoll»). Schema-анализ Telethon
+1.46 дал ложный вывод «нереализуемо» (Poll требует id/hash —
+якобы тип только для пересылки существующего опроса). Владелец
+2026-12-30: «Проверь имперически, вариант 2» (тест существующей
+сессией, демон остановлен на минуту, тест-чат — личка с ботом;
+«бери в работу»). Реестр — PROPOSALS.md п180.
+
+Эмпирический итог (живой сервер, 2026-12-30): СОЗДАНИЕ ОПРОСА
+ЧЕРЕЗ АККАУНТ РАБОТАЕТ — сервер принял messages.sendMedia +
+inputMediaPoll с fabricated Poll(id=0, hash=0) и присвоил
+опросу настоящие poll_id=5305324529516550002 /
+poll_hash=806112219. Вывод «нереализуемо» ОТМЕНЁН; v2-гипотеза
+п138 была права (запись п138 не исправлялась). Тестовый
+артефакт (сообщение 188490 в личке с ботом) удалён зачисткой;
+демон поднят обратно (pid 36172, v1.48.340 → затем п180).
+
+Реализация (по прецеденту op_send_media, п175/п165):
+- user_api_media.py: UserApiMediaMixin.send_poll(chat_id,
+  question, options, poll, extra) — PollConfig/PollExtra те же,
+  что у Bot API (симметричность маршрутизации). Рецепт:
+  Poll(id=0, hash=0) — «создать новый» (серверное поведение в
+  схеме не документировано — установлено только эмпирически);
+  PollAnswer.option — UTF-8 байты текста варианта (конвенция
+  подтверждена PollAnswerVoters.option в poll_results —
+  голоса сопоставляются по байтам опции; сервер принял и
+  произвольные байты). Маппинг Bot API → MTProto:
+  is_anonymous=False → public_voters; quiz/multiple/shuffle/
+  hide_results → quiz/multiple_choice/shuffle_answers/
+  hide_results_until_close; open_period → close_period;
+  close_date (epoch) → close_date (datetime UTC); correct_
+  option_ids → InputMediaPoll.correct_answers; explanation →
+  solution; reply_to → InputReplyToMessage; silent → флаг
+  SendMediaRequest. Ограничения (честно в доке/схеме):
+  allows_revoting — только False гарантирован (revoting_
+  disabled=True; Telethon не ставит флаг со значением False —
+  True/None = дефолт сервера); description — не применяется
+  (у MTProto Poll нет поля описания; только бот-режим).
+  Квитанция {message_id, date, chat}: message_id — из ответа
+  sendMedia (updates[].message / .id UpdateShortMessage),
+  фолбэк — скан limit=10 (маркер вопроса; эмпирика: ответ мог
+  не нести сообщение), не найден — None (опрос уже создан —
+  квитанция честна, без ошибки). Хелперы: _poll_close_date,
+  _poll_resp_msg_id, _poll_scan_msg_id.
+- op_send_poll (agentd_ops_data.py): dual-маршрутизация —
+  _send_route по чату (решение владельца 2026-12-28): бот-
+  зона → Bot API sendPoll; зона аккаунта → user_api.send_poll
+  (@username/+телефон/«Избранное»/чат владельца — только
+  аккаунт); auto → бот первый + фолбэк (_bot_else_user);
+  аккаунт не подключён — честная ошибка; квитанция account по
+  маршруту; description от аккаунта — note в квитанции.
+  Валидация/сборка — _poll_params (вынесено из op_send_poll:
+  R0914). _poll_chat_target удалён — отказ «@username не
+  адресует» утратил смысл (зона аккаунта адресует).
+- _confirm_account_line (agentd_harness.py): survey — пометка
+  аккаунта карточки подтверждения через _send_route (раньше
+  «от бота» захардкожено).
+- Схема тула survey + промпт админа: отправитель выбирает
+  демон по чату; description — только бот-режим. CLI:
+  квитанция + account; докстринг send-poll — маршрутизация.
+- MockUserApi.send_poll — демо-квитанция.
+
+Проверки: pylint — 10.00/10 (user_api_media, agentd_ops_data,
+agentd_harness, agentd_tools, commands_agent_send,
+user_api_mock; R0914 send_poll/op_send_poll устранены
+инлайном media и _poll_params); agentd_ops_main.py — C0302
+1016/1000 (структурный долг п143; улучшен с 1029 удалением
+_poll_chat_target — вынесен в отдельную задачу). Полная
+регрессия — зелёная. Версия 1.48.340 → 1.48.341.

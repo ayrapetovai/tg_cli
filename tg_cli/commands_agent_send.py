@@ -789,10 +789,11 @@ def _agent_send_poll(ctx, args, ui):
     вариантов викторины, несколько — через запятую. Лимиты — Bot API
     sendPoll 10.5: вопрос ≤300 симв., 2–12 опций по ≤100 симв.,
     период 5–2628000 сек (демон валидирует заново). Отправляет демон
-    (сокет-команда send_poll; бот финален — от аккаунта владельца
-    не реализовано). Квитанция — JSON {"ok": true, "chat_id",
-    "message_id", "date", "options"}; message_id нужен для чтения
-    результатов (тул survey_results, оп poll_results).
+    (сокет-команда send_poll; п180 — отправитель демон выбирает по
+    чату: бот-зона → Bot API, зона аккаунта → MTProto от аккаунта
+    владельца). Квитанция — JSON {"ok": true, "chat_id",
+    "message_id", "date", "account", "options"}; message_id нужен
+    для чтения результатов (тул survey_results, оп poll_results).
     """
     args, po = _sendpoll_opts(args)
 
@@ -833,6 +834,7 @@ def _agent_send_poll(ctx, args, ui):
     _agent_out({'ok': True, 'chat_id': chat,
                 'message_id': resp.get('message_id'),
                 'date': resp.get('date'),
+                'account': resp.get('account'),
                 'options': resp.get('options', len(options))})
 
 

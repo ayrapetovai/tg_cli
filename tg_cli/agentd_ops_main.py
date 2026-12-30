@@ -760,19 +760,6 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin):
                     f'{self._POLL_DESCRIPTION_MAX})')
         return explanation, description
 
-    def _poll_chat_target(self, req):
-        """Проверки цели send_poll: только бот (прецедент п119-кнопок:
-        user-аккаунт голосов Bot API не получает; отправка опроса от
-        имени аккаунта владельца — v2, не реализована) и только id
-        чата (@username/+телефон — так бот не адресует). Перенос
-        дословный из op_send_poll."""
-        chat = req['chat']
-        if self._user_peer(chat):
-            raise CommandError(
-                'send_poll: получатель @username/+телефон — так бот не '
-                'адресует; нужен id чата')
-        return chat
-
     def _chat_history_live(self, filt, limit):
         """Live-ветка chat_history: история с аккаунта владельца
         (UserApi.export_history, §5.2 rev — одни тулзы, источник

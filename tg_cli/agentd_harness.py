@@ -522,20 +522,21 @@ class HarnessMixin:
         """Пометка аккаунта для карточки подтверждения: маршрутизация
         _send_route по целевому чату (решение владельца 2026-12-28:
         квитанция на подтверждение содержит пометку от какого
-        аккаунта будет отправка). survey — всегда бот; send_later —
-        очередь отложенной отправки шлёт через Bot API. schedule —
-        отправки здесь нет (задание сработает потом) — None."""
-        if op == 'survey':
-            return 'от бота'
+        аккаунта будет отправка). survey (п180) — та же маршрутизация,
+        что у send/send_media (бот-зона → бот, зона аккаунта →
+        аккаунт владельца); send_later — очередь отложенной отправки
+        шлёт через Bot API. schedule — отправки здесь нет (задание
+        сработает потом) — None."""
         if op == 'send_later':
             return 'от бота (очередь отложенной отправки)'
         if op == 'postponed_send':
             return ('от аккаунта (штатная отложенная отправка '
                     'Telegram — отправит сам Telegram)')
-        if op not in ('send', 'send_media', 'forward'):
+        if op not in ('send', 'send_media', 'forward', 'survey'):
             return None
-        chat = req.get('chat') if op in ('send', 'send_media') \
-            else req.get('to')
+        chat = (req.get('chat')
+                if op in ('send', 'send_media', 'survey')
+                else req.get('to'))
         if chat is None:
             return None
         return self._route_note(self._send_route(chat))

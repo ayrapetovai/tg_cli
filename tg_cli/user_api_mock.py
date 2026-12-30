@@ -117,6 +117,15 @@ class MockUserApiMediaMixin:
         return (f'DEMO-IMAGE: медиа сообщения {message_id} '
                 '(user-режим, демо).').encode('utf-8')
 
+    def send_poll(self, chat_id, question, options, poll=None,
+                  extra=None):
+        # демо-режим: создание опроса без сети (п180)
+        """Демо: send_poll — фейковая квитанция опроса без сети (п180)."""
+        return {'message_id': self._next_id(), 'date': int(time.time()),
+                'chat': {'id': chat_id},
+                'poll': {'question': question,
+                         'options': [{'text': str(o)} for o in options]}}
+
     def poll_results(self, chat_id, message_id):
         # демо-режим: результаты опроса без сети (п138)
         """Демо: poll_results — результаты опроса без сети (п138)."""

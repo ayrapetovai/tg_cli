@@ -44,20 +44,16 @@ class OpsDataMixin:
 
     Перенос из OpsMixin (R0904 — п150)."""
 
-    def op_send_poll(self, req):
-        """Нативный опрос Telegram (п138; п140 — актуализация под Bot
-        API 10.5: options InputPollOption, correct_option_ids массив,
-        опции 1–12, open_period/close_date до 2628000 с, reply_parameters,
-        allows_multiple_answers/shuffle_options/hide_results_until_closes/
-        allows_revoting/explanation/description): Bot API sendPoll —
-        голосование со встроенным подсчётом. Бот финален (прецедент
-        п119-кнопок: user-аккаунт голосов Bot API не получает; отправка
-        опроса от имени аккаунта — v2, не реализована). Голоса боту НЕ
-        доставляются — результаты читает аккаунт владельца
-        (op_poll_results). Квитанция: {chat_id, message_id, date,
-        account, options} — message_id нужен для survey_results.
-        """
-        chat = self._poll_chat_target(req)
+    def _poll_params(self, req):
+        """Параметры send_poll (валидация п138/п140 + сборка
+        PollConfig/PollExtra для api/user_api send_poll): вопрос,
+        варианты, флаги опроса, время/доставка/тексты. Валидация
+        жёсткая (п140): вопрос ≤300, опции 2–12 по ≤100 без дублей,
+        quiz+correct_option_ids 0-based (legacy correct_option —
+        одиночный индекс), open_period/close_date 5..2628000 не
+        вместе, explanation ≤200 только с quiz, description ≤1024.
+        Вынесено из op_send_poll (п180: R0914 — маршрутизация
+        добавила локалы)."""
         question = str(req.get('question') or '').strip()
         if not question:
             raise CommandError('send_poll: не указан вопрос опроса')
@@ -79,30 +75,80 @@ class OpsDataMixin:
         # перенос дословный в _poll_texts
         explanation, description = self._poll_texts(req, quiz)
         revote = req.get('allows_revoting')
-        reply_to = req.get('reply_to')
-        msg = self.api.send_poll(
-            chat, question, options,
-            PollConfig(is_anonymous=bool(req.get('is_anonymous', True)),
-                       quiz=quiz, correct_option_ids=correct_ids,
-                       multiple=multiple_flag,
-                       shuffle=bool(req.get('shuffle_options')),
-                       hide_results=bool(
-                           req.get('hide_results_until_closes')),
-                       revote=None if revote is None else bool(revote)),
-            PollExtra(open_period=open_period, close_date=close_date,
-                      reply_to=reply_to,
-                      silent=bool(req.get('silent')),
-                      explanation=explanation,
-                      description=description))
+        cfg = PollConfig(
+            is_anonymous=bool(req.get('is_anonymous', True)),
+            quiz=quiz, correct_option_ids=correct_ids,
+            multiple=multiple_flag,
+            shuffle=bool(req.get('shuffle_options')),
+            hide_results=bool(
+                req.get('hide_results_until_closes')),
+            revote=None if revote is None else bool(revote))
+        ext = PollExtra(open_period=open_period, close_date=close_date,
+                        reply_to=req.get('reply_to'),
+                        silent=bool(req.get('silent')),
+                        explanation=explanation,
+                        description=description)
+        return question, options, cfg, ext
+
+    def op_send_poll(self, req):
+        """Нативный опрос Telegram (п138; п140 — актуализация под Bot
+        API 10.5: options InputPollOption, correct_option_ids массив,
+        опции 1–12, open_period/close_date до 2628000 с, reply_parameters,
+        allows_multiple_answers/shuffle_options/hide_results_until_closes/
+        allows_revoting/explanation/description).
+
+        п180: dual-маршрутизация — отправитель выбирает демон по чату
+        назначения (_send_route, решение владельца 2026-12-28, как у
+        op_send/op_send_media): бот-зона → Bot API sendPoll; зона
+        аккаунта → user_api.send_poll (MTProto sendMedia +
+        inputMediaPoll — эмпирика п180: Poll(id=0, hash=0), сервер
+        присваивает настоящие poll_id/hash). Голоса боту НЕ
+        доставляются — результаты читает аккаунт владельца
+        (op_poll_results). description — только бот-режим (у MTProto
+        Poll нет поля описания). Квитанция: {chat_id, message_id,
+        date, account, options} — message_id нужен для survey_results.
+        """
+        chat = req['chat']
+        question, options, cfg, ext = self._poll_params(req)
+        route = self._send_route(chat)
+        if route == 'user':
+            # зона аккаунта владельца (@username/+телефон Bot API так
+            # не адресует; чат владельца с кем-либо; чат бота с другим
+            # человеком; «Избранное»)
+            uapi = self._route_user_api()
+            if uapi is None:
+                why = ('получатель @username/+телефон — так бот не '
+                       'адресует' if self._user_peer(chat)
+                       else 'чат назначения — не из бот-зоны')
+                raise CommandError(
+                    f'send_poll: {why}; отправка только от аккаунта '
+                    'владельца; user-клиент не подключён (agent '
+                    'status → user_login)')
+            msg, account = uapi.send_poll(chat, question, options,
+                                          cfg, ext), 'user'
+        else:
+            msg, account = self._bot_else_user(
+                'send_poll',
+                lambda: self.api.send_poll(chat, question, options,
+                                           cfg, ext),
+                lambda u: u.send_poll(chat, question, options, cfg,
+                                      ext),
+                chat=chat)
         self._mark_sent()
         self._log_sent(chat, msg, f'[опрос] {question}', 'poll',
-                       SentExtra(reply_to=reply_to, media='poll',
-                                 account='bot'))
-        return {'chat_id': chat,
-                'message_id': (msg or {}).get('message_id'),
-                'date': (msg or {}).get('date'),
-                'account': 'bot',
-                'options': len(options)}
+                       SentExtra(reply_to=ext.reply_to, media='poll',
+                                 account=account))
+        out = {'chat_id': chat,
+               'message_id': (msg or {}).get('message_id'),
+               'date': (msg or {}).get('date'),
+               'account': account,
+               'options': len(options)}
+        if account == 'user' and ext.description:
+            # честность квитанции: описание в MTProto-опрос не уходит
+            out['note'] = ('description не применён — отправка от '
+                           'аккаунта (у MTProto-опроса нет поля '
+                           'описания)')
+        return out
 
     def op_poll_results(self, req):
         """Результаты опроса через аккаунт владельца (п138): Bot API
