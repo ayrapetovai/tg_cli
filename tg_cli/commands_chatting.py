@@ -523,10 +523,12 @@ def _chatting_on_read(chat_id, max_id, ses, flow, out):
             flow.pending.put(f'[{ts}] прочитано (сообщ. #{mid})')
 
 
-def _chatting_receiver(ses, flow):
+def _chatting_receiver(ses, flow, out):
     """Поток-приёмник: апдейты печатаются по мере поступления, пока
     основной поток ждёт ввода. Чужие чаты и своё эхо
-    отфильтровываются. Перенос дословный из cmd_chatting (receiver)."""
+    отфильтровываются. Перенос дословный из cmd_chatting (receiver);
+    п185.2: параметр out — ветка message_read (отметки «прочитано»
+    через кольцо демона; латентность — мс)."""
     offset = None
     learned = []   # апдейты целевого чата для реестра файлов
     while not flow.stop.is_set():
@@ -543,6 +545,16 @@ def _chatting_receiver(ses, flow):
             offset = u.get('update_id', offset or 0) + 1
             if flow.stop.is_set():
                 break
+            read = u.get('message_read')
+            if read:
+                # п185.2: отметка «прочитано» собеседника — через
+                # демона ring-only пуш (в очередь не кладётся:
+                # дренаж/зеркало истории не затрагиваются); в
+                # фолбэке этот канал молчит — отметки идёт через
+                # read_notify-колбэк
+                _chatting_on_read(read.get('chat_id'),
+                                  read.get('max_id'), ses, flow, out)
+                continue
             m = u.get('message') or u.get('edited_message')
             if not m or str((m.get('chat') or {}).get('id')) != str(ses.chat):
                 continue  # сообщения других чатов не показываем
@@ -679,9 +691,10 @@ def cmd_chatting(ctx, args, ui):
         api.read_notify = lambda chat_id, max_id: _chatting_on_read(
             chat_id, max_id, ses, flow, out)
 
-    # Поток приёма — _chatting_receiver (перенос дословный)
+    # Поток приёма — _chatting_receiver (перенос дословный; п185.2:
+    # out — ветка message_read)
     thread = threading.Thread(target=_chatting_receiver,
-                              args=(ses, flow), name='tg-chatting',
+                              args=(ses, flow, out), name='tg-chatting',
                               daemon=True)
     thread.start()
 

@@ -405,6 +405,9 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
         self.read_notify = None       # callback(chat_id, max_id): собеседник
         # прочитал твои сообщения (MTProto UpdateReadHistoryOutbox;
         # Bot API такого не передаёт — в bot-режиме колбэк не срабатывает)
+        self.events_tap = None        # callback(item): копия каждого
+        # события в кольцо (демон — поток REPL, п185.2; tap НЕ меняет
+        # item — очередь сохраняет свой update_id); None — кольцо не нужно
         self.throttle_min = 0.0       # случайная пауза между записями, сек
         self.throttle_max = 0.0
         self.flood_wait_cap = 120.0   # макс. автосон FloodWait, сек
@@ -609,8 +612,23 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
     # --- события (вызываются из loop-потока) ----------------------------------
     def _push(self, kind, payload):
         self._rt.update_id += 1
-        self._rt.queue.put({'update_id': self._rt.update_id,
-                         'date': int(time.time()), kind: payload})
+        item = {'update_id': self._rt.update_id,
+                'date': int(time.time()), kind: payload}
+        self._rt.queue.put(item)
+        # п185.2: копия в кольцо демона (tap ставит демон — поток
+        # REPL читает op user_events; в фолбэке tap None — без
+        # расходов); item НЕ мутируем — очередь сохраняет свой
+        # update_id
+        if self.events_tap is not None:
+            self.events_tap(item)
+
+    def _push_ring(self, kind, payload):
+        """Пуш события ТОЛЬКО в кольцо (п185.2, без очереди): кольцо —
+        поток REPL демона; очередь не затрагивается — дренаж/зеркало
+        истории не видят событие (message_read: ноль шума)."""
+        if self.events_tap is None:
+            return
+        self.events_tap({'date': int(time.time()), kind: payload})
 
     @staticmethod
     def _safe_sender(m):
@@ -687,17 +705,24 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
             pass
 
     def _on_read(self, event):
-        """Собеседник прочитал твои сообщения до event.max_id (outbox)."""
+        """Собеседник прочитал твои сообщения до event.max_id (outbox).
+        Два канала (п185.2): read_notify — колбэк (локальный UserApi
+        REPL) и ring-only пуш message_read (events_tap демона — поток
+        REPL; В очередь НЕ кладётся: дренаж/зеркало истории не
+        затрагиваются, ноль шума)."""
         try:
-            if self.read_notify is None:
-                return
             peer = getattr(event, 'peer', None)
             cid = (getattr(peer, 'channel_id', None)
                    or getattr(peer, 'user_id', None)
                    or getattr(peer, 'chat_id', None))
             if cid is None or not event.max_id:
                 return
-            self.read_notify(int(cid), int(event.max_id))
+            if self.read_notify is not None:
+                self.read_notify(int(cid), int(event.max_id))
+            if self.events_tap is not None:
+                self._push_ring('message_read',
+                                {'chat_id': int(cid),
+                                 'max_id': int(event.max_id)})
         except Exception:
             pass  # обработчик не должен ронять соединение
 

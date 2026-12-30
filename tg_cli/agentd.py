@@ -110,11 +110,12 @@ from .agentd_interaction import (DAEMON_COMMANDS, STOP_COMMANDS,
                                  InteractionMixin)
 from .agentd_lifecycle import LifecycleMixin
 from .agentd_ops import OpsMixin
-# Холдеры состояния демона (п154 R0902): _init_state создаёт 11
+# Холдеры состояния демона (п154 R0902): _init_state создаёт 12
 # холдеров; классы — для аннотаций полей демона (E1101); реэкспорт —
 # agentd._init_state для стабов тестов.
-from .agentd_state import (_Core, _Counters, _Guards, _Inbox, _Restart, _Run,
-                            _Store, _Turn, _TurnCtx, _Ui, _User, _init_state)
+from .agentd_state import (_Core, _Counters, _Guards, _Inbox, _Restart,
+                            _Run, _Store, _Turn, _TurnCtx, _Ui, _User,
+                            _UserEvents, _init_state)
 
 # __all__ — список ре-экспорта (фасад): эти имена
 # импортируются потребителями из данного модуля (тесты читают/мутируют agentd.X);
@@ -209,6 +210,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
     # (E1101) и в бюджет атрибутов не входят (проверено эмпирически).
     _run: _Run
     _user: _User
+    _user_events: _UserEvents
     _inbox: _Inbox
     _counters: _Counters
     _guards: _Guards
@@ -413,6 +415,10 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                           self.cfg.user_api_id, self.cfg.user_api_hash,
                           notify=self._user_flood_notify)
             api.throttle_min, api.throttle_max = self.cfg.throttle
+            # п185.2: хук кольца user-событий — поток REPL (оп
+            # user_events, long-pull); ставим до connect (хендлеры
+            # событий вешаются в connect)
+            api.events_tap = self._user_event_tap
             authorized = api.connect()
         except Exception as e:
             if api is not None:

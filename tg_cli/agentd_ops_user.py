@@ -1,11 +1,12 @@
-"""User-зона операций сокет-протокола демона (п185.1): op_user_call —
-passthrough UserApi (тонкий клиент DaemonUserApi).
+"""User-зона операций сокет-протокола демона (п185.1, п185.2):
+op_user_call — passthrough UserApi (тонкий клиент DaemonUserApi);
+op_user_events — поток user-событий для REPL (кольцо + long-pull).
 
 Решение 1 (2026-12-30): унификация функционала — один код UserApi
 на обоих путях (экземпляр демона при живом демоне, экземпляр REPL
 при фолбэке): вызов публичного метода → выполнение на существующем
 UserApi демона (_route_user_api — состояние connected;
-_LoopThread.submit сериализует вызовы в loop-поток). Whititelist
+_LoopThread.submit сериализует вызовы в loop-поток). Whitelist
 USER_API_PASSTHROUGH (user_api_daemon.py) — публичный интерфейс;
 вне whitelist — отказ.
 
@@ -13,8 +14,19 @@ USER_API_PASSTHROUGH (user_api_daemon.py) — публичный интерфе�
 chat_history), account='user' — user-отправки REPL видны в agent
 sent/history наравне с отправками демона. Метка ответа НЕ ставится
 (_mark_sent): отправка REPL — не ответ на inbox харнеса.
+
+Решение 3+4 (2026-12-30): поток user-событий — кольцо демона
+(_UserEvents: вторая копия очереди, наполняется хендлерами UserApi
+через events_tap; seq — на стороне демона, монотонен через
+переподключения) + op user_events с серверным ожиданием на
+threading.Condition (notify хендлера будит ждущий поток соединения
+немедленно — латентность миллисекунды). message_read — ring-only
+пуш (В очередь НЕ класть: дренаж/зеркало истории не затрагиваются).
 """
+import time
+
 from .agentd_interaction import SentExtra
+from .agentd_util import USER_EVENT_RING, USER_EVENTS_MAX_WAIT
 from .commands_common import CommandError
 from .user_api_daemon import USER_API_PASSTHROUGH
 
@@ -35,8 +47,24 @@ _SEND_AUDIT = {
 }
 
 
+def _int_param(value, default):
+    """Целый параметр запроса (мусор → default — паттерн op_tail)."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _float_param(value, default):
+    """Вещественный параметр запроса (мусор → default)."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 class UserOpsMixin:
-    """Миксин AgentDaemon: user-зона операций (п185.1)."""
+    """Миксин AgentDaemon: user-зона операций (п185.1, п185.2)."""
 
     def op_user_call(self, req):
         """op_user_call: passthrough UserApi — тонкий клиент демона
@@ -84,3 +112,68 @@ class UserOpsMixin:
         self._log_sent(chat, msg, str(text), origin,
                        SentExtra(reply_to=kwargs.get('reply_to'),
                                  media=media, account='user'))
+
+    # --- поток user-событий (п185.2, решение 3+4) -------------------------
+
+    def _user_event_tap(self, item):
+        """events_tap UserApi: вторая копия события в кольцо демона —
+        поток REPL (updates/watch/chatting читают op user_events).
+        Вызывается хендлерами UserApi из loop-потока. seq — на стороне
+        демона (монотонен через переподключения: счётчик UserApi при
+        новом клиенте начинается с 1 — курсор потребителя остановился
+        бы); item копируется (очередь сохраняет свой update_id).
+        notify_all — ждущий поток соединения просыпается немедленно
+        (long-pull, латентность миллисекунды)."""
+        ue = self._user_events
+        with ue.events_cond:
+            ue.user_seq += 1
+            ev = dict(item)
+            ev['update_id'] = ue.user_seq
+            ue.user_ring.append(ev)
+            ue.events_cond.notify_all()
+
+    def op_user_events(self, req):
+        """op_user_events: поток user-событий для REPL (п185.2) —
+        кольцо после seq, long-pull. Запрос: {after? (seq), limit?
+        (1..USER_EVENT_RING, по умолчанию потолок), timeout? (секунд
+        серверного ожидания; потолок USER_EVENTS_MAX_WAIT)}.
+        Ответ: {'events': [...], 'count', 'discrepancy'} — события
+        после seq (хронологически); timeout>0 — ожидание на Condition
+        (notify хендлера будит немедленно). Отставший потребитель
+        (after старше самого старого в полном кольце) — что есть +
+        метка расхождения (конвенция tail). Клиент не подключён —
+        CommandError."""
+        if self._route_user_api() is None:
+            raise CommandError('user_events: user-клиент не подключён '
+                               '(agent status → user_login)')
+        after = _int_param(req.get('after'), 0)
+        limit = max(1, min(_int_param(req.get('limit'), USER_EVENT_RING),
+                           USER_EVENT_RING))
+        timeout = min(max(_float_param(req.get('timeout'), 0.0), 0.0),
+                      USER_EVENTS_MAX_WAIT)
+        events, discrepancy = self._user_events_wait(after, timeout)
+        events = events[-limit:]
+        return {'events': events, 'count': len(events),
+                'discrepancy': discrepancy}
+
+    def _user_events_wait(self, after, timeout):
+        """Долгий pull: ожидание событий после seq на Condition —
+        notify хендлера (_user_event_tap) будит ждущий поток соединения
+        немедленно; timeout — предел ожидания (0 — без ожидания).
+        Возврат: (события после seq, метка расхождения — after старше
+        самого старого в полном кольце)."""
+        ue = self._user_events
+        cond = ue.events_cond
+        deadline = time.monotonic() + timeout
+        with cond:
+            while True:
+                events = [e for e in ue.user_ring
+                          if e['update_id'] > after]
+                if events or timeout <= 0 or time.monotonic() >= deadline:
+                    break
+                cond.wait(max(0.05, deadline - time.monotonic()))
+            ring = ue.user_ring
+            oldest = ring[0]['update_id'] if ring else 0
+            discrepancy = (bool(ring) and len(ring) >= USER_EVENT_RING
+                           and 0 < after < oldest)
+            return events, discrepancy

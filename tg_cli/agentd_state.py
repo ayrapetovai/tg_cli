@@ -1,8 +1,8 @@
 """Состояние демона: холдеры атрибутов AgentDaemon (п154 R0902).
 
-72 инстансных атрибута сгруппированы в 11 классов состояния (в каждом
+75 инстансных атрибута сгруппированы в 12 классов состояния (в каждом
 ≤7 полей — бюджет R0902). Создание — модульная функция _init_state(d):
-присваивания вне тела класса R0902 не считают, а 11 холдеров > бюджета
+присваивания вне тела класса R0902 не считают, а 12 холдеров > бюджета
 любого одного класса демона. Реэкспорт в agentd.py (agentd._init_state
 — для тестовых стабов AgentDaemon.__new__). Дефолты — дословно из
 старых класс-атрибутов и _init_*-методов.
@@ -12,7 +12,8 @@ import queue
 import threading
 from collections import deque
 
-from .agentd_util import RAW_RING, RESTART_HANDSHAKE_GRACE, SENT_LOG_CAP
+from .agentd_util import (RAW_RING, RESTART_HANDSHAKE_GRACE,
+                          SENT_LOG_CAP, USER_EVENT_RING)
 
 
 class _Run:
@@ -39,6 +40,21 @@ class _User:
         self._user_error = None        # текст последней ошибки (состояние error)
         self._user_drained = 0         # вычерпано user-апдейтов (дренаж)
         self._user_thread = None
+
+
+class _UserEvents:
+    """Кольцо user-событий для REPL (п185.2): вторая копия очереди
+    (наполняется хендлерами UserApi через events_tap — реальное
+    время). seq — на стороне демона (монотонен через переподключения:
+    счётчик UserApi при новом клиенте начинается с 1 — курсор
+    потребителя остановился бы); Condition — серверное ожидание
+    op user_events (long-pull: notify хендлера будит ждущий поток
+    соединения немедленно)."""
+
+    def __init__(self):
+        self.user_ring = deque(maxlen=USER_EVENT_RING)
+        self.events_cond = threading.Condition()
+        self.user_seq = 0
 
 
 class _Inbox:
@@ -159,13 +175,14 @@ class _Ui:
 
 
 def _init_state(d):
-    """Создать 11 холдеров состояния демона (п154 R0902). Вызывается в
+    """Создать 12 холдеров состояния демона (п154 R0902). Вызывается в
     начале AgentDaemon.__init__ (после ctx/cfg/api) и в тестовых стабах
     (AgentDaemon.__new__). Дефолты холдеров — дословно из старых
     класс-атрибутов и _init_*-методов; конкретные значения ставит
     __init__/_init_* через self._<холдер>.<поле>."""
     d._run = _Run()
     d._user = _User()
+    d._user_events = _UserEvents()
     d._inbox = _Inbox()
     d._counters = _Counters()
     d._guards = _Guards()

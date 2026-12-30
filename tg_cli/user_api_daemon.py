@@ -9,10 +9,11 @@ user_call демона → тот же код UserApi на стороне дем
 всё остальное — AttributeError (hasattr-стражи команд сохраняются:
 read_notify, get_user_profile_photos — False, как до п185).
 Вне whitelist: жизненный цикл (connect/close/is_authorized —
-семантика прокси; login — локальный auth-флоу), поток событий
-(get_updates/drain_queue — отдельный механизм, п185.2: кольцо +
-op user_events), internals демона (resolve_forward), n/a для
-user-зоны (set_my_commands).
+семантика прокси; login — локальный auth-флоу), internals демона
+(resolve_forward, drain_queue), n/a для user-зоны (set_my_commands).
+Поток событий (get_updates, п185.2) — прокси-метод (НЕ user_call:
+дренаж потребляет очередь демона, кольцо — вторая копия): op
+user_events с серверным long-pull.
 
 Ошибки: отказ демона (ok:false) / обрыв соединения → UserApiError
 с текстом демона (REPL ловит TelegramError); демон не запущен →
@@ -32,6 +33,12 @@ _TIMEOUTS = {'export_history': 180.0}
 # кортеж как массив — прокси восстанавливает кортеж (конвенция
 # сериализации — п185.3)
 _TUPLE_RESULTS = frozenset({'download_message', 'download_file'})
+
+# Поток событий (п185.2): клиентский таймаут вызова user_events —
+# серверное ожидание + запас (socket_timeout вызывающей стороны в
+# приоритете; без него — ожидание + запас; timeout=0 — быстрый вызов)
+_EVENTS_POLL_TIMEOUT = 5.0
+_EVENTS_MARGIN = 3.0
 
 # Публичный интерфейс UserApi — whitelist passthrough (п185.1;
 # страж: whitelist ⊆ публичные методы — tests/test_user_api_daemon.py)
@@ -83,6 +90,34 @@ class DaemonUserApi:
         """Состояние user-клиента демона: маршрутизация — только
         при connected (п185.1)."""
         return True
+
+    def get_updates(self, offset=None, timeout=0, limit=100,
+                    socket_timeout=None, allowed_updates=None):
+        """Поток user-событий через демона (п185.2): op user_events —
+        кольцо после seq (long-pull). Сигнатура — UserApi (унификация:
+        та же форма вызова на обоих путях). offset → after (seq
+        кольца); timeout — серверное ожидание (потолок демона —
+        USER_EVENTS_MAX_WAIT); socket_timeout → клиентский таймаут
+        (ожидание + запас). allowed_updates игнорируется (кольцо
+        отдаёт все события). Ошибки — UserApiError (текст демона)."""
+        from . import agentd
+        wait = float(timeout or 0)
+        params = {'after': int(offset) if offset else 0,
+                  'limit': int(limit or 100), 'timeout': wait}
+        if socket_timeout:
+            call_timeout = float(socket_timeout)
+        elif wait:
+            call_timeout = wait + _EVENTS_MARGIN
+        else:
+            call_timeout = _EVENTS_POLL_TIMEOUT
+        try:
+            resp = agentd.client_call(self._config, 'user_events', params,
+                                      timeout=call_timeout)
+        except agentd.SessionNotRunning as e:
+            raise UserApiError(f'демон не запущен: {e}') from None
+        except CommandError as e:
+            raise UserApiError(str(e)) from None
+        return resp.get('events') or []
 
     # --- форвардинг -------------------------------------------------------
     def __getattr__(self, name):

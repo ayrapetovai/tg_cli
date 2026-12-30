@@ -125,9 +125,11 @@ finally:
 #    остальное — AttributeError (read_notify/userphoto — как до п185)
 assert hasattr(api2b, 'send_message') and hasattr(api2b, 'export_history')
 assert hasattr(api2b, 'download_message')      # agent export → telethon
-assert not hasattr(api2b, 'read_notify')       # chatting — отметок нет
+assert not hasattr(api2b, 'read_notify')       # chatting — колбэка нет
 assert not hasattr(api2b, 'get_user_profile_photos')   # userphoto — бот
-assert not hasattr(api2b, 'get_updates')       # поток — п185.2
+# поток событий — прокси-метод п185.2 (кольцо user_events, не whitelist)
+assert hasattr(api2b, 'get_updates') and callable(api2b.get_updates)
+assert not hasattr(api2b, 'drain_queue')       # internals демона
 assert not hasattr(api2b, 'resolve_forward')   # internals демона
 print('2-3. п185.1 OK: форвардинг user_call (params/результат/кортеж/'
       'таймауты), ошибки → UserApiError, hasattr-стражи сохранены')
