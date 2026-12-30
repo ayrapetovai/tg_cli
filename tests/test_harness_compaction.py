@@ -872,15 +872,16 @@ check('п98: user-сессия — компактификация срабаты
       and su.history[0]['content'].startswith(CHECKPOINT_MARK))
 check('п98: admin-сессия — та же история не тронута (потолок 170)',
       h.maybe_compact(sa) is False and len(sa.history) == 4)
-# 19e. context_usage (agent status): потолок по роли сессии
+# 19e. context_usage (agent status): окно роли из конфига (п196 —
+# знаменатель статуса вместо потолка компактификации)
 h2 = Harness(FakeLLM([txt('ок')]),
              run=RunOpts(prompts=PROMPTS),
              ctx=CtxOpts(context_tokens_user=60, context_tokens_admin=200))
 h2.sessions.get('19e-u').role = 'user'
 h2.sessions.get('19e-a').role = 'admin'
-check('п98: context_usage — потолок по роли сессии',
-      h2.context_usage('19e-u')['ceiling'] == 51
-      and h2.context_usage('19e-a')['ceiling'] == 170)
+check('п196: context_usage — окно роли из конфига',
+      h2.context_usage('19e-u')['window'] == 60
+      and h2.context_usage('19e-a')['window'] == 200)
 
 # 20. п120: сверка с opencode — update-рамка (обёртки прежнего
 #     чекпоинта), строгая валидация по точному заголовку шаблона,

@@ -256,13 +256,13 @@ ctxs = h.get('contexts') or {}
 check('контекст: сессия на чат', set(ctxs) == {'100', '200'})
 u_adm = ctxs.get('100') or {}
 u_usr = ctxs.get('200') or {}
-check('контекст: поля est/ceiling/pct',
-      all(k in u_adm for k in ('est', 'ceiling', 'pct'))
-      and u_adm['ceiling'] > 0)
+check('контекст: поля est/window/pct (п196)',
+      all(k in u_adm for k in ('est', 'window', 'pct'))
+      and u_adm['window'] > 0)
 check('контекст: админская сессия тяжелее (тулзы + Current chat)',
       u_adm['est'] > u_usr['est'])
-check('контекст: pct — арифметика est/ceiling',
-      u_adm['pct'] == round(u_adm['est'] * 100.0 / u_adm['ceiling'], 1))
+check('контекст: pct — арифметика est/window (п196)',
+      u_adm['pct'] == round(u_adm['est'] * 100.0 / u_adm['window'], 1))
 check('context_max_pct: самая заполненная сессия',
       h.get('context_max_pct') == u_adm['pct'])
 check('context_usage: сессии нет — None',

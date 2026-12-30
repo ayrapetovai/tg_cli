@@ -695,8 +695,10 @@ class Harness:
 
     def context_usage(self, chat_id):
         """Оценка заполненности контекста сессии (agent status): запрос
-        ЦЕЛИКОМ (системный промпт + тулзы + история) против потолка
-        компактификации. AGENTS.md в оценке НЕ ищется (решение владельца
+        ЦЕЛИКОМ (системный промпт + тулзы + история) против ОКНА РОЛИ из
+        конфига (context_tokens_user/admin; п196 — знаменатель статуса,
+        не потолок компактификации: триггер по-прежнему _ceiling).
+        AGENTS.md в оценке НЕ ищется (решение владельца
         2026-12-25: инструкции собираются только на активном ходе) — при
         наличии инструкций оценка чуть занижена. Промпт/тулзы — как ход
         роли последнего хода сессии (session.role); блок Current chat —
@@ -719,9 +721,11 @@ class Harness:
         if is_admin and self._tools.executor and self._tools.tool_schemas:
             tools = self._tools.tool_schemas
         est = self._est_request(sys_text, tools, s.history)
-        ceil = self._ceiling(s.role)
-        return {'est': est, 'ceiling': ceil,
-                'pct': round(est * 100.0 / ceil, 1)}
+        win = self._window(s.role)
+        # Окно из конфига может быть 0 (минимум _harness_num — 0):
+        # pct без деления; потолок компактификации при этом max(1, …)
+        pct = round(est * 100.0 / win, 1) if win > 0 else 0.0
+        return {'est': est, 'window': win, 'pct': pct}
 
     def maybe_compact(self, session, sys_text='', opts=None):
         """Проверка бюджета контекста: оценка запроса целиком; достигнут

@@ -150,10 +150,10 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         out['speed_read'] = read_s
         out['speed_calls'] = speed_n
         # Заполненность контекста по сессиям (решение владельца
-        # 2026-12-20): оценка запроса против потолка компактификации
-        # (pct); роль — последнего хода (session.role, после
-        # рестарта — 'user'). context_max_pct — самая заполненная
-        # сессия
+        # 2026-12-20; п196: знаменатель — окно роли из конфига, не
+        # потолок компактификации): оценка запроса (pct); роль —
+        # последнего хода (session.role, после рестарта — 'user').
+        # context_max_pct — самая заполненная сессия
         contexts = {}
         max_pct = 0.0
         for cid in self._core.harness.sessions.chats():
@@ -251,7 +251,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
             u = h.context_usage(cid)
         if u is not None:
             lines.append(f'Контекст: этот чат {u["pct"]}% '
-                         f'({u["est"]}/{u["ceiling"]}), '
+                         f'({u["est"]}/{u["window"]}), '
                          f'макс {max_pct}%')
         elif max_pct:
             lines.append(f'Контекст: макс {max_pct}%')
