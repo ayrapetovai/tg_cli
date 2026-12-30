@@ -578,6 +578,20 @@ class LifecycleMixin:
         # владельца: CLI user login/logout — при остановленном демоне)
         uapi = getattr(self._user, 'user_api', None)
         if uapi is not None:
+            # п186: финальный дренаж ПЕРЕД close — события, пришедшие
+            # после последнего тика дренажа (USER_UPDATES_DRAIN_SEC),
+            # лежат в очереди; close выбрасывает её вместе с клиентом,
+            # а Telethon не передоставит (pts сессии уже сдвинут —
+            # апдейт был получен). Живой кейс 2026-12-30: сообщение
+            # 188506 (Принц Кель, чат 716828753) потеряно в окне
+            # перезапуска. Best-effort: сбой дренажа остановку не роняет.
+            try:
+                n = self._user_drain_once()
+                if n:
+                    self.log.info('демон: финальный дренаж user-очереди: '
+                                  '%s апдейтов (остановка)', n)
+            except Exception:
+                pass    # остановка не должна падать
             try:
                 uapi.close()
             except Exception:

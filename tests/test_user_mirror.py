@@ -17,7 +17,9 @@ has(), правки — всегда); служебные без контент�
 chat_id из peer (личка/супергруппа/канал/базовая группа) и end-to-end
 зеркало голого апдейта; имена для «голых» апдейтов: сессия (entities) →
 кэш (bootstrap + пополнение из событий), автор/чат зеркала — имена
-(решение владельца 2026-12-20).
+(решение владельца 2026-12-20); п186 — финальный дренаж при shutdown
+(событие из очереди зеркалится до uapi.close; порядок drain→close;
+сбой дренажа/зеркала остановку не роняет; нет user_api — работает).
 
 Запуск: python test_user_mirror.py (cwd не важен).
 """
@@ -490,6 +492,110 @@ check('e2e зеркало: автор и чат — имена',
       and rec35.get('account') == 'user')
 
 _shutil.rmtree(_tmpdir, ignore_errors=True)
+
+
+# 15. п186: финальный дренаж при shutdown — событие, пришедшее после
+#     последнего тика дренажа (USER_UPDATES_DRAIN_SEC), зеркалится ДО
+#     uapi.close(): очередь исчезает вместе с клиентом, а Telethon не
+#     передоставит (pts сессии уже сдвинут — апдейт был получен).
+#     Живой кейс 2026-12-30: сообщение 188506 (Принц Кель, чат
+#     716828753) потеряно в окне перезапуска.
+
+
+class _JournalDrain(FakeDrain):
+    """drain_queue + close — общий журнал вызовов (порядок: дренаж
+    перед close)."""
+
+    def __init__(self, items=None, journal=None):
+        super().__init__(items)
+        self._journal = journal if journal is not None else []
+
+    def drain_queue(self):
+        self._journal.append('drain')
+        return super().drain_queue()
+
+    def close(self):
+        self._journal.append('close')
+
+
+def make_shutdown_daemon(store, user):
+    """Голый демон для shutdown(): атрибуты, которые трогает shutdown
+    + _user_drain_once (стаб-паттерн _init_state; дефолты холдеров:
+    offset=None → _persist_offset выходит рано, _server=None)."""
+    d = agentd.AgentDaemon.__new__(agentd.AgentDaemon)
+    agentd._init_state(d)
+    d.stop_event = threading.Event()
+    d.log = _LOG
+    d.lock = threading.RLock()
+    d.cfg = SimpleNamespace(harness_mirror_user_chats=True, runtime=None)
+    d._user.user_api = user
+    d._store._chathistory = store
+    return d
+
+
+journal15 = []
+store15 = FakeStore()
+user15 = _JournalDrain([upd(mid=188506, text='пропущенное сообщение')],
+                       journal=journal15)
+d15 = make_shutdown_daemon(store15, user15)
+d15.shutdown('test')
+check('п186 shutdown: дренаж ПЕРЕД close (порядок)',
+      journal15 == ['drain', 'close'])
+check('п186 shutdown: событие из очереди зеркальнуто',
+      len(store15.records) == 1
+      and store15.records[0].get('message_id') == 188506
+      and store15.records[0].get('chat_id') == '716828753'
+      and store15.records[0].get('account') == 'user')
+check('п186 shutdown: счётчик дренажа вырос',
+      d15._user._user_drained == 1)
+check('п186 shutdown: stop_event установлен', d15.stop_event.is_set())
+
+# пустая очередь — close без записей
+journal15b = []
+store15b = FakeStore()
+d15b = make_shutdown_daemon(store15b, _JournalDrain([], journal=journal15b))
+d15b.shutdown('test')
+check('п186 shutdown: пустая очередь — drain+close, без записей',
+      journal15b == ['drain', 'close'] and store15b.records == [])
+
+
+# сбой дренажа (drain_queue) — остановка живёт, close состоялся
+class _BoomDrain:
+    def __init__(self):
+        self.journal = []
+
+    def drain_queue(self):
+        self.journal.append('drain')
+        raise RuntimeError('boom')
+
+    def close(self):
+        self.journal.append('close')
+
+
+user15c = _BoomDrain()
+d15c = make_shutdown_daemon(FakeStore(), user15c)
+d15c.shutdown('test')
+check('п186 shutdown: сбой drain_queue — остановка живёт, close был',
+      user15c.journal == ['drain', 'close'])
+
+
+# сбой зеркала (record) — остановка живёт, close состоялся
+class _BoomStore(FakeStore):
+    def record(self, d):
+        raise RuntimeError('boom store')
+
+
+user15d = _JournalDrain([upd(mid=1)], journal=[])
+d15d = make_shutdown_daemon(_BoomStore(), user15d)
+d15d.shutdown('test')
+check('п186 shutdown: сбой record — остановка живёт, close был',
+      user15d._journal == ['drain', 'close'])
+
+# нет user-клиента — shutdown работает (без дренажа/close)
+d15e = make_shutdown_daemon(FakeStore(), None)
+d15e.shutdown('test')
+check('п186 shutdown: нет user_api — работает',
+      d15e.stop_event.is_set())
 
 
 # --- итог -----------------------------------------------------------------------------
