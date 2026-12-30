@@ -3,11 +3,15 @@
 импортируются из agentd_ops_agent.py / agentd_ops_data.py /
 agentd_ops_send.py / agentd_ops_user.py.
 
+Парсинг опросов (константы _POLL_* + _poll_buttons/_poll_rows +
+валидация send_poll _poll_options/_poll_correct_ids/_poll_period/
+_poll_texts) — перенесён в SendOpsMixin (п200, C0302; места вызова
+через self. не изменились).
+
 Перенос дословно из agentd_ops.py (п152, C0302 — размер
 модуля); ре-экспорт через фасад agentd_ops.py."""
 import json
 import os
-import re
 import time
 import urllib.request
 
@@ -32,94 +36,6 @@ from .agentd_util import (STATUS_MODEL_PROBE_SEC, _USER_STATE_RU,
 
 class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
     """Миксин AgentDaemon: методы работают с состоянием демона через self."""
-
-    # ---- п119: кнопки-опрос send-тула (решение владельца ----------
-    # 2026-12-25): метка кнопки — число (1–99) или одна буква
-    # (латиница/кириллица); стиль «варианты в тексте, номера в
-    # кнопках»; потолок числа кнопок; ряды клавиатуры демон
-    # раскладывает сам (дополнение владельца: много кнопок —
-    # несколько рядов, поровну; уточнение владельца 2026-12-25:
-    # потолок ряда — 5, метки короткие — в ряд влезает больше
-    # четырёх); реестр опросных клавиатур — для гашения после
-    # ответа (_drop_poll_kbd).
-    _POLL_BUTTONS_MAX = 10
-    _POLL_ROW_MAX = 5
-    _POLL_KB_CAP = 100      # записей реестра (старые вытесняются)
-    _POLL_LABEL_RE = re.compile(r'^\d{1,2}$|^[A-Za-zА-Яа-яЁё]$')
-    # п138/п140: лимиты Bot API sendPoll (нативный опрос; п140 —
-    # актуализация под Bot API 10.5: опций 1–12, период до 2628000 с)
-    _POLL_QUESTION_MAX = 300       # символ: вопрос опроса
-    _POLL_OPTIONS_MAX = 12         # штук: вариантов ответа (API 1–12;
-    # наш минимум 2 — опрос с одним вариантом всегда ошибка)
-    _POLL_OPTION_MAX = 100         # символ: один вариант
-    _POLL_PERIOD_MIN = 5           # секунд: open_period снизу
-    _POLL_PERIOD_MAX = 2628000     # секунд: open_period сверху (~30,4 сут)
-    _POLL_EXPLANATION_MAX = 200    # символ: пояснение викторины
-    _POLL_DESCRIPTION_MAX = 1024   # символ: описание опроса
-
-    def _poll_buttons(self, req):
-        """Кнопки опроса send-тула → нормализованный список меток.
-
-        Жёсткая валидация (решение владельца 2026-12-25): плоский
-        массив; каждая метка — число 1–99 (JSON-число приводится)
-        или одна буква; дубли и потолок _POLL_BUTTONS_MAX —
-        ошибка. Пустой массив — ошибка (кнопок нет — опроса нет).
-        Ключа нет (None) — [] (без кнопок)."""
-        raw = req.get('buttons')
-        if raw is None:
-            return []
-        if isinstance(raw, (list, tuple)) and not raw:
-            raise CommandError(
-                'send: buttons — пустой массив (нужны метки '
-                'кнопок: числа или буквы)')
-        if not isinstance(raw, (list, tuple)):
-            raise CommandError(
-                'send: buttons — массив меток (числа или буквы), '
-                f'получено {type(raw).__name__}')
-        labels = []
-        for item in raw:
-            if isinstance(item, bool):
-                raise CommandError(
-                    'send: buttons — метка кнопки: число 1–99 или '
-                    'одна буква (получено true/false)')
-            if isinstance(item, (int, float)):
-                label = str(int(item)) if float(item).is_integer() \
-                    else str(item)
-            else:
-                label = str(item or '').strip()
-            if not self._POLL_LABEL_RE.match(label):
-                raise CommandError(
-                    f'send: buttons — метка кнопки «{label}»: число '
-                    '1–99 или одна буква (латиница/кириллица); текст '
-                    'варианта — в сообщении, не в кнопке')
-            if label in labels:
-                raise CommandError(
-                    f'send: buttons — дубль метки «{label}»')
-            labels.append(label)
-        if len(labels) > self._POLL_BUTTONS_MAX:
-            raise CommandError(
-                f'send: buttons — не более {self._POLL_BUTTONS_MAX} '
-                f'кнопок (получено {len(labels)})')
-        return labels
-
-    @classmethod
-    def _poll_rows(cls, labels):
-        """Ряды inline-клавиатуры (п119): много кнопок демон раскладывает
-        сам — поровну по рядам, потолок _POLL_ROW_MAX в ряду (дополнение
-        владельца 2026-12-25). Метка = callback_data (номер варианта)."""
-        n = len(labels)
-        if not n:
-            return []
-        rows = -(-n // cls._POLL_ROW_MAX)      # ceil(n / max)
-        out = []
-        i = 0
-        base, extra = divmod(n, rows)
-        for r in range(rows):
-            size = base + (1 if r < extra else 0)
-            out.append([{'text': l, 'callback_data': l}
-                        for l in labels[i:i + size]])
-            i += size
-        return out
 
     # ---- операции сокета (JSON-протокол) ----------------------------------------
 
@@ -619,166 +535,6 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         job['when_str'] = scheduler_mod.format_when(job.get('when'))
         job['recur_str'] = scheduler_mod.format_recur(job.get('recur'))
         return {'ok': True, 'job': job}
-
-    # ---- п138: нативные опросы (survey) --------------------------------------
-
-    def _poll_options(self, req):
-        """Варианты опроса — жёсткая валидация (п138/п140): 2–12
-        непустых строк, каждая ≤100 символов, без дублей (лимиты Bot
-        API sendPoll 10.5 — 1–12; наш минимум 2: опрос с одним
-        вариантом всегда ошибка; дубли — почти всегда ошибка
-        модели/CLI)."""
-        raw = req.get('options')
-        if not isinstance(raw, (list, tuple)):
-            raise CommandError(
-                f'send_poll: options — массив строк (2–12), получено '
-                f'{type(raw).__name__}')
-        opts = []
-        for item in raw:
-            if isinstance(item, bool):
-                raise CommandError('send_poll: вариант опроса — строка')
-            opt = str(item or '').strip()
-            if not opt:
-                raise CommandError('send_poll: вариант опроса — пустая '
-                                   'строка')
-            if len(opt) > self._POLL_OPTION_MAX:
-                raise CommandError(
-                    f'send_poll: вариант «{opt[:40]}…» слишком длинный '
-                    f'({len(opt)} симв.; лимит {self._POLL_OPTION_MAX})')
-            if opt in opts:
-                raise CommandError(f'send_poll: дубль варианта «{opt}»')
-            opts.append(opt)
-        if len(opts) < 2:
-            raise CommandError(
-                f'send_poll: нужно 2–12 вариантов (получено {len(opts)})')
-        if len(opts) > self._POLL_OPTIONS_MAX:
-            raise CommandError(
-                f'send_poll: не более {self._POLL_OPTIONS_MAX} вариантов '
-                f'(получено {len(opts)})')
-        return opts
-
-    def _poll_correct_ids(self, req, quiz, multiple_flag, n_options):
-        """Валидация correct_option_ids (п140, Bot API 10.5): массив
-        индексов (викторина может иметь несколько правильных
-        ответов); legacy correct_option (одиночный индекс) — всё ещё
-        принимается. Перенос дословный из op_send_poll. Возврат
-        correct_ids (или None)."""
-        correct = req.get('correct_option_ids')
-        if correct is None and req.get('correct_option') is not None:
-            correct = [req.get('correct_option')]
-        correct_ids = None
-        if quiz:
-            if not isinstance(correct, (list, tuple)) or not correct:
-                raise CommandError(
-                    'send_poll: quiz — нужны correct_option_ids (массив '
-                    'индексов правильных вариантов, 0-based)')
-            ids = []
-            for item in correct:
-                if isinstance(item, bool):
-                    raise CommandError(
-                        'send_poll: correct_option_ids — массив целых '
-                        'индексов (0-based)') from None
-                try:
-                    idx = int(item)
-                except (TypeError, ValueError):
-                    raise CommandError(
-                        'send_poll: correct_option_ids — массив целых '
-                        'индексов (0-based)') from None
-                if not 0 <= idx < n_options:
-                    raise CommandError(
-                        f'send_poll: correct_option_ids {idx} — индекс '
-                        f'вне диапазона вариантов '
-                        f'(0..{n_options - 1})')
-                ids.append(idx)
-            if len(set(ids)) != len(ids):
-                raise CommandError(
-                    'send_poll: correct_option_ids — дубли индексов')
-            correct_ids = sorted(set(ids))
-            # п140 live-наблюдение: сервер отклоняет викторину с
-            # несколькими правильными без allows_multiple_answers
-            # (QUIZ_CORRECT_ANSWERS_TOO_MUCH) — честная ошибка с
-            # подсказкой вместо непрозрачного серверного отказа
-            if len(correct_ids) > 1 and not multiple_flag:
-                raise CommandError(
-                    'send_poll: викторина с несколькими правильными '
-                    'ответами требует allows_multiple_answers=true '
-                    '(иначе сервер отклоняет QUIZ_CORRECT_ANSWERS_'
-                    'TOO_MUCH)')
-        elif correct is not None:
-            raise CommandError(
-                'send_poll: correct_option_ids — только с quiz=true')
-        return correct_ids
-
-    def _poll_period(self, req):
-        """open_period/close_date (п140): взаимно исключаются;
-        close_date — не раньше чем через _POLL_PERIOD_MIN и не позже
-        чем через _POLL_PERIOD_MAX секунд от-now (лимиты Bot API
-        sendPoll 10.5). Перенос дословный из op_send_poll. Возврат
-        (open_period, close_date) — проверенные int или None."""
-        open_period = req.get('open_period')
-        close_date = req.get('close_date')
-        if open_period is not None and close_date is not None:
-            raise CommandError(
-                'send_poll: open_period и close_date — только одно из '
-                '(лимиты Bot API sendPoll)')
-        if open_period is not None:
-            try:
-                open_period = int(open_period)
-            except (TypeError, ValueError):
-                raise CommandError(
-                    'send_poll: open_period — целое число секунд') from None
-            if not (self._POLL_PERIOD_MIN <= open_period
-                    <= self._POLL_PERIOD_MAX):
-                raise CommandError(
-                    f'send_poll: open_period {open_period} — лимит '
-                    f'{self._POLL_PERIOD_MIN}..'
-                    f'{self._POLL_PERIOD_MAX} секунд')
-        if close_date is not None:
-            try:
-                close_date = int(close_date)
-            except (TypeError, ValueError):
-                raise CommandError(
-                    'send_poll: close_date — epoch-время (целое)') from None
-            now = int(time.time())
-            if not (now + self._POLL_PERIOD_MIN <= close_date
-                    <= now + self._POLL_PERIOD_MAX):
-                raise CommandError(
-                    f'send_poll: close_date {close_date} — время '
-                    f'закрытия должно быть через '
-                    f'{self._POLL_PERIOD_MIN}..'
-                    f'{self._POLL_PERIOD_MAX} секунд от текущего')
-        return open_period, close_date
-
-    def _poll_texts(self, req, quiz):
-        """п140: пояснение викторины (explanation — только с quiz) и
-        описание опроса (description). Перенос дословный из
-        op_send_poll. Возврат (explanation, description) — stripped
-        или None."""
-        explanation = req.get('explanation')
-        if explanation is not None:
-            explanation = str(explanation).strip()
-            if not explanation:
-                explanation = None
-            else:
-                if not quiz:
-                    raise CommandError(
-                        'send_poll: explanation — только с quiz=true')
-                if len(explanation) > self._POLL_EXPLANATION_MAX:
-                    raise CommandError(
-                        f'send_poll: explanation слишком длинный '
-                        f'({len(explanation)} симв.; лимит '
-                        f'{self._POLL_EXPLANATION_MAX})')
-        description = req.get('description')
-        if description is not None:
-            description = str(description).strip()
-            if not description:
-                description = None
-            elif len(description) > self._POLL_DESCRIPTION_MAX:
-                raise CommandError(
-                    f'send_poll: description слишком длинный '
-                    f'({len(description)} симв.; лимит '
-                    f'{self._POLL_DESCRIPTION_MAX})')
-        return explanation, description
 
     def _chat_history_live(self, filt, limit):
         """Live-ветка chat_history: история с аккаунта владельца

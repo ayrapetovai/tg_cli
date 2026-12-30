@@ -11140,3 +11140,55 @@ installer_uninstall.py). Полная регрессия 91/91 зелёная (�
 тест). Версия 1.48.365 → 1.48.366. Эффект: пары code_dupes (source)
 15 → 14 — пара _dir_size устранена. Демон в бою — v1.48.365;
 перезапуск для консистентности — по команде владельца.
+
+## п200 — долг pylint too-many-lines: agentd_forward.py / agentd_user_drain.py / poll-парсинг в SendOpsMixin (2026-12-31; реализовано v1.48.367, закрыто)
+
+Задача владельца (2026-12-31): закрыть долг pylint
+too-many-lines×3 — agentd.py (1056), agentd_lifecycle.py (1010),
+agentd_ops_main.py (1036) сверх потолка 1000 строк. R0901
+(too-many-ancestors 10/7) не тронут — отдельный долг, решение
+отложено владельцем.
+
+Подход: перенос дословный (прецедент п152) + паттерн п190
+(функции с демоном аргументом — mirror_bot_out). MRO не меняется:
+новых миксинов AgentDaemon нет, poll-кластер уходит в
+существующий SendOpsMixin — R0901 остаётся 10/7. Тонкие методы-
+обёртки сохраняют все места вызова (тесты и _process_updates).
+
+Сделано:
+- Новый модуль tg_cli/agentd_forward.py (131): resolve_forward_source /
+  resolve_forward_private_mirror — дословно из LifecycleMixin
+  (self→demon; константы FORWARD_MIRROR_* и _mirror_cands остались
+  в agentd_util). У LifecycleMixin сохранена тонкая обёртка
+  _resolve_forward_source (места вызова не изменились: _process_updates
+  в agentd.py и test_agentd 29b зовут через self./d29);
+  _resolve_forward_private_mirror внешних вызывающих не имеет — стал
+  модульной функцией.
+- Новый модуль tg_cli/agentd_user_drain.py (112): drain_log_actions /
+  drain_mirror_items / drain_deletions — дословно из AgentDaemon.
+  _user_drain_once/_user_drain_loop остались в agentd.py (тесты
+  зовут их методом); обёртки _drain_mirror_items/_drain_deletions
+  сохранены для тестов (d39/d40 зовут через d).
+- Poll-кластер (~246 строк) из agentd_ops_main.py → SendOpsMixin
+  (agentd_ops_send.py): константы _POLL_* + _poll_buttons/_poll_rows
+  (п119) + валидация send_poll _poll_options/_poll_correct_ids/
+  _poll_period/_poll_texts (п138/п140) — дословно. op_send уже
+  звал _poll_buttons/_poll_rows/_POLL_KB_CAP, OpsDataMixin
+  ._poll_params зовёт остальное через self. — единый MRO AgentDaemon;
+  миксины тесты порознь не инстанцируют (test_poll_buttons — полный
+  демон).
+- Чистка: agentd.py — импорты _chat_action_log/
+  SAVED_MESSAGES_CHAT_ID удалены (тесты берут их напрямую из
+  agentd_updates/user_api); ops_main — import re удалён (time
+  оставлен: аптайм, проба модели, расписание); комментарий __init__
+  (реестр клавиатур) — потолок SendOpsMixin._POLL_KB_CAP.
+
+Размеры: agentd.py 1056→977, agentd_lifecycle.py 1010→906,
+agentd_ops_main.py 1036→791, agentd_ops_send.py 332→586.
+C0302: 3→0.
+
+Тесты: не менялись — обёртки и MRO сохраняют все места вызова.
+Полная регрессия 91/91 зелёная. Pylint изменённых файлов: остался
+только прежний R0901 (10/7); долг линта 4→1 сообщение (сводка
+хука). Версия 1.48.366 → 1.48.367. Демон в бою — v1.48.366;
+перезапуск для консистентности — по команде владельца.

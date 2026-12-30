@@ -33,7 +33,10 @@ agentd_updates.py. Разгрузка файла (п152 батч 3 — 2026-12-2
 операции op_* — agentd_ops.py (OpsMixin), жизненный цикл и тики —
 agentd_lifecycle.py (LifecycleMixin; тики слиты — вариант B п152),
 взаимодействие — agentd_interaction.py (InteractionMixin); AgentDaemon
-наследует миксины. Имена реэкспортированы: agentd.X работает как прежде.
+наследует миксины. п200 (C0302): резолв источника пересылки —
+agentd_forward.py, хелперы дренажа user-очереди — agentd_user_drain.py
+(демон аргументом — паттерн п190; тонкие обёртки сохраняют места
+вызова). Имена реэкспортированы: agentd.X работает как прежде.
 """
 
 import json
@@ -59,8 +62,7 @@ from .agentd_proto import (BIND_RETRY_SEC, BIND_RETRY_STEP,
 from .agentd_spawn import (DETACH_ENV, RESTART_PORT_WAIT, spawn_detached,
                            wait_port_free)
 from .agentd_updates import (REPLY_TEXT_LIMIT, _agent_msg, _answer_cb,
-                             _chat_action_log, _reply_fragment,
-                             _service_event)
+                             _reply_fragment, _service_event)
 from .agentd_util import (AGENT_BACKOFF_BASE, AGENT_BACKOFF_CAP,
                           AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
                           ALLOWED_UPDATES, ANSWER_CHUNK_PAUSE,
@@ -97,7 +99,7 @@ from .harness import (Harness, LLMClient, SessionStore, TokenBudget,
                       WebSearchBudget)
 from .logging_setup import get_logger as _get_log
 from .mcp import McpManager
-from .user_api import SAVED_MESSAGES_CHAT_ID, UserApi, UserApiError
+from .user_api import UserApi, UserApiError
 
 # Миксины (разгрузка 2026-12-22; п152 батч 3 — 2026-12-27): методы
 # AgentDaemon — в них; тики слиты в lifecycle (вариант B владельца
@@ -116,6 +118,8 @@ from .agentd_ops import OpsMixin
 from .agentd_state import (_Core, _Counters, _Guards, _Inbox, _Restart,
                             _Run, _Store, _Turn, _TurnCtx, _Ui, _User,
                             _UserEvents, _init_state)
+from .agentd_user_drain import (drain_deletions, drain_log_actions,
+                                drain_mirror_items)
 
 # __all__ — список ре-экспорта (фасад): эти имена
 # импортируются потребителями из данного модуля (тесты читают/мутируют agentd.X);
@@ -279,7 +283,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # кнопками от send-тула модели; ответ на опрос (нажатие
         # кнопки или текст-ответ) гасит клавиатуру
         # (_drop_poll_kbd). В памяти (рестарт — клавиатура
-        # останется, harmless); потолок — OpsMixin._POLL_KB_CAP
+        # останется, harmless); потолок — SendOpsMixin._POLL_KB_CAP
         self._ui._poll_kb = {}
         # Кэш человекочитаемых имён чатов для уведомлений (п95):
         # str(chat_id) → имя | None (отказ тоже кэшируется)
@@ -477,102 +481,19 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             threading.Thread(target=self._user_drain_loop,
                              daemon=True).start()
 
-    def _drain_log_actions(self, items):
-        """п102 (решение владельца 2026-12-25): служебные события
-        (ChatAction — участник пришёл/вышел/исключён, чат создан) →
-        журнал, НЕЗАВИСИМО от chat_history: в историю служебные не
-        пишем (решение владельца), но журнал пишется и при выключен
-        зеркале. Свой аккаунт покинул чат — WARNING (владелец должен
-        узнать, почему чат молчит). Перенос дословный из
-        _user_drain_once."""
-        for u in items:
-            if isinstance(u, dict) and u.get('chat_action') is not None:
-                with self.lock:
-                    uid = (getattr(self._user, '_user_info', None)
-                           or {}).get('id')
-                rec = _chat_action_log(u['chat_action'], uid)
-                if rec is not None:
-                    if rec[0] == 'warning':
-                        self.log.warning(rec[1])
-                    else:
-                        self.log.info(rec[1])
-
     def _drain_mirror_items(self, items, ch):
-        """Зеркало user-чатов в историю (ch) — перенос дословный из
-        _user_drain_once. Гейт (_chathistory + mirror-флаг) — у
-        вызывающей стороны."""
-        with self.lock:
-            uid = (getattr(self._user, '_user_info', None)
-                   or {}).get('id')
-        for u in items:
-            if not isinstance(u, dict):
-                continue
-            if 'chat_action' in u:
-                continue   # п102: служебное — только журнал
-            try:
-                d = _agent_msg(u, allow_out=True)
-            except Exception:
-                continue
-            if d is None or d.get('ttl'):
-                continue
-            # п171: self-peer (id чата == id владельца) — «Избранное»
-            # (Saved Messages): под синтетическим SAVED_MESSAGES_CHAT_ID,
-            # чтобы зеркало не сливалось с личным чатом бота с
-            # владельцем (тот же числовой id). До подстановки —
-            # дедуп-проверка ниже должна видеть тот же ключ, что и
-            # запись, поэтому замена до has().
-            if (uid is not None
-                    and str(d.get('chat_id')) == str(uid)):
-                d['chat_id'] = str(SAVED_MESSAGES_CHAT_ID)
-            # исходящее (телефон владельца): отправка самого
-            # демона уже записана (_chathistory_record_out) —
-            # зеркальная запись того же сообщения была бы
-            # дублем; правки пишем всегда (аудит, как у входящих)
-            if (d.get('out') and not d.get('edited')
-                    and ch.has(d.get('chat_id'),
-                               d.get('message_id'))):
-                continue
-            d['account'] = 'user'
-            ch.record(d)
+        """Зеркало user-чатов в историю — тело в
+        agentd_user_drain.drain_mirror_items (п200, C0302; демон
+        аргументом — паттерн п190). Обёртка сохранена: тесты зовут
+        через d."""
+        return drain_mirror_items(self, items, ch)
 
     def _drain_deletions(self, items, ch):
-        """п174 (решение владельца 2026-12-30): события удаления из
-        аккаунт-клиента (Telethon MessageDeleted → 'message_deleted'
-        в очереди) → метка deleted_at в записях истории (mark_deleted
-        — запись ФИЗИЧЕСКИ не удаляется). Источник — только аккаунт:
-        Bot API событий об удалениях чужих сообщений не даёт
-        (сверено с чейнджлогом). chat_id события — peer в контуре
-        аккаунта; self-peer (id == id аккаунта) разворачивается в
-        SAVED_MESSAGES_CHAT_ID ('0') — та же подстановка, что у
-        зеркала (_drain_mirror_items, п171). Метка по
-        (chat_id, message_id): в группах id общие для контуров —
-        помечаются и зеркальные, и бот-записи; в личке с ботом
-        только зеркальная (id-пространства различаются — бот-запись
-        того же сообщения не сматчится, ограничение принято).
-        Возврат: число помеченных записей."""
-        with self.lock:
-            uid = (getattr(self._user, '_user_info', None)
-                   or {}).get('id')
-        total = 0
-        for u in items:
-            if not isinstance(u, dict):
-                continue
-            ev = u.get('message_deleted')
-            if not isinstance(ev, dict):
-                continue
-            cid = ev.get('chat_id')
-            mids = ev.get('message_ids') or []
-            if cid is None or not mids:
-                continue
-            cid = (str(SAVED_MESSAGES_CHAT_ID)
-                   if uid is not None and str(cid) == str(uid)
-                   else str(cid))
-            n = sum(ch.mark_deleted(cid, mid) for mid in mids)
-            if n:
-                self.log.info('удаление: история — помечено записей: '
-                              '%s (чат=%s)', n, cid)
-            total += n
-        return total
+        """События удалений — тело в
+        agentd_user_drain.drain_deletions (п200, C0302; демон
+        аргументом — паттерн п190). Обёртка сохранена: тесты зовут
+        через d."""
+        return drain_deletions(self, items, ch)
 
     def _user_drain_once(self):
         """Один виток дренажа очереди user-апдейтов (число вычерпанного).
@@ -605,20 +526,20 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         if not items:
             return 0
         n = len(items)
-        # п102: служебные события → журнал (_drain_log_actions,
-        # перенос дословный)
-        self._drain_log_actions(items)
+        # п102: служебные события → журнал (drain_log_actions,
+        # перенос дословный; тело — agentd_user_drain, п200)
+        drain_log_actions(self, items)
         ch = getattr(self._store, '_chathistory', None)
         if ch is not None:
             # п174: события удаления → метка в истории
-            # (_drain_deletions) — независимо от флага зеркала: в
+            # (drain_deletions) — независимо от флага зеркала: в
             # группах id общие для контуров, метка ложится и на
             # бот-записи
-            self._drain_deletions(items, ch)
+            drain_deletions(self, items, ch)
             if getattr(self.cfg, 'harness_mirror_user_chats', True):
-                # зеркало user-чатов в историю (_drain_mirror_items,
+                # зеркало user-чатов в историю (drain_mirror_items,
                 # перенос дословный)
-                self._drain_mirror_items(items, ch)
+                drain_mirror_items(self, items, ch)
         with self.lock:
             self._user._user_drained += n
         return n

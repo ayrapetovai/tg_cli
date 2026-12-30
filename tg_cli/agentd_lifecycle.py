@@ -1,7 +1,11 @@
-"""Жизненный цикл демона: инициализация, run/shutdown/poll, пересылка/
+"""Жизненный цикл демона: инициализация, run/shutdown/poll,
 комнаты/spam и тики индикатора/очереди/планировщика/счётчика (тики
 слиты сюда — п152 батч 3, вариант B решения владельца 2026-12-27;
-миксин AgentDaemon). Методы используют состояние демона через self."""
+миксин AgentDaemon). Методы используют состояние демона через self.
+
+Резолв источника пересылки — agentd_forward.py (п200, C0302):
+_resolve_forward_source остался тонкой обёрткой (места вызова без
+изменений), _resolve_forward_private_mirror стал модульной функцией."""
 
 import os
 import queue
@@ -14,14 +18,14 @@ from pathlib import Path
 from . import (chathistory, file_snapshots, harness_tools,
                scheduler as scheduler_mod)
 from . import __version__
+from .agentd_forward import resolve_forward_source
 from .agentd_interaction import SentExtra
 from .agentd_tools import HARNESS_TOOL_SCHEMAS
 from .agentd_util import (AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
-                          ALLOWED_UPDATES, FORWARD_MIRROR_SEARCH_LIMIT,
-                          FORWARD_MIRROR_WINDOW_SEC, RAW_RING,
+                          ALLOWED_UPDATES, RAW_RING,
                           RESTART_HANDSHAKE_GRACE, SCHED_TASK_MARK,
                           SCHED_TEXT_MARK, SENT_LOG_CAP, _chat_not_found,
-                          _mirror_cands, _sched_late_note)
+                          _sched_late_note)
 from .api import TelegramError
 from .commands import CommandError, _agent_out
 from .config import harness_config_error, token_error
@@ -608,119 +612,11 @@ class LifecycleMixin:
                       len(self._guards.strangers))
 
     def _resolve_forward_source(self, d):
-        """Источник пересылки (запрос владельца 2026-12-22; фикс
-        v1.48.180 — живой кейс: Bot API нумерует сообщения личного
-        чата иначе, чем user-сессия, и поиск по id в личке всегда
-        пуст).
-
-        Личный чат — локальное зеркало, ноль API: оригинал ищется в
-        chat_history по тексту и дате (_resolve_forward_private_
-        mirror); заголовок user-сессии для user-пересылок чат/номер
-        оригинала не несёт (только автор — схема MessageFwdHeader).
-
-        Группы/каналы — user-сессия (Bot API id == MTProto peer id):
-        messageFwdHeader (user_api.resolve_forward; каналы Bot API
-        часто отдаёт сразу — forward_origin type=channel, их _agent_msg
-        берёт без резолва).
-
-        Итог — в полях записи: forward_chat/forward_mid при успехе;
-        forward_source='не определён' при неудаче — честная пометка
-        для модели, чтобы она не приняла копию за оригинал.
-        Вызывается из _process_updates (главный поток опроса)."""
-        if d.get('chat_type') == 'private':
-            self._resolve_forward_private_mirror(d)
-            return
-        api = self._user.user_api
-        if api is None:
-            d['forward_source'] = 'не определён'
-            return
-        chat_id = d.get('chat_id')
-        try:
-            res = api.resolve_forward(chat_id, d.get('message_id'))
-        except Exception as e:
-            self.log.warning('пересылка: резолв источника не удался '
-                             'чат=%s сообщение=%s: %s',
-                             d.get('chat_id'), d.get('message_id'), e)
-            res = None
-        if res is None:
-            d['forward_source'] = 'не определён'
-            self.log.info('пересылка: источник не определён чат=%s '
-                          'сообщение=%s (запрос не выполнен)',
-                          d.get('chat_id'), d.get('message_id'))
-            return
-        # структура заголовка — в лог (пересылки редки; диагностика
-        # маппинга источников — фикс извлечения 2026-12-22)
-        self.log.info('пересылка: заголовок чат=%s сообщение=%s: %s',
-                      d.get('chat_id'), d.get('message_id'),
-                      res.get('detail'))
-        if res.get('chat_id') is not None \
-                and res.get('message_id') is not None:
-            d['forward_chat'] = res['chat_id']
-            d['forward_mid'] = res['message_id']
-            self.log.info('пересылка: источник определён чат=%s '
-                          'сообщение=%s — оригинал чат=%s сообщение=%s',
-                          d.get('chat_id'), d.get('message_id'),
-                          res['chat_id'], res['message_id'])
-        else:
-            d['forward_source'] = 'не определён'
-            self.log.info('пересылка: источник не определён чат=%s '
-                          'сообщение=%s', d.get('chat_id'),
-                          d.get('message_id'))
-
-    def _resolve_forward_private_mirror(self, d):
-        """Оригинал пересылки личного чата — через локальное зеркало
-        (ноль API; фикс v1.48.180, решение владельца 2026-12-22).
-
-        Bot API нумерует сообщения личного чата иначе, чем user-сессия
-        (живой кейс 2026-12-22: 4 пары одних сообщений #1783 ↔ #183974,
-        #1788 ↔ #184011) — поиск в user-сессии по id Bot API всегда
-        пуст. Оригинал — в зеркале (chat_history): в записи есть
-        forward_date — дата оригинала (проверено на живых тестах:
-        Δt=0 сек). Поиск: точное совпадение текста + дата в ±окне сек +
-        исключить чат, где пересылка + account='user' (MTProto id —
-        реакция идёт через user-сессию) + не удалённое. Медиа без
-        текста — совпадение по типу медиа. Строгая уникальность:
-        ровно одно совпадение — иначе честная «не определён» (демон не
-        угадывает). Успех: forward_chat/forward_mid; автор — из записи
-        зеркала (автор ОРИГИНАЛА; Bot API forward_author при hidden_user
-        недостоверен — показывал имя переславшего), перезаписывает его."""
-        store = getattr(self._store, '_chathistory', None)
-        fdate = d.get('forward_date')
-        text = d.get('text')
-        media = d.get('media')
-        if store is None or fdate is None or (not text and not media):
-            d['forward_source'] = 'не определён'
-            self.log.info('пересылка: зеркало — поиск не выполнен '
-                          'чат=%s сообщение=%s (нет зеркала/даты/'
-                          'контента)', d.get('chat_id'),
-                          d.get('message_id'))
-            return
-        try:
-            rows = store.search(
-                chathistory.SearchFilter(
-                    query=text or None,
-                    since=int(fdate) - FORWARD_MIRROR_WINDOW_SEC,
-                    until=int(fdate) + FORWARD_MIRROR_WINDOW_SEC),
-                limit=FORWARD_MIRROR_SEARCH_LIMIT)
-        except Exception as e:
-            self.log.warning('пересылка: зеркало — поиск не удался '
-                             'чат=%s сообщение=%s: %s',
-                             d.get('chat_id'), d.get('message_id'), e)
-            rows = None
-        cands = _mirror_cands(rows, text, media, d.get('chat_id'))
-        if len(cands) != 1:
-            d['forward_source'] = 'не определён'
-            self.log.info('пересылка: зеркало — оригинал не найден '
-                          'чат=%s сообщение=%s (совпадений=%d)',
-                          d.get('chat_id'), d.get('message_id'),
-                          len(cands))
-            return
-        cid, mid, author = cands[0]
-        d['forward_chat'] = str(cid)
-        d['forward_mid'] = int(mid)
-        d['forward_author'] = author or None
-        self.log.info('пересылка: зеркало — оригинал найден чат=%s '
-                      'сообщение=%s автор=%s', cid, mid, author)
+        """Источник пересылки — тело в agentd_forward
+        .resolve_forward_source (п200, C0302; демон аргументом —
+        паттерн п190). Обёртка сохранена: _process_updates
+        (agentd.py) и тесты (test_agentd 29b) зовут через self."""
+        return resolve_forward_source(self, d)
 
     def _room(self, line_b):
         """Есть ли место в inbox для нового сообщения (жёсткий потолок).
