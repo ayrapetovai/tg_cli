@@ -143,6 +143,27 @@ fixed = len(re.findall(r'_move_to\(r, \*_visual\(', src))    # с r — фикс
 check('структура: нет вызова _move_to(*_visual( (потеря аргумента r)', buggy == 0)
 check('структура: 4 места вызова _move_to(r, *_visual( (фикс на месте)', fixed == 4)
 
+# ---- 6. _EditBuffer: initial — предзаполнение буфера (п187.2) ----------------
+
+# Режим набора аргументов (read_line_seeded): строка предзаполнена
+# текстом редактируемого сообщения, курсор в конце — правки доступны.
+
+b = _EditBuffer(None, 'abc')
+check('_EditBuffer: initial — буфер предзаполнен', b.buf == ['a', 'b', 'c'])
+check('_EditBuffer: initial — курсор в конце', b.pos == 3)
+check('_EditBuffer: initial — истории нет (решение 4)', b.hi == 0)
+
+b = _EditBuffer(['x', 'y'], 'z')
+check('_EditBuffer: initial + история — буфер initial, hi сохранён',
+      b.buf == ['z'] and b.pos == 1 and b.hi == 2)
+
+b = _EditBuffer([])
+check('_EditBuffer: без initial — пустой буфер (совместимость)',
+      b.buf == [] and b.pos == 0)
+
+b = _EditBuffer(None, '')
+check('_EditBuffer: initial пустой — буфер пуст', b.buf == [] and b.pos == 0)
+
 # ---- итог --------------------------------------------------------------------
 
 print(f'\nвсего проверок: {TOTAL}, провалов: {len(FAILED)}')

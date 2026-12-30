@@ -36,11 +36,15 @@ def _term_width():
 
 
 class _EditBuffer:
-    """Состояние буфера ввода: символы, курсор, индекс истории."""
+    """Состояние буфера ввода: символы, курсор, индекс истории.
 
-    def __init__(self, history):
-        self.buf = []
-        self.pos = 0
+    initial (п187.2) — начальное содержимое: строка предзаполнена
+    (режим набора аргументов, подстановка текста /edit), курсор в
+    конце — правки и Backspace доступны."""
+
+    def __init__(self, history, initial=None):
+        self.buf = list(initial or ())
+        self.pos = len(self.buf)
         self.hi = len(history or ())
 
 
@@ -347,16 +351,36 @@ class MsvcrtEditor:
         строка стирается, строки печатаются, буфер сохраняется (chatting);
       * erase_on_enter — True (chatting): после Enter строка «промпт +
         текст» стирается, и следующий вывод встаёт на её место.
+    read_line_seeded(prompt, initial, completer, pending, erase_on_enter)
+        — п187.2: вариант для режима набора аргументов chatting:
+        начальное содержимое буфера initial (подстановка текста /edit,
+        решение 5), истории нет (решение 4); отдельный метод — сигнатура
+        read_line уже на потолке max-args.
     Бросает EOFError (Ctrl+D на пустой строке), KeyboardInterrupt (Ctrl+C).
     """
 
     def read_line(self, prompt, completer=None, history=None, pending=None,
                   erase_on_enter=False):
         """read_line: строка ввода Windows (msvcrt): Tab, история, pending."""
-        import msvcrt
+        return self._run((prompt, _EditBuffer(history),
+                          _EditRender(_term_width())),
+                         completer, history, pending, erase_on_enter)
 
-        b = _EditBuffer(history)
-        r = _EditRender(_term_width())
+    def read_line_seeded(self, prompt, initial='', completer=None,
+                         pending=None, erase_on_enter=False):
+        """read_line_seeded: строка ввода с начальным содержимым буфера
+        (п187.2): initial предзаполнен (курсор в конце — правки
+        доступны), истории нет, Tab/pending как в read_line."""
+        return self._run((prompt, _EditBuffer(None, initial),
+                          _EditRender(_term_width())),
+                         completer, None, pending, erase_on_enter)
+
+    def _run(self, st, completer, history, pending, erase_on_enter):
+        """Цикл строки ввода (п187.2: вынесен из read_line — общий для
+        read_line и read_line_seeded; st — (промпт, буфер, состояние
+        отрисовки))."""
+        import msvcrt
+        prompt, b, r = st
 
         _redraw(prompt, b, r)
         while True:
