@@ -279,16 +279,22 @@ check('п91: аптайм — форматы',
       and agentd._fmt_uptime(3725) == '1ч 2м'
       and agentd._fmt_uptime(90061) == '1д 1ч')
 
-# 8b. Хелпер токенов (п197)
-check('п197: хелпер токенов — форматы',
+# 8b. Хелпер токенов (п197/п198: ярус M, нулевой хвост скрыт)
+check('п198: хелпер токенов — форматы K/M',
       _fmt_tokens(0) == '0'
       and _fmt_tokens(200) == '200'
       and _fmt_tokens(999) == '999'
-      and _fmt_tokens(1000) == '1.0K'
+      and _fmt_tokens(1000) == '1K'
       and _fmt_tokens(1400) == '1.4K'
-      and _fmt_tokens(10000) == '10.0K'
+      and _fmt_tokens(10000) == '10K'
       and _fmt_tokens(10001) == '10K'
-      and _fmt_tokens(256000) == '256K')
+      and _fmt_tokens(256000) == '256K'
+      and _fmt_tokens(999999) == '1000K'
+      and _fmt_tokens(1000000) == '1M'
+      and _fmt_tokens(1387121) == '1.4M'
+      and _fmt_tokens(10000000) == '10M'
+      and _fmt_tokens(10000001) == '10M'
+      and _fmt_tokens(13500000) == '14M')
 
 # ---- п128: демон-level обработка (реестр DAEMON_COMMANDS) -------------------
 
