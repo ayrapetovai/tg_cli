@@ -224,9 +224,11 @@ class ApiTransportMixin:
 
 
 class ApiSendMixin:
-    """Отправка, правка, удаление, закрепление, реакции, пересылка сообщений.
+    """Отправка (текст/опрос/действие), правка, удаление, закрепление,
+    реакции, пересылка сообщений. Медиа-отправка — в ApiMediaSendMixin.
 
-    Перенос из TelegramApi (R0904 — п150)."""
+    Перенос из TelegramApi (R0904 — п150); медиа-методы вынесены в
+    ApiMediaSendMixin (R0904 — п179)."""
 
     def send_message(self, chat_id, text, reply_to=None, silent=False, **extra):
         """sendMessage: отправка текстового сообщения."""
@@ -246,71 +248,6 @@ class ApiSendMixin:
         """answerCallbackQuery: погасить нажатие inline-кнопки."""
         return self.call('answerCallbackQuery',
                          callback_query_id=callback_query_id, text=text)
-
-    def send_photo(self, chat_id, photo, caption=None, reply_to=None,
-                   silent=False):
-        """sendPhoto: отправка фото."""
-        return self._send_media('sendPhoto', 'photo', chat_id, photo,
-                                MediaOpts(caption, reply_to, silent))
-
-    def send_document(self, chat_id, doc, caption=None, reply_to=None,
-                      silent=False):
-        """sendDocument: отправка документа."""
-        return self._send_media('sendDocument', 'document', chat_id, doc,
-                                MediaOpts(caption, reply_to, silent))
-
-    def send_voice(self, chat_id, voice, caption=None, reply_to=None,
-                   silent=False):
-        """sendVoice: отправка голосовой заметки."""
-        return self._send_media('sendVoice', 'voice', chat_id, voice,
-                                MediaOpts(caption, reply_to, silent))
-
-    def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
-        # sticker: file_id или путь к .webp/.tgs/.webm. Эмодзи Bot API НЕ
-        # принимает (sticker — только file_id/URL/загрузка): не-ASCII
-        # строка — эмодзи, отказываем понятно, а не «wrong remote file
-        # identifier» от Telegram.
-        """sendSticker: отправка стикера (file_id/URL/локальный .webp)."""
-        sticker = str(sticker)
-        if not os.path.exists(sticker) and not sticker.isascii():
-            raise TelegramError(
-                'Bot API не принимает эмодзи как стикер — укажи file_id '
-                'или путь к .webp-файлу')
-        return self._send_media('sendSticker', 'sticker', chat_id, sticker,
-                                MediaOpts(None, reply_to, silent))
-
-    # п175 (решение владельца 2026-12-30): видео/аудио/анимация/
-    # видеокружок — тонкие обёртки над _send_media (source: URL/
-    # file_id/локальный путь — как у остальных)
-
-    def send_video(self, chat_id, video, caption=None, reply_to=None,
-                   silent=False):
-        """sendVideo: отправка видео (загрузка ≤50 МБ, по file_id —
-        больше)."""
-        return self._send_media('sendVideo', 'video', chat_id, video,
-                                MediaOpts(caption, reply_to, silent))
-
-    def send_audio(self, chat_id, audio, caption=None, reply_to=None,
-                   silent=False):
-        """sendAudio: отправка аудио (title/performer — вне объёма
-        п175)."""
-        return self._send_media('sendAudio', 'audio', chat_id, audio,
-                                MediaOpts(caption, reply_to, silent))
-
-    def send_animation(self, chat_id, animation, caption=None,
-                       reply_to=None, silent=False):
-        """sendAnimation: отправка анимации (GIF/беззвучное видео)."""
-        return self._send_media('sendAnimation', 'animation', chat_id,
-                                animation,
-                                MediaOpts(caption, reply_to, silent))
-
-    def send_video_note(self, chat_id, video_note, reply_to=None,
-                        silent=False):
-        """sendVideoNote: отправка видеокружка (квадратное видео;
-        caption НЕ принимается — Bot API)."""
-        return self._send_media('sendVideoNote', 'video_note', chat_id,
-                                video_note,
-                                MediaOpts(None, reply_to, silent))
 
     def send_poll(self, chat_id, question, options, poll=None, extra=None):
         # Нативный опрос Telegram (п138; п140 — актуализация под Bot API
@@ -427,6 +364,80 @@ class ApiSendMixin:
         return self.call('unpinAllChatMessages', chat_id=chat_id)
 
 
+class ApiMediaSendMixin:
+    """Отправка медиа: фото/документ/голосовое/стикер/видео/аудио/
+    анимация/видеокружок — тонкие обёртки над _send_media.
+
+    Выделено из ApiSendMixin (R0904 — п179; прецедент п150:
+    TelegramApi делился на миксины). _send_media остаётся в
+    TelegramApi (как и другие приватные хелперы п150)."""
+
+    def send_photo(self, chat_id, photo, caption=None, reply_to=None,
+                   silent=False):
+        """sendPhoto: отправка фото."""
+        return self._send_media('sendPhoto', 'photo', chat_id, photo,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_document(self, chat_id, doc, caption=None, reply_to=None,
+                      silent=False):
+        """sendDocument: отправка документа."""
+        return self._send_media('sendDocument', 'document', chat_id, doc,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_voice(self, chat_id, voice, caption=None, reply_to=None,
+                   silent=False):
+        """sendVoice: отправка голосовой заметки."""
+        return self._send_media('sendVoice', 'voice', chat_id, voice,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
+        # sticker: file_id или путь к .webp/.tgs/.webm. Эмодзи Bot API НЕ
+        # принимает (sticker — только file_id/URL/загрузка): не-ASCII
+        # строка — эмодзи, отказываем понятно, а не «wrong remote file
+        # identifier» от Telegram.
+        """sendSticker: отправка стикера (file_id/URL/локальный .webp)."""
+        sticker = str(sticker)
+        if not os.path.exists(sticker) and not sticker.isascii():
+            raise TelegramError(
+                'Bot API не принимает эмодзи как стикер — укажи file_id '
+                'или путь к .webp-файлу')
+        return self._send_media('sendSticker', 'sticker', chat_id, sticker,
+                                MediaOpts(None, reply_to, silent))
+
+    # п175 (решение владельца 2026-12-30): видео/аудио/анимация/
+    # видеокружок — тонкие обёртки над _send_media (source: URL/
+    # file_id/локальный путь — как у остальных)
+
+    def send_video(self, chat_id, video, caption=None, reply_to=None,
+                   silent=False):
+        """sendVideo: отправка видео (загрузка ≤50 МБ, по file_id —
+        больше)."""
+        return self._send_media('sendVideo', 'video', chat_id, video,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_audio(self, chat_id, audio, caption=None, reply_to=None,
+                   silent=False):
+        """sendAudio: отправка аудио (title/performer — вне объёма
+        п175)."""
+        return self._send_media('sendAudio', 'audio', chat_id, audio,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_animation(self, chat_id, animation, caption=None,
+                       reply_to=None, silent=False):
+        """sendAnimation: отправка анимации (GIF/беззвучное видео)."""
+        return self._send_media('sendAnimation', 'animation', chat_id,
+                                animation,
+                                MediaOpts(caption, reply_to, silent))
+
+    def send_video_note(self, chat_id, video_note, reply_to=None,
+                        silent=False):
+        """sendVideoNote: отправка видеокружка (квадратное видео;
+        caption НЕ принимается — Bot API)."""
+        return self._send_media('sendVideoNote', 'video_note', chat_id,
+                                video_note,
+                                MediaOpts(None, reply_to, silent))
+
+
 class ApiChatsMixin:
     """Аккаунт и чаты: getMe/getUpdates, сведения о чате, меню команд.
 
@@ -489,7 +500,7 @@ class ApiChatsMixin:
 
 
 class TelegramApi(ApiTransportMixin, ApiSendMixin,
-                  ApiChatsMixin):
+                  ApiMediaSendMixin, ApiChatsMixin):
     """Тонкая обёртка над Bot API: call() + удобные методы."""
 
     def __init__(self, token, timeout=30.0):

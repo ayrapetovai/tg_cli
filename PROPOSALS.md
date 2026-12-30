@@ -9211,3 +9211,39 @@ A). Входящий video_note (видеокружок) подписывалс�
 Проверки: pylint — 10.00/10 (agentd_turn_fmt.py,
 agentd_updates.py); полная регрессия — 77/77 зелёная. Версия
 1.48.338 → 1.48.339.
+
+
+## п179. R0904: ApiSendMixin — выделение ApiMediaSendMixin (2026-12-30; устранено v1.48.340, закрыто)
+
+Контекст: инвентаризация технического долга 2026-12-30 (группа
+A). п175 добавил в ApiSendMixin 4 медиа-метода
+(send_video/send_audio/send_animation/send_video_note) — класс
+вырос до 22 публичных методов, сработал R0904
+(too-many-public-methods 22/20). В п150 TelegramApi уже
+делился на миксины (ApiTransportMixin/ApiSendMixin/
+ApiChatsMixin), приватные хелперы оставлены в TelegramApi.
+
+Решение владельца 2026-12-30: взять в работу технический долг
+(группа A); R0904 — второй пункт.
+
+Устранение (по прецеденту п150):
+- api.py: 8 медиа-методов (send_photo/send_document/send_voice/
+  send_sticker/send_video/send_audio/send_animation/
+  send_video_note) вынесены из ApiSendMixin в новый
+  ApiMediaSendMixin; ApiSendMixin — 14 методов (текст/опрос/
+  действие + правка/удаление/закрепление/реакции/пересылка),
+  ApiMediaSendMixin — 8; _send_media остался в TelegramApi
+  (приватный хелпер — прецедент п150);
+- базы TelegramApi: + ApiMediaSendMixin;
+- докстринг ApiSendMixin — обновлён (медиа-отправка — в
+  ApiMediaSendMixin).
+
+Чистый рефакторинг — поведение не изменилось (методы те же,
+вызовы через self._send_media/наследование TelegramApi не
+тронуты; MockApi наследует).
+
+Проверки: pylint api.py — 10.00/10 (R0904 устранён;
+ApiSendMixin 14/20, ApiMediaSendMixin 8/20); целевые тесты
+(test_dual_routing 120/120, test_mock_api 15/15, test_agentd)
+— зелёные; полная регрессия — 77/77 зелёная. Версия
+1.48.339 → 1.48.340.
