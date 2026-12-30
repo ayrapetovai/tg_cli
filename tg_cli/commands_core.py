@@ -236,8 +236,8 @@ def cmd_help(ctx, args, ui):
             ui.dim('   Алиасы: ' + ', '.join(cmd.aliases))
         return
     ui.header('tg-cli — команды:')
-    rows = [(c.name, c.usage, c.description) for c in registry.visible()]
-    ui.table(['команда', 'использование', 'описание'], rows, max_width=52)
+    rows = [(c.usage, c.description) for c in registry.visible()]
+    ui.table(['команда', 'описание'], rows, max_width=52)
     ui.dim('\nПриёмы: кавычки для текста со пробелами; --demo для офлайн-режима.\n'
            '       Tab дополняет команды, '
            'знакомые чаты и файлы: send Али<Tab> → send Алиса/111111111, '
