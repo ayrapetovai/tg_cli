@@ -3701,7 +3701,7 @@ PollAnswerVoters.option в poll_results — голоса сопоставляю�
 - MockUserApi.send_poll — демо-квитанция (п180).
 
 Регрессия: tests/test_send_poll.py — 124 проверки (+23):
-op_send_poll — зона аккаунта (пасsthrough параметров, note
+op_send_poll — зона аккаунта (passthrough параметров, note
 description, журнал account=user), auto-фолбэк (бот 400 →
 аккаунт); user_api.send_poll — рецепт п180 (Poll id=0/hash=0,
 option — UTF-8 байты, InputMediaPoll), маппинг флагов
@@ -3715,3 +3715,16 @@ Lint: user_api_media/agentd_ops_data/agentd_harness/
 agentd_tools/commands_agent_send/user_api_mock — 10.00/10;
 agentd_ops_main.py — C0302 1016/1000 (структурный долг п143,
 улучшен с 1029 удалением _poll_chat_target).
+
+Живая проверка 2026-12-30 (после рестарта v1.48.341) —
+завершена: полный цикл подтверждён живьём — send-poll в чат
+владельца с ботом (peer 9020457300): маршрут прямой user (стор
+узнал чат — фолбэк не потребовался), квитанция message_id=
+188492 account=user; анти-flood пауза отработала (8.9 сек);
+poll_results аккаунта: вопрос/варианты, до голоса votes [0, 0];
+голос владельца «Да» → votes [1, 0], total_voters=1 — «создал
+аккаунт → прочитал аккаунт» замкнулся; зачистка: delete — бот
+400 → фолбэк аккаунт (account=user), сообщение удалено (повторный
+poll_results — «не найдено»), стор помечен deleted_at; харнес-
+модель на входящее сообщение-опрос не отреагировала (шума в чате
+нет).
