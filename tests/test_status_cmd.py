@@ -42,6 +42,7 @@ import os
 os.environ.setdefault('TG_CLI_SECRETS_MEMORY', '1')
 
 from tg_cli import __version__, agentd
+from tg_cli.agentd_util import _fmt_tokens
 from tg_cli.config import Config
 from tg_cli import secrets_store  # noqa: E402
 
@@ -215,8 +216,8 @@ check('п161: скорость — без таймингов «нет данны
       'Скорость: нет данных' in text)
 check('п91: контекст — этот чат и максимум',
       'Контекст: этот чат' in text and 'макс' in text)
-check('п91: проба модели — loaded/GPU/слоты/ctx',
-      'loaded, GPU 1, слоты 2, ctx 256192' in text)
+check('п91: проба модели — loaded/GPU/слоты/ctx (п197: ctx — K)',
+      'loaded, GPU 1, слоты 2, ctx 256K' in text)
 check('п91: LLM не вызывался', d._core.harness._llm.client.calls == 1)
 check('п91: история сессии не засорена',
       len(d._core.harness.sessions.get('100').history) == 2)
@@ -277,6 +278,17 @@ check('п91: аптайм — форматы',
       and agentd._fmt_uptime(65) == '1м 5с'
       and agentd._fmt_uptime(3725) == '1ч 2м'
       and agentd._fmt_uptime(90061) == '1д 1ч')
+
+# 8b. Хелпер токенов (п197)
+check('п197: хелпер токенов — форматы',
+      _fmt_tokens(0) == '0'
+      and _fmt_tokens(200) == '200'
+      and _fmt_tokens(999) == '999'
+      and _fmt_tokens(1000) == '1.0K'
+      and _fmt_tokens(1400) == '1.4K'
+      and _fmt_tokens(10000) == '10.0K'
+      and _fmt_tokens(10001) == '10K'
+      and _fmt_tokens(256000) == '256K')
 
 # ---- п128: демон-level обработка (реестр DAEMON_COMMANDS) -------------------
 

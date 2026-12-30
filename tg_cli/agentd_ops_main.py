@@ -26,7 +26,7 @@ from .agentd_ops_data import OpsDataMixin
 from .agentd_ops_send import SendOpsMixin
 from .agentd_ops_user import UserOpsMixin
 from .agentd_util import (STATUS_MODEL_PROBE_SEC, _USER_STATE_RU,
-                          _bot_cannot, _fmt_uptime)
+                          _bot_cannot, _fmt_tokens, _fmt_uptime)
 
 
 
@@ -228,9 +228,9 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         lines = [f'Харнес: {self.cfg.harness_model}, '
                  f'сессий: {len(h.sessions.chats())}']
         if h._usage.budget is not None:
-            lines.append(f'Токены сегодня: {h._usage.budget.total_today()} '
-                         f'(кэш {h._usage.budget.cached_today()}), '
-                         f'служебные: {svc_net} (кэш {svc_cached})')
+            lines.append(f'Токены сегодня: {_fmt_tokens(h._usage.budget.total_today())} '
+                         f'(кэш {_fmt_tokens(h._usage.budget.cached_today())}), '
+                         f'служебные: {_fmt_tokens(svc_net)} (кэш {_fmt_tokens(svc_cached)})')
         # п161: окно скоростей — tg/pp (терминология llama.cpp:
         # text generation / prompt processing), т/с
         gen, read_s, speed_n = h._usage.speed.summary()
@@ -251,7 +251,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
             u = h.context_usage(cid)
         if u is not None:
             lines.append(f'Контекст: этот чат {u["pct"]}% '
-                         f'({u["est"]}/{u["window"]}), '
+                         f'({_fmt_tokens(u["est"])}/{_fmt_tokens(u["window"])}), '
                          f'макс {max_pct}%')
         elif max_pct:
             lines.append(f'Контекст: макс {max_pct}%')
@@ -308,7 +308,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
             parts.append(f'слоты {b["slots"]}')
         ctx = m.get('context_length') or (m.get('meta') or {}).get('n_ctx')
         if ctx:
-            parts.append(f'ctx {ctx}')
+            parts.append(f'ctx {_fmt_tokens(ctx)}')
         return ', '.join(parts) + f' ({dt} мс)'
 
     def _md_kwargs(self, kwargs):
