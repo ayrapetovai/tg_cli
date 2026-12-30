@@ -688,13 +688,15 @@ class _ChattingFlow:
 
 class _ChattingOut:
     """Состояние отправки: реестр отправленных сообщений, показанные
-    отметки «прочитано», блокировка реестра, счётчик отправленного."""
+    отметки «прочитано», блокировка реестра, счётчик отправленного;
+    sending — маркеры летящих отправок (гонка эха, п188)."""
 
     def __init__(self):
         self.sent_msgs = {}   # message_id -> время отправки (сек)
         self.read_shown = set()   # уже показанные отметки «прочитано»
-        self.sent_lock = threading.Lock()   # sent_msgs правит main, читает приёмник
+        self.sent_lock = threading.Lock()   # sent_msgs/sending правит main, читает приёмник
         self.sent = 0
+        self.sending = []   # летящие отправки: (чат, текст, monotonic-старт)
 
 
 def _chatting_on_read(chat_id, max_id, ses, flow, out):
@@ -739,22 +741,47 @@ def _chatting_receiver_fallback(ses, flow):
         flow.stop.set()
 
 
+def _chatting_handle_update(ses, flow, out, u, learned):
+    """Один апдейт приёмника: message_read — отметки «прочитано»
+    (п185.2; в фолбэке канал молчит — отметки через read_notify);
+    сообщение целевого чата — лента и буфер (п188: своё не-эхо
+    этой сессии тоже показывается)."""
+    read = u.get('message_read')
+    if read:
+        _chatting_on_read(read.get('chat_id'), read.get('max_id'),
+                          ses, flow, out)
+        return
+    m = u.get('message') or u.get('edited_message')
+    if not m or str((m.get('chat') or {}).get('id')) != str(ses.chat):
+        return  # сообщения других чатов не показываем
+    learned.append(u)   # файл из целевого чата — в реестр
+    if _chatting_is_own(ses, m):
+        if _chatting_own_echo(out, ses, m):
+            return  # эхо отправки этой сессии — уже показано
+        # своё с другого устройства/тулзы — в ленту и буфер (видит TAB — п187.2)
+        entry = _buf_entry(ses.ui, u, m)
+        entry['out'] = True
+    else:
+        flow.received[0] += 1
+        entry = _buf_entry(ses.ui, u, m)   # история для /history
+    flow.buf.append(entry)
+    if entry['line']:
+        flow.pending.put(entry['line'])
+
+
 def _chatting_receiver(ses, flow, out):
     """Поток-приёмник: апдейты печатаются по мере поступления, пока
-    основной поток ждёт ввода. Чужие чаты и своё эхо
-    отфильтровываются. Перенос дословный из cmd_chatting (receiver);
-    п185.2: параметр out — ветка message_read (отметки «прочитано»
-    через кольцо демона; латентность — мс). п185.4: DaemonLostError —
-    фолбэк на локальный UserApi (приём продолжается)."""
+    основной поток ждёт ввода (обработка — _chatting_handle_update;
+    своё не-эхо — в ленту, п188). п185.4: DaemonLostError — фолбэк
+    на локальный UserApi (приём продолжается)."""
     offset = None
     learned = []   # апдейты целевого чата для реестра файлов
     while not flow.stop.is_set():
         t0 = time.monotonic()
         try:
-            # п185.5: bot-опрос через кольцо демона (демон доступен —
-            # второй потребитель getUpdates не вырывает апдейты у
-            # poller-а демона); демон недоступен — прямой вызов
-            # (прозрачный фолбэк)
+            # п185.5: bot-опрос через кольцо демона (иначе второй
+            # потребитель getUpdates вырывает апдейты у poller-а);
+            # демон недоступен — прямой вызов (прозрачный фолбэк)
             get = _bot_events_get(ses.ctx)
             updates = get(offset=offset, timeout=2, limit=100,
                           socket_timeout=5)
@@ -771,30 +798,7 @@ def _chatting_receiver(ses, flow, out):
             offset = u.get('update_id', offset or 0) + 1
             if flow.stop.is_set():
                 break
-            read = u.get('message_read')
-            if read:
-                # п185.2: отметка «прочитано» собеседника — через
-                # демона ring-only пуш (в очередь не кладётся:
-                # дренаж/зеркало истории не затрагиваются); в
-                # фолбэке этот канал молчит — отметки идёт через
-                # read_notify-колбэк
-                _chatting_on_read(read.get('chat_id'),
-                                  read.get('max_id'), ses, flow, out)
-                continue
-            m = u.get('message') or u.get('edited_message')
-            if not m or str((m.get('chat') or {}).get('id')) != str(ses.chat):
-                continue  # сообщения других чатов не показываем
-            if m.get('out'):
-                continue  # своё исходящее (эхо MTProto)
-            frm = m.get('from') or {}
-            if ses.my_id is not None and frm.get('id') == ses.my_id:
-                continue
-            flow.received[0] += 1
-            learned.append(u)   # файл из целевого чата — в реестр
-            entry = _buf_entry(ses.ui, u, m)   # история для /history
-            flow.buf.append(entry)
-            if entry['line']:
-                flow.pending.put(entry['line'])
+            _chatting_handle_update(ses, flow, out, u, learned)
         if learned:
             _remember_files(ses.ctx, learned)  # конфиг пишет только приёмник
             learned = []   # обработанные не переписывать каждый цикл
@@ -813,16 +817,49 @@ def _chatting_drain(ses, flow):
             return
 
 
+def _chatting_is_own(ses, m):
+    """п188: сообщение своё — out-флаг (MTProto) или автор == my_id
+    (bot-режим: у сообщений бота out-флага нет — решение 1)."""
+    frm = m.get('from') or {}
+    return bool(m.get('out')) or (ses.my_id is not None
+                                  and frm.get('id') == ses.my_id)
+
+
+def _chatting_own_echo(out, ses, m):
+    """п188: своё сообщение — эхо отправки ЭТОЙ сессии? mid в
+    sent_msgs или летящая отправка совпала (чат+текст) — эхо
+    (send-путь уже напечатал «Вы: ...»); иначе — с другого устройства."""
+    mid = m.get('message_id')
+    txt = m.get('text') or ''
+    chat = str(ses.chat)
+    with out.sent_lock:
+        if mid is not None and mid in out.sent_msgs:
+            return True
+        return any(c == chat and t == txt for c, t, _ in out.sending)
+
+
 def _chatting_send_text(ses, flow, out, line, text):
-    """Отправка сообщения в чат: регистрация в sent_msgs, эхо,
-    буфер сессии. Перенос дословный из cmd_chatting (send_text);
+    """Отправка сообщения в чат: маркер летящей отправки (гонка эха —
+    п188), регистрация в sent_msgs, эхо, буфер сессии.
     KeyboardInterrupt/TelegramError всплывают к вызывающей стороне."""
-    msg = ses.api.send_message(ses.chat, text)
+    marker = (str(ses.chat), text, time.monotonic())
+    with out.sent_lock:
+        out.sending.append(marker)
+    try:
+        msg = ses.api.send_message(ses.chat, text)
+    except BaseException:
+        # pylint: disable=broad-except — маркер снимается при любой ошибке
+        with out.sent_lock:
+            out.sending.remove(marker)
+        raise
     out.sent += 1
     mid = msg.get('message_id')
     sent_at = msg.get('date') or time.time()
-    if mid is not None:
-        with out.sent_lock:
+    # под ОДНОЙ блокировкой: маркер снят и mid записан — окна гонки нет
+    with out.sent_lock:
+        if marker in out.sending:
+            out.sending.remove(marker)
+        if mid is not None:
             out.sent_msgs[mid] = sent_at
     ts = time.strftime('%H:%M:%S', time.localtime(sent_at))
     # эхо набранной строки стирается — сообщение встаёт на его
