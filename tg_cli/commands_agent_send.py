@@ -503,8 +503,9 @@ def _send_media_source(ctx, sub, rest, tts):
 
 
 def _send_media_kind(sub, src, is_user, mtype):
-    """Вид send_media-запроса (photo/voice/sticker/document) —
-    перенос дословный из _agent_send_media."""
+    """Вид send_media-запроса (photo/voice/sticker/document + п176:
+    video/animation/video_note) — перенос дословный из
+    _agent_send_media."""
     if sub == 'send-photo':
         return 'photo'
     if sub == 'send-voice':
@@ -525,9 +526,15 @@ def _send_media_kind(sub, src, is_user, mtype):
         return 'voice'
     if mtype in (None, '', 'doc', 'document'):
         return 'document'
+    # п176 (решение владельца 2026-12-30, вариант A): новые типы
+    # из п175 — kind совпадает со значением --type; --type audio
+    # сохраняет текущее поведение (→ voice; перевод на настоящее
+    # аудио sendAudio — на решение владельца, не меняли)
+    if mtype in ('video', 'animation', 'video_note'):
+        return mtype
     raise CommandError(
         f'--type {mtype!r} для send-file пока не реализован '
-        '(доступно: doc, audio)')
+        '(доступно: doc, audio, video, animation, video_note)')
 
 
 def _send_media_opts(args):
@@ -563,8 +570,9 @@ def _agent_send_media(ctx, sub, args, ui):
 
     Источник: локальный путь, file_id (bot) или URL (bot, photo/document).
     Подпись — хвост аргументов после источника. Опции: --reply-to ID,
-    --silent, --type doc|audio (file), --tts «текст» (send-voice: синтез
-    речи в голосовое вместо источника; требует tts setup; текст дублируется
+    --silent, --type doc|audio|video|animation|video_note (file, п176),
+    --tts «текст» (send-voice: синтез речи в голосовое вместо источника;
+    требует tts setup; текст дублируется
     подписью, чтобы оставаться в истории).
     Отправляет демон (сокет-команда send_media): клиент готовит источник
     (tts-синтез, проверка лимита Bot API), демон — только отправку.

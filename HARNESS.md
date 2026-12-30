@@ -3598,3 +3598,22 @@ animation — бот; video_note — без подписи; audio 403 —
 test_mock_api (позитивные проверки 4 методов; sendVideo из
 «неизвестных» убран), test_agentd 19b/19g (журнал
 [video_note], счётчики).
+
+
+## п176: CLI send-file --type — видео/анимация/видеокружок (2026-12-30, v1.48.337)
+
+Источник: продолжение п175 (тулз send_media — 8 kind'ов);
+CLI-поверхность agent send-file давала только doc|audio.
+Решение владельца 2026-12-30: вариант A (расширение
+--type). Реестр — PROPOSALS.md п176.
+
+- _send_media_kind (commands_agent_send.py): --type
+  video|animation|video_note → kind с тем же именем; текст
+  ошибки — полный список; --type audio — поведение НЕ
+  менялось (→ voice; перевод на sendAudio — на решение
+  владельца);
+- help (commands_dispatch.py) — упоминание send-file --type;
+- сторона демона не менялась (сокет-оп send_media принимает
+  8 kind'ов с п175); _MEDIA_LIMITS — send-file уже 50 МБ
+  (лимит загрузки Bot API);
+- тесты: tests/test_send_media_kind.py (14 проверок).

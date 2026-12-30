@@ -9109,3 +9109,44 @@ HEAD), R0902 user_api.py (8/7). Полная регрессия — 76/76
 (п172), журнал sent (media=kind), скачивание (stor уже
 знает типы video/audio/animation/video_note) — без изменений,
 новые kind'и наследуют бесплатно.
+
+
+## п176. CLI: send-file --type — видео/анимация/видеокружок (2026-12-30; реализовано v1.48.337, закрыто)
+
+Контекст: продолжение п175 (тулз send_media — 8 kind'ов).
+CLI-поверхность agent send-photo|send-file|send-voice|
+send-sticker давала только старые виды; send-file --type
+поддерживал doc|audio (audio → voice — обходной путь до
+появления sendAudio). Инвентаризация CLI-поверхности
+2026-12-30: владелец выбрал вариант A (расширение --type;
+новые субкоманды send-video и т.п. — отклонены).
+
+Решение владельца 2026-12-30: вариант A. По --type audio
+ответа не последовало — поведение НЕ менялось (→ voice;
+перевод на настоящее аудио sendAudio — на решение
+владельца).
+
+Реализация:
+- commands_agent_send.py: _send_media_kind — новые
+  маппинги --type video|animation|video_note → kind с тем
+  же именем; текст ошибки — полный список (doc, audio,
+  video, animation, video_note); докстринг _agent_send_media
+  — список --type;
+- commands_dispatch.py: help-строка команды agent —
+  упоминание send-file --type;
+- _MEDIA_LIMITS без изменений: send-file уже 50 МБ = лимит
+  загрузки Bot API для video/audio/animation; квадратность и
+  ≤60 сек видеокружка клиентски не проверяются (скажет
+  Bot API);
+- сторона демона не менялась: сокет-оп send_media принимает
+  все 8 kind'ов с п175; реестр файлов (_FILE_LABELS) —
+  новые типы уже были (входящие медиа);
+- тесты: tests/test_send_media_kind.py (14 проверок:
+  существующие маппинги, audio → voice — сохранение, новые
+  kind'и, неизвестный — ошибка со списком, стикер —
+  источник).
+
+Проверки: pylint — 10.00/10 (commands_agent_send.py,
+commands_dispatch.py — без долга); полная регрессия —
+77/77 зелёная (новый файл тестов подхватывается run_all
+глобом test_*.py). Версия 1.48.336 → 1.48.337.
