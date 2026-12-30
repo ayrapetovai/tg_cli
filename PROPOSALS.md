@@ -9520,7 +9520,7 @@ commands_send, repl — 10.00/10; agentd — только существующи
 C0302 1033→1045 и R0901, п143). Полная регрессия 78/78 зелёная.
 Версия 1.48.344 → 1.48.345.
 
-## п185. REPL user-режим — тонкий клиент демона: карта маппинга и план доработок (2026-12-30; план — не начата; v2 — passthrough-схема user_call, решение 1 закрыто)
+## п185. REPL user-режим — тонкий клиент демона: карта маппинга и план доработок (2026-12-30; план — не начата; v3 — passthrough-схема user_call, решения 1, 3, 4 закрыты)
 
 Источник: инцидент 2026-12-30 — владелец в REPL user-режиме при живом
 демоне (pid 10964, user_login connected) выполнил `updates`:
@@ -9625,8 +9625,8 @@ commands_user.py:460-464), user login (локальный auth-флоу).
 | download_message / download_file | ✓ user_call — нюанс: файл качается на ФС демона (тот же хост); dest_dir — абсолютный путь (относительный — ловушка cwd демона); результат (path, info) — конвенция сериализации | file |
 | get_me / get_me_quiet | ✓ user_call | whoami (user-режим) |
 | leave_chat / export_history | ✓ user_call — записи в whitelist, отдельных op не нужно (старые пробелы 2-3 закрыты); export_history — per-call timeout (долгий метод, 60с+; нюанс: socket timeout 30с — agentd.py:1010) | leave / agent export |
-| get_updates / drain_queue | ✗ через user_call нельзя: REPL, читая очередь демона по RPC, украл бы события у дренажа (ломается зеркало истории). Поток отдельно: кольцо хендлеров + op user_events (п185.2) | updates, watch, chatting |
-| read_notify / throttle-атрибуты | ✗ RPC колбэки/политику не перенесёт: read_notify — пропуск (точка 3 — открыта); throttle — политика демона (те же значения конфига) | chatting |
+| get_updates / drain_queue | ✗ через user_call нельзя: REPL, читая очередь демона по RPC, украл бы события у дренажа (ломается зеркало истории). Поток отдельно: кольцо хендлеров + op user_events с long-pull (п185.2 — решение 3+4) | updates, watch, chatting |
+| read_notify / throttle-атрибуты | read_notify — восстановлен через кольцо (решение 3: ring-only пуш message_read + ветка в receiver, латентность — миллисекунды); throttle — политика демона (те же значения конфига); сами колбэки/политику RPC не переносит | chatting |
 | connect / close / is_authorized | прокси-семантика: живость демона / no-op / состояние user-клиента | — |
 | set_my_commands | n/a (меню бота — ответственность демона) | — |
 | resolve_forward / внутренние (_tl_call и пр.) | вне whitelist (внутренности демона) | — |
@@ -9636,18 +9636,34 @@ commands_user.py:460-464), user login (локальный auth-флоу).
 
 1. **op user_call + whitelist + аудит send_*** (п185.1) — ядро
    passthrough-схемы.
-2. **Кольцо user-событий** (главный пробел, п185.2): вторая копия
-   событий в deque (maxlen — прецедент RAW_RING/op_tail), наполняется
+2. **Кольцо user-событий + long-pull** (главный пробел, п185.2;
+   точки 3+4 закрыты одной формулой — решение владельца 2026-12-30):
+   вторая копия событий в deque (maxlen — прецедент RAW_RING=100/
+   op_tail: agentd_util.py:20, agentd_state.py:62), наполняется
    ХЕНДЛЕРАМИ (реальное время; не дренажом — дренаж потребляет
    очередь в зеркало истории). Формат как в очереди: {'update_id':
    локальный seq, 'date', kind: payload}. Новый op `user_events`
-   {limit?, after? (seq), timeout?} — события после seq; прокси
-   get_updates маппит offset→after. Решение (точка 4 — открыта):
-   блокирующий timeout vs опрос (рекомендация — короткий timeout,
-   как нынешний get_updates: отзывчивый Ctrl+C у watch).
-3. **read_notify для chatting** (точка 3 — открыта): push-канала нет —
-   отметки «прочитано» через демона без опроса невозможны;
-   рекомендация — пропуск с честной пометкой в выводе chatting.
+   {limit?, after? (seq), timeout?} — события после seq.
+   **Long-pull** (точка 4): op ждёт сервер-side на threading.
+   Condition — хендлер, наполняющий кольцо, делает notify, ждущий
+   поток соединения просыпается немедленно (не по таймауту) и
+   отвечает; сторона REPL — та же форма лупа (chatting receiver уже
+   отдельный поток: get_updates(offset, timeout=2, limit=100,
+   socket_timeout=5) — commands_chatting.py:535-536; timeout остаётся
+   пределом блокировки для отзывчивости выхода, а не интервалом
+   опроса). Прокси get_updates → user_events (offset→after;
+   socket_timeout → client_call timeout = wait+запас —
+   agentd_proto.py:129).
+3. **Отметки «прочитано» — ring-only пуш** (точка 3): `_on_read`
+   (user_api.py:689-702) сейчас не пушит никуда (колбэк — единственный
+   канал; RPC колбэк-замыкание не перенесёт) — добавить ring-only пуш
+   `message_read` (В очередь НЕ класть → дренаж/зеркало истории не
+   затрагиваются, ноль шума). Receiver chatting обрабатывает ветку
+   `message_read` → та же логика _chatting_on_read (дедуп
+   out.read_shown уже есть). Латентность отметок — миллисекунды
+   (notify будит ожидание; сравнимо с локальным колбэком). Третья
+   ветка баннера chatting (hasattr read_notify = False — отметки
+   «через демона»).
 
 Старые пробелы (op leave_chat, op export_history, op get_me,
 copy_message→op_forward) закрыты passthrough-схемой: это записи в
@@ -9665,12 +9681,14 @@ whitelist, отдельные op не нужны.
   маршрутизация (жив/мертв демон, user connected/disabled), аудит
   send_*, ошибки. Итог: REPL user-режим = тонкий клиент демона при
   живом, прозрачный фолбэк при мёртвом.
-- **п185.2 — поток user-событий**: кольцо в демоне (наполнение
-  хендлерами) + op user_events + прокси get_updates → updates/watch/
-  chatting при живом демоне (чинит инцидент 2026-12-30). read_notify
-  — по решению (точка 3). Тесты: кольцо (maxlen, seq), op
-  (after/limit/timeout), прокси get_updates, updates/watch через
-  прокси.
+- **п185.2 — поток user-событий (long-pull)**: кольцо в демоне
+  (наполнение хендлерами) + ring-only пуш `message_read` + op
+  user_events с серверным ожиданием (Condition + notify) + прокси
+  get_updates → updates/watch/chatting при живом демоне (чинит
+  инцидент 2026-12-30; отметки «прочитано» через демона — латентность
+  миллисекунды). Тесты: кольцо (maxlen, seq, расхождение), op
+  (after/limit/timeout/пробуждение notify), прокси get_updates,
+  updates/watch через прокси, message_read в receiver.
 - **п185.3 — нюансы** (фаза упрощена — passthrough вобрал старый
   п185.3): пути download (dest_dir абсолютный — валидация + доки),
   per-call timeout для долгих методов (export_history; нюанс:
@@ -9697,10 +9715,15 @@ whitelist, отдельные op не нужны.
 - **2. export_history — ЗАКРЫТО passthrough-схемой (2026-12-30)**:
   метод идёт через user_call (запись в whitelist), отдельный op не
   нужен; остался нюанс per-call timeout (долгий метод; п185.3).
-- **3. read_notify в chatting — ОТКРЫТА**: рекомендация — пропуск
-  с пометкой (push-канала нет).
-- **4. Кольцо событий: timeout vs опрос — ОТКРЫТА** (п185.2):
-  рекомендация — блокирующий timeout (отзывчивость watch).
+- **3+4. Отметки «прочитано» и кольцо событий — ЗАКРЫТЫ
+  (2026-12-30, одной формулой; владелец подтвердил long-pull)**:
+  точка 4 — блокирующий timeout, т.е. long-pull: op user_events
+  ждёт сервер-side на Condition, notify хендлера будит ожидание
+  немедленно; сторона REPL — та же форма лупа (chatting receiver
+  уже отдельный поток). Точка 3 — отметки «прочитано» ВОССТАНОВЛЕНЫ
+  (не пропуск): ring-only пуш `message_read` + ветка в receiver
+  (латентность отметок — миллисекунды). Watch: чанк-таймауты
+  остаются малыми (Ctrl+C не хуже нынешнего).
 - **5. Bot-режим — ОТКРЫТ**: рекомендация — оставить прямым
   (stateless, без конфликтов).
 
@@ -9723,11 +9746,20 @@ whitelist, отдельные op не нужны.
   фаза п185.4).
 - **Латентность**: +1 socket round-trip на вызов (~мс, localhost) —
   приемлемо для интерактивных команд; chatting-receiver (луп
-  get_updates timeout=2) — нагрузка на демона сопоставима с нынешним
-  дренажом.
+  get_updates) — long-pull: нагрузка на демона МЕНЬШЕ опросной
+  (соединение держится, ожидание серверное).
 - **Долгие методы**: export_history — per-call timeout; нюанс:
   socket timeout соединения 30с (agentd.py:1010) — для долгих op
   поднять (п185.3).
+- **Нюансы long-pull** (п185.2): соединение держится во время
+  ожидания (протокол «один запрос на соединение»; демон уже
+  thread-per-connection — agentd.py:1004; несколько потребителей со
+  своими курсорами `after` — ОК); серверный wait ≲25с — settimeout(30)
+  пер-I/O-операцию (чистое ожидание его не потребляет), но запас
+  держать; смерть REPL-процесса — ждущий поток просыпается по
+  таймауту → broken pipe → закрытие (ограничено таймаутом);
+  отставший потребитель — `after` старше самого старого в кольце →
+  отдать что есть + пометка расхождения (конвенция tail).
 - **Гонки сессии исчезают по построению**: при маршрутизации REPL не
   открывает свой UserApi — конфликт владения user.session невозможен
   (пока демон жив и connected).
