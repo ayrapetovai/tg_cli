@@ -22,6 +22,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from .agentd_util import BOT_MIRROR_ID_BASE
 from .api import TelegramError
 from .chatting_collect import (_INCHAT_ARG_SPECS,
                                _chatting_collect_args)
@@ -643,16 +644,18 @@ def _chatting_receiver(ses, flow, out):
     своё не-эхо — в ленту, п188). п185.4: DaemonLostError — фолбэк
     на локальный UserApi (приём продолжается)."""
     offset = None
+    mirror_seen = 0   # п190: курсор зеркала исходящих бота (синтетика)
     learned = []   # апдейты целевого чата для реестра файлов
     while not flow.stop.is_set():
         t0 = time.monotonic()
         try:
             # п185.5: bot-опрос через кольцо демона (иначе второй
             # потребитель getUpdates вырывает апдейты у poller-а);
-            # демон недоступен — прямой вызов (прозрачный фолбэк)
+            # демон недоступен — прямой вызов (прозрачный фолбэк);
+            # п190: mirror_offset — opt-in курсор синтетики зеркала
             get = _bot_events_get(ses.ctx)
             updates = get(offset=offset, timeout=2, limit=100,
-                          socket_timeout=5)
+                          socket_timeout=5, mirror_offset=mirror_seen)
         except DaemonLostError:
             _chatting_receiver_fallback(ses, flow)
             flow.stop.wait(1)
@@ -663,7 +666,17 @@ def _chatting_receiver(ses, flow, out):
             flow.stop.wait(2)
             continue
         for u in updates:
-            offset = u.get('update_id', offset or 0) + 1
+            uid = u.get('update_id')
+            # п190: курсоры раздельные — входящий offset двигается
+            # только настоящими update_id (иначе прыжок в синтетическую
+            # область обрезал бы входящие фильтром after); зеркало
+            # исходящих бота живёт в своём курсоре mirror_seen
+            if uid is None:
+                offset = (offset or 0) + 1
+            elif uid >= BOT_MIRROR_ID_BASE:
+                mirror_seen = max(mirror_seen, uid)
+            else:
+                offset = uid + 1
             if flow.stop.is_set():
                 break
             _chatting_handle_update(ses, flow, out, u, learned)

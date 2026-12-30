@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tg_cli import agentd
 from tg_cli import security
 from tg_cli import user_api
+from tg_cli.agentd_util import BOT_MIRROR_ID_BASE
 from tg_cli.commands import Context
 from tg_cli.config import Config
 from tg_cli.scheduler import ScheduleOpts
@@ -398,14 +399,22 @@ print('13b. реакция OK:', json.dumps(
     {k: m[k] for k in ('type', 'reaction', 'message_id', 'author')},
     ensure_ascii=True))
 
-# 13c. tail: кольцо сырых апдейтов — диагностика (до фильтров)
+# 13c. tail: кольцо сырых апдейтов — диагностика (до фильтров);
+# п190: в кольце также синтетическое зеркало исходящих бота
+# (отправки секций 4/5 — send и send_later; update_id в области
+# BOT_MIRROR_ID_BASE, маркер bot_send)
 r = call('tail', limit=10)
-assert r['count'] == 4, r            # апдейты 10, 11, 12 (бан), 13 (реакция)
-assert [u.get('update_id') for u in r['updates']] == [10, 11, 12, 13], r
+assert r['count'] == 6, r            # 10, 11 + зеркала ×2 + 12 (бан), 13 (реакция)
+ids = [u.get('update_id') for u in r['updates']]
+assert ids[0:2] == [10, 11] and ids[-2:] == [12, 13], r
+mirrors = r['updates'][2:4]
+assert all(u['update_id'] >= BOT_MIRROR_ID_BASE for u in mirrors), r
+assert all(u['message']['bot_send'] for u in mirrors), r
 assert r['capacity'] == 100, r
 r = call('tail', limit=2)
 assert r['count'] == 2 and r['updates'][-1]['update_id'] == 13, r
-print('13c. tail OK: сырые апдейты в порядке, limit работает')
+print('13c. tail OK: апдейты в порядке, limit работает; п190 — '
+      'зеркало исходящих в кольце (синтетика + bot_send)')
 
 # 13d. forward/copy: пересылка и копия сообщения (демон → api)
 base = len(api.sent)

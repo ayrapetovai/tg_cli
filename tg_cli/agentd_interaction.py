@@ -11,6 +11,7 @@ import time
 
 from . import harness_tools
 from . import __version__
+from .agentd_mirror import mirror_bot_out
 from .agentd_util import (CONFIRM_CANCEL_DATA, CONFIRM_OK_DATA,
                           CONFIRM_PREFIX, CONFIRM_PREVIEW_CHARS,
                           RESTART_CONT_ENV, RESTART_CONT_MARK,
@@ -621,6 +622,7 @@ class InteractionMixin:
         # всегда есть (__init__)
         if getattr(self._store, '_chathistory', None) is not None:
             self._chathistory_record_out(chat, msg, full, origin, extra)
+        mirror_bot_out(self, rec, full, extra=extra)
 
     def _chathistory_record_out(self, chat, msg, text, origin,
                                 extra=None):

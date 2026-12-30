@@ -16,7 +16,7 @@ from .agentd_ops_user import _float_param, _int_param
 from .agentd_updates import _agent_msg
 from .agentd_util import (ASK_TIMEOUT_DEFAULT, ASK_TIMEOUT_MAX,
                           BATCH_CAP, BATCH_OPS, BOT_EVENTS_MAX_WAIT,
-                          RAW_RING, _bot_cannot)
+                          BOT_MIRROR_ID_BASE, RAW_RING, _bot_cannot)
 
 # п162: curated-набор полей чата для выдачи chat_info модели
 # (предсказуемо из двух источников: полный Bot API Chat и
@@ -134,7 +134,10 @@ class OpsAgentMixin:
 
         Демон — единственный потребитель потока токена; ring держит
         последние RAW_RING апдейтов как их прислал Telegram (до фильтров
-        демона). limit — сколько последних (1..RAW_RING, по умолчанию 20).
+        демона) + синтетическое зеркало исходящих бота (п190: update_id
+        ≥ BOT_MIRROR_ID_BASE, маркер bot_send — отправки в getUpdates
+        не приходят). limit — сколько последних (1..RAW_RING, по
+        умолчанию 20).
         """
         try:
             limit = int(req.get('limit') or 20)
@@ -150,13 +153,18 @@ class OpsAgentMixin:
         """op_bot_events: поток bot-событий для REPL (п185.5, решение 5)
         — хвост raw_ring, long-pull. Запрос: {after? (update_id, 0 —
         все), limit? (1..RAW_RING, по умолчанию потолок), timeout?
-        (секунд серверного ожидания; потолок BOT_EVENTS_MAX_WAIT)}.
+        (секунд серверного ожидания; потолок BOT_EVENTS_MAX_WAIT),
+        mirror_after? (п190 — курсор синтетики зеркала исходящих бота;
+        ОБЯЗАТЕЛЕН для зеркала: без параметра синтетика (update_id ≥
+        BOT_MIRROR_ID_BASE) из потока ИСКЛЮЧЕНА — это не настоящие
+        апдейты, потребители без opt-in её не видят)}.
         Ответ: {'events': [...], 'count', 'discrepancy'} — апдейты
         после update_id (хронологически); timeout>0 — ожидание на
         общем буфере self.cond (poller будит немедленно после записи
-        в кольцо). Отставший потребитель (after старше самого старого в
-        полном кольце) — что есть + метка расхождения (конвенция
-        tail). Мотивация: второй потребитель getUpdates с тем же
+        в кольцо). Отставший потребитель (after старше самого старого
+        ВХОДЯЩЕГО в кольце) — что есть + метка расхождения (конвенция
+        tail; п190: синтетика расхождения не даёт — у неё свой
+        курсор). Мотивация: второй потребитель getUpdates с тем же
         токеном вырывает апдейты у poller-а демона (харнес теряет
         входящие) — REPL-опрос через кольцо его исключает; записи
         остаются прямыми (stateless HTTP, конфликтов владения нет)."""
@@ -165,32 +173,51 @@ class OpsAgentMixin:
                            RAW_RING))
         timeout = min(max(_float_param(req.get('timeout'), 0.0), 0.0),
                       BOT_EVENTS_MAX_WAIT)
-        events, discrepancy = self._bot_events_wait(after, timeout)
+        # п190: курсор зеркала — opt-in (нет параметра/мусор — None:
+        # синтетика исключена; 0 — вся синтетика из кольца)
+        mirror_raw = req.get('mirror_after')
+        mirror_after = (None if mirror_raw is None
+                        else _int_param(mirror_raw, None))
+        events, discrepancy = self._bot_events_wait(after, timeout,
+                                                    mirror_after)
         events = events[-limit:]
         return {'events': events, 'count': len(events),
                 'discrepancy': discrepancy}
 
-    def _bot_events_wait(self, after, timeout):
+    def _bot_events_wait(self, after, timeout, mirror_after=None):
         """Долгий pull: ожидание апдейтов после update_id на общем
         буфере self.cond (= Condition(self.lock), п185.5) — poller
-        (_process_updates) будит ждущий поток соединения немедленно
-        после записи в raw_ring (append под тем же RLock —
-        сериализован с чтением); timeout — предел ожидания (0 — без
-        ожидания). Соседи по буферу (ожидание inbox в op_wait) —
-        ложные пробуждения безвредны: перепроверка предиката. Возврат:
-        (апдейты после update_id, метка расхождения — after старше
-        самого старого в полном кольце)."""
+        (_process_updates) и зеркало (_log_sent → mirror_bot_out,
+        п190) будят ждущий поток соединения немедленно после записи
+        в raw_ring (append под тем же RLock — сериализован с чтением);
+        timeout — предел ожидания (0 — без ожидания). Соседи по
+        буферу (ожидание inbox в op_wait) — ложные пробуждения
+        безвредны: перепроверка предиката. п190: две территории
+        update_id — входящие (uid < BOT_MIRROR_ID_BASE, фильтр
+        after) и синтетика зеркала (uid ≥ BOT_MIRROR_ID_BASE,
+        фильтр mirror_after: None — исключена). Возврат:
+        (апдейты, метка расхождения — after старше самого старого
+        ВХОДЯЩЕГО в полном кольце)."""
         deadline = time.monotonic() + timeout
         with self.cond:
             while True:
-                events = [e for e in self._counters.raw_ring
-                          if e.get('update_id', 0) > after]
+                events = []
+                for e in self._counters.raw_ring:
+                    uid = e.get('update_id', 0)
+                    if uid >= BOT_MIRROR_ID_BASE:
+                        if mirror_after is not None \
+                                and uid > mirror_after:
+                            events.append(e)
+                    elif uid > after:
+                        events.append(e)
                 if events or timeout <= 0 or time.monotonic() >= deadline:
                     break
                 self.cond.wait(max(0.05, deadline - time.monotonic()))
             ring = self._counters.raw_ring
-            oldest = ring[0].get('update_id', 0) if ring else 0
-            discrepancy = (bool(ring) and len(ring) >= RAW_RING
+            oldest = next((e.get('update_id', 0) for e in ring
+                           if e.get('update_id', 0) < BOT_MIRROR_ID_BASE),
+                          0)
+            discrepancy = (len(ring) >= RAW_RING
                            and 0 < after < oldest)
             return events, discrepancy
 

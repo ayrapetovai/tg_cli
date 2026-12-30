@@ -161,24 +161,38 @@ def _bot_events_get(ctx):
     (прозрачный фолбэк: лупы перепрашивают маршрут на каждой
     итерации). User/demo-режим — ctx.api.get_updates без изменений
     (user-путь событий — п185.1-4). Возврат fn(offset=None,
-    timeout=0, limit=100, socket_timeout=None) → список апдейтов;
-    ошибки демона — TelegramError (семантика потребителей:
-    watch/receiver ловят TelegramError); смерть демона между зондом
-    и вызовом — прямой get_updates внутри fn (фолбэк)."""
+    timeout=0, limit=100, socket_timeout=None, mirror_offset=None) →
+    список апдейтов; ошибки демона — TelegramError (семантика
+    потребителей: watch/receiver ловят TelegramError); смерть демона
+    между зондом и вызовом — прямой get_updates внутри fn (фолбэк).
+    п190: mirror_offset — курсор зеркала исходящих бота (опц.
+    mirror_after op bot_events); прямой путь его игнорирует (Bot API
+    не доставляет боту его собственные сообщения)."""
+    def _direct(offset=None, timeout=0, limit=100,
+                socket_timeout=None, mirror_offset=None):
+        """Прямой getUpdates (сигнатура fn единая — mirror_offset
+        игнорируется: в Bot API своих сообщений бота нет)."""
+        return ctx.api.get_updates(offset=offset, timeout=timeout,
+                                   limit=limit, socket_timeout=socket_timeout)
+
     if ctx.demo or ctx.backend != 'bot':
-        return ctx.api.get_updates
+        return _direct
     api = ctx.api
     config = ctx.config
 
-    def _via_daemon(offset=None, timeout=0, limit=100, socket_timeout=None):
+    def _via_daemon(offset=None, timeout=0, limit=100,
+                    socket_timeout=None, mirror_offset=None):
         """Кольцо демона: after → update_id (offset потребителя);
         клиентский таймаут — socket_timeout вызывающего, иначе
         серверное ожидание + запас (потолок ожидания —
-        BOT_EVENTS_MAX_WAIT)."""
+        BOT_EVENTS_MAX_WAIT). п190: mirror_offset (не None) →
+        mirror_after — opt-in курсор синтетики зеркала."""
         from . import agentd
         wait = float(timeout or 0)
         params = {'after': int(offset) if offset else 0,
                   'limit': int(limit or 100), 'timeout': wait}
+        if mirror_offset is not None:
+            params['mirror_after'] = int(mirror_offset)
         if socket_timeout:
             call_timeout = float(socket_timeout)
         elif wait:
@@ -198,7 +212,7 @@ def _bot_events_get(ctx):
         return resp.get('events') or []
 
     if not _daemon_reachable(ctx):
-        return api.get_updates
+        return _direct
     return _via_daemon
 
 
