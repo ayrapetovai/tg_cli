@@ -357,10 +357,16 @@ def _inchat_help(ui):
         ui.print(ln)
 
 
-def _chatting_session(ctx, args):
+def _chatting_session(ctx, args, ui):
     """Сессия chatting: чат (аргумент или фолбэк owner_id, п109) +
     название (баннер) + свой id (фильтр эха своих сообщений).
-    Перенос дословный из cmd_chatting. Возврат (chat, title, my_id)."""
+    Перенос дословный из cmd_chatting. Возврат (chat, title, my_id).
+    п193 (решение владельца 2026-12-30, вариант B): get_chat/get_me —
+    best effort; НЕОЖИДАННАЯ ошибка (сырой AttributeError от
+    несоединённого клиента — зонд демона моргнул и REPL упал на
+    локальный UserApi) не роняет сессию: деградация (title=''/
+    my_id=None) + предупреждение. Ожидаемый TelegramError — тихо,
+    как и прежде."""
     if args:
         chat = args[0]
     elif ctx.config.owner_id is not None:
@@ -373,15 +379,23 @@ def _chatting_session(ctx, args):
     api = ctx.api
     title = ''
     my_id = None
+    degraded = False
     try:
         info = api.get_chat(chat)
         title = info.get('title') or info.get('first_name') or ''
     except TelegramError:
         pass
+    except Exception:  # pylint: disable=broad-except
+        degraded = True   # п193: best effort — не роняем REPL
     try:
         my_id = (api.get_me() or {}).get('id')
     except TelegramError:
         pass
+    except Exception:  # pylint: disable=broad-except
+        degraded = True   # п193: best effort — не роняем REPL
+    if degraded:
+        ui.warn('chatting: не удалось получить название чата / свой id '
+                '— проверь соединение (демон)')
     return chat, title, my_id
 
 
@@ -836,7 +850,7 @@ def cmd_chatting(ctx, args, ui):
     # Сессия: чат + название + свой id — _chatting_session (перенос
     # дословный)
     """chatting: инчат-сессия — приём/слив сообщений, /-команды чата."""
-    chat, title, my_id = _chatting_session(ctx, args)
+    chat, title, my_id = _chatting_session(ctx, args, ui)
     api = ctx.api
 
     ctx.config.remember_chat(chat, title or str(chat))

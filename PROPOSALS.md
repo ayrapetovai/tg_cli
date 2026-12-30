@@ -10846,3 +10846,33 @@ tap None; приёмник: своё в кольце при пустом sent_ms
 клиентский код REPL не менялся (приёмник/рендер своё уже умеют с
 п188). Локальный UserApi (фолбэк без демона) — tap None, пуша нет
 (кольца в том режиме нет).
+
+## п193 — graceful degradation _chatting_session (вариант B)
+
+Баг: после перезапуска демона REPL (`main.py --user`) при входе в
+`chatting` упал сырым Traceback: `AttributeError: 'NoneType' object
+has no attribute 'get_me'` (user_api.py:59, локальный UserApi с
+`_rt.client=None`). Диагноз: зонд демона (`agentd status`) при
+построении `ctx.api` моргнул в False → `_make_user_api` ушёл на
+локальный UserApi вместо DaemonUserApi; локальный создаётся
+несоединённым (connect только в `user login`, user.session у
+демона), `get_me` кидает сырой AttributeError; `_chatting_session`
+ловил только `TelegramError` → REPL упал. НЕ связано с п191/п192
+(маршрутизацию не трогали); на стабильном демоне не воспроизводится
+(зонд реплицирован 4/4 → DaemonUserApi).
+
+Решение владельца 2026-12-30: вариант B (защитный) — `_chatting_session`
+(commands_chatting.py): `get_chat`/`get_me` остаются best effort, но
+НЕОЖИДАННАЯ ошибка (не TelegramError) больше не роняет сессию —
+деградация (title='' / my_id=None) + `ui.warn` «не удалось получить
+название чата / свой id — проверь соединение (демон)»; ожидаемый
+TelegramError — тихо, как прежде. Варианты A (retry зонда) и C
+(retry зонда) отложены владельцем.
+
+Тесты: tests/test_chatting_session.py — 5 проверок (сырой
+AttributeError обоих вызовов → деградация + warn; только get_me
+сломан → warn; TelegramError → тихо без warn; нормальный путь без
+изменений; без аргумента и owner_id → CommandError). Pylint
+commands_chatting.py: 10.00/10 (+0.00; broad-except — inline
+disable с обоснованием). Полная регрессия 90/90 зелёная. Версия
+1.48.359 → 1.48.360.
