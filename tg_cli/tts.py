@@ -8,15 +8,15 @@
 нечем, фолбэк — WAV как есть.
 """
 
-import json
-import time
 import wave
 from pathlib import Path
 
-from .engines import models_dir, module_available, pip_install
+from .engines import (marker_path, models_dir, module_available, pip_install,
+                      read_marker, write_marker)
 
 ENGINE_PIP = 'piper-tts'
 DEFAULT_VOICE = 'ru_RU-dmitri-medium'
+_MARKER = 'tts_installed.json'   # маркер успешного setup в models_dir
 OPUS_RATE = 48000        # стандарт для Opus; Piper выдаёт 22050/24000
 
 
@@ -30,11 +30,6 @@ def engine_installed():
     return module_available('piper_tts', 'piper')
 
 
-def _marker(config):
-    """Файл-маркер успешного tts setup в каталоге моделей."""
-    return models_dir(config) / 'tts_installed.json'
-
-
 def voice_installed(config, voice=None):
     """Устанавливал ли пользователь голос явно (tts setup).
 
@@ -43,10 +38,7 @@ def voice_installed(config, voice=None):
     tts_voice → нужно повторить setup.
     """
     v = voice or str(config.data.get('tts_voice') or DEFAULT_VOICE)
-    try:
-        data = json.loads(_marker(config).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return False
+    data = read_marker(config, _MARKER)
     return bool(data) and data.get('voice') == v
 
 
@@ -107,9 +99,7 @@ def setup(config, voice=None, notify=None):
     config.data['tts_voice'] = name
     config.save()
     # маркер явной установки: авто-синтез с этого момента включён
-    _marker(config).write_text(
-        json.dumps({'voice': name, 'installed_at': time.time()}),
-        encoding='utf-8')
+    write_marker(config, _MARKER, 'voice', name)
     _VOICE_CACHE.pop(name, None)      # на случай устаревшего кэша процесса
     return {'engine': ENGINE_PIP, 'voice': name,
             'dir': str(models_dir(config))}
@@ -150,7 +140,7 @@ def remove(config, voice=None):
     if voice is None or str(config.data.get('tts_voice') or '') in removed:
         config.data['tts_voice'] = None
         config.save()
-    _marker(config).unlink(missing_ok=True)   # снимаем маркер установки
+    marker_path(config, _MARKER).unlink(missing_ok=True)   # снимаем маркер установки
     return {'removed': removed, 'freed': freed, 'dir': str(d)}
 
 

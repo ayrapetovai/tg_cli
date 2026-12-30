@@ -10921,3 +10921,57 @@ UserApiMessagesMixin (~316 строк), _UserCfg/_UserRT (~29), UserApi
   долги других модулей). Полная регрессия 90/90 зелёная. Версия
   1.48.360 → 1.48.361. Демон в бою — v1.48.360 (клиентский код;
   перезапуск для консистентности — по команде владельца).
+
+## п195 — долги дублирования: trim_plan + guard _user_send_api + маркер-I/O (engines)
+
+Долг (преэкзистующий; доложен владельцу при ревью п194 через
+semantic-memory MCP — dupes + review_brief; команда владельца
+2026-12-30 «трогай долг»): три дублирования — алгоритм срезки
+_trim_to_limit (chat_history / harness_session, similarity 0.855),
+guard-блок user-зоны отправки (send/send_media/send_poll/forward —
+pylint R0801 duplicate-code) и маркер-I/O voice/tts (_marker 0.952).
+
+Сделано (три консолидации):
+- **sqlite_util.trim_plan** (новый): алгоритм срезки (budget = потолок
+  − накладные расходы − row_overhead·n; удаление самых старых строк,
+  пока payload не укладывается) — единая реализация для chat_history и
+  harness.session. Константы _CLEANUP_OVERHEAD/_CLEANUP_ROW_OVERHEAD
+  переехали сюда (к _CLEANUP_INTERVAL). Методы _trim_to_limit обоих
+  хранилищ — тонкие обёртки: SQL под свою схему (таблица/ключ/
+  сортировка) остаётся локально, удаление через executemany.
+  harness_session ре-экспортирует константы для harness.py (прецедент
+  п82.2 — block disable unused-import). Дубль _trim_to_limit
+  0.855 → 0.799 (остаток — структурный шум двух разных схем, by design;
+  алгоритм budgets/цикл — общий). Эквивалентность старому циклу
+  проверена: 2000 случайных кейсов + краевой (пустые rows).
+- **OpsMixin._user_send_api** (agentd_ops_main.py): guard-блок
+  «route == 'user' → user-клиент не подключён» в 4 местах (send,
+  send_media, send_poll, forward) слит в хелпер рядом с
+  _route_user_api/_user_peer (корень OpsMixin — базы OpsDataMixin/
+  SendOpsMixin зовут его через self, как уже зовут _route_user_api).
+  Текст ошибки не изменился ({op}: {why}; отправка только от аккаунта
+  владельца; …). R0801 закрыт — сводка долга pylint 5 → 4. Guard
+  poll_results — иной паттерн (без why-блока, своё сообщение), не тронут.
+- **engines.marker_path/write_marker/read_marker** (новые): маркер-I/O
+  voice/tts консолидирован — _marker убран из обоих модулей (имя маркера
+  — константа модуля _MARKER). write_marker: JSON {key: value,
+  installed_at: ts}; read_marker: dict либо None (нет маркера/битый
+  JSON). tts.py: импорты json/time убраны (стали неиспользуемы);
+  voice.py сохраняет (загрузчик использует json.loads/time.sleep).
+  Пара дублей _marker (0.952) устранена — dupes 16 → 15.
+
+Осознанно НЕ тронуто (доклад владельцу): _dir_size (0.642 —
+installer_uninstall.py на os.walk, voice.py на Path.rglob — разные
+идиомы обхода, installer — корневой скрипт вне пакета tg_cli);
+set_backend (0.678 — коллизия имён Context/ConfigUserModeMixin, разная
+семантика); engine_installed (0.696 — тонкая обёртка module_available
+с движко-специфичным докстрингом, не структурный дубль). Пары
+mock↔real и Bot↔User media — by design (мок зеркалит API, протоколы
+параллельны).
+
+Pylint: изменённые файлы 10.00/10, кроме преэкзистующего
+too-many-lines agentd_ops_main.py (1018 → 1036; хелпер когезионен с
+OpsMixin-корнем, категория не новая — модуль был >1000 до правок).
+Полная регрессия 90/90 зелёная. Версия 1.48.361 → 1.48.362. Демон в
+бою — v1.48.360 (перезапуск для консистентности — по команде
+владельца).

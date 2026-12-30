@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Общие механизмы SQLite-хранилищ рядом с конфигом (chat_history.db,
-harness.session, runtime.db): троттлинг чистки (CleanupMixin) и
-транзакция чистки (run_cleanup + commit_vacuum).
+harness.session, runtime.db): троттлинг чистки (CleanupMixin),
+транзакция чистки (run_cleanup + commit_vacuum) и срезка под потолок
+файла (trim_plan — общий алгоритм _trim_to_limit, п195).
 
 Прецедент — chat_history (п108.2): чистка не чаще раза в интервал;
 при превышении потолка файла (_max_bytes) — немедленно; на старте
@@ -15,6 +16,13 @@ import time
 # Частота чистки в процессе работы: не чаще раза в 24 часа
 # (прецедент: chat_history._CLEANUP_INTERVAL; runtime.db — то же значение)
 _CLEANUP_INTERVAL = 24 * 3600
+
+# Запас на накладные расходы файла (схема SQLite, заголовки строк,
+# ключи): после VACUUM размер ~ суммарный payload + ~200 байт на
+# строку + схема (прецедент: chat_history / harness.session; п195 —
+# консолидация дубля _trim_to_limit)
+_CLEANUP_OVERHEAD = 32 * 1024
+_CLEANUP_ROW_OVERHEAD = 200
 
 
 class CleanupMixin:
@@ -70,3 +78,22 @@ def commit_vacuum(conn, deleted):
         conn.commit()       # VACUUM вне транзакции
         conn.execute('VACUUM')
     conn.commit()
+
+
+def trim_plan(rows, max_bytes):
+    """Сколько самых старых строк удалить, чтобы суммарный payload
+    уложился в потолок файла минус накладные расходы (_CLEANUP_*).
+    rows — [(ключ, размер_байт), ...], отсортирован от старых к новым
+    (ORDER BY ... ASC в вызывающем коде). Возврат: число строк к
+    удалению (префикс rows). Алгоритм срезки chat_history/
+    harness_session — п195 консолидировал дубль _trim_to_limit."""
+    budget = (max_bytes - _CLEANUP_OVERHEAD
+              - _CLEANUP_ROW_OVERHEAD * len(rows))
+    total = sum(r[1] for r in rows)
+    n = 0
+    for _, row_size in rows:      # от самой старой
+        if total <= budget:
+            break
+        total -= row_size
+        n += 1
+    return n

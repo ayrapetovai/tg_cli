@@ -19,11 +19,13 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .engines import models_dir, module_available, pip_install
+from .engines import (marker_path, models_dir, module_available, pip_install,
+                      read_marker, write_marker)
 
 ENGINE_PIP = 'faster-whisper'
 DEFAULT_MODEL = 'small'
 DEFAULT_LANGUAGE = 'ru'   # язык по умолчанию (п133); '' в конфиге — авто
+_MARKER = 'installed.json'   # маркер успешного setup в models_dir
 
 # Закачка модели (п131): API-список файлов HF (tree/main) + resolve-URL
 HF_API = 'https://huggingface.co'
@@ -55,11 +57,6 @@ def engine_installed():
     return module_available('faster_whisper')
 
 
-def _marker(config):
-    """Файл-маркер успешного voice setup в каталоге моделей."""
-    return models_dir(config) / 'installed.json'
-
-
 def model_installed(config, model=None):
     """Устанавливал ли пользователь модель явно (voice setup).
 
@@ -68,10 +65,7 @@ def model_installed(config, model=None):
     сменил voice_model → нужно повторить setup.
     """
     m = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
-    try:
-        data = json.loads(_marker(config).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return False
+    data = read_marker(config, _MARKER)
     return bool(data) and data.get('model') == m
 
 
@@ -295,9 +289,7 @@ def setup(config, model=None, notify=None):
         raise VoiceError(
             f'модель «{m}» не скачана: {type(e).__name__}: {e}') from None
     # маркер явной установки: авто-разбор голосовых с этого момента включён
-    _marker(config).write_text(
-        json.dumps({'model': m, 'installed_at': time.time()}),
-        encoding='utf-8')
+    write_marker(config, _MARKER, 'model', m)
     return {'engine': ENGINE_PIP, 'model': m, 'dir': str(dir_path)}
 
 
@@ -339,7 +331,7 @@ def remove(config, model=None, notify=None):
         shutil.rmtree(p, ignore_errors=True)
         removed.append(p.name)
     _WM_CACHE.clear()          # сбросить кэш загруженных моделей процесса
-    _marker(config).unlink(missing_ok=True)   # снимаем маркер установки
+    marker_path(config, _MARKER).unlink(missing_ok=True)   # снимаем маркер установки
     return {'removed': removed, 'freed': freed,
             'dir': str(models_dir(config))}
 

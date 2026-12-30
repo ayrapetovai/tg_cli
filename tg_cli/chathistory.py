@@ -51,13 +51,9 @@ except ImportError:
 
 from . import security
 from .logging_setup import get_logger
-from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup
+from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup, trim_plan
 
 _log = get_logger()
-
-# Интервал чистки — в sqlite_util (CleanupMixin)
-_CLEANUP_OVERHEAD = 32 * 1024     # накладные расходы SQLite на файл
-_CLEANUP_ROW_OVERHEAD = 200       # байт на строку (служебные данные)
 
 # Потолок выдачи поиска (записей на вызов) — как у op_sent (200)
 SEARCH_LIMIT_CAP = 200
@@ -875,7 +871,8 @@ class ChatHistoryStore(CleanupMixin):
         укладывается в лимит минус накладные расходы — удаляются
         самые старые (id ASC). Возврат: число удалённых записей.
         Файл сжимается VACUUM'ом в _cleanup (DELETE размер не
-        уменьшает)."""
+        уменьшает). Алгоритм срезки — sqlite_util.trim_plan
+        (п195)."""
         try:
             if os.path.getsize(self._path) <= self._max_bytes:
                 return 0
@@ -884,16 +881,8 @@ class ChatHistoryStore(CleanupMixin):
         rows = conn.execute(
             'SELECT id, length(CAST(record AS BLOB)) '
             'FROM chat_history ORDER BY id ASC').fetchall()
-        if not rows:
-            return 0
-        budget = (self._max_bytes - _CLEANUP_OVERHEAD
-                  - _CLEANUP_ROW_OVERHEAD * len(rows))
-        total = sum(r[1] for r in rows)
-        deleted = 0
-        for rid, row_size in rows:      # от самой старой
-            if total <= budget:
-                break
-            total -= row_size
-            conn.execute('DELETE FROM chat_history WHERE id = ?', (rid,))
-            deleted += 1
-        return deleted
+        n = trim_plan(rows, self._max_bytes)
+        if n:
+            conn.executemany('DELETE FROM chat_history WHERE id = ?',
+                             [(r[0],) for r in rows[:n]])
+        return n

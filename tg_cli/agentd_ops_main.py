@@ -353,6 +353,24 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
             return api
         return None
 
+    def _user_send_api(self, op, chat):
+        """User-клиент для user-зоны отправки (пред-маршрутизация;
+        п195 — консолидация guard-дубля R0801 send/send_media/
+        send_poll/forward): подключён → UserApi; нет → CommandError.
+        Зона аккаунта владельца: @username/+телефон Bot API так не
+        адресует; чат назначения — вне бот-зоны; отправка только от
+        аккаунта владельца. op — имя операции для текста ошибки."""
+        uapi = self._route_user_api()
+        if uapi is None:
+            why = ('получатель @username/+телефон — так бот не '
+                   'адресует' if self._user_peer(chat)
+                   else 'чат назначения — не из бот-зоны')
+            raise CommandError(
+                f'{op}: {why}; отправка только от аккаунта '
+                'владельца; user-клиент не подключён (agent '
+                'status → user_login)')
+        return uapi
+
     def _send_route(self, chat):
         """Внутренний выбор аккаунта-отправителя по чату назначения
         (решение владельца 2026-12-28, п165). Возвращает:

@@ -7,8 +7,10 @@ pip install — без консольного окна (Windows): демон det
 console-app ребёнок без CREATE_NO_WINDOW всплывает окном на мгновение
 (тот же класс, что harness_tools._NO_WINDOW). На POSIX 0 — no-op."""
 
+import json
 import subprocess
 import sys
+import time
 from importlib import import_module
 from pathlib import Path
 
@@ -48,3 +50,28 @@ def pip_install(pip_name, notify=None, error=RuntimeError):
     if r.returncode != 0:
         tail = (r.stderr or r.stdout or '')[-300:]
         raise error(f'pip install {pip_name} не удался: {tail}')
+
+
+def marker_path(config, name):
+    """Файл-маркер установки движка в каталоге моделей (name — имя
+    файла маркера: 'tts_installed.json' / 'installed.json'; п195 —
+    консолидация маркер-I/O voice/tts)."""
+    return models_dir(config) / name
+
+
+def write_marker(config, name, key, value):
+    """Маркер явной установки: JSON {key: value, installed_at: ts}
+    (key — 'voice' для tts, 'model' для voice)."""
+    marker_path(config, name).write_text(
+        json.dumps({key: value, 'installed_at': time.time()}),
+        encoding='utf-8')
+
+
+def read_marker(config, name):
+    """Содержимое маркера установки как dict (None — маркера нет или
+    битый JSON)."""
+    try:
+        return json.loads(
+            marker_path(config, name).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None

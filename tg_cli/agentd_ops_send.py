@@ -64,17 +64,7 @@ class SendOpsMixin:
         kwargs, need_md = self._md_kwargs(kwargs)
         text = self._md_text(req['text'], need_md)
         if route == 'user':
-            # зона аккаунта владельца (@username/+телефон Bot API так
-            # не адресует; чат владельца с кем-либо)
-            uapi = self._route_user_api()
-            if uapi is None:
-                why = ('получатель @username/+телефон — так бот не '
-                       'адресует' if self._user_peer(chat)
-                       else 'чат назначения — не из бот-зоны')
-                raise CommandError(
-                    f'send: {why}; отправка только от аккаунта '
-                    'владельца; user-клиент не подключён (agent '
-                    'status → user_login)')
+            uapi = self._user_send_api('send', chat)
             msg = uapi.send_message(chat, text, **kwargs)
             account = 'user'
         elif buttons:
@@ -250,15 +240,7 @@ class SendOpsMixin:
                     'forward copy: получатель @username/+телефон — '
                     'copyMessage это метод Bot API (только id); '
                     'перешли через forward')
-            uapi = self._route_user_api()
-            if uapi is None:
-                why = ('получатель @username/+телефон — так бот не '
-                       'адресует' if self._user_peer(to)
-                       else 'чат назначения — не из бот-зоны')
-                raise CommandError(
-                    f'forward: {why}; отправка только от аккаунта '
-                    'владельца; user-клиент не подключён (agent '
-                    'status → user_login)')
+            uapi = self._user_send_api('forward', to)
             resp = uapi.forward_message(frm, to, mid)
             account = 'user'
         else:
@@ -335,17 +317,7 @@ class SendOpsMixin:
                                               reply_id, silent)
 
         if route == 'user':
-            # зона аккаунта владельца (@username/+телефон Bot API так
-            # не адресует; чат владельца с кем-либо)
-            uapi = self._route_user_api()
-            if uapi is None:
-                why = ('получатель @username/+телефон — так бот не '
-                       'адресует' if self._user_peer(chat)
-                       else 'чат назначения — не из бот-зоны')
-                raise CommandError(
-                    f'send_media: {why}; отправка только от аккаунта '
-                    'владельца; user-клиент не подключён (agent '
-                    'status → user_login)')
+            uapi = self._user_send_api('send_media', chat)
             msg, account = user_call(uapi), 'user'
         else:
             msg, account = self._bot_else_user(

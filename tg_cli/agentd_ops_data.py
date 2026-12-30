@@ -112,18 +112,7 @@ class OpsDataMixin:
         question, options, cfg, ext = self._poll_params(req)
         route = self._send_route(chat)
         if route == 'user':
-            # зона аккаунта владельца (@username/+телефон Bot API так
-            # не адресует; чат владельца с кем-либо; чат бота с другим
-            # человеком; «Избранное»)
-            uapi = self._route_user_api()
-            if uapi is None:
-                why = ('получатель @username/+телефон — так бот не '
-                       'адресует' if self._user_peer(chat)
-                       else 'чат назначения — не из бот-зоны')
-                raise CommandError(
-                    f'send_poll: {why}; отправка только от аккаунта '
-                    'владельца; user-клиент не подключён (agent '
-                    'status → user_login)')
+            uapi = self._user_send_api('send_poll', chat)
             msg, account = uapi.send_poll(chat, question, options,
                                           cfg, ext), 'user'
         else:

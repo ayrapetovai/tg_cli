@@ -18,22 +18,19 @@ import time
 
 from . import security
 from .logging_setup import get_logger
-# _CLEANUP_INTERVAL — реэкспорт для harness.py (прецедент п82.2):
-# интервал чистки живёт в sqlite_util (CleanupMixin)
-from .sqlite_util import _CLEANUP_INTERVAL  # noqa: F401  # pylint: disable=unused-import
-from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup
+# ре-экспорт для harness.py (прецедент п82.2): константы чистки
+# живут в sqlite_util (CleanupMixin/trim_plan)
+# pylint: disable=unused-import
+from .sqlite_util import (_CLEANUP_INTERVAL, _CLEANUP_OVERHEAD,  # noqa: F401
+                          _CLEANUP_ROW_OVERHEAD)
+# pylint: enable=unused-import
+from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup, trim_plan
 
 _log = get_logger()
 
 # Белый список ролей при загрузке персистентной истории: битая запись
 # (не dict, чужая роль) — сессия пропускается, демон не падает
 _HISTORY_ROLES = frozenset({'admin', 'user', 'assistant', 'tool', 'system'})
-
-# Запас на накладные расходы файла (схема SQLite, заголовки строк,
-# ключи чатов): после VACUUM размер ~ суммарный payload истории +
-# ~200 байт на строку + схема
-_CLEANUP_OVERHEAD = 32 * 1024
-_CLEANUP_ROW_OVERHEAD = 200
 
 
 class Session:
@@ -284,7 +281,8 @@ class SessionStore(CleanupMixin):
         """Срезка под потолок файла: пока суммарный payload истории не
         укладывается в лимит минус накладные расходы — удаляются
         самые старые сессии по updated_at. Возврат: удалённые chat_id.
-        Файл сжимается VACUUM'ом в _cleanup (DELETE размер не уменьшает)."""
+        Файл сжимается VACUUM'ом в _cleanup (DELETE размер не уменьшает).
+        Алгоритм срезки — sqlite_util.trim_plan (п195)."""
         try:
             if os.path.getsize(self._path) <= self._max_bytes:
                 return []
@@ -293,16 +291,9 @@ class SessionStore(CleanupMixin):
         rows = conn.execute(
             'SELECT chat_id, length(CAST(history AS BLOB)) '
             'FROM sessions ORDER BY updated_at ASC').fetchall()
-        if not rows:
-            return []
-        budget = (self._max_bytes - _CLEANUP_OVERHEAD
-                  - _CLEANUP_ROW_OVERHEAD * len(rows))
-        total = sum(r[1] for r in rows)
-        deleted = []
-        for cid, row_size in rows:      # от самой старой
-            if total <= budget:
-                break
-            total -= row_size
-            deleted.append(cid)
-            conn.execute('DELETE FROM sessions WHERE chat_id = ?', (cid,))
+        n = trim_plan(rows, self._max_bytes)
+        deleted = [r[0] for r in rows[:n]]
+        if deleted:
+            conn.executemany('DELETE FROM sessions WHERE chat_id = ?',
+                             [(c,) for c in deleted])
         return deleted
