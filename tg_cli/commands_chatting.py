@@ -27,7 +27,7 @@ from .api import TelegramError
 from .chatting_collect import (_INCHAT_ARG_SPECS,
                                _chatting_collect_args)
 from .chatting_info import _buf_info, _inchat_info
-from .commands import (CommandError, _bot_events_get, _int_arg,
+from .commands import (CommandError, _bot_events_get, _chat_name, _int_arg,
                        _members_report, _remember_files, _sender_name,
                        command, default_download_dir, tokenize)
 from .ui import Colors
@@ -382,7 +382,7 @@ def _chatting_session(ctx, args, ui):
     degraded = False
     try:
         info = api.get_chat(chat)
-        title = info.get('title') or info.get('first_name') or ''
+        title = _chat_name(info) or ''
     except TelegramError:
         pass
     except Exception:  # pylint: disable=broad-except

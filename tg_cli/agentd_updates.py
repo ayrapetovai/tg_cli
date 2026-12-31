@@ -9,7 +9,7 @@ agentd.py сохранён (agentd._agent_msg и т.д.) — commands.py и
 """
 
 from .api import TelegramError
-from .commands import _sender_name, _upd_msg
+from .commands import _chat_name, _sender_name, _upd_msg
 
 
 # Фрагмент текста цитируемого сообщения в записи inbox (контекст reply):
@@ -79,11 +79,10 @@ def _id_str(value):
 
 
 def _chat_title(chat):
-    """Название чата: title / first_name / username — первое непустое
-    (п203, батч A: 5 сайтов — _agent_callback/_agent_reaction/
-    _forward_author ×2/_agent_msg)."""
-    return (chat.get('title') or chat.get('first_name')
-            or chat.get('username'))
+    """Название чата: title / «Имя Фамилия» / username — первое
+    непустое (п203, батч A: 5 сайтов; п207: полное имя через
+    _chat_name — раньше у личных чатов брался только first_name)."""
+    return _chat_name(chat)
 
 
 def _sender_name_or_id(sender):

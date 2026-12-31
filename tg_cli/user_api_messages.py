@@ -102,9 +102,12 @@ class UserApiMessagesMixin:
                     info = chat_to_dict(d.entity)
                 except Exception:
                     info = {}
+                # п207: личное имя целиком (first+last) — раньше у
+                # приватных чатов брался только first_name
+                name = ' '.join(x for x in (info.get('first_name'),
+                                            info.get('last_name')) if x)
                 res.append({'id': int(d.id),
-                            'title': (info.get('title')
-                                      or info.get('first_name')
+                            'title': (info.get('title') or name
                                       or d.name or ''),
                             'type': info.get('type', 'unknown'),
                             'username': info.get('username') or '',

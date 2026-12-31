@@ -305,14 +305,20 @@ def _sender_name(user):
             or user.get('username'))
 
 
+def _chat_name(chat):
+    """Название чата: title / «Имя Фамилия» / username — первое
+    непустое (п207: у личных чатов раньше брался только first_name —
+    «Принц» вместо «Принц Кель»)."""
+    return chat.get('title') or _sender_name(chat)
+
+
 def _remember_chats(ctx, updates):
     for update in updates:
         msg = _upd_msg(update)
         chat = msg.get('chat') or {}
         if 'id' in chat:
-            title = (chat.get('title') or chat.get('first_name')
-                     or chat.get('username') or str(chat['id']))
-            ctx.config.remember_chat(chat['id'], title)
+            ctx.config.remember_chat(chat['id'],
+                                     _chat_name(chat) or str(chat['id']))
 
 
 # Подсказки для автодополнения file_id по типу медиа
