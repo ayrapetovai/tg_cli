@@ -138,10 +138,10 @@ check('_redraw: курсор в конец', (r.cur_row, r.cur_col) == _visual(r
 # ---- 5. структурный страж: ни одного багающего вызова _move_to --------------
 
 src = inspect.getsource(editor_mod)
-buggy = len(re.findall(r'_move_to\(\*_visual\(', src))       # без r — баг
-fixed = len(re.findall(r'_move_to\(r, \*_visual\(', src))    # с r — фикс
-check('структура: нет вызова _move_to(*_visual( (потеря аргумента r)', buggy == 0)
-check('структура: 4 места вызова _move_to(r, *_visual( (фикс на месте)', fixed == 4)
+buggy = len(re.findall(r'_move_to\(\*_visual\(', src))          # без render — баг
+fixed = len(re.findall(r'_move_to\(render, \*_visual\(', src))  # с render — фикс
+check('структура: нет вызова _move_to(*_visual( (потеря аргумента)', buggy == 0)
+check('структура: 4 места вызова _move_to(render, *_visual( (фикс на месте)', fixed == 4)
 
 # ---- 6. _EditBuffer: initial — предзаполнение буфера (п187.2) ----------------
 
