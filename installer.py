@@ -121,6 +121,16 @@ def check_python():
                 else f'{ver} — старая версия (нужен {need}+)')
 
 
+def _module_found(mod):
+    """Модуль установлен: find_spec без импорта (тяжёлые пакеты не
+    трогаем); ImportError/ValueError — False (п203, батч A — общий
+    бойтлейп проверок установщика)."""
+    try:
+        return importlib.util.find_spec(mod) is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def check_optional_components():
     """Опциональные компоненты: [(модуль, назначение, установлен?)].
 
@@ -128,11 +138,7 @@ def check_optional_components():
     """
     res = []
     for mod, purpose in OPTIONAL_COMPONENTS:
-        try:
-            has = importlib.util.find_spec(mod) is not None
-        except (ImportError, ValueError):
-            has = False
-        res.append((mod, purpose, has))
+        res.append((mod, purpose, _module_found(mod)))
     return res
 
 
@@ -140,10 +146,7 @@ def check_keyring():
     """keyring — ОБЯЗАТЕЛЬНАЯ зависимость (п103 уровень 1, решение
     владельца 2026-12-23: секреты хранятся только в keyring ОС):
     (установлен?, описание)."""
-    try:
-        has = importlib.util.find_spec('keyring') is not None
-    except (ImportError, ValueError):
-        has = False
+    has = _module_found('keyring')
     return has, ('установлен' if has else
                  'не установлен — обязательная зависимость (п103 '
                  'уровень 1): pip install keyring')
@@ -240,6 +243,19 @@ def _ask_mode():
         print('    Введи 1, 2 или 3 (Enter — bot)')
 
 
+def _ask_yes_no(prompt):
+    """Вопрос [Y/n] (Enter — да): цикл до y/n (п203, батч A — общий
+    бойтлейп трёх вопросов установщика); True — да, False — нет.
+    EOF/прерывание идут наружу — к вызывающему."""
+    while True:
+        ans = input(prompt).strip().lower()
+        if ans in ('', 'y', 'yes', 'д', 'да'):
+            return True
+        if ans in ('n', 'no', 'н', 'нет'):
+            return False
+        print('    Введи y или n (Enter — да)')
+
+
 def _offer_harness(cfg):
     """Предложение харнеса в режимах с бот-бэкендом (п132, решение
     владельца 2026-12-26): «Включить харнес? [Y/n]» (Enter — да);
@@ -257,15 +273,10 @@ def _offer_harness(cfg):
     print('  инструменты. Endpoint — OpenAI-совместимый; ключ'
           " endpoint'а — keyring (secrets set harness.api_key).")
     try:
-        while True:
-            ans = input('  Включить харнес? [Y/n]: ').strip().lower()
-            if ans in ('', 'y', 'yes', 'д', 'да'):
-                break
-            if ans in ('n', 'no', 'н', 'нет'):
-                print('    пропущено: харнес выключен — секцию harness'
-                      ' заполни в конфиге при необходимости')
-                return
-            print('    Введи y или n (Enter — да)')
+        if not _ask_yes_no('  Включить харнес? [Y/n]: '):
+            print('    пропущено: харнес выключен — секцию harness'
+                  ' заполни в конфиге при необходимости')
+            return
         url = input(f'  base_url — OpenAI-совместимый endpoint'
                     f' (Enter — {HARNESS_DEFAULTS["base_url"]}): ')
         mdl = input('  model — имя модели (обязательно при enabled=true;'
@@ -459,15 +470,9 @@ def _offer_primary_auth(cfg_path, mode):
     else:
         what = 'login — проверка токена бота (getMe)'
     print(f'  Что будет: {what}')
-    while True:
-        ans = input('  Провести первичную аутентификацию? [Y/n]: ')
-        ans = ans.strip().lower()
-        if ans in ('', 'y', 'yes', 'д', 'да'):
-            break
-        if ans in ('n', 'no', 'н', 'нет'):
-            print('    пропущено: потом login / user login')
-            return
-        print('    Введи y или n (Enter — да)')
+    if not _ask_yes_no('  Провести первичную аутентификацию? [Y/n]: '):
+        print('    пропущено: потом login / user login')
+        return
     if mode == 'user':
         ctx = _run_cli_command(cfg_path, ['user', 'login'])
         _offer_owner_id(cfg_path, ctx)
@@ -560,14 +565,9 @@ def _ask_write_owner_id(cfg_path, uid):
         print('    демона (agent stop → agent serve).')
 
     try:
-        while True:
-            ans = input('  Внести в конфиг владельцем? [Y/n]: ').strip().lower()
-            if ans in ('', 'y', 'yes', 'д', 'да'):
-                break
-            if ans in ('n', 'no', 'н', 'нет'):
-                _manual_hint()
-                return
-            print('    Введи y или n (Enter — да)')
+        if not _ask_yes_no('  Внести в конфиг владельцем? [Y/n]: '):
+            _manual_hint()
+            return
     except (EOFError, KeyboardInterrupt):
         print()
         print('    ввод недоступен/прерван — ID в конфиг не внесён;')
@@ -704,21 +704,28 @@ def _install_create_config(config_dir, repo_dir, dry_run):
     return cfg_path, fresh, 0
 
 
+def _load_placeholders(cfg_path):
+    """Плейсхолдеры конфига (JSONC, п122: json.loads не терпит
+    комментариев): файл отсутствует или нечитаем/битый — None
+    (вызывающий решает: пустой список или сохранить прежнее значение);
+    иначе список (п203, батч A — общий бойтлейп двух мест)."""
+    if not cfg_path.is_file():
+        return None
+    try:
+        return find_placeholders(
+            jsonc.loads(cfg_path.read_text(encoding='utf-8-sig')))
+    except (OSError, ValueError):
+        return None
+
+
 def _install_placeholders(cfg_path):
     """Плейсхолдеры в конфиге (п72): что заполнить перед запуском —
     проверяем свеже скопированный и уже существующий конфиг. Перенос
     дословный из do_install. Возврат списка плейсхолдеров."""
-    found = []
-    if cfg_path.is_file():
-        try:
-            # JSONC (п122): json.loads не терпит комментариев
-            found = find_placeholders(
-                jsonc.loads(cfg_path.read_text(encoding='utf-8-sig')))
-        except (OSError, ValueError):
-            found = []
-        if found:
-            print(f'  [!!] плейсхолдеры в конфиге: {", ".join(found)}'
-                  ' — заполни перед запуском')
+    found = _load_placeholders(cfg_path) or []
+    if found:
+        print(f'  [!!] плейсхолдеры в конфиге: {", ".join(found)}'
+              ' — заполни перед запуском')
     return found
 
 
@@ -797,12 +804,9 @@ def _install_next_steps(cfg_path, found):
     do_install."""
     # п132: шаг харнеса мог заполнить плейсхолдеры секции harness —
     # подсказка «далее» следует актуальному состоянию конфига
-    if cfg_path.is_file():
-        try:
-            found = find_placeholders(
-                jsonc.loads(cfg_path.read_text(encoding='utf-8-sig')))
-        except (OSError, ValueError):
-            pass
+    loaded = _load_placeholders(cfg_path)
+    if loaded is not None:
+        found = loaded
     print('  далее:')
     if found:
         print('    1. заполни плейсхолдеры в config.jsonc: '

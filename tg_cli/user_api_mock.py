@@ -41,67 +41,70 @@ class MockUserApiMediaMixin:
 
     Перенос из MockUserApi (R0904 — п150)."""
 
+    def _receipt(self, chat_id, **extra):
+        """Демо-квитанция отправки: базовые поля (message_id/date/
+        chat) + поля медиа/опроса в порядке передачи (п203, батч A —
+        общий бойтлейп девяти send_*-методов)."""
+        receipt = {'message_id': self._next_id(),
+                   'date': int(time.time()),
+                   'chat': {'id': chat_id}}
+        receipt.update(extra)
+        return receipt
+
     def send_photo(self, chat_id, source, caption=None, reply_to=None,
                    silent=False):
         """Демо: send_photo — фейковая квитанция."""
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id}, 'photo': [{'file_id': 'demo'}],
-                'caption': caption}
+        return self._receipt(chat_id, photo=[{'file_id': 'demo'}],
+                             caption=caption)
 
     def send_document(self, chat_id, source, caption=None, reply_to=None,
                       silent=False):
         """Демо: send_document — фейковая квитанция."""
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id},
-                'document': {'file_id': 'demo', 'file_name': 'demo'},
-                'caption': caption}
+        return self._receipt(chat_id,
+                             document={'file_id': 'demo',
+                                       'file_name': 'demo'},
+                             caption=caption)
 
     def send_voice(self, chat_id, source, caption=None, reply_to=None,
                    silent=False):
         """Демо: send_voice — фейковая квитанция."""
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id}, 'voice': {'file_id': 'demo'},
-                'caption': caption}
+        return self._receipt(chat_id, voice={'file_id': 'demo'},
+                             caption=caption)
 
     def send_sticker(self, chat_id, sticker, reply_to=None, silent=False):
         """Демо: send_sticker — фейковая квитанция."""
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id},
-                'sticker': {'file_id': 'demo', 'emoji': '😀'}}
+        return self._receipt(chat_id,
+                             sticker={'file_id': 'demo', 'emoji': '😀'})
 
     # п175: демо-квитанции видео/аудио/анимации/видеокружка
 
     def send_video(self, chat_id, source, caption=None, reply_to=None,
                    silent=False):
         """Демо: send_video — фейковая квитанция."""
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id},
-                'video': {'file_id': 'demo', 'duration': 10},
-                'caption': caption}
+        return self._receipt(chat_id,
+                             video={'file_id': 'demo', 'duration': 10},
+                             caption=caption)
 
     def send_audio(self, chat_id, source, caption=None, reply_to=None,
                    silent=False):
         """Демо: send_audio — фейковая квитанция."""
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id},
-                'audio': {'file_id': 'demo', 'duration': 3},
-                'caption': caption}
+        return self._receipt(chat_id,
+                             audio={'file_id': 'demo', 'duration': 3},
+                             caption=caption)
 
     def send_animation(self, chat_id, source, caption=None,
                        reply_to=None, silent=False):
         """Демо: send_animation — фейковая квитанция."""
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id},
-                'animation': {'file_id': 'demo', 'duration': 2},
-                'caption': caption}
+        return self._receipt(chat_id,
+                             animation={'file_id': 'demo', 'duration': 2},
+                             caption=caption)
 
     def send_video_note(self, chat_id, source, reply_to=None,
                         silent=False):
         """Демо: send_video_note — фейковая квитанция."""
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id},
-                'video_note': {'file_id': 'demo', 'length': 64,
-                               'duration': 5}}
+        return self._receipt(chat_id,
+                             video_note={'file_id': 'demo', 'length': 64,
+                                         'duration': 5})
 
     def download_message(self, chat_id, message_id, dest_dir='.'):
         """Демо: download_message — демо-файл на диск."""
@@ -121,10 +124,10 @@ class MockUserApiMediaMixin:
                   extra=None):
         # демо-режим: создание опроса без сети (п180)
         """Демо: send_poll — фейковая квитанция опроса без сети (п180)."""
-        return {'message_id': self._next_id(), 'date': int(time.time()),
-                'chat': {'id': chat_id},
-                'poll': {'question': question,
-                         'options': [{'text': str(o)} for o in options]}}
+        return self._receipt(chat_id,
+                             poll={'question': question,
+                                   'options': [{'text': str(o)}
+                                               for o in options]})
 
     def poll_results(self, chat_id, message_id):
         # демо-режим: результаты опроса без сети (п138)

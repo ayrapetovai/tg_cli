@@ -94,11 +94,20 @@ def _shell_tool_schema():
                  ('command',))
 
 
+# Общие проперти схем инструментов (п203, батч A): chat — чат
+# назначения со стандартной подписью (8 сайтов); mid — номер
+# сообщения (2 сайта). Схемы только сериализуются — общая ссылка
+# безопасна (модульный список не мутируем: mcp/agentd_lifecycle).
+_CHAT_PROP = {'type': 'integer',
+              'description': 'id чата; если пропущен — текущий '
+                             'чат хода'}
+_MID_PROP = {'type': 'integer',
+             'description': 'номер сообщения (message_id)'}
+
+
 HARNESS_TOOL_SCHEMAS = [
     _tool('send', 'Отправить текстовое сообщение в чат',
-          {'chat': {'type': 'integer',
-                    'description': 'id чата; если пропущен — текущий '
-                                   'чат хода'},
+          {'chat': _CHAT_PROP,
            'text': {'type': 'string'},
            'reply_to': {'type': 'integer',
                         'description': 'номер сообщения, на которое '
@@ -154,9 +163,7 @@ HARNESS_TOOL_SCHEMAS = [
                             'Подтверждение владельцем — при вызове '
                             'тула (карточка как у send + время '
                             'отправки)',
-           {'chat': {'type': 'integer',
-                     'description': 'id чата; если пропущен — текущий '
-                                    'чат хода'},
+           {'chat': _CHAT_PROP,
             'text': {'type': 'string'},
             'reply_to': {'type': 'integer',
                          'description': 'номер сообщения, на которое '
@@ -215,9 +222,7 @@ HARNESS_TOOL_SCHEMAS = [
            'allows_revoting (переголосование), shuffle_options '
            '(случайный порядок вариантов), '
            'hide_results_until_closes (итоги только после закрытия).',
-          {'chat': {'type': 'integer',
-                    'description': 'id чата; если пропущен — текущий '
-                                   'чат хода'},
+          {'chat': _CHAT_PROP,
            'question': {'type': 'string',
                         'description': 'вопрос опроса (1–300 символов)'},
            'options': {'type': 'array',
@@ -338,22 +343,16 @@ HARNESS_TOOL_SCHEMAS = [
     _tool('pin', 'Закрепить сообщение в чате: в личке — без прав; в '
                  'группе нужны права администратора "закрепление '
                  'сообщений"',
-          {'chat': {'type': 'integer',
-                    'description': 'id чата; если пропущен — текущий '
-                                   'чат хода'},
-           'mid': {'type': 'integer',
-                   'description': 'номер сообщения (message_id)'},
+          {'chat': _CHAT_PROP,
+           'mid': _MID_PROP,
            'silent': {'type': 'boolean',
                       'description': 'закрепить без уведомления '
                                      '(по умолчанию — с уведомением)'}},
           ('mid',)),
     _tool('unpin', 'Открепить сообщение в чате: mid — конкретное, '
                    'all=true — все закреплённые (all — только bot-режим)',
-          {'chat': {'type': 'integer',
-                    'description': 'id чата; если пропущен — текущий '
-                                   'чат хода'},
-           'mid': {'type': 'integer',
-                   'description': 'номер сообщения (message_id)'},
+          {'chat': _CHAT_PROP,
+           'mid': _MID_PROP,
            'all': {'type': 'boolean',
                    'description': 'открепить все закреплённые '
                                   '(вместо mid)'}},
@@ -361,9 +360,7 @@ HARNESS_TOOL_SCHEMAS = [
     _tool('pinned', 'Самое свежее закреплённое сообщение чата (Bot API '
                     'не отдаёт полный список закреплённых — только '
                     'последнее; pinned=null — ничего не закреплено)',
-          {'chat': {'type': 'integer',
-                    'description': 'id чата; если пропущен — текущий '
-                                   'чат хода'}},
+          {'chat': _CHAT_PROP},
           ()),
     _tool('chat_info', 'Информация о чате (getChat): тип, название/'
                        'имя, username, описание (bio), наличие фото, '
@@ -373,9 +370,7 @@ HARNESS_TOOL_SCHEMAS = [
                        'аккаунта владельца (полей меньше). Поле '
                        'account — источник данных. Список участников — '
                        'отдельный тул chat_members',
-           {'chat': {'type': 'integer',
-                     'description': 'id чата; если пропущен — текущий '
-                                    'чат хода'}},
+           {'chat': _CHAT_PROP},
           ()),
     _tool('chat_members', 'Список участников чата: id, first_name, '
                           'last_name, username, is_bot. Читает аккаунт '
@@ -384,9 +379,7 @@ HARNESS_TOOL_SCHEMAS = [
                           'аккаунт-only тул; в чистом bot-режиме '
                           'честная ошибка. limit — защита от тяжёлого '
                           'перебора больших групп',
-           {'chat': {'type': 'integer',
-                     'description': 'id чата; если пропущен — текущий '
-                                    'чат хода'},
+           {'chat': _CHAT_PROP,
             'limit': {'type': 'integer',
                       'description': 'потолок числа участников '
                                      '(1..200, по умолчанию 20)'}},

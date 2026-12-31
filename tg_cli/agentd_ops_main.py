@@ -644,12 +644,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         chat = req.get('chat')
         since = self._chathistory_arg_time(req, 'since', prefix=prefix)
         until = self._chathistory_arg_time(req, 'until', prefix=prefix)
-        try:
-            limit = int(req.get('limit') or 50)
-        except (TypeError, ValueError):
-            raise CommandError(
-                f'{prefix}: limit — целое число') from None
-        return group_by, chat, since, until, max(1, limit)
+        return group_by, chat, since, until, self._limit_arg(req, prefix=prefix)
 
     def _format_chathistory_stats(self, groups, filt, group_by, limit):
         """Агрегаты → таблица построчно (для модели). Заголовок —

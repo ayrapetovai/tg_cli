@@ -51,7 +51,7 @@ except ImportError:
 
 from . import security
 from .logging_setup import get_logger
-from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup, trim_plan
+from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup, sql_conn, trim_plan
 
 _log = get_logger()
 
@@ -480,8 +480,7 @@ class ChatHistoryStore(CleanupMixin):
         author_id = d.get('author_id')
         raw = json.dumps(d, ensure_ascii=False)
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute(
                     'INSERT INTO chat_history '
                     '(chat_id, message_id, author_id, author, date, '
@@ -498,8 +497,6 @@ class ChatHistoryStore(CleanupMixin):
                         'WHERE chat_id = ? ORDER BY id DESC LIMIT ?)',
                         (chat_id, chat_id, self._limit))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('chat_history: запись не сохранена '
                          '(chat=%s): %s', chat_id, e)
@@ -519,15 +516,12 @@ class ChatHistoryStore(CleanupMixin):
         if not self._path or chat_id is None or message_id is None:
             return False
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 row = conn.execute(
                     'SELECT 1 FROM chat_history WHERE chat_id = ? '
                     'AND message_id = ? LIMIT 1',
                     (str(chat_id), int(message_id))).fetchone()
                 return row is not None
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError, ValueError, TypeError):
             return False
 
@@ -541,8 +535,7 @@ class ChatHistoryStore(CleanupMixin):
         if not self._path or chat_id is None:
             return (False, False)
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 row = conn.execute(
                     'SELECT MAX(CASE WHEN json_extract(record, '
                     '\'$.account\') IS NULL THEN 1 ELSE 0 END), '
@@ -550,8 +543,6 @@ class ChatHistoryStore(CleanupMixin):
                     '\'$.account\') = \'user\' THEN 1 ELSE 0 END) '
                     'FROM chat_history WHERE chat_id = ?',
                     (str(chat_id),)).fetchone()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError, ValueError, TypeError):
             return (False, False)
         if not row:
@@ -577,8 +568,7 @@ class ChatHistoryStore(CleanupMixin):
         except (TypeError, ValueError):
             return 0
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 cur = conn.execute(
                     'UPDATE chat_history SET deleted_at = ? '
                     'WHERE chat_id = ? AND message_id = ? '
@@ -586,8 +576,6 @@ class ChatHistoryStore(CleanupMixin):
                     (when, str(chat_id), mid))
                 conn.commit()
                 return cur.rowcount
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('chat_history: метка удаления не поставлена '
                          '(chat=%s mid=%s): %s', chat_id, message_id, e)
@@ -683,15 +671,12 @@ class ChatHistoryStore(CleanupMixin):
 
         def _rows():
             try:
-                conn = self._connect()
-                try:
+                with sql_conn(self._connect) as conn:
                     conn.create_function('nolower', 1, _casefold)
                     if extra.regex:
                         conn.create_function('regex_match', 2,
                                              _regex_match)
                     return conn.execute(sql, args).fetchall()
-                finally:
-                    conn.close()
             except (sqlite3.Error, OSError) as e:
                 _log.warning('chat_history: поиск не удался: %s', e)
                 return []
@@ -723,15 +708,12 @@ class ChatHistoryStore(CleanupMixin):
 
         def _total():
             try:
-                conn = self._connect()
-                try:
+                with sql_conn(self._connect) as conn:
                     conn.create_function('nolower', 1, _casefold)
                     if extra.regex:
                         conn.create_function('regex_match', 2,
                                              _regex_match)
                     return conn.execute(sql, args).fetchone()[0]
-                finally:
-                    conn.close()
             except (sqlite3.Error, OSError) as e:
                 _log.warning('chat_history: счётчик не сработал: %s', e)
                 return 0
@@ -775,11 +757,8 @@ class ChatHistoryStore(CleanupMixin):
         """Выборка строк агрегатов; ошибка — warning, None (конвейер
         жив). Перенос дословный из stats (п156 R0914)."""
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 return conn.execute(sql, args).fetchall()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('chat_history: агрегаты не сработали: %s', e)
             return None

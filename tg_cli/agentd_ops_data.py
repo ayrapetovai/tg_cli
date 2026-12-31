@@ -586,6 +586,24 @@ class OpsDataMixin:
                     if str(update.get('chat_id')) == chat]
         return {'records': recs}
 
+    @staticmethod
+    def _limit_arg(req, prefix=None, cap=None, default=50):
+        """Аргумент limit (п203, батч A — пять сайтов разбора):
+        целое (мусор/пусто — default); cap — потолок (None — без
+        капа); минимум 1. prefix — префикс жёсткого отказа
+        ('sent: limit — целое число'); None — мягкий режим: мусор —
+        default без отказа (op_session_history)."""
+        try:
+            value = int(req.get('limit') or default)
+        except (TypeError, ValueError):
+            if prefix is None:
+                return default
+            raise CommandError(
+                f'{prefix}: limit — целое число') from None
+        if cap is not None:
+            value = min(value, cap)
+        return max(1, value)
+
     def op_sent(self, req):
         """Журнал исходящих (п43): хвост sent_log — что демон
         отправлял в чаты (диагностика доставки).
@@ -597,11 +615,7 @@ class OpsDataMixin:
         Квитанция: {count, messages} — новые сверху. Журнал в ОЗУ:
         стирается при рестарте демона.
         """
-        try:
-            limit = int(req.get('limit') or 50)
-        except (TypeError, ValueError):
-            raise CommandError('sent: limit — целое число') from None
-        limit = max(1, min(limit, 200))
+        limit = self._limit_arg(req, prefix='sent', cap=200)
         chat = req.get('chat')
         origin = req.get('origin')
         if origin is not None:
@@ -642,12 +656,8 @@ class OpsDataMixin:
             except re.error as e:
                 raise CommandError(
                     f'history: regex — битый паттерн: {e}') from None
-        try:
-            limit = int(req.get('limit') or 50)
-        except (TypeError, ValueError):
-            raise CommandError(
-                'history: limit — целое число') from None
-        limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
+        limit = self._limit_arg(req, prefix='history',
+                                cap=chathistory.SEARCH_LIMIT_CAP)
         return {'query': query, 'author': author, 'since': since,
                 'until': until, 'reply_to': reply_to,
                 'before_id': before_id, 'media': media,
@@ -767,11 +777,7 @@ class OpsDataMixin:
         cid = req.get('chat')
         if cid is None:
             raise CommandError('session_history: нужен chat')
-        try:
-            limit = int(req.get('limit') or 50)
-        except (TypeError, ValueError):
-            limit = 50
-        limit = max(1, min(limit, 500))
+        limit = self._limit_arg(req, cap=500)
         sessions = self._core.harness.sessions.chats()
         session = sessions.get(str(cid))
         if session is None:
@@ -837,12 +843,8 @@ class OpsDataMixin:
             except re.error as e:
                 raise CommandError(
                     f'chat_history: regex — битый паттерн: {e}') from None
-        try:
-            limit = int(req.get('limit') or 50)
-        except (TypeError, ValueError):
-            raise CommandError(
-                'chat_history: limit — целое число') from None
-        limit = max(1, min(limit, chathistory.SEARCH_LIMIT_CAP))
+        limit = self._limit_arg(req, prefix='chat_history',
+                                cap=chathistory.SEARCH_LIMIT_CAP)
         try:
             rows = self._store._chathistory.search(filt, extra,
                                                    limit=limit)

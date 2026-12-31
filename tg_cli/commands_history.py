@@ -102,37 +102,21 @@ def _agent_sent(ctx, args, ui):
                 'messages': resp.get('messages', [])})
 
 
-def _hist_int_arg(args, i, key, need):
-    """Целое значение ключа: проверка наличия + парсинг — перенос
-    дословный из _agent_history. Возврат int."""
+def _hist_arg(args, i, key, need, convert=None):
+    """Значение ключа: проверка наличия + парсинг (convert — int/
+    float; None — строка как есть). Сообщения об ошибках — дословно
+    из _agent_history (п203, батч A — унификация парсеров
+    _hist_int_arg/_hist_float_arg/_hist_str_arg в один)."""
     if i + 1 >= len(args):
         raise CommandError(f'{key}: {need}')
+    if convert is None:
+        return args[i + 1]
     try:
-        return int(args[i + 1])
+        return convert(args[i + 1])
     except ValueError:
+        bad = 'целый номер' if convert is int else 'unix-время (число)'
         raise CommandError(
-            f'{key}: целый номер: {args[i + 1]!r}') from None
-
-
-def _hist_float_arg(args, i, key):
-    """Значение unix-времени ключа (--since/--until): проверка
-    наличия + парсинг — перенос дословный из _agent_history.
-    Возврат float."""
-    if i + 1 >= len(args):
-        raise CommandError(f'{key}: нужно unix-время (число)')
-    try:
-        return float(args[i + 1])
-    except ValueError:
-        raise CommandError(
-            f'{key}: unix-время (число): {args[i + 1]!r}') from None
-
-
-def _hist_str_arg(args, i, key, need):
-    """Строковое значение ключа (--author): проверка наличия —
-    перенос дословный из _agent_history."""
-    if i + 1 >= len(args):
-        raise CommandError(f'{key}: {need}')
-    return args[i + 1]
+            f'{key}: {bad}: {args[i + 1]!r}') from None
 
 
 def _hist_media(args, i, key):
@@ -177,21 +161,22 @@ def _hist_parse(args):
         arg = args[i]
         # значение и парсинг — в хелперах (перенос дословный)
         if arg == '--chat':
-            chat = _hist_int_arg(args, i, arg, 'нужен ID чата')
+            chat = _hist_arg(args, i, arg, 'нужен ID чата', int)
             i += 1
         elif arg == '--author':
-            author = _hist_str_arg(args, i, arg, 'нужно имя автора или ID')
+            author = _hist_arg(args, i, arg, 'нужно имя автора или ID')
             i += 1
         elif arg in ('--since', '--until'):
-            times[arg] = _hist_float_arg(args, i, arg)
+            times[arg] = _hist_arg(args, i, arg,
+                                   'нужно unix-время (число)', float)
             i += 1
         elif arg == '--limit':
-            limit = _hist_int_arg(args, i, arg, 'нужно число записей')
+            limit = _hist_arg(args, i, arg, 'нужно число записей', int)
             if limit < 1:
                 raise CommandError('--limit: положительное целое число')
             i += 1
         elif arg in ('--reply-to', '--before-id'):
-            ints[arg] = _hist_int_arg(args, i, arg, 'нужно целое число')
+            ints[arg] = _hist_arg(args, i, arg, 'нужно целое число', int)
             i += 1
         elif arg == '--media':
             media = _hist_media(args, i, arg)
@@ -256,13 +241,14 @@ def _agent_chat_stats(ctx, args, ui):
             group_by = _hist_group_by(args, i, arg)
             i += 1
         elif arg == '--chat':
-            chat = _hist_int_arg(args, i, arg, 'нужен ID чата')
+            chat = _hist_arg(args, i, arg, 'нужен ID чата', int)
             i += 1
         elif arg in ('--since', '--until'):
-            times[arg] = _hist_float_arg(args, i, arg)
+            times[arg] = _hist_arg(args, i, arg,
+                                   'нужно unix-время (число)', float)
             i += 1
         elif arg == '--limit':
-            limit = _hist_int_arg(args, i, arg, 'нужно число групп')
+            limit = _hist_arg(args, i, arg, 'нужно число групп', int)
             if limit < 1:
                 raise CommandError('--limit: положительное целое число')
             i += 1

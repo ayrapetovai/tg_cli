@@ -15,7 +15,6 @@ class Colors:
     RED = '\033[31m'
     GREEN = '\033[32m'
     YELLOW = '\033[33m'
-    BLUE = '\033[34m'
     MAGENTA = '\033[35m'
     CYAN = '\033[36m'
     GRAY = '\033[90m'
@@ -324,13 +323,4 @@ class UI:
         if fid:
             # полный id: его можно скопировать в `file <id>`
             lines.append('Фото:      есть (file_id: ' + str(fid) + ')')
-        return '\n'.join(lines)
-
-    def render_file(self, file):
-        """render_file: файл → строки для вывода."""
-        lines = [
-            f'File ID:   {file.get("file_id")}',
-            f'Размер:    {file.get("file_size", "?")} байт',
-            f'Путь:      {file.get("file_path", "?")}',
-        ]
         return '\n'.join(lines)

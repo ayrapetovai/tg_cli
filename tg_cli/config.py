@@ -576,10 +576,7 @@ class ConfigAgentMixin:
     @property
     def agent_port(self):
         """Порт сокета агент-демона (TCP 127.0.0.1); мусор — дефолт 8765."""
-        try:
-            value = int(self.data.get('agent_port', 8765))
-        except (TypeError, ValueError):
-            return 8765
+        value = self._num(self.data, 'agent_port', 8765)
         return value if 1 <= value <= 65535 else 8765
 
     @property
@@ -618,48 +615,33 @@ class ConfigAgentMixin:
     def hack_ban_threshold(self):
         """Лимит попыток промпт-хака: бан при ПРЕВЫШЕНИИ (count > порог).
         None — бан выключен (≤0 в конфиге или мусор)."""
-        try:
-            value = int(self.data.get('hack_ban_threshold', 3))
-        except (TypeError, ValueError):
-            return 3
+        value = self._num(self.data, 'hack_ban_threshold', 3)
         return value if value > 0 else None
 
     @property
     def ban_log_messages(self):
         """Сколько последних сообщений автора писать в лог при бане
         (logs.jsonl); 0 — без сообщений (только события)."""
-        try:
-            value = int(self.data.get('ban_log_messages', 10))
-        except (TypeError, ValueError):
-            return 10
+        value = self._num(self.data, 'ban_log_messages', 10)
         return value if value > 0 else 0
 
     @property
     def spam_max_per_min(self):
         """Лимит входящих сообщений от одного автора в минуту (п20);
         None — лимит выключен (≤0 в конфиге или мусор)."""
-        try:
-            value = int(self.data.get('spam_max_per_min', 60))
-        except (TypeError, ValueError):
-            return 60
+        value = self._num(self.data, 'spam_max_per_min', 60)
         return value if value > 0 else None
 
     @property
     def log_max_mb(self):
         """Размер одного файла лога logs.jsonl в МБ (по умолчанию 5)."""
-        try:
-            value = float(self.data.get('log_max_mb', 5))
-        except (TypeError, ValueError):
-            return 5.0
+        value = self._num(self.data, 'log_max_mb', 5.0, float)
         return value if value > 0 else 5.0
 
     @property
     def log_backups(self):
         """Сколько ротационных файлов лога держать (по умолчанию 3)."""
-        try:
-            value = int(self.data.get('log_backups', 3))
-        except (TypeError, ValueError):
-            return 3
+        value = self._num(self.data, 'log_backups', 3)
         return value if value >= 0 else 3
 
     @property
@@ -808,6 +790,16 @@ class Config(ConfigCoreMixin,
         except SecretError:
             pass
         return None
+
+    @staticmethod
+    def _num(data, key, default, cast=int):
+        """Числовое значение ключа: мусор — default (cast — int/
+        float; п203, батч A — общий бойтлейп числовых свойств
+        ConfigAgentMixin, стиль _limit/_harness_num)."""
+        try:
+            return cast(data.get(key, default))
+        except (TypeError, ValueError):
+            return default
 
     # ---- лимиты историй -------------------------------------------------------
     @staticmethod

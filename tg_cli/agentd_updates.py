@@ -78,6 +78,24 @@ def _id_str(value):
     return str(value) if value is not None else None
 
 
+def _chat_title(chat):
+    """Название чата: title / first_name / username — первое непустое
+    (п203, батч A: 5 сайтов — _agent_callback/_agent_reaction/
+    _forward_author ×2/_agent_msg)."""
+    return (chat.get('title') or chat.get('first_name')
+            or chat.get('username'))
+
+
+def _sender_name_or_id(sender):
+    """Автор: имя (_sender_name) либо ID строкой; None — нет ни того
+    ни другого (п203, батч A: 4 сайта — _agent_callback/
+    _forward_author ×2/_agent_msg; вариант с actor-заголовком в
+    _agent_reaction — отдельный, не тронут)."""
+    return (_sender_name(sender)
+            or (str(sender['id']) if sender.get('id') is not None
+                else None))
+
+
 def _agent_callback(cq):
     """callback_query → запись inbox (нажатие inline-кнопки).
 
@@ -91,14 +109,11 @@ def _agent_callback(cq):
     return {
         'type': 'callback',
         'chat_id': _id_str(chat.get('id')),
-        'chat': (chat.get('title') or chat.get('first_name')
-                 or chat.get('username')),
+        'chat': _chat_title(chat),
         'message_id': msg.get('message_id'),
         'callback_id': cq.get('id'),
         'date': msg.get('date'),
-        'author': (_sender_name(sender)
-                   or (str(sender['id'])
-                       if sender.get('id') is not None else None)),
+        'author': _sender_name_or_id(sender),
         'author_id': _id_str(sender.get('id')),
         'data': cq.get('data'),
         'text': msg.get('text') or '',
@@ -131,8 +146,7 @@ def _agent_reaction(update):
     return {
         'type': 'reaction',
         'chat_id': _id_str(chat.get('id')),
-        'chat': (chat.get('title') or chat.get('first_name')
-                 or chat.get('username')),
+        'chat': _chat_title(chat),
         'message_id': reaction.get('message_id'),
         'date': reaction.get('date'),
         'author': (_sender_name(user)
@@ -161,13 +175,10 @@ def _forward_author(msg):
         origin_type = fo.get('type')
         if origin_type == 'user':
             author = fo.get('sender_user') or {}
-            return (_sender_name(author)
-                    or (str(author['id']) if author.get('id') is not None
-                        else None))
+            return _sender_name_or_id(author)
         if origin_type == 'chat':
             author = fo.get('sender_chat') or {}
-            return (author.get('title') or author.get('first_name')
-                    or author.get('username'))
+            return _chat_title(author)
         # hidden_user / неизвестный тип: объект скрыт, но имя Bot API
         # мог отдать в forward_sender_name (живой кейс 2026-12-22:
         # пересылка из Избранного — hidden_user + sender_user_name;
@@ -176,12 +187,10 @@ def _forward_author(msg):
         return str(name) if name else None
     author = msg.get('forward_from')
     if isinstance(author, dict):
-        return (_sender_name(author)
-                or (str(author['id']) if author.get('id') is not None else None))
+        return _sender_name_or_id(author)
     author = msg.get('forward_from_chat')
     if isinstance(author, dict):
-        return (author.get('title') or author.get('first_name')
-                or author.get('username'))
+        return _chat_title(author)
     name = msg.get('forward_sender_name')
     return str(name) if name else None
 
@@ -281,9 +290,7 @@ def _agent_msg(raw, allow_out=False):
         return None
     chat = msg.get('chat') or {}
     sender = msg.get('from') or {}
-    author = (_sender_name(sender)
-              or (str(sender['id']) if sender.get('id') is not None
-                  else None))
+    author = _sender_name_or_id(sender)
     media, file_name, file_id, sticker_anim, sticker_vid = _agent_media(msg)
     # Служебные сообщения (закрепление, состав и т.п.) контента не
     # несут — в inbox не записываем: пустая запись была бы шумом
@@ -292,8 +299,7 @@ def _agent_msg(raw, allow_out=False):
     rt = msg.get('reply_to_message') or {}
     update = {
         'chat_id': _id_str(chat.get('id')),
-        'chat': (chat.get('title') or chat.get('first_name')
-                 or chat.get('username')),
+        'chat': _chat_title(chat),
         # п68: тип чата (private/group/supergroup/...) — гейт
         # адресации в группах и ориентация модели
         'chat_type': chat.get('type'),

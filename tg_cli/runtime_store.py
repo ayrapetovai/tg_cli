@@ -50,7 +50,7 @@ import sqlite3
 import time
 
 from . import security
-from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup
+from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup, sql_conn
 
 _log = logging.getLogger('tg_cli.runtime')
 
@@ -70,15 +70,12 @@ class JobsMixin:
         if not self._path or not job_id:
             return False
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute(
                     'INSERT OR REPLACE INTO schedule (job_id, job) '
                     'VALUES (?, ?)',
                     (str(job_id), json.dumps(job, ensure_ascii=False)))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError, TypeError, ValueError) as e:
             _log.warning('runtime: задание расписания не сохранено '
                          '(%s): %s', job_id, e)
@@ -90,13 +87,10 @@ class JobsMixin:
         if not self._path or not job_id:
             return False
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute('DELETE FROM schedule WHERE job_id = ?',
                              (str(job_id),))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: задание расписания не удалено '
                          '(%s): %s', job_id, e)
@@ -111,8 +105,7 @@ class JobsMixin:
         if not self._path or not os.path.exists(self._path):
             return out
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 for jid, raw in conn.execute(
                         'SELECT job_id, job FROM schedule ORDER BY rowid'):
                     try:
@@ -121,8 +114,6 @@ class JobsMixin:
                         continue    # битая запись — пропускаем
                     if isinstance(job, dict):
                         out[str(jid)] = job
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: расписание не прочитано: %s', e)
             return {}
@@ -141,12 +132,9 @@ class ReplHistoryMixin:
         if not self._path or not os.path.exists(self._path):
             return []
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 return [cmd for (cmd,) in conn.execute(
                     'SELECT cmd FROM repl_history ORDER BY seq')]
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: история REPL не прочитана: %s', e)
             return []
@@ -158,15 +146,12 @@ class ReplHistoryMixin:
         if not self._path:
             return
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute('DELETE FROM repl_history')
                 for cmd in commands or ():
                     conn.execute('INSERT INTO repl_history (cmd) '
                                  'VALUES (?)', (str(cmd),))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError, TypeError, ValueError) as e:
             _log.warning('runtime: история REPL не сохранена: %s', e)
 
@@ -206,8 +191,7 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         file_id = str(file_id)
         uid = str(file_unique_id).strip() if file_unique_id else None
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 if uid:
                     conn.execute(
                         'DELETE FROM files WHERE file_unique_id = ? '
@@ -218,8 +202,6 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                     'VALUES (?, ?, ?, ?)',
                     (file_id, uid, str(hint or ''), time.time()))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: файл не сохранён (%s): %s', file_id, e)
             return
@@ -233,13 +215,10 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path:
             return out
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 for fid, hint in conn.execute(
                         'SELECT file_id, hint FROM files ORDER BY rowid'):
                     out[fid] = hint
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: файлы не прочитаны: %s', e)
         return out
@@ -253,8 +232,7 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
             return False
         key = str(chat_id)
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 row = conn.execute(
                     'SELECT title FROM chats WHERE chat_id = ?',
                     (key,)).fetchone()
@@ -264,8 +242,6 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                     'INSERT OR REPLACE INTO chats (chat_id, title) '
                     'VALUES (?, ?)', (key, str(title or '')))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: чат не сохранён (%s): %s', key, e)
             return False
@@ -277,13 +253,10 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path:
             return out
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 for cid, title in conn.execute(
                         'SELECT chat_id, title FROM chats ORDER BY rowid'):
                     out[cid] = title
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: чаты не прочитаны: %s', e)
         return out
@@ -295,13 +268,10 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path or not os.path.exists(self._path):
             return 0
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 row = conn.execute(
                     "SELECT value FROM meta WHERE key = 'last_offset'"
                 ).fetchone()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError):
             return 0
         if not row:
@@ -322,14 +292,11 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                          value)
             return
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute(
                     'INSERT OR REPLACE INTO meta (key, value) '
                     "VALUES ('last_offset', ?)", (str(value),))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: last_offset не сохранён: %s', e)
 
@@ -342,13 +309,10 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path or not os.path.exists(self._path):
             return 0
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 row = conn.execute(
                     "SELECT value FROM meta WHERE key = 'agentd_offset'"
                 ).fetchone()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError):
             return 0
         if not row:
@@ -371,14 +335,11 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                          value)
             return
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute(
                     'INSERT OR REPLACE INTO meta (key, value) '
                     "VALUES ('agentd_offset', ?)", (str(value),))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: agentd_offset не сохранён: %s', e)
 
@@ -392,13 +353,10 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path or not os.path.exists(self._path):
             return {}
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 row = conn.execute(
                     "SELECT value FROM meta WHERE key = 'harness_usage'"
                 ).fetchone()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: счётчики не прочитаны: %s', e)
             return {}
@@ -417,15 +375,12 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path:
             return
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute(
                     'INSERT OR REPLACE INTO meta (key, value) '
                     "VALUES ('harness_usage', ?)",
                     (json.dumps(snapshot or {}, ensure_ascii=False),))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError, TypeError, ValueError) as e:
             _log.warning('runtime: счётчики не сохранены: %s', e)
 
@@ -442,8 +397,7 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         hacks = hacks or {}
         banned = banned or ()
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute('DELETE FROM bans')
                 for author in set(hacks) | set(banned):
                     conn.execute(
@@ -452,8 +406,6 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                         (str(author), int(hacks.get(author, 0)),
                          1 if author in banned else 0))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError, TypeError, ValueError) as e:
             _log.warning('runtime: баны не сохранены: %s', e)
 
@@ -465,8 +417,7 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path or not os.path.exists(self._path):
             return hacks, banned
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 for author, attempts, is_banned in conn.execute(
                         'SELECT author_id, attempts, banned FROM bans'):
                     try:
@@ -475,8 +426,6 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                         hacks[str(author)] = 0
                     if is_banned:
                         banned.add(str(author))
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: баны не прочитаны: %s', e)
             return {}, set()
@@ -496,8 +445,7 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         strangers = strangers or {}
         allowed = allowed or ()
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute('DELETE FROM strangers')
                 for author in set(strangers) | set(allowed):
                     entry = strangers.get(author) or {}
@@ -509,8 +457,6 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                          float(entry.get('first_seen') or 0),
                          1 if author in allowed else 0))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError, TypeError, ValueError) as e:
             _log.warning('runtime: незнакомцы не сохранены: %s', e)
 
@@ -525,8 +471,7 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path or not os.path.exists(self._path):
             return strangers, allowed
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 for author, name, first_seen, is_allowed in conn.execute(
                         'SELECT author_id, name, first_seen, allowed '
                         'FROM strangers'):
@@ -542,8 +487,6 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                                               'first_seen': fs}
                     if is_allowed:
                         allowed.add(str(author))
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: незнакомцы не прочитаны: %s', e)
             return {}, set()
@@ -559,8 +502,7 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path:
             return
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute('DELETE FROM send_queue')
                 for rec in records or ():
                     conn.execute(
@@ -575,8 +517,6 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                          int(rec.get('tries') or 0),
                          rec.get('error') or None))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError, TypeError, ValueError) as e:
             _log.warning('runtime: очередь отложенной отправки не '
                          'сохранена: %s', e)
@@ -589,8 +529,7 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if not self._path or not os.path.exists(self._path):
             return []
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 out = []
                 for send_at, chat, text, kw, tries, error in conn.execute(
                         'SELECT send_at, chat, text, kwargs, tries, '
@@ -606,8 +545,6 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
                     if error:
                         rec['error'] = error
                     out.append(rec)
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: очередь отложенной отправки не '
                          'прочитана: %s', e)

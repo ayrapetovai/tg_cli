@@ -51,15 +51,14 @@ from .commands_core import (BOT_ADMIN_CHAT_COMMANDS, BOT_ADMIN_COMMANDS,
                             _chat_display_name, _file_display_name,
                             _strip_quotes, all_command_names, chat_completions,
                             cmd_clear, cmd_colors, cmd_exit, cmd_help, command,
-                            complete_chat_arg, complete_command_arg,
+                            complete_command_arg,
                             complete_command_prefix, execute, file_completions,
                             registry, resolve_chat_ref, resolve_command,
                             resolve_file_ref, tokenize)
 from .commands_dispatch import _AGENT_SUBS, _agent_dispatch, cmd_agent
 from .commands_history import (_agent_batch, _agent_chat_stats, _agent_doctor,
                                _agent_history, _agent_search, _agent_sent,
-                               _hist_float_arg, _hist_group_by, _hist_int_arg,
-                               _hist_media, _hist_str_arg)
+                               _hist_arg, _hist_group_by, _hist_media)
 from .commands_send import (_downloads_from_registry, _downloads_from_xdg,
                             _fmt_member, _members_report, _remember_chat_photo,
                             _send_media_cmd, cmd_chat, cmd_chats, cmd_delete,
@@ -95,7 +94,7 @@ __all__ = [
      '_agent_serve', '_agent_skip', '_agent_status', '_agent_stop', '_agent_strangers', '_agent_tail',
      '_agent_typing', '_agent_wait', '_agent_whitelist', '_bot_events_get', '_chat_and_rest', '_chat_display_name',
      '_downloads_from_registry', '_downloads_from_xdg', '_export_md', '_file_display_name', '_fmt_member',
-     '_heading_line', '_hist_float_arg', '_hist_group_by', '_hist_int_arg', '_hist_media', '_hist_str_arg',
+     '_heading_line', '_hist_arg', '_hist_group_by', '_hist_media',
      '_int_arg', '_looks_like_chat', '_md_cell_width', '_md_is_table_line', '_md_table_cells',
      '_md_table_html', '_md_tables', '_members_report', '_new_user_api', '_parse_buttons', '_parse_delay',
      '_parse_reply_buttons', '_pop_flag', '_pop_opt', '_remember_chat_photo', '_remember_chats',
@@ -112,7 +111,7 @@ __all__ = [
      'cmd_forward', 'cmd_help', 'cmd_leave', 'cmd_login', 'cmd_logout', 'cmd_members', 'cmd_photo', 'cmd_pin',
      'cmd_reply', 'cmd_secrets', 'cmd_send', 'cmd_status', 'cmd_tts', 'cmd_typing', 'cmd_unpin',
      'cmd_updates', 'cmd_user', 'cmd_userphoto', 'cmd_voice', 'cmd_watch', 'cmd_whoami', 'command',
-     'complete_chat_arg', 'complete_command_arg', 'complete_command_prefix', 'default_download_dir',
+     'complete_command_arg', 'complete_command_prefix', 'default_download_dir',
      'execute', 'file_completions', 'md_to_html', 'registry', 'resolve_chat_ref', 'resolve_command',
      'resolve_file_ref', 'tokenize',
 ]

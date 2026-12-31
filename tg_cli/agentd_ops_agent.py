@@ -337,14 +337,9 @@ class OpsAgentMixin:
             results.append(result)
         return {'count': len(results), 'results': results}
 
-    def op_poll(self, req):
-        """op_poll: выборка апдейтов из очереди демона — под локом."""
-        with self.lock:
-            read = min(self._inbox.cursor, len(self._inbox.inbox))
-            fresh = self._inbox.inbox[read:]
-            if fresh:
-                self._inbox.cursor = len(self._inbox.inbox)
-        out = {'count': len(fresh), 'messages': fresh}
+    def _poll_finish(self, out, req, fresh):
+        """Хвост poll/wait (п203, батч A — дубль двух сайтов): флаг
+        прерывания под локом + typing. Мутирует out, возвращает его."""
         with self.lock:
             # флаг прерывания: доезжает квитанцией и потребляется здесь
             if self._ui.interrupt:
@@ -355,6 +350,16 @@ class OpsAgentMixin:
         if req.get('typing') and fresh:
             out['typing'] = self._typing_raise(fresh)
         return out
+
+    def op_poll(self, req):
+        """op_poll: выборка апдейтов из очереди демона — под локом."""
+        with self.lock:
+            read = min(self._inbox.cursor, len(self._inbox.inbox))
+            fresh = self._inbox.inbox[read:]
+            if fresh:
+                self._inbox.cursor = len(self._inbox.inbox)
+        out = {'count': len(fresh), 'messages': fresh}
+        return self._poll_finish(out, req, fresh)
 
     def op_wait(self, req):
         """wait: блокировка до новых сообщений или таймаута.
@@ -390,16 +395,7 @@ class OpsAgentMixin:
                 self._inbox.cursor = len(self._inbox.inbox)
         out = {'timed_out': timed_out, 'count': len(fresh),
                'messages': fresh}
-        with self.lock:
-            # флаг прерывания: доезжает квитанцией и потребляется здесь
-            if self._ui.interrupt:
-                self._ui.interrupt = False
-                out['interrupt'] = True
-                if self._ui.interrupt_info:
-                    out['interrupt_detail'] = dict(self._ui.interrupt_info)
-        if req.get('typing') and fresh:
-            out['typing'] = self._typing_raise(fresh)
-        return out
+        return self._poll_finish(out, req, fresh)
 
     def op_ask(self, req):
         """ask (п42, решение владельца 2026-12-18): прямой запрос к LLM

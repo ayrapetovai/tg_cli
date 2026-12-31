@@ -368,17 +368,6 @@ def resolve_chat_ref(config, value):
     return value
 
 
-def complete_chat_arg(config, first_word, token):
-    """Кандидаты чатов для аргумента команды first_word.
-
-    None — команда не принимает chat_id (автодополнение не нужно).
-    """
-    cmd, _amb = resolve_command(first_word)
-    if cmd is None or cmd.name not in CHAT_ARG_CMDS:
-        return None
-    return chat_completions(config.runtime.get_chats(), token)
-
-
 # ---- автодополнение файлов (формат 'подсказка/file_id') --------------------------
 def _file_display_name(hint, fid):
     """Отображаемая подсказка файла (пробелы в имени -> '_')."""

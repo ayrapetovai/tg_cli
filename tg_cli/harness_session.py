@@ -24,7 +24,7 @@ from .logging_setup import get_logger
 from .sqlite_util import (_CLEANUP_INTERVAL, _CLEANUP_OVERHEAD,  # noqa: F401
                           _CLEANUP_ROW_OVERHEAD)
 # pylint: enable=unused-import
-from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup, trim_plan
+from .sqlite_util import CleanupMixin, commit_vacuum, run_cleanup, sql_conn, trim_plan
 
 _log = get_logger()
 
@@ -122,13 +122,10 @@ class SessionStore(CleanupMixin):
         if not os.path.exists(self._path):
             return
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 rows = conn.execute(
                     'SELECT chat_id, history, role FROM sessions'
                 ).fetchall()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('harness: сессии не загружены (%s): %s',
                          self._path, e)
@@ -166,8 +163,7 @@ class SessionStore(CleanupMixin):
             return
         raw = json.dumps(session.history, ensure_ascii=False)
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute(
                     'INSERT INTO sessions '
                     '(chat_id, history, updated_at, role) '
@@ -180,8 +176,6 @@ class SessionStore(CleanupMixin):
                      session.role if session.role in ('admin', 'user')
                      else 'user'))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('harness: сессия %s не сохранена: %s', chat_id, e)
             return
@@ -198,13 +192,10 @@ class SessionStore(CleanupMixin):
         if not self._path or not os.path.exists(self._path):
             return count
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute('DELETE FROM sessions WHERE chat_id = ?',
                              (str(chat_id),))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('harness: сессия %s не удалена из файла: %s',
                          chat_id, e)
@@ -229,14 +220,11 @@ class SessionStore(CleanupMixin):
         if not self._path or not os.path.exists(self._path):
             return count
         try:
-            conn = self._connect()
-            try:
+            with sql_conn(self._connect) as conn:
                 conn.execute('DELETE FROM sessions WHERE chat_id = ? '
                              'OR chat_id LIKE ?',
                              (str(chat_id), prefix + '%'))
                 conn.commit()
-            finally:
-                conn.close()
         except (sqlite3.Error, OSError) as e:
             _log.warning('harness: сессии чата %s не удалены из файла: %s',
                          chat_id, e)

@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
 """Общие механизмы SQLite-хранилищ рядом с конфигом (chat_history.db,
-harness.session, runtime.db): троттлинг чистки (CleanupMixin),
-транзакция чистки (run_cleanup + commit_vacuum) и срезка под потолок
-файла (trim_plan — общий алгоритм _trim_to_limit, п195).
+harness.session, runtime.db): контекст-менеджер соединения (sql_conn,
+п203), троттлинг чистки (CleanupMixin), транзакция чистки
+(run_cleanup + commit_vacuum) и срезка под потолок файла (trim_plan —
+общий алгоритм _trim_to_limit, п195).
 
 Прецедент — chat_history (п108.2): чистка не чаще раза в интервал;
 при превышении потолка файла (_max_bytes) — немедленно; на старте
 (force=True) — немедленно. Ошибки SQLite/OS — warning в журнал:
 демон/клиент не умирает ради чистки."""
+
+from contextlib import contextmanager
 
 import os
 import sqlite3
@@ -53,6 +56,21 @@ class CleanupMixin:
             return
         self._cleanup()
         self._last_cleanup = time.time()
+
+
+@contextmanager
+def sql_conn(connect):
+    """Контекст-менеджер соединения: connect() — соединение, close —
+    гарантированно в finally. Тело вызывающего кода сохраняется
+    дословно (отступы не перенумеровываются): бойтлейп
+    «conn = connect() / try: / finally: / conn.close()» сжимается в
+    одну строку «with sql_conn(connect) as conn:» (п203, батч A).
+    Ранние return в теле работают: close — в finally менеджера."""
+    conn = connect()
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def run_cleanup(log, label, connect, purge):
