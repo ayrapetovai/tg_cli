@@ -24,7 +24,7 @@ _MIRROR_SEQ = count(1)
 
 
 def mirror_bot_out(daemon, rec, full, *, extra=None):
-    """Исходящее бота → синтетический апдейт в raw_ring демона d
+    """Исходящее бота → синтетический апдейт в raw_ring демона
     (форма — апдейт Bot API: out: True + маркер bot_send — метка
     «Бот:» в ленте; origin='edit' — edited_message; медиа — маркер
     типа + caption; reply_to — reply_to_message). account='user' —

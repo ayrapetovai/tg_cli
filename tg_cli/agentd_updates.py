@@ -217,7 +217,7 @@ def _agent_media(m):
 
 
 def _agent_forward_fields(m, update):
-    """Метка пересылки и источник в записи d (перенос дословный из
+    """Метка пересылки и источник в записи (перенос дословный из
     _agent_msg; п65, решение владельца 2026-12-19 — только пункт 1):
     forwarded/forward_author/forward_date/forward_chat/forward_mid.
     Источник оригинала, если Bot API его отдал (запрос владельца
