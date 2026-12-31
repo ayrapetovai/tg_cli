@@ -209,8 +209,9 @@ def _cc_ring(config, op, params=None, timeout=15.0):
 try:
     agentd.client_call = _cc_ring
     get3 = _bot_events_get(ctx3)
-    ups = get3(offset=None, timeout=0, limit=20)
+    ups, epoch3 = get3(offset=None, timeout=0, limit=20)
     assert ups == [{'update_id': 7, 'message': {'text': 'кольцо'}}]
+    assert epoch3 is None                    # в ответе мока эпохи нет (п210)
     assert api3.calls == []                       # прямой не вызывался
     assert calls3[0] == ('status', None, 2.0)     # зонд доступности
     assert calls3[1] == ('bot_events',
@@ -233,7 +234,7 @@ try:
         raise SessionNotRunning('нет демона')
     agentd.client_call = _cc_dead
     get3b = _bot_events_get(ctx3b)
-    ups = get3b(offset=None, timeout=0, limit=20)
+    ups, _epoch3b = get3b(offset=None, timeout=0, limit=20)
 finally:
     agentd.client_call = _orig_client_call
 assert ups[0]['message']['text'] == 'прямой'
@@ -269,7 +270,7 @@ try:
         raise SessionNotRunning('демон умер')     # bot_events — мёртв
     agentd.client_call = _cc_dies
     get3e = _bot_events_get(ctx3e)                # маршрутизация — кольцо
-    ups = get3e(offset=None, timeout=0, limit=20)
+    ups, _epoch3e = get3e(offset=None, timeout=0, limit=20)
 finally:
     agentd.client_call = _orig_client_call
 assert ups[0]['message']['text'] == 'прямой'      # фолбэк внутри fn

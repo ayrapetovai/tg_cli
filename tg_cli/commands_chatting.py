@@ -28,7 +28,8 @@ from .chatting_collect import (_INCHAT_ARG_SPECS,
                                _chatting_collect_args)
 from .chatting_info import _buf_info, _inchat_info
 from .commands import (CommandError, _bot_events_get, _chat_name, _int_arg,
-                       _members_report, _remember_files, _sender_name,
+                       _members_report, _remember_files,
+                       _ring_epoch_update, _sender_name,
                        command, default_download_dir, tokenize)
 from .ui import Colors
 from .user_api_daemon import DaemonLostError
@@ -659,6 +660,7 @@ def _chatting_receiver(ses, flow, out):
     на локальный UserApi (приём продолжается)."""
     offset = None
     mirror_seen = 0   # п190: курсор зеркала исходящих бота (синтетика)
+    ring_epoch = None   # п210: эпоха кольца демона — валидность курсоров
     learned = []   # апдейты целевого чата для реестра файлов
     while not flow.stop.is_set():
         t0 = time.monotonic()
@@ -668,8 +670,21 @@ def _chatting_receiver(ses, flow, out):
             # демон недоступен — прямой вызов (прозрачный фолбэк);
             # п190: mirror_offset — opt-in курсор синтетики зеркала
             get = _bot_events_get(ses.ctx)
-            updates = get(offset=offset, timeout=2, limit=100,
-                          socket_timeout=5, mirror_offset=mirror_seen)
+            updates, resp_epoch = get(offset=offset, timeout=2, limit=100,
+                                      socket_timeout=5,
+                                      mirror_offset=mirror_seen)
+            # п210: демон перезапускался — кольцо новое, курсоры
+            # устарели (seq и синтетика считаются от начала процесса:
+            # старый курсор молча отфильтровал бы свежие события —
+            # инцидент владельца 2027-01-01): сброс в ноль и
+            # переспрос; события этого ответа отброшены (их
+            # отфильтровал старый курсор)
+            restart, ring_epoch = _ring_epoch_update(ring_epoch,
+                                                     resp_epoch)
+            if restart:
+                offset = None
+                mirror_seen = 0
+                continue
         except DaemonLostError:
             _chatting_receiver_fallback(ses, flow)
             flow.stop.wait(1)

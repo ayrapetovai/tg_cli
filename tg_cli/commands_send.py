@@ -13,7 +13,8 @@ from pathlib import Path
 from .api import TelegramError
 from .commands_common import (CommandError, _bot_events_get, _chat_and_rest,
                               _int_arg, _pop_flag, _remember_chats,
-                              _remember_files, _sender_name)
+                              _remember_files, _ring_epoch_update,
+                              _sender_name)
 from .commands_core import CHAT_ACTIONS, command, resolve_chat_ref
 from .user_api_daemon import DaemonLostError
 
@@ -416,7 +417,8 @@ def cmd_updates(ctx, args, ui):
     # потребитель getUpdates не вырывает апдейты у poller-а); демон
     # недоступен — прямой вызов (прозрачный фолбэк)
     get = _bot_events_get(ctx)
-    updates = get(offset=None, timeout=0, limit=limit)
+    # п210: offset=None — курсора нет, эпоха не нужна
+    updates, _epoch = get(offset=None, timeout=0, limit=limit)
     if not updates:
         ui.print('Новых апдейтов нет')
         return
@@ -442,6 +444,7 @@ def cmd_watch(ctx, args, ui):
     # Bot API (+1) — первый запуск после фикса мог пропустить одно
     # событие (watch — диагностика, разовый край принят владельцем)
     offset = ctx.config.last_offset or None
+    ring_epoch = None   # п210: эпоха кольца демона — валидность offset
     ui.info(f'Слушаю апдейты (Ctrl+C — остановка, чанк {chunk}c)...')
     count = 0
     empty_polls = 0
@@ -452,9 +455,18 @@ def cmd_watch(ctx, args, ui):
                 # доступен); демон недоступен — прямой вызов
                 # (прозрачный фолбэк; маршрут перепрашивается на
                 # каждой итерации)
-                get = _bot_events_get(ctx)
-                updates = get(offset=offset, timeout=chunk,
-                              socket_timeout=chunk + 3)
+                updates, resp_epoch = _bot_events_get(ctx)(
+                    offset=offset, timeout=chunk,
+                    socket_timeout=chunk + 3)
+                # п210: демон перезапускался — кольцо новое, offset
+                # устарел (seq/синтетика считаются от начала процесса):
+                # сброс в ноль и переспрос (события этого ответа
+                # отброшены — их отфильтровал старый курсор)
+                restart, ring_epoch = _ring_epoch_update(ring_epoch,
+                                                         resp_epoch)
+                if restart:
+                    offset = None
+                    continue
             except DaemonLostError:
                 # п185.4: демон умер — прозрачный фолбэк на локальный
                 # UserApi (user.session освобождён); поллинг

@@ -208,6 +208,15 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
     # __init__) реестра нет — хелперы _rt_save_* — no-op.
     _rt = None
 
+    # Эпоха колец демона (п210): время старта процесса — ставится
+    # _init_state (agentd_state, присваивание вне тела класса — R0902);
+    # ops bot_events/user_events включают её в ответы — потребитель
+    # REPL по смене эпохи определяет перезапуск демона (кольцо новое:
+    # seq/синтетика считаются от нуля, старый курсор отфильтровал бы
+    # свежие события молча). Атрибут класса None — стабы без
+    # _init_state (AgentDaemon.__new__).
+    _boot_epoch = None
+
     # Холдеры состояния демона (п154 R0902): создаются модульной
     # функцией _init_state (agentd_state) — присваивания вне тела
     # класса R0902 не считают; голые аннотации дают pylint тип поля

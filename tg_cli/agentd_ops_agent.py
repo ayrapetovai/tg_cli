@@ -158,10 +158,14 @@ class OpsAgentMixin:
         ОБЯЗАТЕЛЕН для зеркала: без параметра синтетика (update_id ≥
         BOT_MIRROR_ID_BASE) из потока ИСКЛЮЧЕНА — это не настоящие
         апдейты, потребители без opt-in её не видят)}.
-        Ответ: {'events': [...], 'count', 'discrepancy'} — апдейты
+        Ответ: {'events': [...], 'count', 'discrepancy', 'epoch'} —
+        апдейты
         после update_id (хронологически); timeout>0 — ожидание на
         общем буфере self.cond (poller будит немедленно после записи
-        в кольцо). Отставший потребитель (after старше самого старого
+        в кольцо); epoch — время старта процесса демона (п210: смена
+        эпохи у потребителя = перезапуск демона, кольцо новое —
+        курсор сбрасывается в ноль). Отставший потребитель (after
+        старше самого старого
         ВХОДЯЩЕГО в кольце) — что есть + метка расхождения (конвенция
         tail; п190: синтетика расхождения не даёт — у неё свой
         курсор). Мотивация: второй потребитель getUpdates с тем же
@@ -181,8 +185,11 @@ class OpsAgentMixin:
         events, discrepancy = self._bot_events_wait(after, timeout,
                                                     mirror_after)
         events = events[-limit:]
+        # Эпоха процесса (п210): потребитель по её смене определяет
+        # перезапуск демона (кольцо новое — курсор в ноль)
         return {'events': events, 'count': len(events),
-                'discrepancy': discrepancy}
+                'discrepancy': discrepancy,
+                'epoch': self._boot_epoch}
 
     def _bot_events_wait(self, after, timeout, mirror_after=None):
         """Долгий pull: ожидание апдейтов после update_id на общем

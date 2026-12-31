@@ -131,6 +131,11 @@ class DaemonUserApi:
         """Init: конфиг демона (порт/auth/throttle) + дефолт-таймаут."""
         self._config = config
         self._timeout = timeout
+        # Эпоха кольца демона (п210): пишется из ответа op user_events
+        # (get_updates) — потребитель REPL (_bot_events_get) читает её
+        # для валидности курсора через перезапуск демона; None — ещё
+        # не читалось / в ответе эпохи нет
+        self.last_events_epoch = None
         # policy-поля — прямыми (как в UserApi): чтение безопасно,
         # запись локальна — политика throttle у демона (тот же конфиг)
         tmin, tmax = getattr(config, 'throttle', (0.0, 0.0))
@@ -158,8 +163,11 @@ class DaemonUserApi:
         кольца); timeout — серверное ожидание (потолок демона —
         USER_EVENTS_MAX_WAIT); socket_timeout → клиентский таймаут
         (ожидание + запас). allowed_updates игнорируется (кольцо
-        отдаёт все события). Ошибки — UserApiError (текст демона),
-        демон не слушает порт — DaemonLostError (фолбэк, п185.4)."""
+        отдаёт все события). Эпоха ответа пишется в
+        last_events_epoch (п210 — валидность курсора через
+        перезапуск демона; читатель — _bot_events_get). Ошибки —
+        UserApiError (текст демона), демон не слушает порт —
+        DaemonLostError (фолбэк, п185.4)."""
         from . import agentd
         wait = float(timeout or 0)
         params = {'after': int(offset) if offset else 0,
@@ -178,6 +186,9 @@ class DaemonUserApi:
             raise DaemonLostError(f'демон не запущен: {e}') from None
         except CommandError as e:
             raise UserApiError(str(e)) from None
+        # Эпоха кольца (п210): _bot_events_get передаёт её потребителю
+        # (смена эпохи = перезапуск демона, курсор потребителя устарел)
+        self.last_events_epoch = resp.get('epoch')
         return resp.get('events') or []
 
     # --- форвардинг -------------------------------------------------------

@@ -164,9 +164,12 @@ class UserOpsMixin:
         кольцо после seq, long-pull. Запрос: {after? (seq), limit?
         (1..USER_EVENT_RING, по умолчанию потолок), timeout? (секунд
         серверного ожидания; потолок USER_EVENTS_MAX_WAIT)}.
-        Ответ: {'events': [...], 'count', 'discrepancy'} — события
-        после seq (хронологически); timeout>0 — ожидание на Condition
-        (notify хендлера будит немедленно). Отставший потребитель
+        Ответ: {'events': [...], 'count', 'discrepancy', 'epoch'} —
+        события после seq (хронологически); timeout>0 — ожидание на
+        Condition (notify хендлера будит немедленно); epoch — время
+        старта процесса демона (п210: смена эпохи у потребителя =
+        перезапуск демона, кольцо новое — курсор сбрасывается в ноль).
+        Отставший потребитель
         (after старше самого старого в полном кольце) — что есть +
         метка расхождения (конвенция tail). Клиент не подключён —
         CommandError."""
@@ -180,8 +183,11 @@ class UserOpsMixin:
                       USER_EVENTS_MAX_WAIT)
         events, discrepancy = self._user_events_wait(after, timeout)
         events = events[-limit:]
+        # Эпоха процесса (п210): потребитель по её смене определяет
+        # перезапуск демона (кольцо новое — курсор в ноль)
         return {'events': events, 'count': len(events),
-                'discrepancy': discrepancy}
+                'discrepancy': discrepancy,
+                'epoch': self._boot_epoch}
 
     def _user_events_wait(self, after, timeout):
         """Долгий pull: ожидание событий после seq на Condition —

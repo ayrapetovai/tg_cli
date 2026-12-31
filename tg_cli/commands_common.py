@@ -162,9 +162,12 @@ def _bot_events_get(ctx):
     итерации). User/demo-режим — ctx.api.get_updates без изменений
     (user-путь событий — п185.1-4). Возврат fn(offset=None,
     timeout=0, limit=100, socket_timeout=None, mirror_offset=None) →
-    список апдейтов; ошибки демона — TelegramError (семантика
-    потребителей: watch/receiver ловят TelegramError); смерть демона
-    между зондом и вызовом — прямой get_updates внутри fn (фолбэк).
+    кортеж (updates, epoch): epoch — эпоха кольца демона (п210, время
+    старта процесса; прямой путь/demo — None; потребитель по смене
+    сбрасывает курсор в ноль — _ring_epoch_changed); ошибки демона —
+    TelegramError (семантика потребителей: watch/receiver ловят
+    TelegramError); смерть демона между зондом и вызовом — прямой
+    get_updates внутри fn (фолбэк).
     п190: mirror_offset — курсор зеркала исходящих бота (опц.
     mirror_after op bot_events); прямой путь его игнорирует (Bot API
     не доставляет боту его собственные сообщения).
@@ -183,11 +186,15 @@ def _bot_events_get(ctx):
             convert=True (bot-режим, демона нет) — курсор «последний
             обработанный id» конвертируется в конвенцию Bot API
             («следующий»); user-режим (DaemonUserApi — кольцо, строгий
-            > after) и моки (offset игнорируется) — как есть."""
-            return ctx.api.get_updates(
+            > after) и моки (offset игнорируется) — как есть. п210:
+            возврат (updates, epoch) — epoch из
+            DaemonUserApi.last_events_epoch (ответ op user_events);
+            у локального/demo UserApi атрибута нет — None."""
+            updates = ctx.api.get_updates(
                 offset=(offset + 1) if (convert and offset) else offset,
                 timeout=timeout, limit=limit,
                 socket_timeout=socket_timeout)
+            return updates, getattr(ctx.api, 'last_events_epoch', None)
         return _direct
 
     if ctx.demo or ctx.backend != 'bot':
@@ -220,18 +227,47 @@ def _bot_events_get(ctx):
         except agentd.SessionNotRunning:
             # демон умер между зондом и вызовом — прямой getUpdates
             # (прозрачный фолбэк); п191: курсор «последний обработанный
-            # id» → конвенция Bot API («следующий»)
-            return api.get_updates(
+            # id» → конвенция Bot API («следующий»); п210: кольца нет —
+            # epoch None
+            return (api.get_updates(
                 offset=(offset + 1) if offset else None,
                 timeout=timeout, limit=limit,
-                socket_timeout=socket_timeout)
+                socket_timeout=socket_timeout), None)
         except CommandError as e:
             raise TelegramError(str(e)) from None
-        return resp.get('events') or []
+        # п210: (updates, epoch) — epoch время старта процесса демона;
+        # потребитель по её смене сбрасывает курсор (кольцо новое)
+        return resp.get('events') or [], resp.get('epoch')
 
     if not _daemon_reachable(ctx):
         return _mk_direct(True)
     return _via_daemon
+
+
+def _ring_epoch_changed(saved_epoch, resp_epoch):
+    """Перезапуск демона по эпохе кольца (п210): курсоры потребителя
+    (seq user-кольца / синтетические id зеркала) принадлежат СТАРОМУ
+    кольцу — после перезапуска демона нумерация начинается заново, и
+    старый курсор молча отфильтровал бы свежие события (инцидент
+    владельца 2027-01-01: ответ бота не дошёл до chatting-сессии).
+    Обе эпохи известны и различаются — перезапуск: потребитель
+    сбрасывает курсоры в ноль и переспрашивает кольцо. Эпоха ответа
+    None (прямой путь/demo) — неизвестна, перезапуском не считается."""
+    return (saved_epoch is not None and resp_epoch is not None
+            and saved_epoch != resp_epoch)
+
+
+def _ring_epoch_update(saved_epoch, resp_epoch):
+    """Учёт эпохи в лупе поллинга (п210): возврат
+    (перезапуск?, эпоха для следующей итерации). Перезапуск —
+    _ring_epoch_changed (обе эпохи известны и различаются): курсоры
+    принадлежат старому кольцу — потребитель сбрасывает их в ноль.
+    Эпоха пишется только если известна: прямой путь (None) сохраняет
+    последнюю известную эпоху — перезапуск во время фолбэка
+    сравнивается с ней и ловится."""
+    if _ring_epoch_changed(saved_epoch, resp_epoch):
+        return True, resp_epoch
+    return False, resp_epoch if resp_epoch is not None else saved_epoch
 
 
 # ---- вспомогательные функции -------------------------------------------------

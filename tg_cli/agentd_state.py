@@ -10,6 +10,7 @@
 
 import queue
 import threading
+import time
 from collections import deque
 
 from .agentd_util import (RAW_RING, RESTART_HANDSHAKE_GRACE,
@@ -175,11 +176,14 @@ class _Ui:
 
 
 def _init_state(daemon):
-    """Создать 12 холдеров состояния демона (п154 R0902). Вызывается в
-    начале AgentDaemon.__init__ (после ctx/cfg/api) и в тестовых стабах
-    (AgentDaemon.__new__). Дефолты холдеров — дословно из старых
-    класс-атрибутов и _init_*-методов; конкретные значения ставит
-    __init__/_init_* через self._<холдер>.<поле>."""
+    """Создать 12 холдеров состояния демона (п154 R0902) и поставить
+    эпоху колец (п210: время старта процесса; присваивание вне тела
+    класса R0902 не считают). Вызывается в начале AgentDaemon.__init__
+    (после ctx/cfg/api) и в тестовых стабах (AgentDaemon.__new__).
+    Дефолты холдеров — дословно из старых класс-атрибутов и
+    _init_*-методов; конкретные значения ставит __init__/_init_*
+    через self._<холдер>.<поле>."""
+    daemon._boot_epoch = time.time()   # эпоха колец демона (п210)
     daemon._run = _Run()
     daemon._user = _User()
     daemon._user_events = _UserEvents()
