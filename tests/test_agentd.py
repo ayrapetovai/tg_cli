@@ -3254,6 +3254,15 @@ d41._process_updates([{'update_id': 7, 'message': {
     'text': 'привет'}}])
 reg41 = d41.cfg.runtime.get_chats()
 assert reg41.get('300') == 'Новый', reg41
+# п209: username апдейта — в реестр (путь _process_updates)
+d41._process_updates([{'update_id': 8, 'message': {
+    'message_id': 11, 'date': 0,
+    'chat': {'id': 301, 'type': 'private', 'first_name': 'Новый2',
+             'username': 'newuser301'},
+    'from': {'id': 42, 'first_name': 'Артем'},
+    'text': 'привет'}}])
+row301 = [r for r in d41.cfg.runtime.get_chat_rows() if r[0] == '301']
+assert row301 and row301[0][2] == 'newuser301', row301
 # стаб без cfg (AgentDaemon.__new__) — op_chats не падает: синк
 # реестра пропускается
 d41b = _mk38(42, [{'id': 100, 'title': 'Peter', 'type': 'private',

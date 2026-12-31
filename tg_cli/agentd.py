@@ -93,7 +93,7 @@ from .agentd_tools import (HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS,
 
 from .api import TelegramError
 from .commands import (BOT_ADMIN_CHAT_COMMANDS, BOT_ADMIN_COMMANDS,
-                       CommandError, _agent_out)
+                       CommandError, _agent_out, _upd_msg)
 from .config import harness_config_error, token_error
 from .harness import (Harness, LLMClient, SessionStore, TokenBudget,
                       WebSearchBudget)
@@ -777,7 +777,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         Возвращает число обработанных апдейтов.
         """
         new = 0
-        chats_sync = []   # п184: (chat_id, title) — батч в реестр
+        chats_sync = []   # п184/п209: (chat_id, title, username) — батч в реестр
         for raw in ups:
             self._counters.offset = raw.get('update_id', self._counters.offset or 0) + 1
             new += 1
@@ -802,8 +802,11 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # апдейта (зеркало REPL _remember_chats: до фильтров —
             # все чаты апдейтов); запись батчем ПОСЛЕ цикла (SQLite
             # не замедляет окно кольцо→inbox); chat_id None —
-            # пропускает хелпер
-            chats_sync.append((update.get('chat_id'), update.get('chat')))
+            # пропускает хелпер. п209: username из chat-объекта
+            # сырого апдейта (None — реестр сохраняет известный)
+            chats_sync.append((
+                update.get('chat_id'), update.get('chat'),
+                (_upd_msg(raw).get('chat') or {}).get('username')))
             cid_s = (str(update['chat_id'])
                      if update.get('chat_id') is not None else None)
             aid_s = (str(update['author_id'])
@@ -897,9 +900,10 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             self._persist_offset()
         # п184: чаты батча — в реестр (общая с REPL таблица:
         # chats/Tab/резолв); после записей inbox — окно гонки цикла
-        # не расширяем; best effort внутри хелпера
-        for _cid, _title in chats_sync:
-            self._chats_registry_remember(_cid, _title)
+        # не расширяем; best effort внутри хелпера. п209: username
+        # апдейта — в реестр (None — сохраняется известный)
+        for _cid, _title, _username in chats_sync:
+            self._chats_registry_remember(_cid, _title, _username)
         return new
 
     def _user_identity(self):
