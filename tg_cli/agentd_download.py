@@ -183,11 +183,11 @@ class DownloadMixin:
         name = _download_media_name(r)
         reuse = None
         if turn:
-            for m in (getattr(self._turn_ctx, '_harness_media', None)
-                      or ()):
-                if (m.get('name') == name
-                        and m.get('message_id') == r.get('message_id')):
-                    reuse = m.get('data')
+            for media in (getattr(self._turn_ctx, '_harness_media', None)
+                          or ()):
+                if (media.get('name') == name
+                        and media.get('message_id') == r.get('message_id')):
+                    reuse = media.get('data')
                     break
         return {'chat': r.get('chat_id'), 'mid': r.get('message_id'),
                 'file_id': r.get('file_id'), 'name': name,

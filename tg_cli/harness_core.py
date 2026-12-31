@@ -461,9 +461,9 @@ class Harness:
         _loop."""
         if wrap_note is not None:
             for i in range(len(session.history) - 1, -1, -1):
-                m = session.history[i]
-                if (m.get('role') == 'user'
-                        and m.get('content') == wrap_note):
+                msg = session.history[i]
+                if (msg.get('role') == 'user'
+                        and msg.get('content') == wrap_note):
                     del session.history[i]
                     break
 
@@ -685,8 +685,8 @@ class Harness:
         total = _est_tokens(sys_text)
         if tools:
             total += _est_tokens(json.dumps(tools, ensure_ascii=False))
-        for m in history:
-            total += _est_msg_tokens(m)
+        for msg in history:
+            total += _est_msg_tokens(msg)
         for im in (images or []):
             total += _est_image_tokens(im)
         for im in (tool_imgs or []):

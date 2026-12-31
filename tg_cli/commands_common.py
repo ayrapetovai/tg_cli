@@ -307,8 +307,8 @@ def _sender_name(s):
 
 def _remember_chats(ctx, updates):
     for u in updates:
-        m = _upd_msg(u)
-        chat = m.get('chat') or {}
+        msg = _upd_msg(u)
+        chat = msg.get('chat') or {}
         if 'id' in chat:
             title = (chat.get('title') or chat.get('first_name')
                      or chat.get('username') or str(chat['id']))
@@ -332,16 +332,16 @@ def _remember_files(ctx, updates):
     """
     store = ctx.config.runtime
     for u in updates:
-        m = _upd_msg(u)
-        caption = (m.get('caption') or '').strip()[:40]
-        doc = m.get('document')
+        msg = _upd_msg(u)
+        caption = (msg.get('caption') or '').strip()[:40]
+        doc = msg.get('document')
         if isinstance(doc, dict) and doc.get('file_id'):
             hint = doc.get('file_name') or 'документ'
             if caption:
                 hint += f' — {caption}'
             store.remember_file(doc['file_id'],
                                 doc.get('file_unique_id'), hint)
-        photo = m.get('photo')
+        photo = msg.get('photo')
         if isinstance(photo, list) and photo:
             biggest = photo[-1] if isinstance(photo[-1], dict) else None
             if biggest and biggest.get('file_id'):
@@ -349,7 +349,7 @@ def _remember_files(ctx, updates):
                 store.remember_file(biggest['file_id'],
                                     biggest.get('file_unique_id'), hint)
         for key, label in _FILE_LABELS.items():
-            media = m.get(key)
+            media = msg.get(key)
             if isinstance(media, dict) and media.get('file_id'):
                 hint = label + (f' — {caption}' if caption else '')
                 store.remember_file(media['file_id'],
@@ -421,14 +421,14 @@ def _heading_line(line):
     заголовков нет, ближайший аналог — жирный. Если модель сама
     завернула текст в **жирный**, одинарная оболочка <b>…</b> снимается
     (без вложенных <b>). Не-заголовки — строка как есть."""
-    m = _MD_HEADING.match(line)
-    if not m:
+    match = _MD_HEADING.match(line)
+    if not match:
         return line
-    txt = m.group(2).strip()
+    txt = match.group(2).strip()
     if (txt.startswith('<b>') and txt.endswith('</b>')
             and '</b>' not in txt[3:-4]):
         txt = txt[3:-4]
-    return f'{_MD_HEADING_MARK[len(m.group(1))]} <b>{txt}</b>'
+    return f'{_MD_HEADING_MARK[len(match.group(1))]} <b>{txt}</b>'
 
 
 def _md_cell_width(html, blocks):
@@ -437,7 +437,7 @@ def _md_cell_width(html, blocks):
     md_to_html (_cell_width)."""
     plain = re.sub(r'<[^>]+>', '',
                    re.sub(r'\x00(\d+)\x00',
-                          lambda m: blocks[int(m.group(1))], html))
+                          lambda match: blocks[int(match.group(1))], html))
     return sum(2 if unicodedata.east_asian_width(ch) in 'WF'
                else 1 for ch in plain)
 
@@ -507,7 +507,7 @@ def _md_tables(text, blocks, stash):
         # Плейсхолдеры внутри блока резолвим сразу: финальный
         # возврат уже вставленное содержимое не пересканирует
         html = re.sub(r'\x00(\d+)\x00',
-                      lambda m: blocks[int(m.group(1))], html)
+                      lambda match: blocks[int(match.group(1))], html)
         out.append(stash(html))
         i = j
     return '\n'.join(out)
@@ -541,8 +541,8 @@ def md_to_html(text):
         blocks.append(html)
         return f'\x00{len(blocks) - 1}\x00'
 
-    def _pre(m):
-        body = m.group(1).strip('\n')
+    def _pre(match):
+        body = match.group(1).strip('\n')
         lines = body.split('\n')
         # Первая строка-«язык» (если строк >= 2 и она похожа на
         # идентификатор) — класс для подсветки Telegram (п67):
@@ -561,7 +561,7 @@ def md_to_html(text):
 
     text = re.sub(r'```(.*?)```', _pre, text, flags=re.DOTALL)
     text = re.sub(r'`([^`\n]+)`',
-                  lambda m: _stash('<code>' + m.group(1) + '</code>'), text)
+                  lambda match: _stash('<code>' + match.group(1) + '</code>'), text)
     text = re.sub(r'\[([^\]\n]+)\]\((' + _MD_URL + r')\)',
                   r'<a href="\2">\1</a>', text)
     text = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'<b>\1</b>', text)
@@ -578,4 +578,4 @@ def md_to_html(text):
     text = _md_tables(text, blocks, _stash)
 
     # Возврат кода на место (плейсхолдеры \x00N\x00 → собранный HTML)
-    return re.sub(r'\x00(\d+)\x00', lambda m: blocks[int(m.group(1))], text)
+    return re.sub(r'\x00(\d+)\x00', lambda match: blocks[int(match.group(1))], text)

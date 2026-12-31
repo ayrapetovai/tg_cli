@@ -102,7 +102,7 @@ class _MemHistory:
         return self.dq[idx]
 
 
-def _buf_entry(ui, u, m):
+def _buf_entry(ui, u, msg):
     """Запись буфера сессии chatting: строка + данные медиа + автор.
 
     kind — тип медиа сообщения ('doc' / 'photo') или None; file —
@@ -119,27 +119,27 @@ def _buf_entry(ui, u, m):
     line = ui.render_chat_message(u)
     fid = name = None
     kind = None
-    doc = m.get('document')
+    doc = msg.get('document')
     if isinstance(doc, dict):
         kind = 'doc'
         if doc.get('file_id'):
             fid, name = doc['file_id'], doc.get('file_name')
     else:
-        photo = m.get('photo')
+        photo = msg.get('photo')
         if isinstance(photo, list) and photo:
             biggest = photo[-1] if isinstance(photo[-1], dict) else None
             if biggest is not None:
                 kind = 'photo'
                 fid = biggest.get('file_id')
     who = None
-    sender = m.get('from')
+    sender = msg.get('from')
     if isinstance(sender, dict):
         who = _sender_name(sender)
-    return {'line': line, 'mid': m.get('message_id'), 'kind': kind,
+    return {'line': line, 'mid': msg.get('message_id'), 'kind': kind,
             'who': who, 'file': (fid, name) if fid else None,
-            'text': m.get('text') or m.get('caption'),
-            'out': bool(m.get('out')), 'date': m.get('date'),
-            'info': _buf_info(m)}
+            'text': msg.get('text') or msg.get('caption'),
+            'out': bool(msg.get('out')), 'date': msg.get('date'),
+            'info': _buf_info(msg)}
 
 
 class FetchSource:
@@ -634,19 +634,19 @@ def _chatting_handle_update(ses, flow, out, u, learned):
         _chatting_on_read(read.get('chat_id'), read.get('max_id'),
                           ses, flow, out)
         return
-    m = u.get('message') or u.get('edited_message')
-    if not m or str((m.get('chat') or {}).get('id')) != str(ses.chat):
+    msg = u.get('message') or u.get('edited_message')
+    if not msg or str((msg.get('chat') or {}).get('id')) != str(ses.chat):
         return  # сообщения других чатов не показываем
     learned.append(u)   # файл из целевого чата — в реестр
-    if _chatting_is_own(ses, m):
-        if _chatting_own_echo(out, ses, m):
+    if _chatting_is_own(ses, msg):
+        if _chatting_own_echo(out, ses, msg):
             return  # эхо отправки этой сессии — уже показано
         # своё с другого устройства/тулзы — в ленту и буфер (видит TAB — п187.2)
-        entry = _buf_entry(ses.ui, u, m)
+        entry = _buf_entry(ses.ui, u, msg)
         entry['out'] = True
     else:
         flow.received[0] += 1
-        entry = _buf_entry(ses.ui, u, m)   # история для /history
+        entry = _buf_entry(ses.ui, u, msg)   # история для /history
     flow.buf.append(entry)
     if entry['line']:
         flow.pending.put(entry['line'])
@@ -717,20 +717,20 @@ def _chatting_drain(ses, flow):
             return
 
 
-def _chatting_is_own(ses, m):
+def _chatting_is_own(ses, msg):
     """п188: сообщение своё — out-флаг (MTProto) или автор == my_id
     (bot-режим: у сообщений бота out-флага нет — решение 1)."""
-    frm = m.get('from') or {}
-    return bool(m.get('out')) or (ses.my_id is not None
-                                  and frm.get('id') == ses.my_id)
+    frm = msg.get('from') or {}
+    return bool(msg.get('out')) or (ses.my_id is not None
+                                    and frm.get('id') == ses.my_id)
 
 
-def _chatting_own_echo(out, ses, m):
+def _chatting_own_echo(out, ses, msg):
     """п188: своё сообщение — эхо отправки ЭТОЙ сессии? mid в
     sent_msgs или летящая отправка совпала (чат+текст) — эхо
     (send-путь уже напечатал «Вы: ...»); иначе — с другого устройства."""
-    mid = m.get('message_id')
-    txt = m.get('text') or ''
+    mid = msg.get('message_id')
+    txt = msg.get('text') or ''
     chat = str(ses.chat)
     with out.sent_lock:
         if mid is not None and mid in out.sent_msgs:

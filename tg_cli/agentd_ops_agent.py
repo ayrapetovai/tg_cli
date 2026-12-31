@@ -378,8 +378,8 @@ class OpsAgentMixin:
             while True:
                 if len(self._inbox.inbox) > start and (
                         chat is None
-                        or any(str(m.get('chat_id')) == str(chat)
-                               for m in self._inbox.inbox[start:])):
+                        or any(str(msg.get('chat_id')) == str(chat)
+                               for msg in self._inbox.inbox[start:])):
                     timed_out = False
                     break
                 if self.stop_event.is_set() or time.time() >= deadline:

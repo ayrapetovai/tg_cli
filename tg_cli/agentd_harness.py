@@ -137,8 +137,8 @@ def _tg_scan(stack, text):
     тег кладётся, закрывающий снимает верхушку. Вывод конвертера
     добросовестно вложен (вложенность не поддерживается — md_to_html);
     непарный закрывающий при пустом стеке пропускается."""
-    for m in _TG_TAG.finditer(text):
-        tok = m.group(0)
+    for match in _TG_TAG.finditer(text):
+        tok = match.group(0)
         if tok.startswith('</'):
             if stack:
                 stack.pop()

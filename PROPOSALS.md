@@ -11488,3 +11488,52 @@ Follow-up (вне батча — строки не переименовывае�
 и _message_media («Медиа в записи d») — исправлены отдельным коммитом
 по решению владельца (2026-12-31, v1.48.373; затронуты только строки-
 докстринги, код — без изменений).
+
+Батч 2 — выполнен (2026-12-31, v1.48.374): `m` в 29 файлах → по
+смыслам. Семантический разбор (шаг 1 протокола): 95 привязок (скан
+91 + 4 lambda-параметра, обнаруженных при верификации — сканер смотрел
+только параметры FunctionDef/AsyncFunctionDef: commands_common.
+_md_cell_width, _md_tables, md_to_html), 439 узлов (431 по 42 комбо
++ 8 file-wide). Цели: msg — сообщения/история (53); match — regex-
+матчи (22: scheduler, logging_setup, commands_*, config, harness_*,
+agentd_harness, editor._do_complete, лямбды commands_common);
+member — члены jsonc (9; jsonc включён в батч 2, батч 4 покрывает
+v/n/s/c отдельно); model — модели voice (7, voice.py); model_item —
+найденная запись модели endpoint'а (1, agentd_ops_main.
+_model_status_line); minutes (1, agentd_util); media (1,
+agentd_download); marker (1, harness_logic._is_context_overflow).
+
+Корректировка имён/границ (владелец просил скорректировать —
+2026-12-31):
+- agentd_mirror: плановая цель rec коллидировала с существующим
+  параметром-записью: rec = {...} затёр бы её, rec.get('origin')
+  сломался → msg (отдельная переменная, коллизий нет).
+- agentd_ops_main._model_status_line: m → model ОТКЛОНЕНО — model
+  (ID harness_model) читается после привязки m (сообщение «модель не
+  в списке»); rebind сломал бы его → model_item (нашёл scope-aware
+  пред-чек коллизий).
+- voice.py m → model безопасен: идиоматичный rebind `model = model
+  or default`, оригинальный параметр читается только в RHS (проверено
+  во всех 5 функциях).
+- Межфункциональный перегруз НЕ разделением — каждая функция
+  согласованна внутри (resolve_forward: m = None → m = x — одна
+  сущность).
+
+Коллизии: scope-aware пред-чек (цель связана в той же функции, что
+и m) — 6 подозрений, все решены (5 в voice.py — безопасные rebind,
+_model_status_line → model_item); двойнойчек msg-затенения (функция
+привязывает m и загружает внешний msg без локальной привязки msg) —
+0 риск-кейсов (mixed-файлы проверены по версиям HEAD).
+
+Перевыравнивание continuations ПОНАДОБИЛОСЬ (8 строк):
+agentd_download (for media in ( → +4), agentd_mirror (два словаря-
+литерала, 4 строки → +2), commands_agent_send (re.fullmatch → +4),
+commands_chatting (→ +2), ui (→ +2). Строгая tokenize-проверка
+(HEAD vs work, цель по строке через функцию-владельца): 16 флагов →
+8 реальных + 8 ложных (Q выровнена под НАЧАЛОМ переименованного
+токена — позиция не меняется; либо под якорем другой строки).
+После правок: 0 рассогласований по всем 29 файлам.
+
+pylint 29 файлов 10.00/10, 0 сообщений; регрессия 91/91; 0
+остаточных m (Name/arg) по всем 82 файлам (tg_cli 80 + installer
++ main).

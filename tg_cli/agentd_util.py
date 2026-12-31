@@ -352,12 +352,12 @@ def _fmt_uptime(sec):
     sec = max(0, int(sec))
     days, rem = divmod(sec, 86400)
     h, rem = divmod(rem, 3600)
-    m, s = divmod(rem, 60)
+    minutes, s = divmod(rem, 60)
     if days:
         return f'{days}д {h}ч'
     if h:
-        return f'{h}ч {m}м'
-    return f'{m}м {s}с'
+        return f'{h}ч {minutes}м'
+    return f'{minutes}м {s}с'
 
 
 def _fmt_1dec(x):

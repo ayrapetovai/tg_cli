@@ -165,8 +165,8 @@ def _flush_pending(pending, prompt, b, r):
     if not msgs:
         return False
     _erase_area(r)                  # стираем промпт и набранный текст
-    for m in msgs:
-        sys.stdout.write(m)
+    for msg in msgs:
+        sys.stdout.write(msg)
         sys.stdout.write('\n')
     sys.stdout.flush()
     _redraw(prompt, b, r)          # промпт + сохранённый буфер
@@ -210,8 +210,8 @@ def _do_complete(completer, b, r):
         return
     # общее продолжение + список кандидатов (как в gdb)
     common = matches[0]
-    for m in matches[1:]:
-        while not m.startswith(common):
+    for match in matches[1:]:
+        while not match.startswith(common):
             common = common[:-1]
     if len(common) > len(word):
         del b.buf[i:j]

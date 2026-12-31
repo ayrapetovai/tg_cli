@@ -111,13 +111,13 @@ def _parse_delay(spec):
 
     Потолок — неделя (задержки длиннее обычно опечатка).
     """
-    m = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(s|m|h)?',
-                     str(spec).strip().lower())
-    if not m:
+    match = re.fullmatch(r'(\d+(?:\.\d+)?)\s*(s|m|h)?',
+                         str(spec).strip().lower())
+    if not match:
         raise CommandError(
             f'Не поняла задержку: {spec!r} (формат: 30, 30s, 10m, 2h)')
-    secs = (float(m.group(1))
-            * {'s': 1, 'm': 60, 'h': 3600}[m.group(2) or 's'])
+    secs = (float(match.group(1))
+            * {'s': 1, 'm': 60, 'h': 3600}[match.group(2) or 's'])
     if secs <= 0:
         raise CommandError('Задержка должна быть больше нуля')
     if secs > 7 * 86400:

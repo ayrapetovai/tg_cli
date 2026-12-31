@@ -261,14 +261,14 @@ class OpsDataMixin:
                                  author, thr)
                 tail_limit = self.cfg.ban_log_messages
                 if tail_limit > 0:
-                    tail = [m for m in reversed(self._inbox.inbox)
-                            if str(m.get('author_id')) == author
+                    tail = [msg for msg in reversed(self._inbox.inbox)
+                            if str(msg.get('author_id')) == author
                             ][:tail_limit]
-                    for m in reversed(tail):
-                        text = str(m.get('text') or '')[:500]
+                    for msg in reversed(tail):
+                        text = str(msg.get('text') or '')[:500]
                         self.log.warning('бан хвост: author=%s mid=%s '
                                          'текст=%r',
-                                         author, m.get('message_id'), text)
+                                         author, msg.get('message_id'), text)
             # Реестр (п108.2): счётчик и бан переживают рестарт
             self._rt_save_hacks()
         return {'flagged': author, 'reason': reason}
@@ -776,7 +776,7 @@ class OpsDataMixin:
         s = sessions.get(str(cid))
         if s is None:
             raise CommandError(f'сессии для чата {cid} нет')
-        hist = [dict(m) for m in s.history]
+        hist = [dict(msg) for msg in s.history]
         return {'chat': cid, 'count': len(hist), 'messages': hist[-limit:]}
 
     def op_chat_history(self, req):

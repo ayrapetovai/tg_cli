@@ -121,8 +121,8 @@ class JsonLineFormatter(logging.Formatter):
                 'line': getattr(record, 'lineno', None),
             }
             fields = {}
-            for m in _KV_RE.finditer(msg):
-                fields.setdefault(m.group(1), m.group(2))
+            for match in _KV_RE.finditer(msg):
+                fields.setdefault(match.group(1), match.group(2))
             if fields:
                 data['fields'] = fields
             for k, v in record.__dict__.items():
@@ -187,9 +187,9 @@ def _collect_legacy_sources(path):
     for p in path.parent.iterdir():
         if not p.is_file():
             continue
-        m = _LEGACY_FILE_RE.fullmatch(p.name)
-        if m:
-            sources.append((int(m.group(1)) if m.group(1) else 0, p))
+        match = _LEGACY_FILE_RE.fullmatch(p.name)
+        if match:
+            sources.append((int(match.group(1)) if match.group(1) else 0, p))
     # .N: больше N — старее; journal.log (0) — самый свежий.
     # Хронологический порядок: убывание N, затем journal.log
     sources.sort(key=lambda t: t[0], reverse=True)
@@ -260,9 +260,9 @@ def _parse_legacy_file(p):
     orphans = []
     for line in p.read_text(encoding='utf-8',
                             errors='replace').splitlines():
-        m = _LEGACY_RECORD_RE.match(line)
-        if m:
-            recs.append([m.group(1), m.group(2), m.group(3)])
+        match = _LEGACY_RECORD_RE.match(line)
+        if match:
+            recs.append([match.group(1), match.group(2), match.group(3)])
         elif recs:
             recs[-1][2] += '\n' + line
         else:
@@ -288,8 +288,8 @@ def _legacy_json(ts_raw, level, msg):
     msg = mask_secret_line(msg)
     data = {'ts': ts, 'level': level, 'msg': msg}
     fields = {}
-    for m in _KV_RE.finditer(msg):
-        fields.setdefault(m.group(1), m.group(2))
+    for match in _KV_RE.finditer(msg):
+        fields.setdefault(match.group(1), match.group(2))
     if fields:
         data['fields'] = fields
     return json.dumps(data, ensure_ascii=False, default=str)

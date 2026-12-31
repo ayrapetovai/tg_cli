@@ -229,9 +229,9 @@ class UserApiMediaMixin:
         None — в ответе не нашли (фолбэк — _poll_scan_msg_id)."""
         _, _, _, types, _ = _telethon()
         for u in (getattr(resp, 'updates', None) or []):
-            m = getattr(u, 'message', None)
-            if m is not None and not isinstance(m, str):
-                mid = getattr(m, 'id', None)
+            msg = getattr(u, 'message', None)
+            if msg is not None and not isinstance(msg, str):
+                mid = getattr(msg, 'id', None)
                 if mid:
                     return int(mid)
             if isinstance(u, (types.UpdateShortMessage,
@@ -252,13 +252,13 @@ class UserApiMediaMixin:
                 entity, limit=10))
         except UserApiError:
             return None
-        for m in (msgs or []):
-            media = getattr(m, 'media', None)
+        for msg in (msgs or []):
+            media = getattr(msg, 'media', None)
             pl = getattr(media, 'poll', None) \
                 if media is not None else None
             if pl is not None and _tl_text(
                     getattr(pl, 'question', None)) == question:
-                mid = getattr(m, 'id', None)
+                mid = getattr(msg, 'id', None)
                 if mid:
                     return int(mid)
         return None
@@ -335,15 +335,15 @@ class UserApiMediaMixin:
         сообщению после запроса — повторный fetch (media.results).
         None — не найдено."""
         target = None
-        for m in (getattr(resp, 'messages', None) or []):
-            if getattr(m, 'id', None) == mid:
-                target = m
+        for msg in (getattr(resp, 'messages', None) or []):
+            if getattr(msg, 'id', None) == mid:
+                target = msg
                 break
         if target is None:
             for u in (getattr(resp, 'updates', None) or []):
-                m = getattr(u, 'message', None)
-                if m is not None and getattr(m, 'id', None) == mid:
-                    target = m
+                msg = getattr(u, 'message', None)
+                if msg is not None and getattr(msg, 'id', None) == mid:
+                    target = msg
                     break
         if target is None:
             # фолбэк: сервер мог прикрепить результаты к сообщению
@@ -401,8 +401,8 @@ class UserApiMediaMixin:
 
         async def _gather():
             res = []
-            async for m in self._rt.client.iter_messages(entity, limit=limit):
-                res.append(message_to_dict(m, entity))
+            async for msg in self._rt.client.iter_messages(entity, limit=limit):
+                res.append(message_to_dict(msg, entity))
             return res
 
         dicts = self._tl_call(_gather, timeout=self._cfg.timeout * 4,

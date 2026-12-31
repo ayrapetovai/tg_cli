@@ -19,7 +19,7 @@ import time
 from .commands_common import CommandError, _int_arg, _sender_name
 
 
-def _buf_info(m):
+def _buf_info(msg):
     """п189: детали сообщения для /info — нормализация апдейта (Bot
     API и user-стиль message_to_dict в одном виде): ответ (id + текст
     цитируемого, если принёс апдейт), пересылка (автор + дата),
@@ -27,37 +27,37 @@ def _buf_info(m):
     пересылок, via-бот, закреп. Пустой словарь — деталей нет (обычное
     текстовое сообщение)."""
     info = {}
-    rt = m.get('reply_to_message') or {}
+    rt = msg.get('reply_to_message') or {}
     rid = rt.get('message_id')
     if rid:
         info['reply_to'] = int(rid)
         rtxt = rt.get('text') or rt.get('caption')
         if rtxt:
             info['reply_text'] = str(rtxt)[:120]
-    fwd_name = m.get('forward_sender_name')
-    fwd_from = m.get('forward_from') or {}
+    fwd_name = msg.get('forward_sender_name')
+    fwd_from = msg.get('forward_from') or {}
     if fwd_name:
         info['fwd'] = str(fwd_name)
     elif fwd_from.get('id'):
         info['fwd'] = _sender_name(fwd_from) or f"#{fwd_from['id']}"
-    fdate = m.get('forward_date')
+    fdate = msg.get('forward_date')
     if fdate:
         info['fwd_date'] = int(fdate)
     rl = []
-    for r in (m.get('reactions') or []):
+    for r in (msg.get('reactions') or []):
         if isinstance(r, dict) and r.get('emoji'):
             rl.append({'emoji': str(r['emoji']),
                        'count': r.get('total_count', r.get('count'))})
     if rl:
         info['reactions'] = rl
     for key in ('edit_date', 'views', 'forwards'):
-        val = m.get(key)
+        val = msg.get(key)
         if val:
             info[key] = int(val)
-    vb = m.get('via_bot')
+    vb = msg.get('via_bot')
     if isinstance(vb, dict):
         info['via_bot'] = vb.get('id') or vb.get('username')
-    if m.get('pinned'):
+    if msg.get('pinned'):
         info['pinned'] = True
     return info
 

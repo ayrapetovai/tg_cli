@@ -33,9 +33,9 @@ def _update_date(update):
     """
     d = update.get('date') or 0
     if not d:
-        m = (update.get('message') or update.get('edited_message')
-             or update.get('channel_post') or {})
-        d = m.get('edit_date') or m.get('date') or 0
+        msg = (update.get('message') or update.get('edited_message')
+               or update.get('channel_post') or {})
+        d = msg.get('edit_date') or msg.get('date') or 0
     return d or time.time()
 
 
@@ -197,14 +197,14 @@ class UI:
         kind = 'message' if 'message' in update else 'edited_message'
         if kind not in update:
             return None
-        m = update[kind]
+        msg = update[kind]
         ts = time.strftime('%H:%M:%S', time.localtime(_update_date(update)))
-        chat = m.get('chat') or {}
-        sender = m.get('from') or m.get('sender_chat') or {}
-        if m.get('out'):
+        chat = msg.get('chat') or {}
+        sender = msg.get('from') or msg.get('sender_chat') or {}
+        if msg.get('out'):
             # своё сообщение помечаем явно; п190: синтетика зеркала
             # демона (bot_send) — ответ бота, метка «Бот:»
-            name = 'Бот: ' if m.get('bot_send') else 'Вы: '
+            name = 'Бот: ' if msg.get('bot_send') else 'Вы: '
         elif chat.get('type') in ('group', 'supergroup', 'channel'):
             name = ((sender.get('first_name') or sender.get('username')
                      or sender.get('title') or '?') + ': ')
@@ -214,45 +214,45 @@ class UI:
                    or chat.get('first_name') or chat.get('title') or '')
             name = (who + ': ') if who else ''
         mark = 'правка: ' if kind == 'edited_message' else ''
-        line = f'[{ts}] {mark}{name}{self._content_plain(m)}'
-        color = Colors.RED if m.get('out') else Colors.GREEN
+        line = f'[{ts}] {mark}{name}{self._content_plain(msg)}'
+        color = Colors.RED if msg.get('out') else Colors.GREEN
         return self.paint(line, color, msg_color=True)
 
-    def _render_message(self, ts, uid, kind, m):
-        chat = m.get('chat') or {}
+    def _render_message(self, ts, uid, kind, msg):
+        chat = msg.get('chat') or {}
         cid = chat.get('id', '?')
         title = (chat.get('title') or chat.get('first_name')
                  or chat.get('username') or '')
-        sender = m.get('from') or m.get('sender_chat') or {}
+        sender = msg.get('from') or msg.get('sender_chat') or {}
         sname = (sender.get('username') or sender.get('first_name')
                  or sender.get('title') or '—')
         title_part = f' «{title}»' if title else ''
         # message_id нужен для filemsg — показываем рядом с update_id
-        mid = m.get('message_id')
+        mid = msg.get('message_id')
         uid_part = f'#{uid}' + (f' (msg {mid})' if mid is not None else '')
         return (f'[{ts}] {uid_part} {kind} | чат {cid}{title_part} | '
-                f'{sname}: {self.render_content(m)}')
+                f'{sname}: {self.render_content(msg)}')
 
-    def render_content(self, m):
+    def render_content(self, msg):
         """Содержимое сообщения: собеседник — зелёным, своё — красным.
 
         Цвет текста зависит от настройки msg_colors (команда colors);
         флаг 'out' ставит user-режим (MTProto отдаёт и свои сообщения).
         """
-        plain = self._content_plain(m)
+        plain = self._content_plain(msg)
         if not plain:
             return plain
-        color = Colors.RED if m.get('out') else Colors.GREEN
+        color = Colors.RED if msg.get('out') else Colors.GREEN
         return self.paint(plain, color, msg_color=True)
 
-    def _content_plain(self, m):
-        if 'text' in m:
-            return m['text'].replace('\n', ' / ')
-        if 'photo' in m:
-            return ('[фото] ' + (m.get('caption') or '')).rstrip()
-        if 'document' in m:
-            name = (m['document'] or {}).get('file_name', '')
-            cap = m.get('caption')
+    def _content_plain(self, msg):
+        if 'text' in msg:
+            return msg['text'].replace('\n', ' / ')
+        if 'photo' in msg:
+            return ('[фото] ' + (msg.get('caption') or '')).rstrip()
+        if 'document' in msg:
+            name = (msg['document'] or {}).get('file_name', '')
+            cap = msg.get('caption')
             return '[документ] ' + name + (f' — {cap}' if cap else '')
         labels = {'animation': 'анимация', 'sticker': 'стикер',
                   'voice': 'голосовое', 'video': 'видео',
@@ -261,25 +261,25 @@ class UI:
                   'venue': 'место', 'dice': 'кубик', 'poll': 'опрос',
                   'game': 'игра'}
         for key, label in labels.items():
-            if key in m:
-                extra = m.get('caption') or ''
-                if key == 'poll' and isinstance(m[key], dict):
-                    extra = m[key].get('question', '')
+            if key in msg:
+                extra = msg.get('caption') or ''
+                if key == 'poll' and isinstance(msg[key], dict):
+                    extra = msg[key].get('question', '')
                 return f'[{label}]' + (f' {extra}' if extra else '')
         # пересланное / сервис / фолбэк — единый выход (п153 R0911:
         # хвост if/elif слит, число возвратов сокращено)
-        if m.get('forward_from') or m.get('forward_origin') or m.get('forward_sender_name'):
+        if msg.get('forward_from') or msg.get('forward_origin') or msg.get('forward_sender_name'):
             result = '[пересланное сообщение]'
-        elif 'new_chat_members' in m:
+        elif 'new_chat_members' in msg:
             names = ', '.join(u.get('first_name', '?')
-                              for u in m['new_chat_members'])
+                              for u in msg['new_chat_members'])
             result = f'[сервис] пришли: {names}'
-        elif 'left_chat_member' in m:
-            result = '[сервис] вышел: ' + (m['left_chat_member'] or {}).get('first_name', '?')
+        elif 'left_chat_member' in msg:
+            result = '[сервис] вышел: ' + (msg['left_chat_member'] or {}).get('first_name', '?')
         else:
             skip = {'message_id', 'date', 'chat', 'from', 'sender_chat',
                     'forward_date', 'edit_date', 'out'}
-            keys = [k for k in m if k not in skip]
+            keys = [k for k in msg if k not in skip]
             result = '[' + (keys[0] if keys else 'пусто') + ']'
         return result
 

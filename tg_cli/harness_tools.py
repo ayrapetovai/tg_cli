@@ -567,10 +567,10 @@ def _grep_collect(rx, root, base, include, limit):
         file_matches = []
         try:
             for i, line in _iter_text_lines(abs_path):
-                m = rx.search(line)
-                if m:
+                match = rx.search(line)
+                if match:
                     file_matches.append(
-                        f'{rel}:{i}:{_line_window(line, m.start())}')
+                        f'{rel}:{i}:{_line_window(line, match.start())}')
                     if len(matches) + len(file_matches) > limit:
                         truncated = True
                         break

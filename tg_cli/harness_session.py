@@ -139,9 +139,9 @@ class SessionStore(CleanupMixin):
                 data = json.loads(raw)
                 if not isinstance(data, list):
                     raise ValueError('история не список')
-                for m in data:
-                    if (not isinstance(m, dict)
-                            or str(m.get('role')) not in _HISTORY_ROLES):
+                for msg in data:
+                    if (not isinstance(msg, dict)
+                            or str(msg.get('role')) not in _HISTORY_ROLES):
                         raise ValueError('битое сообщение в истории')
             except (ValueError, TypeError) as e:
                 _log.warning('harness: сессия %s повреждена — пропуск: %s',

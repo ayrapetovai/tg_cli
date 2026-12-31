@@ -164,7 +164,7 @@ def _load_entity_names(session_path):
     return out
 
 
-def _bare_chat_dict(m, names=None):
+def _bare_chat_dict(msg, names=None):
     """Минимальный чат-словарь для «голового» апдейта (event.chat=None).
 
     Telethon наполняет словарь сущностей события только доп. массивами
@@ -179,7 +179,7 @@ def _bare_chat_dict(m, names=None):
     личка — first_name, группа/канал — title; нет в кэше — без имени
     (обратная совместимость: автор уйдёт author_id-строкой).
     """
-    cid = getattr(m, 'chat_id', None)
+    cid = getattr(msg, 'chat_id', None)
     if cid is None:
         return None
     try:
@@ -194,7 +194,7 @@ def _bare_chat_dict(m, names=None):
         return info
     marked = -cid
     if marked > 1000000000000:
-        ctype = 'channel' if getattr(m, 'post', False) else 'supergroup'
+        ctype = 'channel' if getattr(msg, 'post', False) else 'supergroup'
         info = {'id': marked - 1000000000000, 'type': ctype}
     else:
         info = {'id': marked, 'type': 'group'}
@@ -270,18 +270,18 @@ def _fwd_header_result(orig):
             'detail': detail}
 
 
-def _message_sender(m, msg_info, names, types):
+def _message_sender(msg, msg_info, names, types):
     """Автор в записи (перенос дословный из message_to_dict): User —
     полный словарь; иначе — id (+ имя из кэша для «голых» апдейтов,
     где автор == собеседник; нет в кэше — ID-строка)."""
     try:
-        sender = getattr(m, 'sender', None)  # ленивое свойство: может пасть
+        sender = getattr(msg, 'sender', None)  # ленивое свойство: может пасть
     except Exception:
         sender = None
     if isinstance(sender, types.User):
         msg_info['from'] = user_to_dict(sender)
-    elif sender is not None or getattr(m, 'sender_id', None) is not None:
-        sid = (getattr(sender, 'id', None) or getattr(m, 'sender_id', None))
+    elif sender is not None or getattr(msg, 'sender_id', None) is not None:
+        sid = (getattr(sender, 'id', None) or getattr(msg, 'sender_id', None))
         if sid:
             msg_info['from'] = {'id': int(sid)}
             if sender is None:
@@ -292,31 +292,31 @@ def _message_sender(m, msg_info, names, types):
                     msg_info['from']['first_name'] = fname
 
 
-def _message_media(m, msg_info):
+def _message_media(msg, msg_info):
     """Медиа в записи (перенос дословный из message_to_dict):
     photo/document — особый контент, geo→location; sticker/voice/
     video_note/video/audio/animation/poll — пустой словарь по имени
     атрибута. Порядок проверок сохранён. Возвращает медиа (None —
     медиа нет)."""
-    if getattr(m, 'photo', None) is not None:
+    if getattr(msg, 'photo', None) is not None:
         # В MTProto нет file_id в стиле Bot API (скачивание — filemsg по
         # chat_id+message_id), поэтому file_id=None: реестр файлов для
         # автодополнения user-режим не засоряет.
         msg_info['photo'] = [{'file_id': None}]
         return 'photo'
-    if getattr(m, 'document', None) is not None:
-        f = getattr(m, 'file', None)
+    if getattr(msg, 'document', None) is not None:
+        f = getattr(msg, 'file', None)
         msg_info['document'] = {'file_name': getattr(f, 'name', '') or ''}
         return 'document'
     for attr in ('sticker', 'voice', 'video_note', 'video', 'audio',
                  'animation'):
-        if getattr(m, attr, None) is not None:
+        if getattr(msg, attr, None) is not None:
             msg_info[attr] = {}
             return attr
-    if getattr(m, 'geo', None) is not None:
+    if getattr(msg, 'geo', None) is not None:
         msg_info['location'] = {}
         return 'location'
-    if getattr(m, 'poll', None) is not None:
+    if getattr(msg, 'poll', None) is not None:
         msg_info['poll'] = {}
         return 'poll'
     return None
@@ -367,34 +367,34 @@ def _forward_to_dict(fwd):
     return info or None
 
 
-def _message_details_to_dict(m):
+def _message_details_to_dict(msg):
     """п189: детали для /info в chatting (стиль Bot API): правка,
     просмотры/пересылки, закреп, via-бот, реакции, пересылка —
     отдельным словарём (message_to_dict на потолке веток/locals).
     Зеркало/inbox лишние ключи игнорируют — словарь чуть тяжелее."""
     msg_info = {}
-    ed = getattr(m, 'edit_date', None)
+    ed = getattr(msg, 'edit_date', None)
     if ed:
         msg_info['edit_date'] = int(ed.timestamp())
     for key in ('views', 'forwards'):
-        val = getattr(m, key, None)
+        val = getattr(msg, key, None)
         if val:
             msg_info[key] = int(val)
-    if getattr(m, 'pinned', None):
+    if getattr(msg, 'pinned', None):
         msg_info['pinned'] = True
-    vb = getattr(m, 'via_bot_id', None)
+    vb = getattr(msg, 'via_bot_id', None)
     if vb:
         msg_info['via_bot'] = {'id': int(vb)}
-    rl = _reactions_to_list(getattr(m, 'reactions', None))
+    rl = _reactions_to_list(getattr(msg, 'reactions', None))
     if rl:
         msg_info['reactions'] = rl
-    fd = _forward_to_dict(getattr(m, 'forward', None))
+    fd = _forward_to_dict(getattr(msg, 'forward', None))
     if fd:
         msg_info.update(fd)
     return msg_info
 
 
-def message_to_dict(m, chat=None, names=None):
+def message_to_dict(msg, chat=None, names=None):
     """Telethon Message → словарь в стиле Bot API (для ui.render_update).
 
     names — кэш имён (marked peer id → имя) для «голых» апдейтов:
@@ -402,18 +402,18 @@ def message_to_dict(m, chat=None, names=None):
     _bare_chat_dict); None — прежнее поведение (без имён).
     """
     _, _, _, types, _ = _telethon()
-    msg_info = {'message_id': m.id}
+    msg_info = {'message_id': msg.id}
     # out=True — моё исходящее сообщение (Telethon шлёт NewMessage и на них);
     # режим chatting фильтрует эхо по этому флагу
-    msg_info['out'] = bool(getattr(m, 'out', False))
-    msg_info['date'] = (int(m.date.timestamp()) if getattr(m, 'date', None)
+    msg_info['out'] = bool(getattr(msg, 'out', False))
+    msg_info['date'] = (int(msg.date.timestamp()) if getattr(msg, 'date', None)
                         else int(time.time()))
     # Ответ: в MTProto-событии есть только номер цитируемого сообщения
     # (reply_to_msg_id); его текст требовал бы дополнительного запроса
     # Telethon (get_reply_message) — не делаем, inbox получает хотя бы
     # факт и номер ответа. У Bot API цитируемое сообщение приходит с
     # текстом — фрагмент там разбирает _agent_msg.
-    rtid = getattr(m, 'reply_to_msg_id', None)
+    rtid = getattr(msg, 'reply_to_msg_id', None)
     if rtid:
         msg_info['reply_to_message'] = {'message_id': int(rtid)}
     if chat is not None:
@@ -422,13 +422,13 @@ def message_to_dict(m, chat=None, names=None):
         # «Голый» апдейт (event.chat=None — см. _bare_chat_dict): без
         # fallback лички молча терялись в зеркале — chat_id=None →
         # record() пропускает запись (решение владельца 2026-12-20)
-        bare = _bare_chat_dict(m, names)
+        bare = _bare_chat_dict(msg, names)
         if bare is not None:
             msg_info['chat'] = bare
-    _message_sender(m, msg_info, names, types)
+    _message_sender(msg, msg_info, names, types)
 
-    text = m.message or ''
-    media = _message_media(m, msg_info)
+    text = msg.message or ''
+    media = _message_media(msg, msg_info)
 
     if media:
         if text:
@@ -439,8 +439,8 @@ def message_to_dict(m, chat=None, names=None):
     # помечаем на источнике — chat_history такие сообщения не пишет
     # (условия Telegram API 1.4, п73.2); для текущего хода сообщение
     # остаётся видимым LLM (в памяти — не персист)
-    ttl = getattr(m, 'ttl_period', None)
+    ttl = getattr(msg, 'ttl_period', None)
     if ttl:
         msg_info['ttl'] = int(ttl)
-    msg_info.update(_message_details_to_dict(m))   # п189: детали для /info
+    msg_info.update(_message_details_to_dict(msg))   # п189: детали для /info
     return msg_info

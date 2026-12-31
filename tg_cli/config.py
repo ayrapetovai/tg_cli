@@ -278,8 +278,8 @@ _SECRET_PATTERNS = (
 )
 
 
-def _mask_secret_match(m):
-    s = m.group(0)
+def _mask_secret_match(match):
+    s = match.group(0)
     if s[:6].lower() == 'bearer':
         return 'Bearer [masked]'
     kv = re.match(r'([A-Za-z_]+)\s*[:=]', s)

@@ -127,12 +127,12 @@ def parse_duration(spec):
     """'30m'/'2h'/'1d'/'45s' → секунды; ЛЮБОЕ целое число с единицей
     ('90m' — тоже; владелец 2026-12-21: модель принимала примеры из
     описания за полный список). Мусор — ScheduleError."""
-    m = _DURATION_RE.match(str(spec).strip())
-    if not m:
+    match = _DURATION_RE.match(str(spec).strip())
+    if not match:
         raise ScheduleError(
             f'неверный формат времени: {spec!r} (целое число + '
             'единицу s/m/h/d — ЛЮБОЕ: 30s, 15m, 90m, 2h, 1d)')
-    return int(m.group(1)) * _UNITS[m.group(2).lower()]
+    return int(match.group(1)) * _UNITS[match.group(2).lower()]
 
 
 def parse_at(spec, now=None):
@@ -147,9 +147,9 @@ def parse_at(spec, now=None):
     поправится)."""
     s = str(spec).strip()
     now = now or time.time()
-    m = _TIME_RE.match(s)
-    if m:
-        hour, minute = int(m.group(1)), int(m.group(2))
+    match = _TIME_RE.match(s)
+    if match:
+        hour, minute = int(match.group(1)), int(match.group(2))
         if hour > 23 or minute > 59:
             raise ScheduleError(f'некорректное время: {spec!r}')
         lt = time.localtime(now)
@@ -158,23 +158,23 @@ def parse_at(spec, now=None):
         if target <= now:
             target += 86400      # время уже прошло — завтра
         return target
-    m = _DATE_DMY_RE.match(s)
-    if m:
-        return _mkdated(_DateParts(int(m.group(3)), int(m.group(2)),
-                                   int(m.group(1)), int(m.group(4)),
-                                   int(m.group(5))), now, spec)
-    m = _DATE_ISO_RE.match(s)
-    if m:
-        return _mkdated(_DateParts(int(m.group(1)), int(m.group(2)),
-                                   int(m.group(3)), int(m.group(4)),
-                                   int(m.group(5))), now, spec)
+    match = _DATE_DMY_RE.match(s)
+    if match:
+        return _mkdated(_DateParts(int(match.group(3)), int(match.group(2)),
+                                   int(match.group(1)), int(match.group(4)),
+                                   int(match.group(5))), now, spec)
+    match = _DATE_ISO_RE.match(s)
+    if match:
+        return _mkdated(_DateParts(int(match.group(1)), int(match.group(2)),
+                                   int(match.group(3)), int(match.group(4)),
+                                   int(match.group(5))), now, spec)
     # День недели: «понедельник 09:30» / «пн 09:30» — ближайшее
     # будущее вхождение (сегодня, если ещё не прошло)
     parts = s.lower().split()
     if len(parts) == 2 and parts[0] in _WEEKDAYS:
-        m = _TIME_RE.match(parts[1])
-        if m:
-            hour, minute = int(m.group(1)), int(m.group(2))
+        match = _TIME_RE.match(parts[1])
+        if match:
+            hour, minute = int(match.group(1)), int(match.group(2))
             if hour > 23 or minute > 59:
                 raise ScheduleError(f'некорректное время: {spec!r}')
             lt = time.localtime(now)
@@ -238,12 +238,12 @@ def parse_recur(spec):
             f'неверный формат повтора: {spec!r} (ожидалось ключ + '
             "время: 'daily 09:00' / 'будни 09:00' / 'пн 09:30')")
     key, tspec = parts
-    m = _TIME_RE.match(tspec)
-    if not m:
+    match = _TIME_RE.match(tspec)
+    if not match:
         raise ScheduleError(
             f'неверное время в повторе: {spec!r} (ЧЧ:ММ после ключа: '
             'daily/ежедневно, weekdays/будни, день недели)')
-    hour, minute = int(m.group(1)), int(m.group(2))
+    hour, minute = int(match.group(1)), int(match.group(2))
     if hour > 23 or minute > 59:
         raise ScheduleError(f'некорректное время: {spec!r}')
     if key in _RECUR_DAILY:

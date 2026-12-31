@@ -210,19 +210,19 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         items = [x for x in (data.get('data') or data.get('models') or [])
                  if isinstance(x, dict)]
         model = self.cfg.harness_model
-        m = next((x for x in items if x.get('id') == model), None)
-        if m is None:
+        model_item = next((x for x in items if x.get('id') == model), None)
+        if model_item is None:
             return (f'модель «{model}» не в списке endpoint\'а '
                     f'(в списке: {len(items)}, {dt} мс)')
-        parts = [(m.get('status') or {}).get('value') or 'доступна']
-        if m.get('asleep'):
+        parts = [(model_item.get('status') or {}).get('value') or 'доступна']
+        if model_item.get('asleep'):
             parts.append('asleep')
-        b = m.get('basalt') or {}
+        b = model_item.get('basalt') or {}
         if b.get('gpus') is not None:
             parts.append(f'GPU {b["gpus"]}')
         if b.get('slots') is not None:
             parts.append(f'слоты {b["slots"]}')
-        ctx = m.get('context_length') or (m.get('meta') or {}).get('n_ctx')
+        ctx = model_item.get('context_length') or (model_item.get('meta') or {}).get('n_ctx')
         if ctx:
             parts.append(f'ctx {_fmt_tokens(ctx)}')
         return ', '.join(parts) + f' ({dt} мс)'
@@ -564,24 +564,24 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         q = str(filt.query).lower() if filt.query else None
         a = str(filt.author).lower() if filt.author else None
         rows = []
-        for m in msgs:
-            text = str(m.get('text') or '')
+        for msg in msgs:
+            text = str(msg.get('text') or '')
             if q and q not in text.lower():
                 continue
             if a:
-                who = str(m.get('author') or '').lower()
-                aid = str(m.get('author_id') or '')
+                who = str(msg.get('author') or '').lower()
+                aid = str(msg.get('author_id') or '')
                 if a not in who and a != aid:
                     continue
             try:
-                date = float(m.get('date') or 0)
+                date = float(msg.get('date') or 0)
             except (TypeError, ValueError):
                 date = 0.0
             if filt.since is not None and date < float(filt.since):
                 continue
             if filt.until is not None and date > float(filt.until):
                 continue
-            rows.append(m)
+            rows.append(msg)
             if len(rows) >= limit:
                 break
         return self._format_account_history(rows, filt, limit, filtered)
@@ -610,19 +610,19 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
             lines.append('Ничего не найдено.')
             lines.append(CHATHISTORY_NO_MATCH_HINT)
         else:
-            for m in rows:
-                who = str(m.get('author') or m.get('author_id') or '?')
-                if m.get('out'):
+            for msg in rows:
+                who = str(msg.get('author') or msg.get('author_id') or '?')
+                if msg.get('out'):
                     who += ' [исх.]'
                 # п174: флаг deleted=False — live-выгрузка отдаёт
                 # только живые сообщения (удалённые Telegram не
                 # возвращает); формат единый со стор-веткой
-                lines.append(f'{_fmt_unix(m.get("date"))} | '
+                lines.append(f'{_fmt_unix(msg.get("date"))} | '
                              f'чат {filt.chat} | '
-                             f'{who} | #{m.get("message_id")} | '
+                             f'{who} | #{msg.get("message_id")} | '
                              f'deleted=False')
-                text = str(m.get('text') or '')
-                media = m.get('media')
+                text = str(msg.get('text') or '')
+                media = msg.get('media')
                 if media:
                     text = f'[{media}]' + (f' {text}' if text else '')
                 if text:

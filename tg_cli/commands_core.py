@@ -318,8 +318,8 @@ def resolve_command(name):
         return cmd, []
     matches = complete_command_prefix(name)
     by_cmd = {}
-    for m in matches:
-        by_cmd.setdefault(registry.get(m).name, []).append(m)
+    for match in matches:
+        by_cmd.setdefault(registry.get(match).name, []).append(match)
     if len(by_cmd) == 1:
         return registry.commands[next(iter(by_cmd))], []
     if len(by_cmd) > 1:

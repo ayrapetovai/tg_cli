@@ -249,17 +249,17 @@ def _with_images(msgs, img_msg, images):
     по идентичности: компактификация подменила историю — картинки
     в запрос не подставятся (ход продолжится текстом)."""
     out = []
-    for m in msgs:
-        if m is img_msg:
-            m = dict(m)
+    for msg in msgs:
+        if msg is img_msg:
+            msg = dict(msg)
             parts = []
-            if m.get('content'):
-                parts.append({'type': 'text', 'text': m['content']})
+            if msg.get('content'):
+                parts.append({'type': 'text', 'text': msg['content']})
             for im in images:
                 parts.append({'type': 'image_url',
                               'image_url': {'url': im.get('url')}})
-            m['content'] = parts
-        out.append(m)
+            msg['content'] = parts
+        out.append(msg)
     return out
 
 
@@ -785,14 +785,14 @@ def _est_tokens(text):
     return max(1, len(str(text or '')) // TOKEN_CHAR_RATIO)
 
 
-def _est_msg_tokens(m):
+def _est_msg_tokens(msg):
     """Оценка полной сериализации сообщения: content + tool_calls
     (аргументы функций — реальные токены для модели). Инцидент
     2026-12-18: оценка считала только content — 232K символов
     tool_calls сессии были невидимы для триггера компактификации,
     переполнение всплыло только у провайдера."""
-    n = _est_tokens(m.get('content'))
-    tc = m.get('tool_calls')
+    n = _est_tokens(msg.get('content'))
+    tc = msg.get('tool_calls')
     if tc:
         n += _est_tokens(json.dumps(tc, ensure_ascii=False))
     return n
@@ -800,7 +800,7 @@ def _est_msg_tokens(m):
 
 def _est_msgs(msgs):
     """Оценка списка сообщений (полная сериализация каждого)."""
-    return sum(_est_msg_tokens(m) for m in msgs)
+    return sum(_est_msg_tokens(msg) for msg in msgs)
 
 
 def _est_image_tokens(im):
@@ -820,11 +820,11 @@ _TRANSCRIPT_CLIP = 2000
 _TRANSCRIPT_LEVELS = 5
 
 
-def _render_level(m, level):
+def _render_level(msg, level):
     """Одно сообщение транскрипта на уровне (0..4); пустая строка —
     сообщение пропущено."""
-    role = m.get('role')
-    content = str(m.get('content') or '')
+    role = msg.get('role')
+    content = str(msg.get('content') or '')
     if role == 'tool':
         if level <= 0:
             return content
@@ -834,7 +834,7 @@ def _render_level(m, level):
     if level >= 3:
         # только user-текст, урезанный (assistant/tool уже выброшены)
         return _clip(content, _TRANSCRIPT_CLIP) if role == 'user' else ''
-    tc = m.get('tool_calls')
+    tc = msg.get('tool_calls')
     if tc:
         names = ', '.join(str(t.get('name')) for t in tc if t)
         content = (content + ' ' if content else '') + f'[tools: {names}]'
@@ -846,12 +846,12 @@ def _transcript_exchanges(msgs):
     дословный из _shrink_transcript."""
     exchanges = []
     cur = None
-    for m in msgs:
-        if m.get('role') == 'user' or cur is None:
-            cur = [m]
+    for msg in msgs:
+        if msg.get('role') == 'user' or cur is None:
+            cur = [msg]
             exchanges.append(cur)
         else:
-            cur.append(m)
+            cur.append(msg)
     return exchanges
 
 
@@ -891,8 +891,8 @@ def _shrink_transcript(msgs, room):
     if not exchanges:
         return None
     renders = [[
-        '\n'.join(f"[{m.get('role')}] {t}".rstrip()
-                  for m in ex for t in [_render_level(m, lv)] if t)
+        '\n'.join(f"[{msg.get('role')}] {t}".rstrip()
+                  for msg in ex for t in [_render_level(msg, lv)] if t)
         for lv in range(_TRANSCRIPT_LEVELS)]
         for ex in exchanges]
     # Пустые уже на уровне 0 обмены отбрасываются (opencode:
@@ -932,7 +932,7 @@ _OVERFLOW_MARKERS = ('context window', 'context_length', 'too long',
 def _is_context_overflow(e):
     """Отклонил ли провайдер запрос как «слишком длинный»."""
     s = str(e).lower()
-    return any(m in s for m in _OVERFLOW_MARKERS)
+    return any(marker in s for marker in _OVERFLOW_MARKERS)
 
 
 def _has_heading(text):
@@ -971,15 +971,15 @@ def _render_history(msgs):
     урезаны (RENDER_TOOL_CAP) — как у opencode: длинные tool-выводы
     в сохранённой свежей части усекаются, детали остаются в резюме."""
     lines = []
-    for m in msgs:
-        content = str(m.get('content') or '')
-        if m.get('tool_calls'):
+    for msg in msgs:
+        content = str(msg.get('content') or '')
+        if msg.get('tool_calls'):
             names = ', '.join(str(tc.get('name'))
-                              for tc in m['tool_calls'] if tc)
+                              for tc in msg['tool_calls'] if tc)
             content = (content + ' ' if content else '') + f'[tools: {names}]'
-        if m.get('role') == 'tool':
+        if msg.get('role') == 'tool':
             content = _clip(content)
-        lines.append(f"[{m.get('role')}] {content}".rstrip())
+        lines.append(f"[{msg.get('role')}] {content}".rstrip())
     return '\n'.join(lines)
 
 

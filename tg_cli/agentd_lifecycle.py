@@ -671,8 +671,8 @@ class LifecycleMixin:
         счётчик поднятого попадает в квитанцию (typing).
         """
         raised = 0
-        for cid in dict.fromkeys(m.get('chat_id') for m in msgs
-                                 if m.get('chat_id') is not None):
+        for cid in dict.fromkeys(msg.get('chat_id') for msg in msgs
+                                 if msg.get('chat_id') is not None):
             try:
                 self.api.send_chat_action(cid)
                 raised += 1
@@ -700,8 +700,8 @@ class LifecycleMixin:
                       and self._inbox.cursor > self._inbox.sent_lines)
             chats = []
             if active:
-                for m in self._inbox.inbox[self._inbox.sent_lines:]:
-                    cid = m.get('chat_id')
+                for msg in self._inbox.inbox[self._inbox.sent_lines:]:
+                    cid = msg.get('chat_id')
                     if cid is not None and cid not in chats:
                         chats.append(cid)
         now = time.time()

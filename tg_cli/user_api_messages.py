@@ -272,16 +272,16 @@ class UserApiMessagesMixin:
         entity = self._entity(chat_id)
         msgs = self._tl_call(lambda: self._rt.client.get_messages(
             entity, ids=[int(message_id)], limit=1))
-        m = None
+        msg = None
         for x in (msgs or ()):
             if x is not None:
-                m = x
+                msg = x
                 break
-        if m is None:
+        if msg is None:
             return {'chat_id': None, 'message_id': None,
                     'detail': {'reason': 'сообщение не найдено'}}
         try:
-            fw = m.forward    # ленивое свойство: на голом peer может пасть
+            fw = msg.forward    # ленивое свойство: на голом peer может пасть
         except Exception:
             fw = None
         if fw is None:

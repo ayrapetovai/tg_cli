@@ -65,27 +65,27 @@ def model_installed(config, model=None):
     клиент не должен ничего качать сам. Маркер хранит имя модели —
     сменил voice_model → нужно повторить setup.
     """
-    m = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
+    model = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
     data = read_marker(config, _MARKER)
-    return bool(data) and data.get('model') == m
+    return bool(data) and data.get('model') == model
 
 
-def _repo_id(m):
+def _repo_id(model):
     """Репозиторий на HF Hub: полный ID ('org/name') — как есть;
     имя модели (нейминг faster-whisper, например 'small') — через
     маппинг движка (п136): turbo/large-v3-turbo живут на
     mobiuslabsgmbh, distil-* на faster-distil-whisper — одного
     префикса Systran не хватает. Маппинг недоступен (движок не
     установлен) — фолбэк на префикс Systran."""
-    if '/' in m:
-        return m
+    if '/' in model:
+        return model
     try:
         from faster_whisper.utils import _MODELS
-        if m in _MODELS:
-            return _MODELS[m]
+        if model in _MODELS:
+            return _MODELS[model]
     except ImportError:
         pass
-    return f'Systran/faster-whisper-{m}'
+    return f'Systran/faster-whisper-{model}'
 
 
 def _http_json(url):
@@ -213,11 +213,11 @@ def _http_download(url, dest, size, opts=None):
     _verify_sha256(dest, opts.sha256, opts.desc)
 
 
-def _ensure_model_files(config, m, notify=None):
+def _ensure_model_files(config, model, notify=None):
     """Файлы модели → <models_dir>/<m>/ (п131): список из HF API,
     недостающие — закачка собственным загрузчиком. Идемпотентно:
     файл на месте нужного размера — пропуск. Возвращает каталог."""
-    repo = _repo_id(m)
+    repo = _repo_id(model)
     try:
         files = _repo_files(repo)
     except VoiceError:
@@ -228,7 +228,7 @@ def _ensure_model_files(config, m, notify=None):
     if not files:
         raise VoiceError(f'репозиторий {repo}: не найдено файлов модели '
                          f'({", ".join(MODEL_FILES)})')
-    d = models_dir(config) / m
+    d = models_dir(config) / model
     for f in files:
         dest = d / f['path']
         if dest.is_file() and dest.stat().st_size == f['size']:
@@ -255,19 +255,19 @@ def _model(config, model=None):
     загрузчик — voice setup) приоритетнее; каталога нет — прежний
     путь (huggingface_hub через faster-whisper с download_root —
     старые установки)."""
-    m = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
-    wm = _WM_CACHE.get(m)
+    model = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
+    wm = _WM_CACHE.get(model)
     if wm is None:
         from faster_whisper import WhisperModel
-        local = models_dir(config) / m
+        local = models_dir(config) / model
         if (local / 'config.json').is_file():
             wm = WhisperModel(str(local), device='cpu',
                               compute_type='int8')
         else:
-            wm = WhisperModel(m, device='cpu', compute_type='int8',
+            wm = WhisperModel(model, device='cpu', compute_type='int8',
                               download_root=str(models_dir(config)))
-        _WM_CACHE[m] = wm
-    return wm, m
+        _WM_CACHE[model] = wm
+    return wm, model
 
 
 def setup(config, model=None, notify=None):
@@ -276,22 +276,22 @@ def setup(config, model=None, notify=None):
     notify(text) — необязательный статус-колбэк. Возвращает
     {'engine': ..., 'model': ..., 'dir': ...}.
     """
-    m = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
+    model = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
     if not engine_installed():
         pip_install(ENGINE_PIP, notify, VoiceError)
     # п131: файлы модели → <models>/<m>/ — собственный загрузчик
     # (чанки, дозакачка, проверка sha256): huggingface_hub не
     # участвует; в память модель грузится при первой транскрипции
     try:
-        dir_path = _ensure_model_files(config, m, notify=notify)
+        dir_path = _ensure_model_files(config, model, notify=notify)
     except VoiceError:
         raise
     except Exception as e:            # noqa: BLE001 — сеть/диск
         raise VoiceError(
-            f'модель «{m}» не скачана: {type(e).__name__}: {e}') from None
+            f'модель «{model}» не скачана: {type(e).__name__}: {e}') from None
     # маркер явной установки: авто-разбор голосовых с этого момента включён
-    write_marker(config, _MARKER, 'model', m)
-    return {'engine': ENGINE_PIP, 'model': m, 'dir': str(dir_path)}
+    write_marker(config, _MARKER, 'model', model)
+    return {'engine': ENGINE_PIP, 'model': model, 'dir': str(dir_path)}
 
 
 def _model_dirs(config):
@@ -310,9 +310,9 @@ def remove(config, model=None, notify=None):
     {'removed': [...], 'freed': байт, 'dir': ...}.
     """
     import shutil
-    m = str(model) if model else None
+    model = str(model) if model else None
     targets = [p for p in _model_dirs(config)
-               if m is None or p.name.endswith(m)]
+               if model is None or p.name.endswith(model)]
     freed = 0
     removed = []
     for p in targets:
@@ -380,7 +380,7 @@ def transcribe(config, path, model=None):
         lang = DEFAULT_LANGUAGE
     lang = str(lang).strip().lower() or None
     try:
-        wm, m = _model(config, model)
+        wm, model = _model(config, model)
         audio = _decode_audio(p)
         segments, info = wm.transcribe(audio, language=lang)
         text = ' '.join(s.text.strip() for s in segments).strip()
@@ -391,4 +391,4 @@ def transcribe(config, path, model=None):
             f'распознавание не удалось: {type(e).__name__}: {e}') from None
     return {'text': text,
             'language': getattr(info, 'language', None),
-            'model': m}
+            'model': model}

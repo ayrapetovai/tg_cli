@@ -319,7 +319,7 @@ class _P:
             members.append(_Member(key, value, node,
                                    _MemberSpan(key_start, value_start,
                                                value_end, comma_end)))
-        return _Obj({m.key: m.value for m in members}, members,
+        return _Obj({member.key: member.value for member in members}, members,
                     open_idx, close)
 
     def parse_arr(self):
@@ -383,56 +383,56 @@ class Document:
 
         def visit(obj):
             mems = obj.members
-            for idx, m in enumerate(mems):
-                m._cm.key_line = p.line_of(m._span.key_start)
-                m._cm.indent = p.s[p.line_starts[m._cm.key_line]:m._span.key_start]
-                ref_end = (m._span.comma_end if m._span.comma_end is not None
-                           else m._span.value_end)
+            for idx, member in enumerate(mems):
+                member._cm.key_line = p.line_of(member._span.key_start)
+                member._cm.indent = p.s[p.line_starts[member._cm.key_line]:member._span.key_start]
+                ref_end = (member._span.comma_end if member._span.comma_end is not None
+                           else member._span.value_end)
                 ref_line = p.line_of(min(ref_end, max(p.n - 1, 0)))
                 # inline-комментарий: после значения, той же строки
-                m._cm.inline = None
+                member._cm.inline = None
                 for c in p.comments:
-                    if c[0] > m._span.value_end and p.line_of(c[0]) == ref_line:
-                        m._cm.inline = c          # последний побеждает
+                    if c[0] > member._span.value_end and p.line_of(c[0]) == ref_line:
+                        member._cm.inline = c          # последний побеждает
                 # pre-комментарии: сплошные comment-only строки над ключом
-                k = m._cm.key_line - 1
-                first = m._cm.key_line
+                k = member._cm.key_line - 1
+                first = member._cm.key_line
                 while k >= 0 and not p.blank(k) and p.comment_only(k):
                     first = k
                     k -= 1
-                m._cm.region_start = p.line_starts[first]
+                member._cm.region_start = p.line_starts[first]
                 # конец строки удаления: inline-комментария или значения/запятой
                 last_line = ref_line
-                if m._cm.inline is not None:
+                if member._cm.inline is not None:
                     last_line = p.line_of(
-                        min(max(m._cm.inline[1] - 1, m._cm.inline[0]),
+                        min(max(member._cm.inline[1] - 1, member._cm.inline[0]),
                             max(p.n - 1, 0)))
-                m._cm.region_end = (p.line_starts[last_line + 1]
+                member._cm.region_end = (p.line_starts[last_line + 1]
                                 if last_line + 1 < len(p.line_starts)
                                 else p.n)
-                if idx and m._cm.key_line == mems[idx - 1]._cm.key_line:
+                if idx and member._cm.key_line == mems[idx - 1]._cm.key_line:
                     obj.shared_line = True
-                if isinstance(m.node, _Obj):
-                    visit(m.node)
+                if isinstance(member.node, _Obj):
+                    visit(member.node)
 
         visit(self._root)
 
     # ---- навигация -----------------------------------------------------------
     @staticmethod
     def _find_member(obj, key):
-        for m in obj.members:
-            if m.key == key:
-                return m
+        for member in obj.members:
+            if member.key == key:
+                return member
         return None
 
     def _obj_at(self, path):
         """_Obj по пути (список ключей-контейнеров); None — нет."""
         obj = self._root
         for key in path:
-            m = self._find_member(obj, key)
-            if m is None or not isinstance(m.node, _Obj):
+            member = self._find_member(obj, key)
+            if member is None or not isinstance(member.node, _Obj):
                 return None
-            obj = m.node
+            obj = member.node
         return obj
 
     # ---- сериализация --------------------------------------------------------
@@ -501,19 +501,19 @@ class Document:
         sets = [(op[1], op[2]) for op in ops if op[0] == 'set']
         deleted = []
         for k in dels:
-            m = self._find_member(obj, k)
-            if m is None:
+            member = self._find_member(obj, k)
+            if member is None:
                 continue
-            deleted.append(m)
-            self._edits.append((m._cm.region_start, m._cm.region_end, ''))
+            deleted.append(member)
+            self._edits.append((member._cm.region_start, member._cm.region_end, ''))
             del obj.data[k]
-        survivors = [m for m in obj.members if m not in deleted]
+        survivors = [member for member in obj.members if member not in deleted]
         for k, v in sets:
-            m = self._find_member(obj, k)
-            if m is None:
+            member = self._find_member(obj, k)
+            if member is None:
                 continue
-            self._edits.append((m._span.value_start, m._span.value_end,
-                                self._serialize(v, m._cm.indent)))
+            self._edits.append((member._span.value_start, member._span.value_end,
+                                self._serialize(v, member._cm.indent)))
             obj.data[k] = v
         if adds:
             self._apply_adds(obj, survivors, adds)
@@ -556,11 +556,11 @@ class Document:
         parent = self._obj_at(path[:-1])
         if parent is None:
             return False
-        m = self._find_member(parent, path[-1])
-        if m is None:
+        member = self._find_member(parent, path[-1])
+        if member is None:
             return False
-        if isinstance(m.value, dict) and isinstance(value, dict):
-            self._merge(m.node, m.value, value, path,
+        if isinstance(member.value, dict) and isinstance(value, dict):
+            self._merge(member.node, member.value, value, path,
                         _MergeCtx(None, [], []))
             return True
         self._apply_object_ops(parent, [('set', path[-1], value)])
@@ -580,10 +580,10 @@ class Document:
                 ops.append(('add', k, v, ctx.add_comment))
                 ctx.added.append(path + [k])
             elif cur[k] != v:
-                m = self._find_member(obj, k)
-                if m is not None and isinstance(m.value, dict) \
+                member = self._find_member(obj, k)
+                if member is not None and isinstance(member.value, dict) \
                         and isinstance(v, dict):
-                    self._merge(m.node, m.value, v, path + [k], ctx)
+                    self._merge(member.node, member.value, v, path + [k], ctx)
                 else:
                     ops.append(('set', k, v))
         if ops:

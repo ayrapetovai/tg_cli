@@ -36,31 +36,31 @@ def mirror_bot_out(daemon, rec, full, *, extra=None):
     if counters is None or cond is None:
         return
     full = str(full or '')
-    m = {'message_id': rec.get('message_id'),
-         'date': rec.get('date') or int(time.time()),
-         'out': True, 'bot_send': True,
-         'chat': {'id': rec.get('chat_id')}}
+    msg = {'message_id': rec.get('message_id'),
+           'date': rec.get('date') or int(time.time()),
+           'out': True, 'bot_send': True,
+           'chat': {'id': rec.get('chat_id')}}
     media = extra.media if extra else None
     if media == 'photo':
-        m['photo'] = [{'file_id': None}]
+        msg['photo'] = [{'file_id': None}]
         if full:
-            m['caption'] = full
+            msg['caption'] = full
     elif media:
-        m[media] = {}
+        msg[media] = {}
         if full:
-            m['caption'] = full
+            msg['caption'] = full
     else:
-        m['text'] = full
+        msg['text'] = full
     if extra is not None and extra.reply_to is not None:
-        m['reply_to_message'] = {'message_id': extra.reply_to}
+        msg['reply_to_message'] = {'message_id': extra.reply_to}
     me = getattr(getattr(daemon, '_core', None), '_bot_me', None) or {}
     if me.get('id') is not None:
-        m['from'] = {'id': me['id'], 'is_bot': True,
-                     'first_name': me.get('first_name') or ''}
+        msg['from'] = {'id': me['id'], 'is_bot': True,
+                       'first_name': me.get('first_name') or ''}
     with daemon.lock:
         counters.raw_ring.append(
             {'update_id': BOT_MIRROR_ID_BASE + next(_MIRROR_SEQ),
-             'date': m['date'],
+             'date': msg['date'],
              'edited_message' if rec.get('origin') == 'edit'
-             else 'message': m})
+             else 'message': msg})
         cond.notify_all()   # разбудить long-pull REPL (п185.5)

@@ -85,23 +85,23 @@ def _agent_callback(cq):
     message — сообщение с кнопками (контекст); callback_id — для
     answerCallbackQuery (гасит «крутилку» на нажатой кнопке).
     """
-    m = cq.get('message') or {}
-    chat = m.get('chat') or {}
+    msg = cq.get('message') or {}
+    chat = msg.get('chat') or {}
     sender = cq.get('from') or {}
     return {
         'type': 'callback',
         'chat_id': _id_str(chat.get('id')),
         'chat': (chat.get('title') or chat.get('first_name')
                  or chat.get('username')),
-        'message_id': m.get('message_id'),
+        'message_id': msg.get('message_id'),
         'callback_id': cq.get('id'),
-        'date': m.get('date'),
+        'date': msg.get('date'),
         'author': (_sender_name(sender)
                    or (str(sender['id'])
                        if sender.get('id') is not None else None)),
         'author_id': _id_str(sender.get('id')),
         'data': cq.get('data'),
-        'text': m.get('text') or '',
+        'text': msg.get('text') or '',
     }
 
 
@@ -145,7 +145,7 @@ def _agent_reaction(u):
     }
 
 
-def _forward_author(m):
+def _forward_author(msg):
     """Автор оригинала пересланного сообщения (п65): имя или ID
     строкой, иначе None.
 
@@ -156,7 +156,7 @@ def _forward_author(m):
     (анонимный автор канала). Имени нет — ID строкой; автора нет
     вовсе — None.
     """
-    fo = m.get('forward_origin')
+    fo = msg.get('forward_origin')
     if isinstance(fo, dict):
         t = fo.get('type')
         if t == 'user':
@@ -172,21 +172,21 @@ def _forward_author(m):
         # мог отдать в forward_sender_name (живой кейс 2026-12-22:
         # пересылка из Избранного — hidden_user + sender_user_name;
         # официальный клиент показывает «Переслано от <имя>»)
-        name = m.get('forward_sender_name')
+        name = msg.get('forward_sender_name')
         return str(name) if name else None
-    s = m.get('forward_from')
+    s = msg.get('forward_from')
     if isinstance(s, dict):
         return (_sender_name(s)
                 or (str(s['id']) if s.get('id') is not None else None))
-    c = m.get('forward_from_chat')
+    c = msg.get('forward_from_chat')
     if isinstance(c, dict):
         return (c.get('title') or c.get('first_name')
                 or c.get('username'))
-    name = m.get('forward_sender_name')
+    name = msg.get('forward_sender_name')
     return str(name) if name else None
 
 
-def _agent_media(m):
+def _agent_media(msg):
     """Медиа сообщения (перенос дословный из _agent_msg): photo —
     file_id самого большого размера; у документов — тип/ключ,
     file_name, file_id. Формат стикера (решение владельца
@@ -196,7 +196,7 @@ def _agent_media(m):
     (media, file_name, file_id, sticker_anim, sticker_vid)."""
     media = file_name = file_id = None
     sticker_anim = sticker_vid = False
-    photo = m.get('photo')
+    photo = msg.get('photo')
     if isinstance(photo, list) and photo:
         media = 'photo'
         big = photo[-1] if isinstance(photo[-1], dict) else {}
@@ -204,7 +204,7 @@ def _agent_media(m):
     else:
         for key in ('document', 'video', 'video_note', 'voice', 'audio',
                     'animation', 'sticker'):
-            v = m.get(key)
+            v = msg.get(key)
             if isinstance(v, dict):
                 media = key
                 file_id = v.get('file_id')
@@ -216,7 +216,7 @@ def _agent_media(m):
     return media, file_name, file_id, sticker_anim, sticker_vid
 
 
-def _agent_forward_fields(m, update):
+def _agent_forward_fields(msg, update):
     """Метка пересылки и источник в записи (перенос дословный из
     _agent_msg; п65, решение владельца 2026-12-19 — только пункт 1):
     forwarded/forward_author/forward_date/forward_chat/forward_mid.
@@ -225,17 +225,17 @@ def _agent_forward_fields(m, update):
     'channel' несёт chat + message_id. User/chat-пересылки источника
     не несут — демон добирает из user-сессии (_resolve_forward_source).
     Текст пересланного сообщения НЕ трогаем."""
-    if (m.get('forward_origin') or m.get('forward_from')
-            or m.get('forward_from_chat')
-            or m.get('forward_sender_name')
-            or m.get('forward_date') is not None):
+    if (msg.get('forward_origin') or msg.get('forward_from')
+            or msg.get('forward_from_chat')
+            or msg.get('forward_sender_name')
+            or msg.get('forward_date') is not None):
         update['forwarded'] = True
-        fa = _forward_author(m)
+        fa = _forward_author(msg)
         if fa is not None:
             update['forward_author'] = fa
-        if m.get('forward_date') is not None:
-            update['forward_date'] = m['forward_date']
-        fo = m.get('forward_origin')
+        if msg.get('forward_date') is not None:
+            update['forward_date'] = msg['forward_date']
+        fo = msg.get('forward_origin')
         if isinstance(fo, dict) and fo.get('type') == 'channel':
             c = fo.get('chat') or {}
             if c.get('id') is not None:
@@ -274,22 +274,22 @@ def _agent_msg(u, allow_out=False):
     cq = u.get('callback_query')
     if cq:
         return _agent_callback(cq)
-    m = _upd_msg(u)
-    if not m:
+    msg = _upd_msg(u)
+    if not msg:
         return None
-    if m.get('out') and not allow_out:
+    if msg.get('out') and not allow_out:
         return None
-    chat = m.get('chat') or {}
-    sender = m.get('from') or {}
+    chat = msg.get('chat') or {}
+    sender = msg.get('from') or {}
     author = (_sender_name(sender)
               or (str(sender['id']) if sender.get('id') is not None
                   else None))
-    media, file_name, file_id, sticker_anim, sticker_vid = _agent_media(m)
+    media, file_name, file_id, sticker_anim, sticker_vid = _agent_media(msg)
     # Служебные сообщения (закрепление, состав и т.п.) контента не
     # несут — в inbox не записываем: пустая запись была бы шумом
-    if not (m.get('text') or m.get('caption')) and media is None:
+    if not (msg.get('text') or msg.get('caption')) and media is None:
         return None
-    rt = m.get('reply_to_message') or {}
+    rt = msg.get('reply_to_message') or {}
     update = {
         'chat_id': _id_str(chat.get('id')),
         'chat': (chat.get('title') or chat.get('first_name')
@@ -297,11 +297,11 @@ def _agent_msg(u, allow_out=False):
         # п68: тип чата (private/group/supergroup/...) — гейт
         # адресации в группах и ориентация модели
         'chat_type': chat.get('type'),
-        'message_id': m.get('message_id'),
-        'date': m.get('date'),
+        'message_id': msg.get('message_id'),
+        'date': msg.get('date'),
         'author': author,
         'author_id': _id_str(sender.get('id')),
-        'text': m.get('text') or m.get('caption') or '',
+        'text': msg.get('text') or msg.get('caption') or '',
         'media': media, 'file_name': file_name, 'file_id': file_id,
         'reply_to': rt.get('message_id'),
         'reply_text': _reply_fragment(rt),
@@ -312,17 +312,17 @@ def _agent_msg(u, allow_out=False):
         # анимированный/видео — нет
         update['sticker_animated'] = sticker_anim
         update['sticker_video'] = sticker_vid
-    if m.get('ttl'):
+    if msg.get('ttl'):
         # Самоуничтожающийся таймер (user-режим, п73.2): метка
         # проходит в запись — chat_history её не персит (условия
         # Telegram API 1.4); сообщение видно LLM для текущего хода
-        update['ttl'] = m['ttl']
+        update['ttl'] = msg['ttl']
     if u.get('edited_message'):
         # правка: помечаем, чтобы агент отличал исправление от нового
         # сообщения (тот же message_id); поле есть только у правок
         update['edited'] = True
-        update['edit_date'] = m.get('edit_date')
-    if m.get('out'):
+        update['edit_date'] = msg.get('edit_date')
+    if msg.get('out'):
         # исходящее (allow_out — дренаж user-очереди): маркер как у
         # записи отправки (_chathistory_record_out) — честная форма
         # записи («моё исходящее», автор — владелец)
@@ -331,7 +331,7 @@ def _agent_msg(u, allow_out=False):
     # факт пересылки и источник — в полях записи (inbox →
     # export_records); текст пересланного сообщения НЕ трогаем —
     # подачу для модели не меняем
-    _agent_forward_fields(m, update)
+    _agent_forward_fields(msg, update)
     return update
 
 
@@ -352,33 +352,33 @@ def _svc_base(cid, title):
     return s
 
 
-def _service_message(m):
+def _service_message(msg):
     """Служебные поля message → ('info'|'warning', текст журнала) или
     None (событие не служебное). Перенос дословный из _service_event:
     migrate_from/migrate_to (миграция группы),
     group_chat_created/supergroup_chat_created (создание группы),
     new_chat_members/left_chat_member (состав)."""
-    chat = m.get('chat') or {}
+    chat = msg.get('chat') or {}
     base = _svc_base(_id_str(chat.get('id')),
                      chat.get('title') or chat.get('first_name'))
-    mf = m.get('migrate_from')
+    mf = msg.get('migrate_from')
     if isinstance(mf, dict) and mf.get('id') is not None:
         return ('info', base + ' событие=миграция: чат мигрировал '
                 'с чата=' + _id_str(mf['id']))
-    mt = m.get('migrate_to')
+    mt = msg.get('migrate_to')
     if isinstance(mt, dict) and mt.get('id') is not None:
         return ('info', base + ' событие=миграция: чат мигрирует '
                 'на чат=' + _id_str(mt['id']))
-    if m.get('group_chat_created') or m.get('supergroup_chat_created'):
+    if msg.get('group_chat_created') or msg.get('supergroup_chat_created'):
         return 'info', base + ' событие=группа создана'
-    nm = m.get('new_chat_members')
+    nm = msg.get('new_chat_members')
     if isinstance(nm, list) and nm:
         names = [_sender_name(x) or str(x.get('id'))
                  for x in nm if isinstance(x, dict)]
         if names:
             return ('info', base + ' событие=участник(и) пришли: '
                     + ', '.join(names))
-    lm = m.get('left_chat_member')
+    lm = msg.get('left_chat_member')
     if isinstance(lm, dict):
         name = _sender_name(lm) or str(lm.get('id'))
         return 'info', base + f' событие=участник вышел: {name}'
@@ -434,9 +434,9 @@ def _service_event(u):
     cm = u.get('my_chat_member')
     if isinstance(cm, dict):
         return _svc_my_chat_member(cm)
-    m = u.get('message')
-    if isinstance(m, dict):
-        return _service_message(m)
+    msg = u.get('message')
+    if isinstance(msg, dict):
+        return _service_message(msg)
     return None
 
 

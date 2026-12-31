@@ -328,12 +328,12 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
         self.events_tap({'date': int(time.time()), kind: payload})
 
     @staticmethod
-    def _safe_sender(m):
+    def _safe_sender(msg):
         """Ленивое свойство Message.sender: None при ошибке (голые апдейты,
         пустой кэш сущностей) — обновление кэша имён не должно ронять
         обработчик события."""
         try:
-            return getattr(m, 'sender', None)
+            return getattr(msg, 'sender', None)
         except Exception:
             return None
 
