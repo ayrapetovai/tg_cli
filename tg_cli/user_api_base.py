@@ -271,7 +271,7 @@ def _fwd_header_result(orig):
 
 
 def _message_sender(m, msg_info, names, types):
-    """Автор в записи d (перенос дословный из message_to_dict): User —
+    """Автор в записи (перенос дословный из message_to_dict): User —
     полный словарь; иначе — id (+ имя из кэша для «голых» апдейтов,
     где автор == собеседник; нет в кэше — ID-строка)."""
     try:
@@ -293,7 +293,7 @@ def _message_sender(m, msg_info, names, types):
 
 
 def _message_media(m, msg_info):
-    """Медиа в записи d (перенос дословный из message_to_dict):
+    """Медиа в записи (перенос дословный из message_to_dict):
     photo/document — особый контент, geo→location; sticker/voice/
     video_note/video/audio/animation/poll — пустой словарь по имени
     атрибута. Порядок проверок сохранён. Возвращает медиа (None —
