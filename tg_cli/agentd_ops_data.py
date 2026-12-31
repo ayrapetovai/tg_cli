@@ -412,7 +412,7 @@ class OpsDataMixin:
             e['unread'] = int(dg.get('unread') or 0)
         return by_id
 
-    def _chats_registry_remember(self, chat_id, title):
+    def _chats_registry_remember(self, chat_id, title, username=None):
         """Демон-писатель реестра чатов (п184, решение владельца
         2026-12-30: «чаты демона и чаты REPL-режима должны быть
         одними и теми же»): демон пишет знакомые чаты в
@@ -420,14 +420,14 @@ class OpsDataMixin:
         chats, Tab-дополнение, резолв имени). Best effort: сбой
         реестра — warning, в op/главный цикл не падает. Голые демоны
         тестов (__new__ без cfg/runtime) — пропуск (паттерн
-        _persist_offset)."""
+        _persist_offset). username (п208) — из диалогов аккаунта."""
         if chat_id is None:
             return
         store = getattr(getattr(self, 'cfg', None), 'runtime', None)
         if store is None:
             return
         try:
-            store.remember_chat(chat_id, title or str(chat_id))
+            store.remember_chat(chat_id, title or str(chat_id), username)
         except Exception:
             self.log.warning('chats: чат не синкан в реестр (%s)',
                              chat_id, exc_info=True)
@@ -460,7 +460,8 @@ class OpsDataMixin:
         # п184: демон-писатель — весь собранный список (бот-стор +
         # диалоги аккаунта) в реестр до фильтрации
         for e in collected.values():
-            self._chats_registry_remember(e['chat_id'], e.get('title'))
+            self._chats_registry_remember(e['chat_id'], e.get('title'),
+                                          e.get('username'))
         out = []
         for e in collected.values():
             if q and not (q in str(e.get('title') or '').lower()

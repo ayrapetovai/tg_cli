@@ -11,8 +11,8 @@ runtime.db рядом с конфигом (прецедент: chat_history.db).
     реестра получает новый file_id (совпадение по file_unique_id);
     TTL — files_retention_days (дефолт 30; владелец 2026-12-25:
     «по времени, как у Telegram»; ≤0 — без чистки);
-  * chats — знакомые чаты ({chat_id: название}, updates/watch/
-    chatting); без TTL (реестр ограничен числом чатов);
+  * chats — знакомые чаты ({chat_id: название + username — п208},
+    updates/watch/chatting); без TTL (реестр ограничен числом чатов);
   * meta — last_offset (offset поллинга getUpdates в watch), offset
     апдейтов демона (ключ agentd_offset — п53 ч.2 → реестр,
     решение владельца 2026-12-25: файл agentd.offset.json
@@ -270,22 +270,26 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
 
     # ---- чаты -----------------------------------------------------------------
 
-    def remember_chat(self, chat_id, title):
+    def remember_chat(self, chat_id, title, username=None):
         """Запомнить чат ({chat_id: название}). Возвращает True, если
-        были изменения."""
+        были изменения. username (п208): None — сохранить имеющийся
+        (писатель без username не затирает известное)."""
         if not self._path or chat_id is None:
             return False
         key = str(chat_id)
         try:
             with sql_conn(self._connect) as conn:
                 row = conn.execute(
-                    'SELECT title FROM chats WHERE chat_id = ?',
+                    'SELECT title, username FROM chats WHERE chat_id = ?',
                     (key,)).fetchone()
-                if row is not None and row[0] == title:
+                name = str(username if username is not None
+                           else (row[1] if row else ''))
+                if row is not None and row[0] == title and row[1] == name:
                     return False
                 conn.execute(
-                    'INSERT OR REPLACE INTO chats (chat_id, title) '
-                    'VALUES (?, ?)', (key, str(title or '')))
+                    'INSERT OR REPLACE INTO chats (chat_id, title, '
+                    'username) VALUES (?, ?, ?)',
+                    (key, str(title or ''), name))
                 conn.commit()
         except (sqlite3.Error, OSError) as e:
             _log.warning('runtime: чат не сохранён (%s): %s', key, e)
@@ -296,6 +300,22 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         """{chat_id: название} в порядке реестра. Ошибка — {}."""
         return self._registry_rows(
             'SELECT chat_id, title FROM chats ORDER BY rowid', 'чаты')
+
+    def get_chat_rows(self):
+        """Строки (chat_id, title, username) реестра в порядке реестра
+        (п208: поиск команды chats). Ошибка — []."""
+        out = []
+        if not self._path:
+            return out
+        try:
+            with sql_conn(self._connect) as conn:
+                for row in conn.execute(
+                        'SELECT chat_id, title, username FROM chats '
+                        'ORDER BY rowid'):
+                    out.append(tuple(row))
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: чаты не прочитаны: %s', e)
+        return out
 
     # ---- last_offset -----------------------------------------------------------
 
@@ -557,7 +577,15 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         conn.execute(
             'CREATE TABLE IF NOT EXISTS chats ('
             'chat_id TEXT PRIMARY KEY, '
-            'title TEXT NOT NULL DEFAULT \'\')')
+            'title TEXT NOT NULL DEFAULT \'\', '
+            'username TEXT NOT NULL DEFAULT \'\')')
+        # п208: колонка username в существующем реестре (CREATE IF NOT
+        # EXISTS не добавляет колонки в готовую таблицу — миграция)
+        cols = {row[1] for row in conn.execute('PRAGMA table_info(chats)')}
+        if 'username' not in cols:
+            conn.execute(
+                "ALTER TABLE chats ADD COLUMN username TEXT "
+                "NOT NULL DEFAULT ''")
         conn.execute(
             'CREATE TABLE IF NOT EXISTS meta ('
             'key TEXT PRIMARY KEY, '

@@ -4,6 +4,7 @@ tts + отчёт участников и каталог загрузок. Сло
 Ре-экспорт — commands.py (фасад).
 """
 
+import itertools
 import os
 import tempfile
 
@@ -273,24 +274,136 @@ def cmd_files(ctx, args, ui):
         ui.print(f'  {hint}  →  {fid}')
 
 
-@command('chats', 'chats',
-         'Список знакомых чатов (реестр: демон и updates/watch)',
+# ---- поиск команды chats (п208) -----------------------------------------------------
+
+# Транслитерация кириллицы → латиница (п208, владелец: «транслит
+# должен работать в обе стороны»): базовый вариант; неоднозначные
+# буквы — в _TRANS_ALT (раскрываются в варианты).
+_TRANSLIT = {
+    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'e',
+    'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'i', 'к': 'k', 'л': 'l', 'м': 'm',
+    'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
+    'ф': 'f', 'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch',
+    'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya',
+}
+
+# Неоднозначные буквы → альтернативные варианты транслита (расслабленный
+# критерий, п208): «Принц» — prints/princ/prins и т.п.
+_TRANS_ALT = {
+    'ц': ('ts', 'c', 's'), 'х': ('h', 'x'), 'й': ('i', 'y'),
+    'ы': ('y', 'i'), 'я': ('ya', 'ia'), 'ю': ('yu', 'iu'),
+    'щ': ('sch', 'shch', 'sh'),
+}
+
+# Потолок вариантов транслита на строку (защита от взрывного роста)
+_TRANS_VARIANT_CAP = 64
+
+
+def _norm_text(text):
+    """Нормализация для поиска: нижний регистр, ё→е, лишние пробелы
+    сворачиваются (п208)."""
+    return ' '.join(str(text or '').lower().replace('ё', 'е').split())
+
+
+def _translit_variants(text):
+    """Варианты латинской транслитерации кириллической строки (п208):
+    базовый + декартово произведение альтернатив неоднозначных букв
+    (потолок — _TRANS_VARIANT_CAP). Без кириллицы — [text]."""
+    if not any(ch in _TRANSLIT for ch in text):
+        return [text]
+    choices = [(_TRANS_ALT[ch] if ch in _TRANS_ALT
+                else (_TRANSLIT.get(ch, ch),)) for ch in text]
+    out = []
+    for combo in itertools.product(*choices):
+        out.append(''.join(combo))
+        if len(out) >= _TRANS_VARIANT_CAP:
+            break
+    return out
+
+
+def _match_score(query, field):
+    """Нормализованные запрос и поле: (оценка, позиция): 0 — точное,
+    1 — префикс, 2 — подстрока; None — не совпало (п208)."""
+    if not query or not field:
+        return None
+    if query == field:
+        return (0, 0)
+    if field.startswith(query):
+        return (1, 0)
+    pos = field.find(query)
+    return (2, pos) if pos >= 0 else None
+
+
+def _field_score(q, q_trans, field):
+    """Лучшее совпадение нормализованного запроса с одним полем:
+    (оценка, позиция); None — не совпало (п208): прямое совпадение,
+    транслит запроса, транслит поля (транслит-совпадения — +3)."""
+    f = _norm_text(field)
+    if not f:
+        return None
+    direct = _match_score(q, f)
+    translit = ([_match_score(qt, f) for qt in q_trans]
+                + [_match_score(q, fv) for fv in _translit_variants(f)
+                   if fv != f])
+    translit = [(m[0] + 3, m[1]) for m in translit if m]
+    cands = [c for c in [direct] + translit if c]
+    return min(cands) if cands else None
+
+
+def _chats_search(rows, query):
+    """Поиск знакомых чатов (п208): название / @username / chat_id;
+    транслит в обе стороны («Полина» ↔ «Polina»); расслабленный
+    критерий — подстрока в любом месте. Возврат — строки (chat_id,
+    title) от менее релевантных к более релевантным (владелец: «чем
+    более релевантно совпадение — тем ниже в списке выдачи»). Оценка:
+    0 точное, 1 префикс, 2 подстрока; транслит-совпадения — +3 (прямые
+    того же вида ценнее)."""
+    q = _norm_text(query)
+    q_trans = [v for v in _translit_variants(q) if v != q]
+    scored = []
+    for order, (cid, title, username) in enumerate(rows):
+        best = None
+        for field in (title, username, cid):
+            m = _field_score(q, q_trans, field)
+            if m is None:
+                continue
+            cand = (m[0], m[1], order)
+            if best is None or cand < best:
+                best = cand
+        if best is not None:
+            scored.append((best, (cid, title)))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [row for _, row in scored]
+
+
+@command('chats', 'chats [запрос]',
+         'Список знакомых чатов (реестр: демон и updates/watch); '
+         'запрос — поиск по названию/@username/chat_id, транслит '
+         'в обе стороны (п208); все слова аргументов — один запрос',
          aliases=('ls',))
 def cmd_chats(ctx, args, ui):
-    """chats: знакомые чаты (реестр)."""
-    chats = ctx.config.runtime.get_chats()
-    if not chats:
+    """chats: знакомые чаты (реестр); запрос — поиск (п208: все слова
+    аргументов — один запрос)."""
+    rows = ctx.config.runtime.get_chat_rows()
+    if not rows:
         ui.warn('Пока нет знакомых чатов — демон наполняет реестр из '
                 'апдейтов/chats; также выполни "updates" или "watch"')
         return
-
-    def sort_key(kv):
-        try:
-            return (0, int(kv[0]))
-        except ValueError:
-            return (1, kv[0])
-
-    ui.table(['chat_id', 'Название'], sorted(chats.items(), key=sort_key))
+    query = ' '.join(args).strip()
+    if not query:
+        def sort_key(row):
+            try:
+                return (0, int(row[0]))
+            except ValueError:
+                return (1, row[0])
+        ui.table(['chat_id', 'Название'],
+                 sorted(((r[0], r[1]) for r in rows), key=sort_key))
+        return
+    found = _chats_search(rows, query)
+    if not found:
+        ui.warn(f'По запросу «{query}» ничего не найдено')
+        return
+    ui.table(['chat_id', 'Название'], found)
 
 
 # ---- команды: updates -------------------------------------------------------------------

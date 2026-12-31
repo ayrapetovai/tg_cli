@@ -318,7 +318,8 @@ def _remember_chats(ctx, updates):
         chat = msg.get('chat') or {}
         if 'id' in chat:
             ctx.config.remember_chat(chat['id'],
-                                     _chat_name(chat) or str(chat['id']))
+                                     _chat_name(chat) or str(chat['id']),
+                                     chat.get('username'))
 
 
 # Подсказки для автодополнения file_id по типу медиа

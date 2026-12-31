@@ -677,10 +677,10 @@ class ConfigAgentMixin:
         """Сохранить offset поллинга (реестр — п108)."""
         self.runtime.set_last_offset(value)
 
-    def remember_chat(self, chat_id, title):
+    def remember_chat(self, chat_id, title, username=None):
         """Запомнить чат из обновления (реестр — п108).
         Возвращает True, если были изменения."""
-        return self.runtime.remember_chat(chat_id, title)
+        return self.runtime.remember_chat(chat_id, title, username)
 
 
 class Config(ConfigCoreMixin,
