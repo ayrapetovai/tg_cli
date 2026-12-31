@@ -503,6 +503,68 @@ def _run_result(proc, out):
     return f'{head}\n{body}', rc, full_path
 
 
+def _run_captured(spec):
+    """Общая механика раннеров shell/python (п205, батч B): Popen
+    (трубки/новая сессия/без окна) → job → реестр живых →
+    communicate с таймаутом; по таймауту — двухслойное убийство
+    дерева (taskkill/killpg основной + хендл job дополнительный —
+    см. комментарий к _new_kill_job/константам выше); ручной цикл
+    (не «with» — закрыл бы процесс преждевременно). spec: argv,
+    cwd, env, timeout, chat_id, kind ('shell'/'python' — префикс
+    логов и формулировки ToolError), detail (детали warning'а
+    таймаута), input (байты stdin). Возврат (proc, out); сбой —
+    ToolError."""
+    kind = spec['kind']
+    tag = f'harness {kind}'
+    chat_id = spec['chat_id']
+    timeout = spec['timeout']
+    wording = {'shell': ('команду', 'команда не завершилась'),
+               'python': ('интерпретатор', 'код не завершился')}
+    spawn_noun, fail = wording[kind]
+    job = _new_kill_job()
+    proc = None
+    try:
+        kwargs = {'cwd': spec['cwd'], 'env': spec['env'], 'stdout': subprocess.PIPE,
+                  'stderr': subprocess.STDOUT, 'start_new_session': True, 'creationflags': _NO_WINDOW}
+        if spec.get('input') is not None:
+            kwargs['stdin'] = subprocess.PIPE
+        proc = subprocess.Popen(spec['argv'],  # pylint: disable=consider-using-with
+                                **kwargs)
+        if job is not None:
+            _assign_to_job(job, proc.pid)
+        # п50: процесс в реестре живых — /stop убивает дерево немедленно
+        _live_register(proc)
+        try:
+            out = proc.communicate(input=spec.get('input'), timeout=timeout)[0]
+        except subprocess.TimeoutExpired:
+            # Сначала taskkill/killpg (основной), затем хендл job
+            # (дополнительный: прямые цепи)
+            _kill_tree(proc)
+            if job is not None:
+                _close_job(job)
+                job = None
+            try:
+                out = proc.communicate(timeout=SHELL_KILL_GRACE)[0]
+            except subprocess.TimeoutExpired:
+                out = b''
+                get_logger().warning('%s: чат=%s: вывод после убийства не собран '
+                                     '(трубку держит осиротевший процесс)', tag, chat_id)
+            get_logger().warning('%s: чат=%s таймаут %gs%s',
+                                 tag, chat_id, timeout, spec['detail'])
+            raise ToolError(f'{fail} за {timeout:g} с; процесс остановлен') from None
+    except OSError as e:
+        raise ToolError(f'не удалось запустить {spawn_noun}: {e}') from e
+    finally:
+        if proc is not None:
+            _live_unregister(proc)   # п50: из реестра живых
+        if job is not None:
+            # Нормальное завершение: закрытие хендла job — процессы
+            # job'а (прямые цепи) не переживают команду; осиротевшие
+            # через cmd.exe возможны (см. комментарий к константам)
+            _close_job(job)
+    return proc, out
+
+
 def shell_run(arguments, workdir, chat_id=None):
     """shell: выполнение команды в шелле платформы (п113: имя тула =
     имя шелла — Windows powershell / macOS zsh / Linux bash; запуск
@@ -528,59 +590,13 @@ def shell_run(arguments, workdir, chat_id=None):
     # воркер висел на serve 88 с — в логе ни следа)
     log.info('harness shell: старт чат=%s команда=%.200s cwd=%s таймаут=%gs',
              chat_id, command, cwd, timeout)
-    # Убийство дерева по таймауту — два слоя (инцидент 2026-12-18:
-    # демон-внук пережил убитый cmd.exe, communicate вечно ждал EOF —
-    # воркер харнеса встал): taskkill/killpg (основной) + job-объект
-    # (дополнительный; через cmd.exe членство не наследуется — см.
-    # комментарий к константам выше)
-    job = _new_kill_job()
-    proc = None
-    try:
-        # п113: argv-запуск шелла платформы — _shell_argv (перенос
-        # дословный: команда уходит шеллу одним аргументом, без
-        # промежуточного парсинга)
-        # ручной жизненный цикл: communicate+таймаут, kill-tree, job,
-        # finally — «with» закрыл бы процесс преждевременно
-        proc = subprocess.Popen(_shell_argv(command),  # pylint: disable=consider-using-with
-                                cwd=cwd, env=env,
-                                stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT,
-                                start_new_session=True,
-                                creationflags=_NO_WINDOW)
-        if job is not None:
-            _assign_to_job(job, proc.pid)
-        # п50: процесс в реестре живых — /stop убивает дерево немедленно
-        _live_register(proc)
-        try:
-            out = proc.communicate(timeout=timeout)[0]
-        except subprocess.TimeoutExpired:
-            # Сначала taskkill/killpg (основной слой), затем закрытие
-            # хендла job (дополнительный: прямые цепи)
-            _kill_tree(proc)
-            if job is not None:
-                _close_job(job)
-                job = None
-            try:
-                out = proc.communicate(timeout=SHELL_KILL_GRACE)[0]
-            except subprocess.TimeoutExpired:
-                out = b''
-                log.warning('harness shell: чат=%s: вывод после убийства '
-                            'не собран (трубку держит осиротевший процесс)',
-                            chat_id)
-            log.warning('harness shell: чат=%s таймаут %gs команда=%.200s',
-                        chat_id, timeout, command)
-            raise ToolError(f'команда не завершилась за {timeout:g} с; '
-                            'процесс остановлен') from None
-    except OSError as e:
-        raise ToolError(f'не удалось запустить команду: {e}') from e
-    finally:
-        if proc is not None:
-            _live_unregister(proc)   # п50: из реестра живых
-        if job is not None:
-            # Нормальное завершение: закрытие хендла job — процессы
-            # job'а (прямые цепи) не переживают команду; осиротевшие
-            # через cmd.exe возможны (см. комментарий к константам)
-            _close_job(job)
+    # п113: argv-запуск шелла платформы — _shell_argv (перенос
+    # дословный: команда уходит шеллу одним аргументом, без
+    # промежуточного парсинга)
+    proc, out = _run_captured({
+        'argv': _shell_argv(command), 'cwd': cwd, 'env': env,
+        'timeout': timeout, 'chat_id': chat_id, 'kind': 'shell',
+        'detail': f'команда={command:.200s}'})
     text, rc, full_path = _run_result(proc, out)
     log.info('harness shell: чат=%s команда=%.200s cwd=%s код=%s%s',
              chat_id, command, cwd, rc,
@@ -660,52 +676,14 @@ def python_run(arguments, workdir, chat_id=None):
                       'начало=%s cwd=%s таймаут=%gs',
                       chat_id, len(code), sha, _code_preview(code),
                       cwd, timeout)
-    # Убийство дерева по таймауту — два слоя как у shell: taskkill /T
-    # /F (основной) + job object (дополнительный)
-    job = _new_kill_job()
-    proc = None
-    try:
-        # ручной жизненный цикл (см. shell): «with» сломал бы таймаут/kill;
-        # п44 (как у shell): _run_env; -X utf8 в аргументах спавна —
-        # дубль на всякий случай (изолированный режим не включаем:
-        # cwd в sys.path нужен — импорт локальных модулей)
-        proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-B', '-'],  # pylint: disable=consider-using-with
-                                cwd=cwd, env=_run_env(chat_id),
-                                stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT,
-                                start_new_session=True,
-                                creationflags=_NO_WINDOW)
-        if job is not None:
-            _assign_to_job(job, proc.pid)
-        # п50: процесс в реестре живых — /stop убивает дерево немедленно
-        _live_register(proc)
-        try:
-            out = proc.communicate(input=code_bytes, timeout=timeout)[0]
-        except subprocess.TimeoutExpired:
-            _kill_tree(proc)
-            if job is not None:
-                _close_job(job)
-                job = None
-            try:
-                out = proc.communicate(timeout=SHELL_KILL_GRACE)[0]
-            except subprocess.TimeoutExpired:
-                out = b''
-                get_logger().warning(
-                    'harness python: чат=%s: вывод после убийства '
-                    'не собран (трубку держит осиротевший '
-                    'процесс)', chat_id)
-            get_logger().warning('harness python: чат=%s таймаут %gs sha256=%s',
-                                 chat_id, timeout, sha)
-            raise ToolError(f'код не завершился за {timeout:g} с; '
-                            'процесс остановлен') from None
-    except OSError as e:
-        raise ToolError(f'не удалось запустить интерпретатор: {e}') from e
-    finally:
-        if proc is not None:
-            _live_unregister(proc)   # п50: из реестра живых
-        if job is not None:
-            _close_job(job)
+    # п44 (как у shell): _run_env; -X utf8 в аргументах спавна —
+    # дубль на всякий случай (изолированный режим не включаем:
+    # cwd в sys.path нужен — импорт локальных модулей)
+    proc, out = _run_captured({
+        'argv': [sys.executable, '-X', 'utf8', '-B', '-'],
+        'cwd': cwd, 'env': _run_env(chat_id), 'timeout': timeout,
+        'chat_id': chat_id, 'kind': 'python', 'detail': f' sha256={sha}',
+        'input': code_bytes})
     text, rc, full_path = _run_result(proc, out)
     get_logger().info(
         'harness python: чат=%s sha256=%s (%d симв.) cwd=%s rc=%s%s',

@@ -96,13 +96,16 @@ def _shell_tool_schema():
 
 # Общие проперти схем инструментов (п203, батч A): chat — чат
 # назначения со стандартной подписью (8 сайтов); mid — номер
-# сообщения (2 сайта). Схемы только сериализуются — общая ссылка
-# безопасна (модульный список не мутируем: mcp/agentd_lifecycle).
+# сообщения (2 сайта); since/until — граница времени истории
+# (п205, батч B: 2+2 сайта). Схемы только сериализуются — общая
+# ссылка безопасна (модульный список не мутируем: mcp/agentd_lifecycle).
 _CHAT_PROP = {'type': 'integer',
               'description': 'id чата; если пропущен — текущий '
                              'чат хода'}
 _MID_PROP = {'type': 'integer',
              'description': 'номер сообщения (message_id)'}
+_SINCE_PROP = {'type': 'integer', 'description': 'unix-время: не раньше'}
+_UNTIL_PROP = {'type': 'integer', 'description': 'unix-время: не позже'}
 
 
 HARNESS_TOOL_SCHEMAS = [
@@ -515,10 +518,8 @@ HARNESS_TOOL_SCHEMAS = [
            'author': {'type': 'string',
                      'description': 'фильтр по автору: имя (регистр '
                                     'не важен) или ID'},
-           'since': {'type': 'integer',
-                     'description': 'unix-время: не раньше'},
-           'until': {'type': 'integer',
-                     'description': 'unix-время: не позже'},
+           'since': _SINCE_PROP,
+           'until': _UNTIL_PROP,
            'limit': {'type': 'integer',
                      'description': 'сколько записей выдать (1..200, '
                                     'по умолчанию 50)'},
@@ -557,10 +558,8 @@ HARNESS_TOOL_SCHEMAS = [
            'chat': {'type': 'integer',
                     'description': 'id чата для фильтрации; если '
                                    'пропущен — по всем чатам'},
-           'since': {'type': 'integer',
-                     'description': 'unix-время: не раньше'},
-           'until': {'type': 'integer',
-                     'description': 'unix-время: не позже'},
+           'since': _SINCE_PROP,
+           'until': _UNTIL_PROP,
            'limit': {'type': 'integer',
                      'description': 'потолок числа групп (по '
                                     'умолчанию 50)'}},
