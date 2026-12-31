@@ -90,10 +90,10 @@ def trim_plan(rows, max_bytes):
     budget = (max_bytes - _CLEANUP_OVERHEAD
               - _CLEANUP_ROW_OVERHEAD * len(rows))
     total = sum(r[1] for r in rows)
-    n = 0
+    count = 0
     for _, row_size in rows:      # от самой старой
         if total <= budget:
             break
         total -= row_size
-        n += 1
-    return n
+        count += 1
+    return count

@@ -870,11 +870,11 @@ class InteractionMixin:
         же списком. Вызывается из run() в фоне (прецедент
         _report_restart)."""
         try:
-            self.api.set_my_commands([dict(c) for c in BOT_ADMIN_COMMANDS],
+            self.api.set_my_commands([dict(cmd) for cmd in BOT_ADMIN_COMMANDS],
                                      scope='all_private_chats',
                                      language_code='ru')
-            base_names = ', '.join('/' + c['command']
-                                   for c in BOT_ADMIN_COMMANDS)
+            base_names = ', '.join('/' + cmd['command']
+                                   for cmd in BOT_ADMIN_COMMANDS)
             self.log.info('демон: меню бота запушено: %s (личные чаты)',
                           base_names)
         except Exception as e:
@@ -886,11 +886,11 @@ class InteractionMixin:
         if aid:
             try:
                 self.api.set_my_commands(
-                    [dict(c) for c in BOT_ADMIN_CHAT_COMMANDS],
+                    [dict(cmd) for cmd in BOT_ADMIN_CHAT_COMMANDS],
                     scope={'type': 'chat', 'chat_id': int(aid)},
                     language_code='ru')
-                admin_names = ', '.join('/' + c['command']
-                                        for c in BOT_ADMIN_CHAT_COMMANDS)
+                admin_names = ', '.join('/' + cmd['command']
+                                        for cmd in BOT_ADMIN_CHAT_COMMANDS)
                 self.log.info('демон: меню владельца запушено (чат %s): %s',
                               aid, admin_names)
             except Exception as e:

@@ -84,14 +84,14 @@ class _SecretMaskFilter(logging.Filter):
                         for a in args)
                 elif isinstance(args, dict):
                     record.args = {
-                        k: mask_secret_line(v) if isinstance(v, str) else v
-                        for k, v in args.items()}
+                        k: mask_secret_line(value) if isinstance(value, str) else value
+                        for k, value in args.items()}
                 elif isinstance(args, str):
                     record.args = mask_secret_line(args)
-            for k, v in list(record.__dict__.items()):
-                if k in _RESERVED or not isinstance(v, str):
+            for k, value in list(record.__dict__.items()):
+                if k in _RESERVED or not isinstance(value, str):
                     continue
-                record.__dict__[k] = mask_secret_line(v)
+                record.__dict__[k] = mask_secret_line(value)
         except Exception:
             pass
         return True
@@ -125,9 +125,9 @@ class JsonLineFormatter(logging.Formatter):
                 fields.setdefault(match.group(1), match.group(2))
             if fields:
                 data['fields'] = fields
-            for k, v in record.__dict__.items():
+            for k, value in record.__dict__.items():
                 if k not in _RESERVED:
-                    data[k] = v
+                    data[k] = value
             return json.dumps(data, ensure_ascii=False, default=str)
         except Exception:
             return '%(asctime)s %(levelname)s %(message)s' % {
@@ -233,15 +233,15 @@ def _migrate_legacy(path):
         with open(tmp, 'w', encoding='utf-8') as f:
             f.write(content)
         try:
-            n = 0
+            count = 0
             with open(tmp, encoding='utf-8') as f:
                 for l in f:
                     json.loads(l)
-                    n += 1
+                    count += 1
         except Exception:
             tmp.unlink(missing_ok=True)
             return
-        if n != len(lines) + len(existing.splitlines()):
+        if count != len(lines) + len(existing.splitlines()):
             tmp.unlink(missing_ok=True)
             return
         tmp.replace(path)          # атомарная перезапись (Windows-safe)

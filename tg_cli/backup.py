@@ -221,43 +221,43 @@ def backup_data(cfg, dest):
     return receipt
 
 
-def _bad_entry(n):
+def _bad_entry(name):
     """Недопустимый путь записи архива (zip-slip): абсолютный
     (unix '/', windows диск) или компонент '..'."""
-    if n.startswith('/') or n.startswith('\\'):
+    if name.startswith('/') or name.startswith('\\'):
         return True
-    if re.match(r'^[A-Za-z]:', n):
+    if re.match(r'^[A-Za-z]:', name):
         return True
-    return any(part == '..' for part in n.replace('\\', '/').split('/'))
+    return any(part == '..' for part in name.replace('\\', '/').split('/'))
 
 
-def _is_known(n):
+def _is_known(name):
     """Имя-роль архива известно (иначе — игнор при восстановлении)."""
-    return (n in _KNOWN_NAMES or bool(_ROT_RE.match(n))
-            or n.startswith(_SNAP_DIR + '/'))
+    return (name in _KNOWN_NAMES or bool(_ROT_RE.match(name))
+            or name.startswith(_SNAP_DIR + '/'))
 
 
-def _target_path(cfg, d, n):
+def _target_path(cfg, d, name):
     """Путь на диске для имени-роли архива (file_snapshots/ —
     отдельно, каталогом)."""
-    if n == 'config.json':
+    if name == 'config.json':
         return Path(cfg.path)
-    if n == 'runtime.db':
+    if name == 'runtime.db':
         return d / 'runtime.db'
-    if n in ('harness.session', 'chat_history.db'):
+    if name in ('harness.session', 'chat_history.db'):
         # Путь из конфига владельца (если задан) или каталог демона;
         # битый ключ конфига — фолбэк в каталог (роль восстанавливается
         # в любом случае)
-        attr = ('harness_session_path' if n == 'harness.session'
+        attr = ('harness_session_path' if name == 'harness.session'
                 else 'harness_chat_history_path')
         try:
             p = getattr(cfg, attr)
         except Exception:
             p = None
-        return Path(p) if p else d / n
-    if n == 'logs.jsonl' or _ROT_RE.match(n):
-        return d / n
-    if n in ('mcp-config.jsonc', 'harness.mcp.json'):
+        return Path(p) if p else d / name
+    if name == 'logs.jsonl' or _ROT_RE.match(name):
+        return d / name
+    if name in ('mcp-config.jsonc', 'harness.mcp.json'):
         # п124 (2026-12-26): переименование — и новая, и легаси-роль
         # архива восстанавливаются в mcp-config.jsonc
         return d / 'mcp-config.jsonc'
@@ -297,10 +297,10 @@ def _restore_split(infos):
     return {
         'ignored': [i.filename for i in infos
                     if not _is_known(i.filename.replace('\\', '/'))],
-        'file_entries': [(i, n) for i, n in known
-                         if not n.startswith(_SNAP_DIR + '/')],
-        'snap_entries': [(i, n) for i, n in known
-                         if n.startswith(_SNAP_DIR + '/')],
+        'file_entries': [(i, name) for i, name in known
+                         if not name.startswith(_SNAP_DIR + '/')],
+        'snap_entries': [(i, name) for i, name in known
+                         if name.startswith(_SNAP_DIR + '/')],
     }
 
 
@@ -312,13 +312,13 @@ def _restore_snaps(zf, snap_entries, d, replaced, restored):
         return
     snap_dir = d / _SNAP_DIR
     _aside_dir(snap_dir, replaced)
-    for info, n in snap_entries:
-        rel = n[len(_SNAP_DIR) + 1:]
+    for info, name in snap_entries:
+        rel = name[len(_SNAP_DIR) + 1:]
         target = snap_dir / rel    # rel проверен: без '..'
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(zf.read(info))
         security.harden_file(target)
-        restored.append(n)
+        restored.append(name)
 
 
 def _restore_receipt(src, restored, ignored, replaced):
@@ -368,16 +368,16 @@ def restore_data(cfg, src):
         restored = []
         replaced = []
         try:
-            for info, n in entries['file_entries']:
-                target = _target_path(cfg, d, n)
+            for info, name in entries['file_entries']:
+                target = _target_path(cfg, d, name)
                 if target is None:      # теоретически: роль не разобрана
-                    entries['ignored'].append(n)
+                    entries['ignored'].append(name)
                     continue
                 _aside_file(target, replaced)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(zf.read(info))
                 security.harden_file(target)   # best effort
-                restored.append(n)
+                restored.append(name)
             _restore_snaps(zf, entries['snap_entries'], d, replaced,
                            restored)
         except OSError as e:

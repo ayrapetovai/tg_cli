@@ -699,9 +699,9 @@ def _agent_status(ctx, args, ui):
               'last_error', 'dropped', 'harness_dropped',
               'queued', 'queued_failed', 'interrupt', 'harness',
               'mcp', 'user_login'):
-        v = resp.get(k)
-        if v:      # непустое — показываем
-            out[k] = v
+        value = resp.get(k)
+        if value:      # непустое — показываем
+            out[k] = value
     if resp.get('fails'):
         out['degraded'] = True    # жива, но перебирает сбои (backoff)
     _agent_out(out)

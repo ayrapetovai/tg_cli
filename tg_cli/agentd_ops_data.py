@@ -180,7 +180,7 @@ class OpsDataMixin:
             except TelegramError as e:
                 if not _looks_like_caption_error(e):
                     raise
-                cap_kwargs = {k: v for k, v in kwargs.items()
+                cap_kwargs = {k: value for k, value in kwargs.items()
                               if k != 'reply_markup'}
                 return self.api.edit_message_caption(chat, mid, text,
                                                      **cap_kwargs)
@@ -335,7 +335,7 @@ class OpsDataMixin:
         type — CHATS_TYPES; unread_only; sort — CHATS_SORTS; limit —
         1..200 (0/отсутствует — без потолка). Неизвестные type/sort —
         CommandError с перечнем допустимых (конвенция op_sent
-        origin). Возврат: (q, t, s, limit, unread_only)."""
+        origin). Возврат: (q, t, sort, limit, unread_only)."""
         q = req.get('query')
         q = str(q).strip().lower() if q is not None else ''
         t = req.get('type')
@@ -344,10 +344,10 @@ class OpsDataMixin:
             raise CommandError(
                 f'chats: неизвестный type: {t!r} (допустимы: '
                 + ', '.join(sorted(CHATS_TYPES)) + ')')
-        s = str(req.get('sort') or 'title')
-        if s not in CHATS_SORTS:
+        sort = str(req.get('sort') or 'title')
+        if sort not in CHATS_SORTS:
             raise CommandError(
-                f'chats: неизвестный sort: {s!r} (допустимы: '
+                f'chats: неизвестный sort: {sort!r} (допустимы: '
                 + ', '.join(CHATS_SORTS) + ')')
         try:
             limit = int(req.get('limit') or 0)
@@ -355,7 +355,7 @@ class OpsDataMixin:
             raise CommandError('chats: limit — целое число') from None
         if limit and not 1 <= limit <= 200:
             raise CommandError('chats: limit — в пределах 1..200')
-        return q, t, s, limit, bool(req.get('unread_only'))
+        return q, t, sort, limit, bool(req.get('unread_only'))
 
     def _chats_collect(self):
         """Собрать единый словарь по chat_id (п163): chat_id/title/
@@ -455,7 +455,7 @@ class OpsDataMixin:
         _chats_collect, сортировка — _chats_sort_key. Синк реестра
         (п184): собранные чаты пишутся в runtime.db.chats
         (демон-писатель — общая с REPL таблица: chats/Tab/резолв)."""
-        q, t, s, limit, unread_only = self._chats_opts(req)
+        q, t, sort, limit, unread_only = self._chats_opts(req)
         collected = self._chats_collect()
         # п184: демон-писатель — весь собранный список (бот-стор +
         # диалоги аккаунта) в реестр до фильтрации
@@ -482,7 +482,7 @@ class OpsDataMixin:
             obj['source'] = ('bot+user' if src == {'bot', 'user'}
                              else next(iter(src)))
             out.append(obj)
-        out.sort(key=lambda o: _chats_sort_key(o, s))
+        out.sort(key=lambda o: _chats_sort_key(o, sort))
         if limit:
             out = out[:limit]
         return {'chats': out}
@@ -745,13 +745,13 @@ class OpsDataMixin:
             raise CommandError('харнес не запущен (harness.enabled=false)')
         sessions = self._core.harness.sessions.chats()
         out = []
-        for cid, s in sorted(sessions.items(), key=lambda kv: str(kv[0])):
+        for cid, session in sorted(sessions.items(), key=lambda kv: str(kv[0])):
             ks = str(cid)
             if ':' in ks:
                 chat_k, author_k = ks.split(':', 1)
             else:
                 chat_k, author_k = ks, None
-            entry = {'chat_id': chat_k, 'messages': len(s.history)}
+            entry = {'chat_id': chat_k, 'messages': len(session.history)}
             if author_k is not None:
                 entry['author_id'] = author_k
             out.append(entry)
@@ -773,10 +773,10 @@ class OpsDataMixin:
             limit = 50
         limit = max(1, min(limit, 500))
         sessions = self._core.harness.sessions.chats()
-        s = sessions.get(str(cid))
-        if s is None:
+        session = sessions.get(str(cid))
+        if session is None:
             raise CommandError(f'сессии для чата {cid} нет')
-        hist = [dict(msg) for msg in s.history]
+        hist = [dict(msg) for msg in session.history]
         return {'chat': cid, 'count': len(hist), 'messages': hist[-limit:]}
 
     def op_chat_history(self, req):

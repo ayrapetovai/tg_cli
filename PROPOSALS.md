@@ -11564,3 +11564,87 @@ regex'ом `_move_to(r, \*_visual(` по исходнику editor.py — пат
 
 pylint editor.py 10.00/10; регрессия 91/91; остаточных b/r — 0;
 строк > 120 нет; CRLF/BOM сохранены.
+
+Батч 4 — выполнен (2026-12-31, v1.48.376): v/n/s/c → по смыслам
+(250 привязок, 53 файла). Объём: заголовок плана называет
+config/jsonc/chathistory (~70 привязок — плотнейшие файлы), но батч
+5 перечисляет только p/r/u/t/a/f/h, а пометка «сверить
+agentd_harness.py:75» относится к файлу вне заголовка — единственная
+непротиворечивая трактовка: батч 4 = ВСЕ привязки v/n/s/c (250;
+соответствует подсчёту аудита п202: v=73, s=66, n=65, c=43).
+Трактовка зафиксирована здесь и в докладе владельцу.
+
+135 комбинаций (file-wide + per-function). Цели (семантический
+разбор каждой привязки):
+- v → value (значения конфигу/поля/итераций — масса); voice (tts:
+  разрешённое имя голоса, rebind param-safe ×3); item
+  (agentd_ops_user — вложенный comprehension при внешнем value;
+  mcp/config — элемент массива command); result (user_api_media —
+  элемент results);
+- n → count (количество); name (имена тулзов/ботов, имена записей
+  архива, имён команд/каталогов); num (общее число: _plural,
+  _delta_n_unit, _pos_int); size (размер в байтах: voice._human,
+  file_snapshots); tokens/cached (harness_logic.add — парные
+  параметры, rebind-safe);
+- s → text (нормализация текста/строк — масса); value; session
+  (Session-объекты harness_session/harness_core/agentd_ops_data);
+  sock/conn (сокеты/соединения: agentd_proto/agentd_spawn/
+  system_chain); sort (значение sort chats); source (запись-
+  источник апдейта agentd_harness_turn); segment (сегмент
+  транскрипции voice); seconds (остаток divmod _fmt_uptime); line
+  (строка служебного лога _svc_base); matched (матч regex-
+  маскировки config); id_str (нормализованный ID строкой config
+  agent_allow/whitelist_*); peer (peer-строка _user_peer); key
+  (ключ расписания in/at/every); option (опция _check_schedule);
+  length (len(text) — алиасы _P jsonc); subauth (SID-субавторитет
+  security); user (dict отправителя _sender_name); path (_resolve);
+  chat (chat_id строкой: api._fake_chats/user_api/agentd_ops_main);
+- c → ch (символ — конвенция кодовой базы api/editor/agentd_util/
+  commands_common: jsonc/agentd/agentd_harness); chat (чат/чат-
+  объект); conn (соединение agentd_proto); cmd (команда/команд-
+  объект: agentd_interaction/commands_core); contact (агент-
+  контакты); cell/col (ячейка/колонка md-таблиц); call (вызов
+  тулза harness_core/harness_logic); comment (комментарий jsonc
+  _post.visit); cid (chat_id harness_session._trim_to_limit); ctx
+  (lambda-параметры _USER_SUBS commands_user); m_chat (КОЛЛИЗИЯ:
+  локальный chat занят в _chatting_own_echo — поле маркера летящей
+  отправки, префикс marker); author (_forward_author: с/c → ОДНО
+  имя — верифицированный пример плана: взаимоисключающие ветки
+  forward_origin.sender_user/forward_from vs sender_chat/
+  forward_from_chat — одна сущность «автор пересылки»; 4 привязки,
+  ранние return — рантайм-коллизия невозможна).
+
+Коллизии: scope-aware пред-чек всех 135 комбо — 0 проблем; 12
+верифицированных кейсов: tts v→voice (rebind param ×3), harness_
+logic add tokens/cached (rebind param), agentd_harness n→name
+(нормализация цикла — for перезаписывает цель на каждой итерации),
+commands_send v→voice (взаимоисключающие ветки setup/voices),
+comprehension/generator-цели commands_core c→cmd (cmd_help),
+file_snapshots s→size, harness_tools n→name (_walk_files), ui c→
+cell (table) — области Python 3 разделены, pylint W0621 на паттерне
+НЕ ругается (проба tokenize+pylint до применения). Дубли имён
+функций (harness_logic: три def add) — ренеймер расширен --lineno
+(выбор единственной СОДЕРЖАЩЕЙ строку функции).
+
+Перевыравнивание continuations не потребовалось: строгая tokenize-
+проверка (HEAD vs work, 53 файла) — 2 флага, оба ложные (jsonc
+self._p.s — атрибут: tokenize не отличает его от локальной
+переменной; ренеймер AST-точный, строки в диффе отсутствуют).
+
+Устаревшие ссылки в докстрингах/комментах — 4 исправлены в батче:
+agentd_ops_send (# ceil(n / max) → ceil(count / max)), harness_
+tools (возвращает (updated, n) → (updated, count)), agentd_ops_data
+(_chats_opts: Возврат (q, t, s, …) → (q, t, sort, …)), agentd_util
+(_msg_plural: «для числа n» → «для числа count»). Остальные 20
+кандидатов детектора — ложные ('\n'-последовательности, единицы
+времени s/m/h/d, HTML-теги, python -c, %s-формат).
+
+Скан покрыл lambda-параметры (находка батча 2): commands_user
+_USER_SUBS — 2 lambda-параметра c → ctx (a/u — батч 5). installer/
+main — привязок v/n/s/c нет. Дифф симметричный (649+/649− — чистый
+ренейм, число строк не изменилось); CRLF/BOM сохранены.
+
+pylint 53 файлов 10.00/10, 0 сообщений (E501 нет — длинные имена
+в строки не легли); полная регрессия 91/91 зелёная; остаточных
+привязок v/n/s/c — 0 (скан по tg_cli + installer + main). Демон
+(v1.48.368) не тронут; перезапуск/пуш — по команде владельца.

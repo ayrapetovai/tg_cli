@@ -27,16 +27,16 @@ def _agent_search(ctx, args, ui):
         if a in ('--chat', '--author', '--limit') and i + 1 < len(args):
             i += 1
             try:
-                v = int(args[i])
+                value = int(args[i])
             except ValueError:
                 raise CommandError(
                     f'{a}: целый номер: {args[i]!r}') from None
             if a == '--chat':
-                chat = v
+                chat = value
             elif a == '--author':
-                author = v
+                author = value
             else:
-                limit = v
+                limit = value
         else:
             parts.append(a)
         i += 1
@@ -64,7 +64,7 @@ def _agent_sent(ctx, args, ui):
     [{chat_id, message_id, date, text, origin}]} — новые сверху.
     Журнал в ОЗУ: стирается при рестарте.
     """
-    n, chat, origin = 50, None, None
+    count, chat, origin = 50, None, None
     i = 0
     while i < len(args):
         a = args[i]
@@ -88,15 +88,15 @@ def _agent_sent(ctx, args, ui):
             raise CommandError(f'Неизвестный ключ: {a} (см. help agent)')
         else:
             try:
-                n = int(a)
+                count = int(a)
             except ValueError:
                 raise CommandError(f'N — целое число: {a!r}') from None
-            if n < 1:
+            if count < 1:
                 raise CommandError('N: положительное целое число')
         i += 1
     from . import agentd
     resp = agentd.client_call(ctx.config, 'sent',
-                              {'limit': n, 'chat': chat,
+                              {'limit': count, 'chat': chat,
                                'origin': origin})
     _agent_out({'ok': True, 'count': resp.get('count', 0),
                 'messages': resp.get('messages', [])})
@@ -373,5 +373,5 @@ def _agent_doctor(ctx, args, ui):
     if snap.get('last_error'):
         checks.append(('last_error', False, str(snap['last_error'])))
     _agent_out({'ok': True, 'version': __version__,
-                'checks': [{'name': n, 'ok': o, 'detail': d}
-                           for n, o, d in checks]})
+                'checks': [{'name': name, 'ok': o, 'detail': d}
+                           for name, o, d in checks]})

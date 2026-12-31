@@ -47,8 +47,8 @@ class Registry:
 
     def visible(self):
         """visible: видимые команды (скрытые отсеются), по алфавиту."""
-        return sorted((c for c in self.commands.values() if not c.hidden),
-                      key=lambda c: c.name)
+        return sorted((cmd for cmd in self.commands.values() if not cmd.hidden),
+                      key=lambda cmd: cmd.name)
 
 
 registry = Registry()
@@ -257,7 +257,7 @@ def cmd_help(ctx, args, ui):
             ui.dim('   Алиасы: ' + ', '.join(cmd.aliases))
         return
     ui.header('tg-cli — команды:')
-    rows = [(c.usage, c.description) for c in registry.visible()]
+    rows = [(cmd.usage, cmd.description) for cmd in registry.visible()]
     ui.table(['команда', 'описание'], rows, max_width=52)
     ui.dim('\nПриёмы: кавычки для текста со пробелами; --demo для офлайн-режима.\n'
            '       Tab дополняет команды, '
@@ -304,7 +304,7 @@ def all_command_names():
 def complete_command_prefix(prefix):
     """Кандидаты для автодополнения: команды, начинающиеся с prefix."""
     prefix = prefix.lower()
-    return [n for n in all_command_names() if n.startswith(prefix)]
+    return [name for name in all_command_names() if name.startswith(prefix)]
 
 
 def resolve_command(name):

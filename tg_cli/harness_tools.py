@@ -252,8 +252,8 @@ def _read_dir(abs_dir, offset, limit, line_limit=0):
         return (f'(empty range: directory has {total} entries, '
                 f'offset {offset} is out of range)')
     lines = [_clip_line(
-        n + ('/' if os.path.isdir(os.path.join(abs_dir, n)) else ''),
-        line_limit) for n in page]
+        name + ('/' if os.path.isdir(os.path.join(abs_dir, name)) else ''),
+        line_limit) for name in page]
     result = '\n'.join(lines)
     if offset - 1 + len(page) < total:
         result += (f'\n(truncated: showing entries {offset}..'
@@ -335,12 +335,12 @@ def _apply_edit_variants(content, old, new, replace_all):
     """Подстановка oldString→newString в content с учётом CRLF-варианта
     (перенос дословный из edit_file): сначала точное совпадение, для
     CRLF-файла — вариант с адаптированными переводами строк;
-    возвращает (updated, n)."""
+    возвращает (updated, count)."""
     variants = [(old, new)]
     if '\r\n' in content:
 
-        def _adapt(s):
-            return s.replace('\r\n', '\n').replace('\n', '\r\n')
+        def _adapt(text):
+            return text.replace('\r\n', '\n').replace('\n', '\r\n')
 
         variants.append((_adapt(old), _adapt(new)))
     old_v, new_v, count = None, None, 0
@@ -395,14 +395,14 @@ def edit_file(arguments, workdir, store=None, diff_context=None,
     if not os.path.exists(abs_path):
         raise ToolError(f'File not found: {path}')
     content = _read_text(abs_path)
-    updated, n = _apply_edit_variants(
+    updated, count = _apply_edit_variants(
         content, old, new, bool(arguments.get('replaceAll')))
     snap_id = None
     if store is not None:
         snap_id = store.snapshot(abs_path)
     _edit_write(abs_path, updated)
     result = f'Edited: {abs_path}'
-    result += f' ({n} replacements)' if n > 1 else ''
+    result += f' ({count} replacements)' if count > 1 else ''
     if snap_id:
         result += f' (snapshot {snap_id})'
     if diff_enabled:
@@ -428,9 +428,9 @@ def _walk_files(abs_root, hidden, deadline=None):
             raise ToolError(
                 f'поиск превысил таймаут {SEARCH_TIMEOUT:g} с: дерево '
                 f'каталогов слишком большое — сузь path или шаблон')
-        dirnames[:] = sorted(n for n in dirnames
-                             if n != '.git'
-                             and (hidden or not n.startswith('.')))
+        dirnames[:] = sorted(name for name in dirnames
+                             if name != '.git'
+                             and (hidden or not name.startswith('.')))
         for name in sorted(filenames):
             if not hidden and name.startswith('.'):
                 continue

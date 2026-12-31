@@ -37,9 +37,9 @@ def voice_installed(config, voice=None):
     должен ничего качать сам. Маркер хранит имя голоса — сменил
     tts_voice → нужно повторить setup.
     """
-    v = voice or str(config.data.get('tts_voice') or DEFAULT_VOICE)
+    voice = voice or str(config.data.get('tts_voice') or DEFAULT_VOICE)
     data = read_marker(config, _MARKER)
-    return bool(data) and data.get('voice') == v
+    return bool(data) and data.get('voice') == voice
 
 
 def available_voices():
@@ -82,20 +82,20 @@ def setup(config, voice=None, notify=None):
     notify(text) — необязательный статус-колбэк. Возвращает
     {'engine': ..., 'voice': ..., 'dir': ...}.
     """
-    v = voice or str(config.data.get('tts_voice') or DEFAULT_VOICE)
+    voice = voice or str(config.data.get('tts_voice') or DEFAULT_VOICE)
     if not engine_installed():
         pip_install(ENGINE_PIP, notify, TtsError)
     if notify:
-        notify(f'скачиваю голос «{v}» (один раз)...')
+        notify(f'скачиваю голос «{voice}» (один раз)...')
     try:
         try:
             from piper_tts.download_voices import download_voice
         except ImportError:
             from piper.download_voices import download_voice
-        name = download_voice(v, models_dir(config))
+        name = download_voice(voice, models_dir(config))
     except Exception as e:            # noqa: BLE001 — сеть/диск/голос
         raise TtsError(
-            f'голос «{v}» не скачан: {type(e).__name__}: {e}') from None
+            f'голос «{voice}» не скачан: {type(e).__name__}: {e}') from None
     config.data['tts_voice'] = name
     config.save()
     # маркер явной установки: авто-синтез с этого момента включён
@@ -184,14 +184,14 @@ def synthesize(config, text, out_base, voice=None, fmt=None):
         raise TtsError('Пустой текст — нечего синтезировать')
     if not engine_installed():
         raise TtsError('Движок синтеза не установлен — выполни: tts setup')
-    v = voice or str(config.data.get('tts_voice') or DEFAULT_VOICE)
-    if not voice_installed(config, v):
-        raise TtsError(f'Голос «{v}» не установлен — выполни один раз: '
+    voice = voice or str(config.data.get('tts_voice') or DEFAULT_VOICE)
+    if not voice_installed(config, voice):
+        raise TtsError(f'Голос «{voice}» не установлен — выполни один раз: '
                        'tts setup [голос]')
     try:
-        vo = _voice_obj(config, v)
+        vo = _voice_obj(config, voice)
     except Exception as e:            # noqa: BLE001 — загрузка модели
-        raise TtsError(f'голос «{v}» не грузится: '
+        raise TtsError(f'голос «{voice}» не грузится: '
                        f'{type(e).__name__}: {e}') from None
     wav_path = Path(str(out_base) + '.wav')
     try:
@@ -202,7 +202,7 @@ def synthesize(config, text, out_base, voice=None, fmt=None):
         if not frames:
             raise TtsError('Речь не синтезирована (пустой результат)')
         if fmt == 'wav':
-            return {'path': str(wav_path), 'format': 'wav', 'voice': v,
+            return {'path': str(wav_path), 'format': 'wav', 'voice': voice,
                     'bytes': wav_path.stat().st_size}
         # OGG/Opus — формат голосовых Telegram; фолбэк — WAV как есть
         ogg_path = Path(str(out_base) + '.ogg')
@@ -213,10 +213,10 @@ def synthesize(config, text, out_base, voice=None, fmt=None):
                 wav_path.unlink(missing_ok=True)
                 raise TtsError(f'OGG/Opus недоступен: '
                                f'{type(e).__name__}: {e}') from None
-            return {'path': str(wav_path), 'format': 'wav', 'voice': v,
+            return {'path': str(wav_path), 'format': 'wav', 'voice': voice,
                     'bytes': wav_path.stat().st_size}
         wav_path.unlink(missing_ok=True)
-        return {'path': str(ogg_path), 'format': 'ogg', 'voice': v,
+        return {'path': str(ogg_path), 'format': 'ogg', 'voice': voice,
                 'bytes': ogg_path.stat().st_size}
     except TtsError:
         wav_path.unlink(missing_ok=True)

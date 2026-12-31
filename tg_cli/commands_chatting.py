@@ -58,7 +58,7 @@ def _inchat_resolve(word):
     w = word.lower()
     if w in INCHAT_COMMANDS:
         return w, []
-    matches = [n for n in INCHAT_COMMANDS if n.startswith(w)]
+    matches = [name for name in INCHAT_COMMANDS if name.startswith(w)]
     if len(matches) == 1:
         return matches[0], []
     return None, sorted(matches)
@@ -222,18 +222,18 @@ def _inchat_photo(ctx, chat, args, ui, buf):
 
 def _inchat_history(buf, args, ui):
     """/history [N]: последние N сообщений сессии (по умолчанию 5)."""
-    n = _int_arg(args, 0, 'N', default=5)
-    if n <= 0:
+    count = _int_arg(args, 0, 'N', default=5)
+    if count <= 0:
         raise CommandError('N должно быть целым положительным числом')
     if not buf:
         ui.warn('История пуста: в этой сессии chatting сообщений ещё не было')
         return
-    entries = list(buf)[-n:]
+    entries = list(buf)[-count:]
     ui.print(f'Последние {len(entries)} сообщ. (сессия chatting):')
     for e in entries:
         if e.get('line'):
             ui.print('  ' + e['line'])
-    if len(buf) < n:
+    if len(buf) < count:
         ui.dim(f'В буфере всего {len(buf)}: история ограничена текущей '
                'сессией chatting — сообщения до её начала API не отдаёт')
 
@@ -735,7 +735,7 @@ def _chatting_own_echo(out, ses, msg):
     with out.sent_lock:
         if mid is not None and mid in out.sent_msgs:
             return True
-        return any(c == chat and t == txt for c, t, _ in out.sending)
+        return any(m_chat == chat and t == txt for m_chat, t, _ in out.sending)
 
 
 def _chatting_send_text(ses, flow, out, line, text):

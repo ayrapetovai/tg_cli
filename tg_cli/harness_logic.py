@@ -473,17 +473,17 @@ class TokenBudget:
             self._roll()
             k = str(key)
             try:
-                n = int(tokens or 0)
+                tokens = int(tokens or 0)
             except (TypeError, ValueError):
-                n = 0
+                tokens = 0
             try:
-                c = int(cached or 0)
+                cached = int(cached or 0)
             except (TypeError, ValueError):
-                c = 0
-            n = max(0, n)
-            c = min(max(0, c), n)
-            self._used[k] = self._used.get(k, 0) + (n - c)
-            self._cached[k] = self._cached.get(k, 0) + c
+                cached = 0
+            tokens = max(0, tokens)
+            cached = min(max(0, cached), tokens)
+            self._used[k] = self._used.get(k, 0) + (tokens - cached)
+            self._cached[k] = self._cached.get(k, 0) + cached
 
     def snapshot(self):
         """Снимок счётчиков для персистентности (п92): {пользователь:
@@ -491,8 +491,8 @@ class TokenBudget:
         потока ходов)."""
         with self._lock:
             self._roll()
-            return {k: {'used': v, 'cached': self._cached.get(k, 0)}
-                    for k, v in self._used.items()}
+            return {k: {'used': value, 'cached': self._cached.get(k, 0)}
+                    for k, value in self._used.items()}
 
     def restore(self, data):
         """Восстановить счётчики из снимка (п92): день ставится
@@ -506,12 +506,12 @@ class TokenBudget:
             self._roll()
             self._used.clear()
             self._cached.clear()
-            for k, v in data.items():
-                if not isinstance(v, dict):
+            for k, value in data.items():
+                if not isinstance(value, dict):
                     continue
                 try:
-                    used = max(0, int(v.get('used') or 0))
-                    cached = max(0, int(v.get('cached') or 0))
+                    used = max(0, int(value.get('used') or 0))
+                    cached = max(0, int(value.get('cached') or 0))
                 except (TypeError, ValueError):
                     continue
                 self._used[str(k)] = used
@@ -563,10 +563,10 @@ class SpeedStats:
             calls = list(self._calls)
         if not calls:
             return 0.0, 0.0, 0
-        pn = sum(c[0] for c in calls)
-        pm = sum(c[1] for c in calls)
-        dn = sum(c[2] for c in calls)
-        dm = sum(c[3] for c in calls)
+        pn = sum(call[0] for call in calls)
+        pm = sum(call[1] for call in calls)
+        dn = sum(call[2] for call in calls)
+        dm = sum(call[3] for call in calls)
         return (round(dn / dm * 1000, 1), round(pn / pm * 1000, 1),
                 len(calls))
 
@@ -791,11 +791,11 @@ def _est_msg_tokens(msg):
     2026-12-18: оценка считала только content — 232K символов
     tool_calls сессии были невидимы для триггера компактификации,
     переполнение всплыло только у провайдера."""
-    n = _est_tokens(msg.get('content'))
+    count = _est_tokens(msg.get('content'))
     tc = msg.get('tool_calls')
     if tc:
-        n += _est_tokens(json.dumps(tc, ensure_ascii=False))
-    return n
+        count += _est_tokens(json.dumps(tc, ensure_ascii=False))
+    return count
 
 
 def _est_msgs(msgs):
@@ -931,8 +931,8 @@ _OVERFLOW_MARKERS = ('context window', 'context_length', 'too long',
 
 def _is_context_overflow(e):
     """Отклонил ли провайдер запрос как «слишком длинный»."""
-    s = str(e).lower()
-    return any(marker in s for marker in _OVERFLOW_MARKERS)
+    text = str(e).lower()
+    return any(marker in text for marker in _OVERFLOW_MARKERS)
 
 
 def _has_heading(text):

@@ -256,14 +256,14 @@ _CP_OK_HIGH = frozenset((0xA0, 0xAB, 0xBB, 0x2013, 0x2014, 0x2018,
                          0x2116))
 
 
-def _cp_garbage_score(s):
+def _cp_garbage_score(text):
     """Число «подозрительных» символов строки — мера правдоподобия
     декода неверной CP (0 — чистый текст). Веса: рамки/блоки/геометрия
     (U+2500-U+25FF) — сильный сигнал (калибровка 2026-12-18: cp866
     декодирует ANSI байты как ╥╧╨…); экзотическая кириллица (вне
     базовой А-Яа-яЁё) — средний; Latin-1 и прочая Unicode — слабый."""
     bad = 0
-    for ch in s:
+    for ch in text:
         o = ord(ch)
         if o <= 0x7F:
             continue                       # ASCII — одинаков во всех CP
@@ -313,12 +313,12 @@ def _decode_shell_output(raw):
         best, best_score = None, None
         for enc in encs:
             try:
-                s = line.decode(enc, errors='replace')
+                text = line.decode(enc, errors='replace')
             except LookupError:            # неизвестная CP (напр. 65001)
                 continue
-            score = _cp_garbage_score(s)
+            score = _cp_garbage_score(text)
             if best_score is None or score < best_score:
-                best, best_score = s, score
+                best, best_score = text, score
         out_lines.append(best if best is not None
                          else line.decode('utf-8', errors='replace'))
     return '\n'.join(out_lines)

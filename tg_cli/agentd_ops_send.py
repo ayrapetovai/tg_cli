@@ -106,13 +106,13 @@ class SendOpsMixin:
         """Ряды inline-клавиатуры (п119): много кнопок демон раскладывает
         сам — поровну по рядам, потолок _POLL_ROW_MAX в ряду (дополнение
         владельца 2026-12-25). Метка = callback_data (номер варианта)."""
-        n = len(labels)
-        if not n:
+        count = len(labels)
+        if not count:
             return []
-        rows = -(-n // cls._POLL_ROW_MAX)      # ceil(n / max)
+        rows = -(-count // cls._POLL_ROW_MAX)      # ceil(count / max)
         out = []
         i = 0
-        base, extra = divmod(n, rows)
+        base, extra = divmod(count, rows)
         for r in range(rows):
             size = base + (1 if r < extra else 0)
             out.append([{'text': l, 'callback_data': l}

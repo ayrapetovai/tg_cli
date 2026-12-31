@@ -217,34 +217,34 @@ HARNESS_DEFAULTS = {
 
 def _harness_enabled(h):
     """harness.enabled: bool или строка ('true'/'1'/'yes'/'on' — истина)."""
-    v = h.get('enabled', False)
-    if isinstance(v, str):
-        return v.strip().lower() in ('true', '1', 'yes', 'on')
-    return bool(v)
+    value = h.get('enabled', False)
+    if isinstance(value, str):
+        return value.strip().lower() in ('true', '1', 'yes', 'on')
+    return bool(value)
 
 
-def _harness_temperature_ok(v):
+def _harness_temperature_ok(value):
     """Значение температуры валидно: число (или числовая строка) в
     диапазоне 0–2 (границы llama.cpp; п57). None/bool/мусор — не
     валидно; nan/inf — вне диапазона (сравнения с nan дают False)."""
-    if isinstance(v, bool):
+    if isinstance(value, bool):
         return False
     try:
-        t = float(v)
+        t = float(value)
     except (TypeError, ValueError):
         return False
     return 0.0 <= t <= 2.0
 
 
-def _harness_reasoning_effort(v):
+def _harness_reasoning_effort(value):
     """harness.reasoning_effort → нормализованное значение (п111;
     п112 — max/xhigh): None — не задано/мусор (провайдеру не
     передаём); иначе одно из low/medium/high/max/xhigh (строка,
     регистр и пробелы не важны)."""
-    if not isinstance(v, str):
+    if not isinstance(value, str):
         return None
-    v = v.strip().lower()
-    return v if v in ('low', 'medium', 'high', 'max', 'xhigh') else None
+    value = value.strip().lower()
+    return value if value in ('low', 'medium', 'high', 'max', 'xhigh') else None
 
 
 class ConfigHarnessCoreMixin:
@@ -257,8 +257,8 @@ class ConfigHarnessCoreMixin:
     def harness(self):
         """Секция harness (dict). Ключа нет / мусор (не dict) — дефолты
         (HARNESS_DEFAULTS)."""
-        v = self.data.get('harness')
-        return v if isinstance(v, dict) else HARNESS_DEFAULTS
+        value = self.data.get('harness')
+        return value if isinstance(value, dict) else HARNESS_DEFAULTS
 
     @property
     def harness_enabled(self):
@@ -270,8 +270,8 @@ class ConfigHarnessCoreMixin:
         """OpenAI-совместимый endpoint (строка; дефолт — localhost:
         аудит п73, дефолт не выводит данные чатов на внешний
         endpoint)."""
-        s = str(self.harness.get('base_url') or '').strip()
-        return s or HARNESS_DEFAULTS['base_url']
+        value = str(self.harness.get('base_url') or '').strip()
+        return value or HARNESS_DEFAULTS['base_url']
 
     @property
     def harness_api_key(self):
@@ -287,8 +287,8 @@ class ConfigHarnessCoreMixin:
     @property
     def harness_model(self):
         """Имя модели (строка; None — не задана)."""
-        s = str(self.harness.get('model') or '').strip()
-        return s or None
+        value = str(self.harness.get('model') or '').strip()
+        return value or None
 
     @property
     def harness_context_tokens_user(self):
@@ -323,8 +323,8 @@ class ConfigHarnessCoreMixin:
     def harness_compaction_model(self):
         """Модель суммаризации: второй клиент тем же endpoint (строка;
         None/пусто — модель сессии)."""
-        s = str(self.harness.get('compaction_model') or '').strip()
-        return s or None
+        value = str(self.harness.get('compaction_model') or '').strip()
+        return value or None
 
     @property
     def harness_token_cap_per_day(self):
@@ -344,10 +344,10 @@ class ConfigHarnessCoreMixin:
         2026-12-19: харнес всегда шлёт температуру, серверный дефолт
         к нему не применяется). Мусор/вне диапазона — дефолт; жёсткий
         отказ старта при enabled — harness_config_error."""
-        v = self.harness.get('temperature')
-        if not _harness_temperature_ok(v):
+        value = self.harness.get('temperature')
+        if not _harness_temperature_ok(value):
             return HARNESS_DEFAULTS['temperature']
-        return float(v)
+        return float(value)
 
     @property
     def harness_reasoning_effort(self):
@@ -373,11 +373,11 @@ class ConfigHarnessBehaviorMixin:
         админа — user-роли всегда dialog, параметр на них не действует)
         / verbatim (зарезервирован: размышления + счётчики тулзов —
         не реализован, поведение как dialog). Мусор/пусто — dialog."""
-        v = self.harness.get('verbosity')
-        if not isinstance(v, str):
+        value = self.harness.get('verbosity')
+        if not isinstance(value, str):
             return HARNESS_DEFAULTS['verbosity']
-        v = v.strip().lower()
-        return v if v in ('dialog', 'verbose', 'verbatim') \
+        value = value.strip().lower()
+        return value if value in ('dialog', 'verbose', 'verbatim') \
             else HARNESS_DEFAULTS['verbosity']
 
     @property
@@ -386,11 +386,11 @@ class ConfigHarnessBehaviorMixin:
         2026-12-22): минуты (дробные допустимы). 0 — периодическое
         сохранение выключено (только при выключении демона).
         Мусор/отрицательное/bool — дефолт 30."""
-        v = self.harness.get('counter_update_interval')
-        if isinstance(v, bool):
+        value = self.harness.get('counter_update_interval')
+        if isinstance(value, bool):
             return float(HARNESS_DEFAULTS['counter_update_interval'])
         try:
-            f = float(v)
+            f = float(value)
         except (TypeError, ValueError):
             return float(HARNESS_DEFAULTS['counter_update_interval'])
         if f != f or f in (float('inf'), float('-inf')) or f < 0:  # pylint: disable=comparison-with-itself
@@ -401,12 +401,12 @@ class ConfigHarnessBehaviorMixin:
     def harness_prompts(self):
         """Override системных промптов: {'admin': ..., 'user': ...};
         None для роли — дефолт в коде."""
-        v = self.harness.get('prompts')
-        p = v if isinstance(v, dict) else {}
+        value = self.harness.get('prompts')
+        p = value if isinstance(value, dict) else {}
         out = {}
         for role in ('admin', 'user'):
-            s = str(p.get(role) or '').strip()
-            out[role] = s or None
+            prompt = str(p.get(role) or '').strip()
+            out[role] = prompt or None
         return out
 
     @property
@@ -415,8 +415,8 @@ class ConfigHarnessBehaviorMixin:
         инструментов (строка; дефолт — cwd процесса демона). Ограничение
         доступа снято (решение владельца 2026-12-18): доступны любые
         пути по всей системе."""
-        s = str(self.harness.get('workdir') or '').strip()
-        return s or os.getcwd()
+        value = str(self.harness.get('workdir') or '').strip()
+        return value or os.getcwd()
 
     @property
     def harness_agents_md(self):
@@ -429,17 +429,17 @@ class ConfigHarnessBehaviorMixin:
     def harness_agents_md_global(self):
         """Путь глобального AGENTS.md (строка; None — дефолт:
         AGENTS.md рядом с конфигом; дефолт разрешает agentd)."""
-        s = str(self.harness.get('agents_md_global') or '').strip()
-        return s or None
+        value = str(self.harness.get('agents_md_global') or '').strip()
+        return value or None
 
     @property
     def harness_agents_md_extra(self):
         """Доп. источники инструкций: список строк (пути с ~
         раскрытием и glob-шаблоны); мусор (не список) — пусто."""
-        v = self.harness.get('agents_md_extra')
-        if not isinstance(v, list):
+        value = self.harness.get('agents_md_extra')
+        if not isinstance(value, list):
             return []
-        return [str(x).strip() for x in v if str(x or '').strip()]
+        return [str(x).strip() for x in value if str(x or '').strip()]
 
     @property
     def harness_read_line_limit(self):
@@ -531,10 +531,10 @@ class ConfigHarnessDataMixin:
         """Путь к файлу сессий (строка; None — дефолт: harness.session
         рядом с конфигом). Относительный путь разрешается от каталога
         конфига (файл сессий по умолчанию живёт рядом с конфигом)."""
-        s = str(self.harness.get('session_path') or '').strip()
-        if not s:
+        value = str(self.harness.get('session_path') or '').strip()
+        if not value:
             return None
-        p = Path(s)
+        p = Path(value)
         if not p.is_absolute():
             p = Path(self.path).parent / p
         return str(p)
@@ -557,10 +557,10 @@ class ConfigHarnessDataMixin:
         """Путь к файлу истории чата (строка; None — дефолт:
         chat_history.db рядом с конфигом). Относительный путь
         разрешается от каталога конфига."""
-        s = str(self.harness.get('chat_history_path') or '').strip()
-        if not s:
+        value = str(self.harness.get('chat_history_path') or '').strip()
+        if not value:
             return None
-        p = Path(s)
+        p = Path(value)
         if not p.is_absolute():
             p = Path(self.path).parent / p
         return str(p)
@@ -578,8 +578,8 @@ class ConfigHarnessDataMixin:
     def harness_websearch_provider(self):
         """Провайдер websearch (строка; дефолт tavily; регистр —
         нижний). Плейсхолдер/мусор — дефолт."""
-        s = str(self.harness.get('websearch_provider') or '').strip().lower()
-        return s or HARNESS_DEFAULTS['websearch_provider']
+        value = str(self.harness.get('websearch_provider') or '').strip().lower()
+        return value or HARNESS_DEFAULTS['websearch_provider']
 
     @property
     def harness_websearch_api_key(self):
@@ -618,8 +618,8 @@ class ConfigHarnessDataMixin:
         сервера → конфиг; мусор (не dict) — пустой map. Структура
         каждого сервера проверяется harness_config_error на старте
         демона."""
-        v = self.harness.get('mcp')
-        return v if isinstance(v, dict) else {}
+        value = self.harness.get('mcp')
+        return value if isinstance(value, dict) else {}
 
     @property
     def harness_mcp_call_timeout(self):

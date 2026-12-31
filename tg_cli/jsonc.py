@@ -54,13 +54,13 @@ class JsoncError(ValueError):
                             else msg)
 
 
-def _line_starts(s):
+def _line_starts(text):
     """Смещения начал строк (offset каждой '\\n' + 1)."""
     starts = [0]
-    idx = s.find('\n')
+    idx = text.find('\n')
     while idx != -1:
         starts.append(idx + 1)
-        idx = s.find('\n', idx + 1)
+        idx = text.find('\n', idx + 1)
     return starts
 
 
@@ -182,16 +182,16 @@ class _P:
                 b = min(ce, self._content_end(k))
                 if a < b:
                     covered.setdefault(k, []).append((a, b))
-        for v in covered.values():
-            v.sort()
+        for value in covered.values():
+            value.sort()
         self._covered = covered
 
     def blank(self, k):
         """Строка k пустая (только пробелы)."""
         if self._covered is None:
             self._build_covered()
-        return all(c in _WS
-                   for c in self.s[self.line_starts[k]:self._content_end(k)])
+        return all(ch in _WS
+                   for ch in self.s[self.line_starts[k]:self._content_end(k)])
 
     def comment_only(self, k):
         """Строка k — только комментарий (весь не-пробел внутри комментария)."""
@@ -201,56 +201,56 @@ class _P:
         ce = self._content_end(k)
         pos = ls
         for a, b in self._covered.get(k, []):
-            if a > pos and not all(c in _WS for c in self.s[pos:a]):
+            if a > pos and not all(ch in _WS for ch in self.s[pos:a]):
                 return False
             pos = max(pos, b)
-        return pos >= ce or all(c in _WS for c in self.s[pos:ce])
+        return pos >= ce or all(ch in _WS for ch in self.s[pos:ce])
 
     def skip_ws(self):
         """Пробелы и комментарии (комментарии — в self.comments)."""
-        s, n = self.s, self.n
-        while self.i < n:
-            c = s[self.i]
-            if c in _WS:
+        text, length = self.s, self.n
+        while self.i < length:
+            ch = text[self.i]
+            if ch in _WS:
                 self.i += 1
-            elif c == '/' and self.i + 1 < n and s[self.i + 1] == '/':
+            elif ch == '/' and self.i + 1 < length and text[self.i + 1] == '/':
                 start = self.i
-                e = s.find('\n', self.i)
+                e = text.find('\n', self.i)
                 if e == -1:
-                    e = n
-                self.comments.append((start, e, s[start + 2:e]))
+                    e = length
+                self.comments.append((start, e, text[start + 2:e]))
                 self.i = e
-            elif c == '/' and self.i + 1 < n and s[self.i + 1] == '*':
+            elif ch == '/' and self.i + 1 < length and text[self.i + 1] == '*':
                 start = self.i
-                e = s.find('*/', self.i + 2)
+                e = text.find('*/', self.i + 2)
                 if e == -1:
                     self.err('незакрытый комментарий /* */', start)
-                self.comments.append((start, e + 2, s[start + 2:e]))
+                self.comments.append((start, e + 2, text[start + 2:e]))
                 self.i = e + 2
-            elif c == '/':
-                self.err(f'ожидалось значение: символ {c!r}')
+            elif ch == '/':
+                self.err(f'ожидалось значение: символ {ch!r}')
             else:
                 break
 
     # ---- значения -----------------------------------------------------------
     def parse_string(self):  # pylint: disable=inconsistent-return-statements
         """parse_string: строковое значение с экранированиями."""
-        s, n = self.s, self.n
+        text, length = self.s, self.n
         i = self.i + 1
-        while i < n:
-            c = s[i]
-            if c == '\\':
+        while i < length:
+            ch = text[i]
+            if ch == '\\':
                 i += 2
                 continue
-            if c == '"':
+            if ch == '"':
                 break
             i += 1
-        if i >= n:
+        if i >= length:
             self.err('незакрытая строка', self.i)
         start = self.i
         self.i = i + 1
         try:
-            return json.loads(s[start:self.i])
+            return json.loads(text[start:self.i])
         except ValueError:
             self.err('битая escape-последовательность в строке', start)
 
@@ -260,20 +260,20 @@ class _P:
         start = self.i
         if self.i >= self.n:
             self.err('неожиданный конец файла')
-        c = self.s[self.i]
-        if c == '{':
+        ch = self.s[self.i]
+        if ch == '{':
             o = self.parse_obj()
             return o.data, o, start
-        if c == '[':
+        if ch == '[':
             a = self.parse_arr()
             return a.data, a, start
-        if c == '"':
+        if ch == '"':
             return self.parse_string(), None, start
         while self.i < self.n and self.s[self.i] not in _DELIMS:
             self.i += 1
         tok = self.s[start:self.i]
         if not tok:
-            self.err(f'ожидалось значение: символ {c!r}')
+            self.err(f'ожидалось значение: символ {ch!r}')
         try:
             return json.loads(tok), None, start
         except ValueError:
@@ -335,8 +335,8 @@ class _P:
                 close = self.i
                 self.i += 1
                 break
-            v, _node, _st = self.parse_value_node()
-            data.append(v)
+            value, _node, _st = self.parse_value_node()
+            data.append(value)
             self.skip_ws()
             if self.i < self.n and self.s[self.i] == ',':
                 self.i += 1
@@ -391,9 +391,9 @@ class Document:
                 ref_line = p.line_of(min(ref_end, max(p.n - 1, 0)))
                 # inline-комментарий: после значения, той же строки
                 member._cm.inline = None
-                for c in p.comments:
-                    if c[0] > member._span.value_end and p.line_of(c[0]) == ref_line:
-                        member._cm.inline = c          # последний побеждает
+                for comment in p.comments:
+                    if comment[0] > member._span.value_end and p.line_of(comment[0]) == ref_line:
+                        member._cm.inline = comment          # последний побеждает
                 # pre-комментарии: сплошные comment-only строки над ключом
                 k = member._cm.key_line - 1
                 first = member._cm.key_line
@@ -465,14 +465,14 @@ class Document:
                                 :obj.open_idx] + '  ')
             pos = obj.close_idx
         chunks = []
-        for k, v, comment in adds:
+        for k, value, comment in adds:
             chunk = ''
             if comment:
                 chunk += indent + '// ' + comment + self.nl
             chunk += (indent + json.dumps(k, ensure_ascii=False)
-                      + ': ' + self._serialize(v, indent))
+                      + ': ' + self._serialize(value, indent))
             chunks.append(chunk)
-            obj.data[k] = v
+            obj.data[k] = value
         body = (',' + self.nl).join(chunks)
         if survivors:
             # предыдущая строка уже завершена переводом — без
@@ -508,13 +508,13 @@ class Document:
             self._edits.append((member._cm.region_start, member._cm.region_end, ''))
             del obj.data[k]
         survivors = [member for member in obj.members if member not in deleted]
-        for k, v in sets:
+        for k, value in sets:
             member = self._find_member(obj, k)
             if member is None:
                 continue
             self._edits.append((member._span.value_start, member._span.value_end,
-                                self._serialize(v, member._cm.indent)))
-            obj.data[k] = v
+                                self._serialize(value, member._cm.indent)))
+            obj.data[k] = value
         if adds:
             self._apply_adds(obj, survivors, adds)
         elif survivors and dels:
@@ -575,17 +575,17 @@ class Document:
             if k not in desired:
                 ops.append(('del', k))
                 ctx.removed.append(path + [k])
-        for k, v in desired.items():
+        for k, value in desired.items():
             if k not in cur:
-                ops.append(('add', k, v, ctx.add_comment))
+                ops.append(('add', k, value, ctx.add_comment))
                 ctx.added.append(path + [k])
-            elif cur[k] != v:
+            elif cur[k] != value:
                 member = self._find_member(obj, k)
                 if member is not None and isinstance(member.value, dict) \
-                        and isinstance(v, dict):
-                    self._merge(member.node, member.value, v, path + [k], ctx)
+                        and isinstance(value, dict):
+                    self._merge(member.node, member.value, value, path + [k], ctx)
                 else:
-                    ops.append(('set', k, v))
+                    ops.append(('set', k, value))
         if ops:
             self._apply_object_ops(obj, ops)
 

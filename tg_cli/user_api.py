@@ -270,11 +270,11 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
             time.sleep(delay)
 
     def _peer(self, chat_id):
-        s = str(chat_id).strip()
-        if s.startswith('@') or s.startswith('+'):
-            return s  # username или телефон — строкой (int() съест '+'!)
+        chat = str(chat_id).strip()
+        if chat.startswith('@') or chat.startswith('+'):
+            return chat  # username или телефон — строкой (int() съест '+'!)
         try:
-            cid = int(s)
+            cid = int(chat)
         except ValueError:
             raise UserApiError(f'Не удалось разобрать чат: {chat_id!r} '
                                '(нужен id, @username или +телефон)') from None
@@ -572,11 +572,11 @@ class MockUserApiMessagesMixin:
 
     def get_chat(self, chat_id):
         """Демо: get_chat — карточка чата из демо-данных."""
-        s = str(chat_id)
-        if s == '333333333':
+        chat = str(chat_id)
+        if chat == '333333333':
             return {'id': 333333333, 'type': 'private',
                     'first_name': 'Демо-друг'}
-        if s == '-1009876543210':
+        if chat == '-1009876543210':
             return {'id': -1009876543210, 'type': 'supergroup',
                     'title': 'Демо-канал'}
         return {'id': chat_id, 'type': 'private',
@@ -712,7 +712,7 @@ class MockUserApi(MockUserApiCoreMixin,
     def _schedule_reply(self, chat_id, text):
         """Фейковый входящий ответ на отправку (для живого demo-chatting)."""
         self._state.reply_n += 1
-        n = self._state.reply_n
+        count = self._state.reply_n
         cid = str(chat_id)
         if cid == '333333333':
             chat = {'id': 333333333, 'type': 'private',
@@ -726,8 +726,8 @@ class MockUserApi(MockUserApiCoreMixin,
         else:
             chat, sender = _demo_fallback_peer(cid)
         self._state.pending.append({
-            'update_id': 600 + n, 'date': int(time.time()),
-            'message': {'message_id': 20 + n, 'date': int(time.time()),
+            'update_id': 600 + count, 'date': int(time.time()),
+            'message': {'message_id': 20 + count, 'date': int(time.time()),
                         'chat': chat, 'from': sender,
                         'text': f'(демо-ответ на «{str(text)[:40]}») '
                                 'Продолжаем!'}})

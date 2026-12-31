@@ -525,7 +525,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             return 0
         if not items:
             return 0
-        n = len(items)
+        count = len(items)
         # п102: служебные события → журнал (drain_log_actions,
         # перенос дословный; тело — agentd_user_drain, п200)
         drain_log_actions(self, items)
@@ -541,18 +541,18 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 # перенос дословный)
                 drain_mirror_items(self, items, ch)
         with self.lock:
-            self._user._user_drained += n
-        return n
+            self._user._user_drained += count
+        return count
 
     def _user_drain_loop(self):
         """Периодический дренаж очереди user-апдейтов (см. _user_drain_once)."""
         while not self.stop_event.is_set():
             if self.stop_event.wait(USER_UPDATES_DRAIN_SEC):
                 break
-            n = self._user_drain_once()
-            if n:
+            count = self._user_drain_once()
+            if count:
                 self.log.debug('демон: user-очередь вычерпана (%s апдейтов, '
-                               'дренаж — dual-режим)', n)
+                               'дренаж — dual-режим)', count)
 
     def _fail(self, err):
         """Сбой опроса/обработки: не роняем сессию, backoff и повтор."""
@@ -672,9 +672,9 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         if aid_s is not None and aid_s != self._run.owner_id:
             if not self._spam_ok(aid_s):
                 with self.lock:
-                    n = self._guards.spam_drops.get(aid_s, 0) + 1
-                    self._guards.spam_drops[aid_s] = n
-                    first = n == 1
+                    count = self._guards.spam_drops.get(aid_s, 0) + 1
+                    self._guards.spam_drops[aid_s] = count
+                    first = count == 1
                 if first:
                     self.log.warning(
                         'spam: автор=%s превысил лимит (%s/мин) — '
@@ -950,7 +950,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             else:
                 op = str(req.get('op') or '')
                 fn = (getattr(self, 'op_' + op, None)
-                      if op and all(c.isalnum() or c == '_' for c in op)
+                      if op and all(ch.isalnum() or ch == '_' for ch in op)
                       else None)
                 if fn is None:
                     resp = {'ok': False, 'error': f'неизвестная операция: {op}'}

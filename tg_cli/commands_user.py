@@ -182,11 +182,11 @@ def cmd_demo(ctx, args, ui):
     if not args:
         ui.print(f'Демо-режим: {"включён" if ctx.demo else "выключен"}')
         return
-    v = args[0].lower()
-    if v in ('on', '1', 'true', 'вкл'):
+    value = args[0].lower()
+    if value in ('on', '1', 'true', 'вкл'):
         ctx.use_demo(True)
         ui.success('Демо-режим включён: команды выполняются офлайн на фейковых данных')
-    elif v in ('off', '0', 'false', 'выкл'):
+    elif value in ('off', '0', 'false', 'выкл'):
         ctx.use_demo(False)
         ui.print('Демо-режим выключен')
     else:
@@ -220,9 +220,9 @@ def _user_api_cmd(ctx, args, ui):
             'tools)')
     if api_id is None:
         # api_id — идентификатор (не пароль): видимый prompt
-        s = sanitize_secret(input('api_id (my.telegram.org): '))
+        value = sanitize_secret(input('api_id (my.telegram.org): '))
         try:
-            api_id = int(s)
+            api_id = int(value)
         except ValueError:
             raise CommandError('api_id должен быть целым числом') from None
     api_hash = sanitize_secret(getpass.getpass('api_hash (скрытый ввод): '))
@@ -432,9 +432,9 @@ def _user_throttle_cmd(ctx, args, ui):
 # обёрнуты лямбдой
 _USER_SUBS = {
     'api': _user_api_cmd,
-    'status': lambda c, a, u: _user_status_cmd(c, u),
+    'status': lambda ctx, a, u: _user_status_cmd(ctx, u),
     'login': _user_login_cmd,
-    'logout': lambda c, a, u: _user_logout_cmd(c, u),
+    'logout': lambda ctx, a, u: _user_logout_cmd(ctx, u),
     'throttle': _user_throttle_cmd,
 }
 

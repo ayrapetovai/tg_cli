@@ -26,21 +26,21 @@ class ToolError(ValueError):
 def _pos_int(value, name):
     """Целый аргумент >= 1: мусор — ToolError."""
     try:
-        n = int(value)
+        num = int(value)
     except (TypeError, ValueError):
         raise ToolError(f'{name}: ожидается целое число') from None
-    if n < 1:
+    if num < 1:
         raise ToolError(f'{name}: ожидается положительное целое число')
-    return n
+    return num
 
 
 def _resolve(path_str, workdir):
     """Путь -> абсолютный путь. Относительные разрешаются от workdir
     (база удобства; сам workdir — не ограничение), абсолютные — по
     всей системе (решение владельца 2026-12-18: confinement снят)."""
-    s = str(path_str or '').strip()
-    if not s:
+    path = str(path_str or '').strip()
+    if not path:
         raise ToolError('path: путь не задан')
     base = os.path.realpath(str(workdir or os.getcwd()))
-    p = s if os.path.isabs(s) else os.path.join(base, s)
+    p = path if os.path.isabs(path) else os.path.join(base, path)
     return os.path.realpath(p)

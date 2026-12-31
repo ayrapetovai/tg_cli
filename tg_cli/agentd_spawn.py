@@ -95,8 +95,8 @@ def wait_port_free(port, timeout=RESTART_PORT_WAIT):
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            s = socket.create_connection(('127.0.0.1', port), timeout=0.5)
-            s.close()           # порт занят (старый демон жив) — ждём
+            conn = socket.create_connection(('127.0.0.1', port), timeout=0.5)
+            conn.close()           # порт занят (старый демон жив) — ждём
         except (ConnectionRefusedError, TimeoutError):
             return True         # порт освобождён
         except OSError:

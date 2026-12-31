@@ -168,7 +168,7 @@ class SnapshotStore:
             for e in entries:
                 all_snaps.append((e.get('time', 0), e.get('size', 0),
                                   e['id']))
-        total = sum(s for _, s, _ in all_snaps)
+        total = sum(size for _, size, _ in all_snaps)
         if total <= self.total_bytes:
             return
         all_snaps.sort()          # старые первыми
@@ -265,7 +265,7 @@ class SnapshotStore:
         снимков, байт."""
         self._load()
         return {'files': len(self._index),
-                'snapshots': sum(len(v) for v in self._index.values()),
+                'snapshots': sum(len(value) for value in self._index.values()),
                 'bytes': self.total_size()}
 
 

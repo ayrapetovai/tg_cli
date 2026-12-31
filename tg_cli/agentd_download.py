@@ -167,8 +167,8 @@ class DownloadMixin:
             if not name_req:
                 raise CommandError('в сообщении несколько файлов — '
                                    'укажи name: ' + ', '.join(names))
-            picked = [r for r, n in zip(media_recs, names)
-                      if n == name_req]
+            picked = [r for r, name in zip(media_recs, names)
+                      if name == name_req]
             if not picked:
                 raise CommandError(f'нет файла «{name_req}» — доступны: '
                                    + ', '.join(names))

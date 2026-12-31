@@ -148,16 +148,16 @@ class Harness:
         каждого автора; точный ключ покрывает legacy-запись).
         Возврат — системная квитанция (п66: доставка всегда)."""
         if own_only:
-            n = self.sessions.delete(skey)
+            count = self.sessions.delete(skey)
             self._compaction._bg.pop(skey, None)
         else:
-            n = self.sessions.delete_chat(chat_id)
+            count = self.sessions.delete_chat(chat_id)
             # held-саммари (фаза 4) больше не описывает сессию
             for k in [k for k in self._compaction._bg
                       if k == chat_id
                       or str(k).startswith(f'{chat_id}:')]:
                 self._compaction._bg.pop(k, None)
-        answer = (WIPE_TEXT_DONE.format(n=n) if n
+        answer = (WIPE_TEXT_DONE.format(n=count) if count
                   else WIPE_TEXT_EMPTY)
         return {'text': answer, 'iterations': 0,
                 'usage': {'prompt_tokens': 0, 'completion_tokens': 0,
@@ -446,7 +446,7 @@ class Harness:
         Провал callback хода не роняет (сводка — косметика).
         Перенос дословный из _loop (п156 R0914)."""
         act = {'text': resp.get('text'),
-               'tools': [c.get('name') for c in calls]}
+               'tools': [call.get('name') for call in calls]}
         activity.append(act)
         if on_activity is not None:
             try:
@@ -705,10 +705,10 @@ class Harness:
         без заголовка чата (вне хода он неизвестен). Оценка — по символам
         (_est_tokens), та же, что триггерит компактификацию: приближение,
         не токены провайдера. Нет сессии — None."""
-        s = self.sessions.chats().get(chat_id)
-        if s is None:
+        session = self.sessions.chats().get(chat_id)
+        if session is None:
             return None
-        is_admin = s.role == 'admin'
+        is_admin = session.role == 'admin'
         sys_text = system_prompt('admin' if is_admin else 'user',
                                  self._llm.prompts)
         if is_admin:
@@ -720,8 +720,8 @@ class Harness:
         tools = None
         if is_admin and self._tools.executor and self._tools.tool_schemas:
             tools = self._tools.tool_schemas
-        est = self._est_request(sys_text, tools, s.history)
-        win = self._window(s.role)
+        est = self._est_request(sys_text, tools, session.history)
+        win = self._window(session.role)
         # Окно из конфига может быть 0 (минимум _harness_num — 0):
         # pct без деления; потолок компактификации при этом max(1, …)
         pct = round(est * 100.0 / win, 1) if win > 0 else 0.0

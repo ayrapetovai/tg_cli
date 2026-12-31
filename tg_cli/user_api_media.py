@@ -366,12 +366,12 @@ class UserApiMediaMixin:
             # PollAnswerVoters.option — bytes текста опции; сопоставление
             # по опции (порядок Telegram не гарантируем)
             by_option = {}
-            for v in tresults.results:
-                key = getattr(v, 'option', None)
+            for result in tresults.results:
+                key = getattr(result, 'option', None)
                 if isinstance(key, str):
                     key = key.encode('utf-8', 'replace')
                 by_option[bytes(key or b'')] = int(
-                    getattr(v, 'voters', 0) or 0)
+                    getattr(result, 'voters', 0) or 0)
             votes = []
             for a in answers:
                 key = getattr(a, 'option', None)
@@ -415,9 +415,9 @@ class UserApiMediaMixin:
                         'voice', 'audio', 'animation', 'sticker'):
                 if key in d:
                     media = key
-                    v = d[key]
-                    if isinstance(v, dict) and v.get('file_name'):
-                        file_name = v['file_name']
+                    value = d[key]
+                    if isinstance(value, dict) and value.get('file_name'):
+                        file_name = value['file_name']
                     break
             out.append({
                 'message_id': d.get('message_id'),

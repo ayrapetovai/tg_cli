@@ -137,7 +137,7 @@ class UI:
     def table(self, headers, rows, max_width=64):
         """Простая таблица с выравниванием по ширине."""
         headers = [str(h) for h in headers]
-        rows = [[str(c) for c in row] for row in rows]
+        rows = [[str(cell) for cell in row] for row in rows]
         if not headers:
             for row in rows:
                 self.print('  '.join(row).rstrip())
@@ -300,22 +300,22 @@ class UI:
             lines.append('Особое:   ' + ', '.join(extras))
         return '\n'.join(lines)
 
-    def render_chat(self, c):
+    def render_chat(self, chat):
         """render_chat: чат → строки для вывода."""
         lines = [
-            f'ID:        {c.get("id")}',
-            f'Тип:       {c.get("type", "?")}',
+            f'ID:        {chat.get("id")}',
+            f'Тип:       {chat.get("type", "?")}',
         ]
-        title = c.get('title') or c.get('first_name') or ''
+        title = chat.get('title') or chat.get('first_name') or ''
         if title:
             lines.append(f'Название:  {title}')
-        if c.get('username'):
-            lines.append(f'Username:  @{c["username"]}')
-        if c.get('description'):
-            lines.append(f'Описание:  {c["description"]}')
-        if c.get('bio'):
-            lines.append(f'Био:       {c["bio"]}')
-        pc = c.get('photo')
+        if chat.get('username'):
+            lines.append(f'Username:  @{chat["username"]}')
+        if chat.get('description'):
+            lines.append(f'Описание:  {chat["description"]}')
+        if chat.get('bio'):
+            lines.append(f'Био:       {chat["bio"]}')
+        pc = chat.get('photo')
         fid = (pc.get('small_file_id') or pc.get('file_id')
                if isinstance(pc, dict) else None)
         if fid:

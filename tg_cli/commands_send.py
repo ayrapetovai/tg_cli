@@ -416,8 +416,8 @@ def _members_report(api, chat, limit, ui, buf):
         знакомые из этой сессии (buf). Перенос дословный из хвоста
         _members_report."""
         try:
-            n = api.get_chat_member_count(chat)
-            ui.success(f'Участников: {n}')
+            count = api.get_chat_member_count(chat)
+            ui.success(f'Участников: {count}')
         except TelegramError:
             ui.warn('Число участников недоступно (в личном чате его нет)')
         seen = []            # порядок встречи (для вывода)
@@ -643,8 +643,8 @@ def cmd_tts(ctx, args, ui):
         except tts_mod.TtsError as e:
             raise CommandError(str(e)) from None
         ui.header(f'Голоса, доступные для скачивания ({len(voices)}):')
-        for v in voices:
-            ui.print('  ' + v)
+        for voice in voices:
+            ui.print('  ' + voice)
         return
     if not args:
         raise CommandError(

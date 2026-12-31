@@ -44,9 +44,9 @@ _RETRIES = 5               # повторов на чанк (backoff 2→30с)
 _RETRY_BASE = 2.0
 
 
-def _human(n):
+def _human(size):
     """Размер для статуса: МБ (≥1 МБ) или КБ."""
-    return f'{n >> 20} МБ' if n >= (1 << 20) else f'{n >> 10} КБ'
+    return f'{size >> 20} МБ' if size >= (1 << 20) else f'{size >> 10} КБ'
 
 
 class VoiceError(Exception):
@@ -383,7 +383,7 @@ def transcribe(config, path, model=None):
         wm, model = _model(config, model)
         audio = _decode_audio(p)
         segments, info = wm.transcribe(audio, language=lang)
-        text = ' '.join(s.text.strip() for s in segments).strip()
+        text = ' '.join(segment.text.strip() for segment in segments).strip()
     except VoiceError:
         raise
     except Exception as e:            # noqa: BLE001 — движок/аудио

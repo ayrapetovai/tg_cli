@@ -319,14 +319,14 @@ def _export_md(records, chat):
     Помечает медиа, расшифровки голосовых, нажатия кнопок и ответы —
     то, что в text не выражается.
     """
-    n = len(records)
-    if n % 10 == 1 and n % 100 != 11:
+    count = len(records)
+    if count % 10 == 1 and count % 100 != 11:
         word = 'сообщение'
-    elif n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+    elif count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
         word = 'сообщения'
     else:
         word = 'сообщений'
-    lines = [f'# История чата {chat} ({n} {word})']
+    lines = [f'# История чата {chat} ({count} {word})']
     for d in records:
         date = d.get('date')
         ts = (time.strftime('%Y-%m-%d %H:%M', time.localtime(date))

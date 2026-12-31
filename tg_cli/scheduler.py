@@ -145,9 +145,9 @@ def parse_at(spec, now=None):
       вхождение этого дня недели.
     Мусор — ScheduleError со списком форматов (модель сама
     поправится)."""
-    s = str(spec).strip()
+    text = str(spec).strip()
     now = now or time.time()
-    match = _TIME_RE.match(s)
+    match = _TIME_RE.match(text)
     if match:
         hour, minute = int(match.group(1)), int(match.group(2))
         if hour > 23 or minute > 59:
@@ -158,19 +158,19 @@ def parse_at(spec, now=None):
         if target <= now:
             target += 86400      # время уже прошло — завтра
         return target
-    match = _DATE_DMY_RE.match(s)
+    match = _DATE_DMY_RE.match(text)
     if match:
         return _mkdated(_DateParts(int(match.group(3)), int(match.group(2)),
                                    int(match.group(1)), int(match.group(4)),
                                    int(match.group(5))), now, spec)
-    match = _DATE_ISO_RE.match(s)
+    match = _DATE_ISO_RE.match(text)
     if match:
         return _mkdated(_DateParts(int(match.group(1)), int(match.group(2)),
                                    int(match.group(3)), int(match.group(4)),
                                    int(match.group(5))), now, spec)
     # День недели: «понедельник 09:30» / «пн 09:30» — ближайшее
     # будущее вхождение (сегодня, если ещё не прошло)
-    parts = s.lower().split()
+    parts = text.lower().split()
     if len(parts) == 2 and parts[0] in _WEEKDAYS:
         match = _TIME_RE.match(parts[1])
         if match:
@@ -231,8 +231,8 @@ def parse_recur(spec):
     """Якорный повтор → {'hour', 'minute', 'days'} (days=None —
     ежедневно). Формат: '<ключ> HH:MM', ключ — daily/ежедневно,
     weekdays/будни или день недели. Мусор — ScheduleError."""
-    s = str(spec).strip().lower()
-    parts = s.split()
+    text = str(spec).strip().lower()
+    parts = text.split()
     if len(parts) != 2:
         raise ScheduleError(
             f'неверный формат повтора: {spec!r} (ожидалось ключ + '
@@ -284,13 +284,13 @@ def parse_every(spec):
     интервал ('30m' → interval_sec) ИЛИ якорный повтор ('daily
     09:00' → recur). п55 ч.1 п.5. п155 R0917: возврат ScheduleOpts
     (группировка хвостовых аргументов add) вместо kwargs-словаря."""
-    s = str(spec).strip()
-    parts = s.lower().split()
+    text = str(spec).strip()
+    parts = text.lower().split()
     if parts and (parts[0] in _RECUR_DAILY
                   or parts[0] in _RECUR_WEEKDAYS
                   or parts[0] in _WEEKDAYS):
-        return ScheduleOpts(recur=parse_recur(s))
-    return ScheduleOpts(interval_sec=parse_duration(s))
+        return ScheduleOpts(recur=parse_recur(text))
+    return ScheduleOpts(interval_sec=parse_duration(text))
 
 
 def format_recur(recur):
@@ -309,7 +309,7 @@ def format_recur(recur):
         return f'ежедневно {hhmm}'
     if sorted(days) == _WEEKDAY_IDX:
         return f'по будням {hhmm}'
-    names = [next((k for k, v in _WEEKDAYS.items() if v == d), str(d))
+    names = [next((k for k, value in _WEEKDAYS.items() if value == d), str(d))
              for d in sorted(days)]
     return ', '.join(names) + ' ' + hhmm
 
@@ -339,14 +339,14 @@ def format_when(ts):
 # округление до целых (порог 60 с).
 
 
-def _plural(n, one, few, many):
+def _plural(num, one, few, many):
     """Русская плюрализация после числительного: 1 час / 2 часа /
     5 часов. Формы передаются явно (род отличается: минута / 1 минуту /
     2 минуты / 5 минут)."""
-    n = abs(int(n))
-    if n % 10 == 1 and n % 100 != 11:
+    num = abs(int(num))
+    if num % 10 == 1 and num % 100 != 11:
         return one
-    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+    if num % 10 in (2, 3, 4) and num % 100 not in (12, 13, 14):
         return few
     return many
 
@@ -356,16 +356,16 @@ def _delta_n_unit(delta):
     Порог 60 с: секунды / минуты / часы / дни."""
     delta = abs(float(delta))
     if delta < 60:
-        n = int(round(delta))
-        return n, _plural(n, 'секунду', 'секунды', 'секунд')
+        num = int(round(delta))
+        return num, _plural(num, 'секунду', 'секунды', 'секунд')
     if delta < 3600:
-        n = int(round(delta / 60))
-        return n, _plural(n, 'минуту', 'минуты', 'минут')
+        num = int(round(delta / 60))
+        return num, _plural(num, 'минуту', 'минуты', 'минут')
     if delta < 86400:
-        n = int(round(delta / 3600))
-        return n, _plural(n, 'час', 'часа', 'часов')
-    n = int(round(delta / 86400))
-    return n, _plural(n, 'день', 'дня', 'дней')
+        num = int(round(delta / 3600))
+        return num, _plural(num, 'час', 'часа', 'часов')
+    num = int(round(delta / 86400))
+    return num, _plural(num, 'день', 'дня', 'дней')
 
 
 def format_delta(ts, now=None):
@@ -377,18 +377,18 @@ def format_delta(ts, now=None):
         return None
     now = time.time() if now is None else float(now)
     delta = ts - now
-    n, unit = _delta_n_unit(delta)
+    num, unit = _delta_n_unit(delta)
     if delta < 0:
-        return f'опоздала на {n} {unit}'
-    return f'через {n} {unit}'
+        return f'опоздала на {num} {unit}'
+    return f'через {num} {unit}'
 
 
 def format_late(sec):
     """Опоздание (сек) → фраза с количеством ('2 часа', '30 минут').
     Демон вешает её на опоздавшее событие задачи (п55 ч.1 п.4:
     задание должно было сработать раньше, но демон спал)."""
-    n, unit = _delta_n_unit(sec)
-    return f'{n} {unit}'
+    num, unit = _delta_n_unit(sec)
+    return f'{num} {unit}'
 
 
 def _check_schedule(when, interval_sec, recur, min_interval):
@@ -397,8 +397,8 @@ def _check_schedule(when, interval_sec, recur, min_interval):
     min_interval; recur — hour/minute/days в границах. Возвращает
     нормализованные значения (recur — словарь с тремя ключами).
     Мусор — ScheduleError (сообщения те же, что были в add)."""
-    schedules = [s is not None
-                 for s in (when, interval_sec, recur)]
+    schedules = [option is not None
+                 for option in (when, interval_sec, recur)]
     if sum(schedules) != 1:
         raise ScheduleError('нужно ровно одно расписание: when '
                             '(разовое), interval_sec (интервал) '

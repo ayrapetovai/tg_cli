@@ -275,9 +275,9 @@ def _retry_after_seconds(value):
         return None
 
 
-def _usage_int(v):
+def _usage_int(value):
     try:
-        return int(v or 0)
+        return int(value or 0)
     except (TypeError, ValueError):
         return 0
 
@@ -291,9 +291,9 @@ def _cached_tokens(usage):
         return 0
     det = usage.get('prompt_tokens_details')
     if isinstance(det, dict):
-        v = _usage_int(det.get('cached_tokens'))
-        if v > 0:
-            return v
+        value = _usage_int(det.get('cached_tokens'))
+        if value > 0:
+            return value
     return _usage_int(usage.get('cached_tokens'))
 
 
@@ -311,9 +311,9 @@ def _timings_subset(t):
         return None
     out = {}
     for k in _TIMINGS_KEYS:
-        v = t.get(k)
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
-            out[k] = v
+        value = t.get(k)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[k] = value
     return out or None
 
 

@@ -54,9 +54,9 @@ def sanitize_secret(raw, keep_ws=False):
     сохраняются. None/'' → ''."""
     if not raw:
         return ''
-    s = _CSI_RE.sub('', raw)
+    text = _CSI_RE.sub('', raw)
     out = []
-    for ch in s:
+    for ch in text:
         if ch.isspace():
             if keep_ws:
                 out.append(ch)
@@ -144,7 +144,7 @@ class ApiTransportMixin:
         socket_timeout — таймаут сокета отдельно от self.timeout (нужен
         watch для коротких чанков поллинга).
         """
-        params = {k: v for k, v in params.items() if v is not None}
+        params = {k: value for k, value in params.items() if value is not None}
         body = urllib.parse.urlencode(params).encode('utf-8')
         req = urllib.request.Request(f'{self.base_url}/{method}', data=body)
         req.add_header('User-Agent', USER_AGENT)
@@ -793,12 +793,12 @@ class MockApi(TelegramApi):
                 -1001234567890: {'id': -1001234567890, 'type': 'supergroup',
                                  'title': 'Демо-группа'},
             }
-            s = str(cid)
-            if s.lstrip('-').isdigit() and int(s) in known:
-                return dict(known[int(s)])
-            if s.startswith('@'):
-                return {'id': 0, 'type': 'private', 'username': s.lstrip('@'),
-                        'first_name': f'Чат {s}'}
+            chat = str(cid)
+            if chat.lstrip('-').isdigit() and int(chat) in known:
+                return dict(known[int(chat)])
+            if chat.startswith('@'):
+                return {'id': 0, 'type': 'private', 'username': chat.lstrip('@'),
+                        'first_name': f'Чат {chat}'}
             return {'id': cid, 'type': 'private',
                     'first_name': f'Чат {cid}'}
 

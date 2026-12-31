@@ -321,7 +321,7 @@ class HarnessTurnMixin:
         (ответ уйдёт всем CLI-клиентам пачки)."""
         merged = dict(sources[-1])
         merged.pop('ask_slot', None)
-        slots = [s['ask_slot'] for s in sources if s.get('ask_slot')]
+        slots = [source['ask_slot'] for source in sources if source.get('ask_slot')]
         if slots:
             merged['ask_slots'] = slots
         merged['sources'] = sources
@@ -477,8 +477,8 @@ class HarnessTurnMixin:
             else:
                 state['lines'].append([line, 1])
             joined = '\n'.join(
-                _TURN_SUMMARY_ARROW + l + (f' ×{c}' if c > 1 else '')
-                for l, c in state['lines'])
+                _TURN_SUMMARY_ARROW + l + (f' ×{count}' if count > 1 else '')
+                for l, count in state['lines'])
             if len(joined) > _TURN_SUMMARY_TOTAL_CAP:
                 state['capped'] = True
                 self.log.info('harness: сводка хода чат=%s — сумма '
@@ -547,17 +547,17 @@ class HarnessTurnMixin:
         from .agentd_harness import HARNESS_VISION_MAX_BYTES
         self._turn_ctx._harness_media = []   # п58.2: байты только текущего хода
         images, notes = [], []
-        for s in (update.get('sources') or [update]):
-            info = _agent_image_info(s)
+        for source in (update.get('sources') or [update]):
+            info = _agent_image_info(source)
             if info is None:
                 continue
             name, ext = info
             try:
                 if hasattr(self.api, 'download_message'):   # user-режим
-                    data = self.api.fetch_message(s['chat_id'],
-                                                  s['message_id'])
-                elif s.get('file_id'):                      # bot: file_id
-                    data = self.api.fetch_file(s['file_id'])
+                    data = self.api.fetch_message(source['chat_id'],
+                                                  source['message_id'])
+                elif source.get('file_id'):                      # bot: file_id
+                    data = self.api.fetch_file(source['file_id'])
                 else:
                     data = None
                 if data is None:
@@ -572,23 +572,23 @@ class HarnessTurnMixin:
                                  'МБ, модели не отправлено')
                     self.log.warning('harness: изображение пропущено '
                                      'чат=%s сообщение=%s: размер %s байт',
-                                     cid, s.get('message_id'), size)
+                                     cid, source.get('message_id'), size)
                     continue
                 mime = HARNESS_VISION_MIME.get(ext, 'image/jpeg')
                 images.append({'name': name, 'mime': mime,
                                'url': f'data:{mime};base64,{base64.b64encode(data).decode("ascii")}'})
                 self._turn_ctx._harness_media.append(
                     {'name': name, 'mime': mime, 'data': data,
-                     'message_id': s.get('message_id')})   # п58.2/п168: download — быстрый путь
+                     'message_id': source.get('message_id')})   # п58.2/п168: download — быстрый путь
                 self.log.info('harness: изображение чат=%s сообщение=%s '
                               'имя=%s mime=%s байт=%s',
-                              cid, s.get('message_id'), name, mime, size)
+                              cid, source.get('message_id'), name, mime, size)
             except Exception as e:   # noqa: BLE001 — сбой скачивания сессию не рвёт
                 notes.append(f'изображение {name}: не удалось скачать '
                              f'({type(e).__name__}: {e})')
                 self.log.warning('harness: изображение пропущено чат=%s '
                                  'сообщение=%s: %s',
-                                 cid, s.get('message_id'), e)
+                                 cid, source.get('message_id'), e)
         return images, notes
 
     def _input_text_batch(self, srcs):
@@ -600,16 +600,16 @@ class HarnessTurnMixin:
         строки; заголовок даёт факт пачки + установку «одно
         непрерывное сообщение» для ссылок вида «это/то сообщение»).
         Перенос дословный из _harness_input_text."""
-        lines = [p for p in (self._harness_input_text(s)
-                             for s in srcs) if p]
+        lines = [p for p in (self._harness_input_text(source)
+                             for source in srcs) if p]
         if not lines:
             return ''          # пачка без текста (всё медиа) — пусто
         if len(srcs) > 1:
-            n = len(srcs)
-            ids = ', '.join(f'#{s["message_id"]}'
-                            for s in srcs
-                            if s.get('message_id') is not None)
-            seg = f'{n} {_msg_plural(n)} пришли слитно'
+            count = len(srcs)
+            ids = ', '.join(f'#{source["message_id"]}'
+                            for source in srcs
+                            if source.get('message_id') is not None)
+            seg = f'{count} {_msg_plural(count)} пришли слитно'
             if ids:
                 seg += f', порядок: {ids}'
             head = (f'[пачка: {seg} — воспринимай как одно '

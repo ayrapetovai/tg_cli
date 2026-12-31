@@ -590,10 +590,10 @@ class LifecycleMixin:
             # 188506 (Принц Кель, чат 716828753) потеряно в окне
             # перезапуска. Best-effort: сбой дренажа остановку не роняет.
             try:
-                n = self._user_drain_once()
-                if n:
+                count = self._user_drain_once()
+                if count:
                     self.log.info('демон: финальный дренаж user-очереди: '
-                                  '%s апдейтов (остановка)', n)
+                                  '%s апдейтов (остановка)', count)
             except Exception:
                 pass    # остановка не должна падать
             try:

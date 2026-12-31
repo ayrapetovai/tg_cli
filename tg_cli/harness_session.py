@@ -80,11 +80,11 @@ class SessionStore(CleanupMixin):
 
     def get(self, chat_id):
         """get: сессия чата (нет — создать новую)."""
-        s = self._sessions.get(chat_id)
-        if s is None:
-            s = Session()
-            self._sessions[chat_id] = s
-        return s
+        session = self._sessions.get(chat_id)
+        if session is None:
+            session = Session()
+            self._sessions[chat_id] = session
+        return session
 
     def chats(self):
         """{chat_id: сессия} — копия для обзоров админа."""
@@ -147,13 +147,13 @@ class SessionStore(CleanupMixin):
                 _log.warning('harness: сессия %s повреждена — пропуск: %s',
                              chat_id, e)
                 continue
-            s = Session()
-            s.history = data
+            session = Session()
+            session.history = data
             # Роль последнего хода (фикс 2026-12-25): переживает
             # рестарт; битое/прежнее значение — дефолт 'user'
             if role in ('admin', 'user'):
-                s.role = role
-            self._sessions[chat_id] = s
+                session.role = role
+            self._sessions[chat_id] = session
             loaded += 1
         if loaded:
             _log.info('harness: загружено сессий: %d (%s)', loaded,
@@ -193,10 +193,10 @@ class SessionStore(CleanupMixin):
         сообщений истории (0 — сессии не было или она пуста). Ошибка
         персистентности — warning: сессия уже стёрта из ОЗУ (цикл
         живёт); файл почистит ближайшая чистка."""
-        s = self._sessions.pop(chat_id, None)
-        n = len(s.history) if s is not None else 0
+        session = self._sessions.pop(chat_id, None)
+        count = len(session.history) if session is not None else 0
         if not self._path or not os.path.exists(self._path):
-            return n
+            return count
         try:
             conn = self._connect()
             try:
@@ -208,7 +208,7 @@ class SessionStore(CleanupMixin):
         except (sqlite3.Error, OSError) as e:
             _log.warning('harness: сессия %s не удалена из файла: %s',
                          chat_id, e)
-        return n
+        return count
 
     def delete_chat(self, chat_id):
         """Удалить ВСЕ сессии чата (/wipe): точный ключ (личный
@@ -221,13 +221,13 @@ class SessionStore(CleanupMixin):
         prefix = f'{chat_id}:'
         keys = [k for k in self._sessions
                 if k == chat_id or str(k).startswith(prefix)]
-        n = 0
+        count = 0
         for k in keys:
-            s = self._sessions.pop(k, None)
-            if s is not None:
-                n += len(s.history)
+            session = self._sessions.pop(k, None)
+            if session is not None:
+                count += len(session.history)
         if not self._path or not os.path.exists(self._path):
-            return n
+            return count
         try:
             conn = self._connect()
             try:
@@ -240,7 +240,7 @@ class SessionStore(CleanupMixin):
         except (sqlite3.Error, OSError) as e:
             _log.warning('harness: сессии чата %s не удалены из файла: %s',
                          chat_id, e)
-        return n
+        return count
 
     # ---- чистка старых записей и потолок файла ------------------------------
 
@@ -291,9 +291,9 @@ class SessionStore(CleanupMixin):
         rows = conn.execute(
             'SELECT chat_id, length(CAST(history AS BLOB)) '
             'FROM sessions ORDER BY updated_at ASC').fetchall()
-        n = trim_plan(rows, self._max_bytes)
-        deleted = [r[0] for r in rows[:n]]
+        count = trim_plan(rows, self._max_bytes)
+        deleted = [r[0] for r in rows[:count]]
         if deleted:
             conn.executemany('DELETE FROM sessions WHERE chat_id = ?',
-                             [(c,) for c in deleted])
+                             [(cid,) for cid in deleted])
         return deleted

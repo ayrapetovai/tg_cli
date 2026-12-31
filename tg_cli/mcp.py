@@ -127,7 +127,7 @@ class McpClient:
         opts = opts or McpClientOpts()
         # Группировка атрибутов (п154 R0902): конфиг → _spec, соединение
         # → _conn, тулы/очередь → _io; name и _lock — пряыми.
-        self._spec = _McpSpec([str(c) for c in command],
+        self._spec = _McpSpec([str(item) for item in command],
                               dict(opts.env or {}), opts.cwd,
                               float(opts.call_timeout or 0),
                               opts.on_tools_changed)
@@ -537,8 +537,8 @@ class McpManager:
         self._cfg = _McpCfg(float(opts.call_timeout or 0), opts.workdir,
                             list(opts.base_schemas or []), opts.sink,
                             time.time())
-        self._reg = _McpReg({str(k): dict(v or {})
-                             for k, v in (servers or {}).items()},
+        self._reg = _McpReg({str(k): dict(value or {})
+                             for k, value in (servers or {}).items()},
                             opts.retained_path)
         self._conc = _McpConc()
         self._log = get_logger()

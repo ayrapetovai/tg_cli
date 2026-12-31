@@ -48,10 +48,10 @@ def _port_listening(port, timeout=1.0):
     висит до таймаута) — False: пусть bind сам решает (как у
     wait_port_free)."""
     try:
-        c = socket.create_connection(('127.0.0.1', port), timeout)
+        conn = socket.create_connection(('127.0.0.1', port), timeout)
     except OSError:
         return False
-    c.close()
+    conn.close()
     return True
 
 
@@ -74,22 +74,22 @@ def server_socket(config, bind_retry=BIND_RETRY_SEC):
     deadline = time.time() + bind_retry
     reuse = False
     while True:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             if reuse:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind(('127.0.0.1', config.agent_port))
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(('127.0.0.1', config.agent_port))
             break
         except OSError:
-            s.close()
+            sock.close()
             if _port_listening(config.agent_port):
                 raise CommandError(err) from None
             if time.time() >= deadline:
                 raise CommandError(err) from None
             reuse = True
             time.sleep(BIND_RETRY_STEP)
-    s.listen(8)
-    return s
+    sock.listen(8)
+    return sock
 
 
 def connect(config, timeout=10.0):

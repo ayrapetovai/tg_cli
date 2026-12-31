@@ -157,8 +157,8 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
             lines.append('Скорость: нет данных')
         # заполненность контекста: этот чат + максимум по сессиям
         max_pct = 0.0
-        for c in h.sessions.chats():
-            cu = h.context_usage(c)
+        for chat in h.sessions.chats():
+            cu = h.context_usage(chat)
             if cu is not None and cu['pct'] > max_pct:
                 max_pct = cu['pct']
         u = h.context_usage(f'{cid}:{author_id}'
@@ -413,16 +413,16 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
     def _user_peer(chat):
         """Получатель, который Bot API не адресует: @username или
         +телефон — только аккаунт владельца (пред-маршрутизация)."""
-        s = str(chat or '').strip()
-        return s.startswith('@') or s.startswith('+')
+        peer = str(chat or '').strip()
+        return peer.startswith('@') or peer.startswith('+')
 
     def _schedule_parse(self, req):
         """Параметры расписания in/at/every для add и reschedule
         (п79.3/п80): ровно один параметр; мусор — CommandError со
         списком форматов (модель сама поправится). Возвращает
         ScheduleOpts для Scheduler.add/reschedule (п155 R0917)."""
-        given = [s for s in ('in', 'at', 'every')
-                 if req.get(s) is not None and str(req[s]).strip()]
+        given = [key for key in ('in', 'at', 'every')
+                 if req.get(key) is not None and str(req[key]).strip()]
         if len(given) != 1:
             raise CommandError('нужно ровно одно расписание: in '
                                '(N + s/m/h/d, любое целое: 30m, 90m, '
@@ -682,11 +682,11 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
     def _chathistory_arg_time(req, key, prefix='chat_history'):
         """Числовой аргумент (unix-время) или None; мусор —
         CommandError (модели/CLI ясный отказ, а не тихий игнор)."""
-        v = req.get(key)
-        if v is None:
+        value = req.get(key)
+        if value is None:
             return None
         try:
-            return float(v)
+            return float(value)
         except (TypeError, ValueError):
             raise CommandError(
                 f'{prefix}: {key} — unix-время (число)') from None
@@ -698,21 +698,21 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         raw = req.get(key)
         if raw is None:
             return None
-        v = chathistory.to_int(raw)
-        if v is None:
+        value = chathistory.to_int(raw)
+        if value is None:
             raise CommandError(
                 f'{prefix}: {key} — целое число') from None
-        return v
+        return value
 
     @staticmethod
     def _chathistory_arg_media(req, prefix='chat_history'):
         """Аргумент media: тип из CHAT_HISTORY_MEDIA_TYPES или
         'any' (любое медиа); мусор — CommandError со списком
         типов (конвенция ясного отказа, LLM-ревью 2026-12-20)."""
-        v = req.get('media')
-        if v is None or str(v) == '':
+        value = req.get('media')
+        if value is None or str(value) == '':
             return None
-        mv = str(v)
+        mv = str(value)
         if mv not in CHAT_HISTORY_MEDIA_TYPES:
             raise CommandError(
                 f'{prefix}: media — тип из списка: '

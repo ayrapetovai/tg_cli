@@ -120,8 +120,8 @@ def _leaf_der(hostname, timeout=20.0):
     ctx.verify_mode = ssl.CERT_NONE
     with socket.create_connection((hostname, 443),
                                   timeout=timeout) as raw:
-        with ctx.wrap_socket(raw, server_hostname=hostname) as s:
-            return s.getpeercert(True)
+        with ctx.wrap_socket(raw, server_hostname=hostname) as sock:
+            return sock.getpeercert(True)
 
 
 def _chain_ders(leaf_der):

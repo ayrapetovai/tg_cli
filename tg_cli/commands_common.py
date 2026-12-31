@@ -297,12 +297,12 @@ def _upd_msg(u):
             or u.get('channel_post') or {})
 
 
-def _sender_name(s):
+def _sender_name(user):
     """Имя отправителя: «Имя Фамилия», иначе @username (иначе None)."""
-    s = s or {}
-    return (' '.join(x for x in (s.get('first_name'), s.get('last_name'))
+    user = user or {}
+    return (' '.join(x for x in (user.get('first_name'), user.get('last_name'))
                      if x)
-            or s.get('username'))
+            or user.get('username'))
 
 
 def _remember_chats(ctx, updates):
@@ -445,15 +445,15 @@ def _md_cell_width(html, blocks):
 def _md_table_cells(line):
     """Ячейки строки таблицы: сплит по |, экранированные — не
     разделитель. Перенос дословный из md_to_html (_table_cells)."""
-    s = line.strip()[1:-1].replace('\\|', '\x01')
-    return [c.replace('\x01', '|').strip() for c in s.split('|')]
+    text = line.strip()[1:-1].replace('\\|', '\x01')
+    return [cell.replace('\x01', '|').strip() for cell in text.split('|')]
 
 
 def _md_is_table_line(line):
     """Похожа ли строка на строку таблицы (начинается и заканчивается
     на |). Перенос дословный из md_to_html (_is_table_line)."""
-    s = line.strip()
-    return len(s) >= 2 and s.startswith('|') and s.endswith('|')
+    text = line.strip()
+    return len(text) >= 2 and text.startswith('|') and text.endswith('|')
 
 
 def _md_table_html(block, blocks):
@@ -463,15 +463,15 @@ def _md_table_html(block, blocks):
     rows = [_md_table_cells(block[0])]
     rows.extend(_md_table_cells(x) for x in block[2:])
     n_cols = max(len(r) for r in rows)
-    widths = [max(_md_cell_width(r[c], blocks) for r in rows if c < len(r))
-              for c in range(n_cols)]
+    widths = [max(_md_cell_width(r[col], blocks) for r in rows if col < len(r))
+              for col in range(n_cols)]
     tbl = []
     for k, r in enumerate(rows):
         cells = []
-        for c in range(n_cols):
-            cell = r[c] if c < len(r) else ''
+        for col in range(n_cols):
+            cell = r[col] if col < len(r) else ''
             cells.append(cell
-                         + ' ' * max(widths[c] - _md_cell_width(cell, blocks),
+                         + ' ' * max(widths[col] - _md_cell_width(cell, blocks),
                                      0))
         line = '| ' + ' | '.join(cells) + ' |'
         tbl.append(('<b>' + line + '</b>') if k == 0 else line)
@@ -499,7 +499,7 @@ def _md_tables(text, blocks, stash):
             j += 1
         sep = _md_table_cells(block[1]) if len(block) >= 2 else []
         if len(block) < 2 or not sep or not all(
-                _MD_TABLE_SEP.match(c) for c in sep):
+                _MD_TABLE_SEP.match(cell) for cell in sep):
             out.extend(block)   # не таблица — строки как есть
             i = j
             continue

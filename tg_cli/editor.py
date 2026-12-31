@@ -178,15 +178,15 @@ def _do_complete(completer, buffer, render):
     список. Перенос дословный из read_line (do_complete)."""
     if completer is None:
         return
-    s = ''.join(buffer.buf)
+    text = ''.join(buffer.buf)
     # границы слова под курсором: [i, j)
     i = buffer.pos
-    while i > 0 and s[i - 1] != ' ':
+    while i > 0 and text[i - 1] != ' ':
         i -= 1
     j = buffer.pos
-    while j < len(s) and s[j] != ' ':
+    while j < len(text) and text[j] != ' ':
         j += 1
-    result = completer(before=s[:i], word=s[i:j])
+    result = completer(before=text[:i], word=text[i:j])
     # колбэк может вернуть кортеж (кандидаты, подсказка): если
     # кандидатов нет, подсказка объясняет почему (пустой реестр)
     hint = None
@@ -201,7 +201,7 @@ def _do_complete(completer, buffer, render):
             sys.stdout.write(hint + '\n')
             sys.stdout.flush()
         return
-    word = s[i:j]
+    word = text[i:j]
     if len(matches) == 1:
         # уникальное совпадение → подставить кандидат и пробел в конец
         del buffer.buf[i:j]

@@ -52,9 +52,9 @@ def _harness_param(cfg, key, default, cast):
     (duck-typing make_store/make_scheduler); нет секции/не dict/мусор —
     default."""
     h = cfg.harness if hasattr(cfg, 'harness') else {}
-    v = h.get(key, default) if isinstance(h, dict) else default
+    value = h.get(key, default) if isinstance(h, dict) else default
     try:
-        return cast(v)
+        return cast(value)
     except (TypeError, ValueError):
         return default
 
@@ -149,15 +149,15 @@ def _harness_mcp_server_fields_error(name, srv):
     None — ошибок нет."""
     cmd = srv.get('command')
     if not (isinstance(cmd, list) and cmd
-            and all(isinstance(c, str) and c.strip()
-                    for c in cmd)):
+            and all(isinstance(item, str) and item.strip()
+                    for item in cmd)):
         return (f'enabled=true, но harness.mcp.{name}.command '
                 'не непустой массив строк')
     env = srv.get('env')
     if env is not None and not (
             isinstance(env, dict)
-            and all(isinstance(k, str) and isinstance(v, str)
-                    for k, v in env.items())):
+            and all(isinstance(k, str) and isinstance(value, str)
+                    for k, value in env.items())):
         return (f'enabled=true, но harness.mcp.{name}.env не '
                 'map строк')
     cwd = srv.get('cwd')
@@ -181,10 +181,10 @@ def _harness_field_errors(harness_section):
     # Плейсхолдеры шаблона в harness-полях — отказ старта (п72):
     # незаполненный <...> уронил бы вызов модели в рантайме
     for key in ('base_url', 'model'):
-        v = harness_section.get(key)
-        if is_placeholder(v):
+        value = harness_section.get(key)
+        if is_placeholder(value):
             return (f'enabled=true, но harness.{key} — плейсхолдер '
-                    f'шаблона ({v!r}): заполни конфиг')
+                    f'шаблона ({value!r}): заполни конфиг')
     if not str(harness_section.get('model') or '').strip():
         return 'enabled=true, но не задана harness.model'
 
@@ -279,10 +279,10 @@ _SECRET_PATTERNS = (
 
 
 def _mask_secret_match(match):
-    s = match.group(0)
-    if s[:6].lower() == 'bearer':
+    matched = match.group(0)
+    if matched[:6].lower() == 'bearer':
         return 'Bearer [masked]'
-    kv = re.match(r'([A-Za-z_]+)\s*[:=]', s)
+    kv = re.match(r'([A-Za-z_]+)\s*[:=]', matched)
     if kv:
         return kv.group(1) + '=[masked]'
     return '[masked]'
@@ -326,7 +326,7 @@ class ConfigCoreMixin:
                 # фильтр схемы: неизвестные ключи (в т.ч. легаси
                 # рантайм-данных files/chats/last_offset) — игнорируются
                 self.data.update(
-                    {k: v for k, v in loaded.items() if k in self.data})
+                    {k: value for k, value in loaded.items() if k in self.data})
         except FileNotFoundError:
             pass
         except (jsonc.JsoncError, OSError):
@@ -441,13 +441,13 @@ class ConfigUserModeMixin:
     @property
     def user_api_id(self):
         """user_api_id: api_id user-режима (keyring, int)."""
-        v = self._secret_get('user_api_id')
-        if v is None:
+        value = self._secret_get('user_api_id')
+        if value is None:
             return None
         try:
-            return int(v)
+            return int(value)
         except ValueError:
-            return v
+            return value
 
     @property
     def user_api_hash(self):
@@ -500,10 +500,10 @@ class ConfigUserModeMixin:
     def history_max_mb(self):
         """Лимит мегабайт истории REPL (chatting); 0 — без лимита."""
         try:
-            v = float(self.data.get('history_max_mb', 100))
+            value = float(self.data.get('history_max_mb', 100))
         except (TypeError, ValueError):
             return 100.0
-        return v if v > 0 else 0.0
+        return value if value > 0 else 0.0
 
     @property
     def inbox_max_messages(self):
@@ -514,10 +514,10 @@ class ConfigUserModeMixin:
     def inbox_max_mb(self):
         """Лимит мегабайт inbox агент-сессии; 0 — без лимита."""
         try:
-            v = float(self.data.get('inbox_max_mb', 100))
+            value = float(self.data.get('inbox_max_mb', 100))
         except (TypeError, ValueError):
             return 100.0
-        return v if v > 0 else 0.0
+        return value if value > 0 else 0.0
 
 
 class ConfigAgentMixin:
@@ -531,29 +531,29 @@ class ConfigAgentMixin:
         """Белый список агент-сессии: ID АВТОРОВ (строки); чат-записи
         двери не открывают (решение владельца 2026-12-19).
         None — не задан (ключ отсутствует, пуст или не список)."""
-        v = self.data.get('agent_allow')
-        if not isinstance(v, list):
+        value = self.data.get('agent_allow')
+        if not isinstance(value, list):
             return None
         out = []
-        for x in v:
-            s = str(x).strip()
-            if s and s not in out:
-                out.append(s)
+        for x in value:
+            id_str = str(x).strip()
+            if id_str and id_str not in out:
+                out.append(id_str)
         return out or None
 
     def whitelist_add(self, author_id):
         """Добавить ID в белый список (agent_allow) и сохранить конфиг.
         Возвращает (ok, allow) — False, если ID уже в списке (no-op,
         конфиг не переписываем). Нормализация как agent_allow."""
-        s = str(author_id).strip()
-        if not s:
+        id_str = str(author_id).strip()
+        if not id_str:
             raise ValueError('пустой id')
         current = self.data.get('agent_allow')
         if not isinstance(current, list):
             current = []
-        if s in [str(x).strip() for x in current]:
+        if id_str in [str(x).strip() for x in current]:
             return False, current
-        current.append(s)
+        current.append(id_str)
         self.data['agent_allow'] = current
         self.save()
         return True, current
@@ -561,11 +561,11 @@ class ConfigAgentMixin:
     def whitelist_del(self, author_id):
         """Удалить ID из белого списка (agent_allow) и сохранить конфиг.
         Возвращает (ok, allow) — False, если ID не в списке."""
-        s = str(author_id).strip()
+        id_str = str(author_id).strip()
         current = self.data.get('agent_allow')
         if not isinstance(current, list):
             return False, []
-        new = [x for x in current if str(x).strip() != s]
+        new = [x for x in current if str(x).strip() != id_str]
         if len(new) == len(current):
             return False, current
         self.data['agent_allow'] = new
@@ -577,10 +577,10 @@ class ConfigAgentMixin:
     def agent_port(self):
         """Порт сокета агент-демона (TCP 127.0.0.1); мусор — дефолт 8765."""
         try:
-            v = int(self.data.get('agent_port', 8765))
+            value = int(self.data.get('agent_port', 8765))
         except (TypeError, ValueError):
             return 8765
-        return v if 1 <= v <= 65535 else 8765
+        return value if 1 <= value <= 65535 else 8765
 
     @property
     def agent_auth(self):
@@ -608,10 +608,10 @@ class ConfigAgentMixin:
         или не строка). Обратной совместимости нет (п107/п109):
         легаси-список admins и прежнее имя admin_user_id старых
         конфигов игнорируются."""
-        v = self.data.get('owner_id')
-        if not isinstance(v, str):
+        value = self.data.get('owner_id')
+        if not isinstance(value, str):
             return None
-        return v.strip() or None
+        return value.strip() or None
 
     # ---- порог бана за промпт-хаки -------------------------------------------
     @property
@@ -619,59 +619,59 @@ class ConfigAgentMixin:
         """Лимит попыток промпт-хака: бан при ПРЕВЫШЕНИИ (count > порог).
         None — бан выключен (≤0 в конфиге или мусор)."""
         try:
-            v = int(self.data.get('hack_ban_threshold', 3))
+            value = int(self.data.get('hack_ban_threshold', 3))
         except (TypeError, ValueError):
             return 3
-        return v if v > 0 else None
+        return value if value > 0 else None
 
     @property
     def ban_log_messages(self):
         """Сколько последних сообщений автора писать в лог при бане
         (logs.jsonl); 0 — без сообщений (только события)."""
         try:
-            v = int(self.data.get('ban_log_messages', 10))
+            value = int(self.data.get('ban_log_messages', 10))
         except (TypeError, ValueError):
             return 10
-        return v if v > 0 else 0
+        return value if value > 0 else 0
 
     @property
     def spam_max_per_min(self):
         """Лимит входящих сообщений от одного автора в минуту (п20);
         None — лимит выключен (≤0 в конфиге или мусор)."""
         try:
-            v = int(self.data.get('spam_max_per_min', 60))
+            value = int(self.data.get('spam_max_per_min', 60))
         except (TypeError, ValueError):
             return 60
-        return v if v > 0 else None
+        return value if value > 0 else None
 
     @property
     def log_max_mb(self):
         """Размер одного файла лога logs.jsonl в МБ (по умолчанию 5)."""
         try:
-            v = float(self.data.get('log_max_mb', 5))
+            value = float(self.data.get('log_max_mb', 5))
         except (TypeError, ValueError):
             return 5.0
-        return v if v > 0 else 5.0
+        return value if value > 0 else 5.0
 
     @property
     def log_backups(self):
         """Сколько ротационных файлов лога держать (по умолчанию 3)."""
         try:
-            v = int(self.data.get('log_backups', 3))
+            value = int(self.data.get('log_backups', 3))
         except (TypeError, ValueError):
             return 3
-        return v if v >= 0 else 3
+        return value if value >= 0 else 3
 
     @property
     def send_md(self):
         """Отправка с markdown по умолчанию (конвертация в HTML).
         None/мусор — дефолт True; строки 'false'/'0'/'no'/'off' — False."""
-        v = self.data.get('send_md', True)
-        if v is None:
+        value = self.data.get('send_md', True)
+        if value is None:
             return True
-        if isinstance(v, str):
-            return v.strip().lower() not in ('false', '0', 'no', 'off', '')
-        return bool(v)
+        if isinstance(value, str):
+            return value.strip().lower() not in ('false', '0', 'no', 'off', '')
+        return bool(value)
 
     # ---- прочее ---------------------------------------------------------------
     @property
@@ -802,9 +802,9 @@ class Config(ConfigCoreMixin,
         keyring'а чтение не роняет."""
         try:
             if self._secrets.has(name):
-                v = self._secrets.get(name)
-                if v:
-                    return str(v).strip()
+                value = self._secrets.get(name)
+                if value:
+                    return str(value).strip()
         except SecretError:
             pass
         return None
@@ -814,24 +814,24 @@ class Config(ConfigCoreMixin,
     def _limit(data, key, default):
         """Целое значение лимита; мусорное/отрицательное — default."""
         try:
-            v = int(data.get(key, default))
+            value = int(data.get(key, default))
         except (TypeError, ValueError):
             return default
-        return v if v > 0 else 0
+        return value if value > 0 else 0
 
     def _harness_num(self, key, minimum=0):
         """Целочисленный ключ harness: мусор/ниже minimum — дефолт ключа."""
         try:
-            v = int(self.harness.get(key, HARNESS_DEFAULTS[key]))
+            value = int(self.harness.get(key, HARNESS_DEFAULTS[key]))
         except (TypeError, ValueError):
             return HARNESS_DEFAULTS[key]
-        return v if v >= minimum else HARNESS_DEFAULTS[key]
+        return value if value >= minimum else HARNESS_DEFAULTS[key]
 
     def _harness_float(self, key, minimum=0):
         """Числовой ключ harness (float): мусор/ниже minimum — дефолт
         ключа (стиль _harness_num)."""
         try:
-            v = float(self.harness.get(key, HARNESS_DEFAULTS[key]))
+            value = float(self.harness.get(key, HARNESS_DEFAULTS[key]))
         except (TypeError, ValueError):
             return float(HARNESS_DEFAULTS[key])
-        return v if v >= minimum else float(HARNESS_DEFAULTS[key])
+        return value if value >= minimum else float(HARNESS_DEFAULTS[key])

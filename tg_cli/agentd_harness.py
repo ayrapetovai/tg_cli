@@ -72,15 +72,15 @@ def _turn_summary_tools(act):
     counts = {}
     order = []
     for name in (act.get('tools') or ()):
-        n = str(name or '')
-        if not n or n in _TURN_SUMMARY_DELIVERY:
+        name = str(name or '')
+        if not name or name in _TURN_SUMMARY_DELIVERY:
             continue
-        if n not in counts:
-            counts[n] = 0
-            order.append(n)
-        counts[n] += 1
-    return ', '.join(f'{n} ×{counts[n]}' if counts[n] > 1 else n
-                     for n in order)
+        if name not in counts:
+            counts[name] = 0
+            order.append(name)
+        counts[name] += 1
+    return ', '.join(f'{name} ×{counts[name]}' if counts[name] > 1 else name
+                     for name in order)
 
 
 def _turn_summary_line(act):
@@ -100,19 +100,19 @@ def _turn_summary_line(act):
         return text + suffix
     phrases = []
     for name in (act.get('tools') or ()):
-        n = str(name or '')
-        if not n or n in _TURN_SUMMARY_DELIVERY:
+        name = str(name or '')
+        if not name or name in _TURN_SUMMARY_DELIVERY:
             continue
-        if n in _TURN_SUMMARY_SHELL:
+        if name in _TURN_SUMMARY_SHELL:
             phrase = 'выполняю команды'
         else:
             phrase = None
             for names, p in _TURN_SUMMARY_CATEGORIES:
-                if n in names:
+                if name in names:
                     phrase = p
                     break
             if phrase is None:
-                phrase = f'использую {n}'
+                phrase = f'использую {name}'
         if phrase not in phrases:
             phrases.append(phrase)
     return ', '.join(phrases) + suffix
@@ -385,7 +385,7 @@ class HarnessMixin:
             # диспетчеризация — по реестру менеджера (перенос
             # дословный в _tool_mcp)
             return self._tool_mcp(name, op, arguments)
-        if not op or not all(c.isalnum() or c == '_' for c in op):
+        if not op or not all(ch.isalnum() or ch == '_' for ch in op):
             raise CommandError(f'неизвестный инструмент: {name!r}')
         if op not in HARNESS_TOOL_NAMES:
             raise CommandError(f'инструмент модели недоступен: {op}')
@@ -810,10 +810,10 @@ class HarnessMixin:
             return None
         names = set()
         for key in ('username', 'first_name'):
-            n = str(me.get(key) or '').strip().lower()
-            if n:
-                names.add(n)
-                names.add('@' + n)
+            name = str(me.get(key) or '').strip().lower()
+            if name:
+                names.add(name)
+                names.add('@' + name)
         self._core._bot_names_cache = frozenset(names)
         return self._core._bot_names_cache
 
@@ -850,9 +850,9 @@ class HarnessMixin:
         text = str(update.get('text') or '').strip().lower()
         if not text:
             return False
-        for n in names:
-            if text.startswith(n):
-                rest = text[len(n):]
+        for name in names:
+            if text.startswith(name):
+                rest = text[len(name):]
                 if not rest or rest[0] not in (
                         'abcdefghijklmnopqrstuvwxyz0123456789_+-'):
                     return True

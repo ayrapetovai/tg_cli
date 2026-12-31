@@ -104,9 +104,9 @@ def drain_deletions(demon, items, ch):
         cid = (str(SAVED_MESSAGES_CHAT_ID)
                if uid is not None and str(cid) == str(uid)
                else str(cid))
-        n = sum(ch.mark_deleted(cid, mid) for mid in mids)
-        if n:
+        count = sum(ch.mark_deleted(cid, mid) for mid in mids)
+        if count:
             demon.log.info('удаление: история — помечено записей: '
-                           '%s (чат=%s)', n, cid)
-        total += n
+                           '%s (чат=%s)', count, cid)
+        total += count
     return total

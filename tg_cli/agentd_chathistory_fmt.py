@@ -59,8 +59,8 @@ def _regex_matched_fields(rec, pattern):
         return []
     out = []
     for key in chathistory.REGEX_FIELDS:
-        v = rec.get(key)
-        if isinstance(v, str) and rx.search(v):
+        value = rec.get(key)
+        if isinstance(value, str) and rx.search(value):
             out.append(_REGEX_FIELD_LABELS.get(key, key))
     return out
 

@@ -115,23 +115,23 @@ POSTPONED_MIN_LEAD_SEC = 30       # минимальный запас време
 POSTPONED_MAX_HORIZON_SEC = 366 * 86400   # потолок горизонта
 
 
-def _contact_norm(s):
+def _contact_norm(value):
     """Нормализация для поиска по контактам: нижний регистр, схлоп
     пробелов (имена/username — строки)."""
-    return ' '.join(str(s or '').lower().split())
+    return ' '.join(str(value or '').lower().split())
 
 
-def _contact_score(c, tokens, q):
+def _contact_score(contact, tokens, q):
     """Балл одного контакта по токенам запроса (перенос дословный из
     _rank_contacts — принцип п82.1). Возврат (балл, полное имя): полное
     имя нужно для тай-брейка сортировки."""
-    first = _contact_norm(c.get('first_name'))
-    last = _contact_norm(c.get('last_name'))
-    uname = _contact_norm(c.get('username')).lstrip('@')
+    first = _contact_norm(contact.get('first_name'))
+    last = _contact_norm(contact.get('last_name'))
+    uname = _contact_norm(contact.get('username')).lstrip('@')
     full = f'{first} {last}'.strip()
-    phone = ''.join(ch for ch in str(c.get('phone') or '')
+    phone = ''.join(ch for ch in str(contact.get('phone') or '')
                     if ch.isdigit())
-    cid = str(c.get('id') or '')
+    cid = str(contact.get('id') or '')
     q_digits = ''.join(ch for ch in q if ch.isdigit())
     score = 0
     for t in tokens:
@@ -177,14 +177,14 @@ def _rank_contacts(contacts, query, limit):
         return []
     tokens = q.split()
     scored = []
-    for c in contacts or []:
-        score, full = _contact_score(c, tokens, q)
+    for contact in contacts or []:
+        score, full = _contact_score(contact, tokens, q)
         if score > 0:
-            scored.append((score, full, c))
+            scored.append((score, full, contact))
     scored.sort(key=lambda e: (-e[0], len(e[1]), e[1]))
     out = []
-    for score, _full, c in scored[:max(1, int(limit or 0))]:
-        item = dict(c)
+    for score, _full, contact in scored[:max(1, int(limit or 0))]:
+        item = dict(contact)
         item['score'] = score
         out.append(item)
     return out
@@ -352,46 +352,46 @@ def _fmt_uptime(sec):
     sec = max(0, int(sec))
     days, rem = divmod(sec, 86400)
     h, rem = divmod(rem, 3600)
-    minutes, s = divmod(rem, 60)
+    minutes, seconds = divmod(rem, 60)
     if days:
         return f'{days}д {h}ч'
     if h:
         return f'{h}ч {minutes}м'
-    return f'{minutes}м {s}с'
+    return f'{minutes}м {seconds}с'
 
 
 def _fmt_1dec(x):
     """Один знак после запятой, нулевой хвост скрыт (п198, решение
     владельца 2026-12-30): 1.0 → '1', 1.4 → '1.4', 10.0 → '10'."""
-    s = f'{x:.1f}'
-    return s[:-2] if s.endswith('.0') else s
+    text = f'{x:.1f}'
+    return text[:-2] if text.endswith('.0') else text
 
 
-def _fmt_tokens(n):
+def _fmt_tokens(count):
     """Человекочитаемое число токенов для /status (п197/п198, решение
     владельца 2026-12-30): < 1000 — как есть; 1000–10000 — X.YK (один
     знак, нулевой хвост скрыт: 1000 → 1K); > 10000 — целое K
     (округление); ≥ 1000000 — ярус M зеркально K (1000000–10000000 —
     X.YM, > 10000000 — целое M). Примеры: 200 · 1400 → 1.4K ·
     1000000 → 1M · 1387121 → 1.4M · 256000 → 256K."""
-    if n < 1000:
-        return str(n)
-    if n >= 1000000:
-        if n > 10000000:
-            return f'{n / 1000000:.0f}M'
-        return _fmt_1dec(n / 1000000) + 'M'
-    if n > 10000:
-        return f'{n / 1000:.0f}K'
-    return _fmt_1dec(n / 1000) + 'K'
+    if count < 1000:
+        return str(count)
+    if count >= 1000000:
+        if count > 10000000:
+            return f'{count / 1000000:.0f}M'
+        return _fmt_1dec(count / 1000000) + 'M'
+    if count > 10000:
+        return f'{count / 1000:.0f}K'
+    return _fmt_1dec(count / 1000) + 'K'
 
 
-def _msg_plural(n):
-    """Форма слова «сообщение» для числа n (ru): 1 — «сообщение»,
+def _msg_plural(count):
+    """Форма слова «сообщение» для числа count (ru): 1 — «сообщение»,
     2-4 — «сообщения», 5+ — «сообщений» (заголовок пачки склеенных
     сообщений — решение владельца 2026-12-22)."""
-    if n % 10 == 1 and n % 100 != 11:
+    if count % 10 == 1 and count % 100 != 11:
         return 'сообщение'
-    if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14):
+    if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14):
         return 'сообщения'
     return 'сообщений'
 
@@ -474,9 +474,9 @@ def _looks_like_caption_error(e):
     edited», «message is not a text message») — такие сообщения
     правятся как подпись (caption).
     """
-    s = str(getattr(e, 'description', None) or e).lower()
-    return ('no text in the message' in s or "can't be edited" in s
-            or 'cannot be edited' in s or 'not a text' in s)
+    text = str(getattr(e, 'description', None) or e).lower()
+    return ('no text in the message' in text or "can't be edited" in text
+            or 'cannot be edited' in text or 'not a text' in text)
 
 
 def _bot_cannot(e):

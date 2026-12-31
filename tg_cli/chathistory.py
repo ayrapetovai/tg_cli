@@ -59,12 +59,12 @@ _log = get_logger()
 SEARCH_LIMIT_CAP = 200
 
 
-def _casefold(s):
+def _casefold(value):
     """Регистронезависимое сравнение для SQLite: LOWER()/LIKE у
     stdlib-SQLite ASCII-only, кириллицу не нижний регистр — поэтому
     поиск гоняет record и запрос через casefold (Unicode) и сверяет
     LIKE'ом. Не-строки (None) — как есть."""
-    return s.casefold() if isinstance(s, str) else s
+    return value.casefold() if isinstance(value, str) else value
 
 
 # Значимые поля записи для regex-поиска (LLM-ревью #1081/#1082:
@@ -310,19 +310,19 @@ def _regex_match(record_json, pattern):
         return 0
     rx = _regex_compile(pattern)
     for key in REGEX_FIELDS:
-        v = rec.get(key)
-        if isinstance(v, str) and rx.search(v):
+        value = rec.get(key)
+        if isinstance(value, str) and rx.search(value):
             return 1
     return 0
 
 
-def to_int(v):
+def to_int(value):
     """Значение → целое; None/мусор — None. Общий между модулями:
     _reply_to_col (поля записей) и аргументы chat_history (agentd_ops)."""
-    if v is None:
+    if value is None:
         return None
     try:
-        return int(v)
+        return int(value)
     except (TypeError, ValueError):
         return None
 
@@ -392,7 +392,7 @@ def _stats_aggregate(rows, by_day):
         g['count'] += 1
         g['chars'] += len(text)
         g['words'] += len(text.split())
-    return [{'key': k, **v} for k, v in groups.items()]
+    return [{'key': k, **value} for k, value in groups.items()]
 
 
 class SearchFilter:
@@ -622,9 +622,9 @@ class ChatHistoryStore(CleanupMixin):
             where.append('chat_id = ?')
             args.append(str(filt.chat))
         if filt.author is not None and str(filt.author).strip() != '':
-            v = str(filt.author).strip()
+            author = str(filt.author).strip()
             where.append('(nolower(author) = nolower(?) OR author_id = ?)')
-            args.extend([v, v])
+            args.extend([author, author])
         _append_cast_filter(where, args, filt.since, 'date >= ?', float)
         _append_cast_filter(where, args, filt.until, 'date <= ?', float)
         _append_cast_filter(where, args, extra.reply_to, 'reply_to = ?', int)
@@ -881,8 +881,8 @@ class ChatHistoryStore(CleanupMixin):
         rows = conn.execute(
             'SELECT id, length(CAST(record AS BLOB)) '
             'FROM chat_history ORDER BY id ASC').fetchall()
-        n = trim_plan(rows, self._max_bytes)
-        if n:
+        count = trim_plan(rows, self._max_bytes)
+        if count:
             conn.executemany('DELETE FROM chat_history WHERE id = ?',
-                             [(r[0],) for r in rows[:n]])
-        return n
+                             [(r[0],) for r in rows[:count]])
+        return count

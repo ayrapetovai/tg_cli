@@ -70,12 +70,12 @@ def _reply_fragment(rt):
     return frag
 
 
-def _id_str(v):
+def _id_str(value):
     """Идентификатор → строка (решение владельца 2026-12-19: все ID —
     чатов/групп/авторов — строковые значения; Telegram присылает
     числа — приведение один раз на границе, при создании записи).
     None остаётся None (анонимные реакции и т.п.)."""
-    return str(v) if v is not None else None
+    return str(value) if value is not None else None
 
 
 def _agent_callback(cq):
@@ -160,28 +160,28 @@ def _forward_author(msg):
     if isinstance(fo, dict):
         t = fo.get('type')
         if t == 'user':
-            s = fo.get('sender_user') or {}
-            return (_sender_name(s)
-                    or (str(s['id']) if s.get('id') is not None
+            author = fo.get('sender_user') or {}
+            return (_sender_name(author)
+                    or (str(author['id']) if author.get('id') is not None
                         else None))
         if t == 'chat':
-            c = fo.get('sender_chat') or {}
-            return (c.get('title') or c.get('first_name')
-                    or c.get('username'))
+            author = fo.get('sender_chat') or {}
+            return (author.get('title') or author.get('first_name')
+                    or author.get('username'))
         # hidden_user / неизвестный тип: объект скрыт, но имя Bot API
         # мог отдать в forward_sender_name (живой кейс 2026-12-22:
         # пересылка из Избранного — hidden_user + sender_user_name;
         # официальный клиент показывает «Переслано от <имя>»)
         name = msg.get('forward_sender_name')
         return str(name) if name else None
-    s = msg.get('forward_from')
-    if isinstance(s, dict):
-        return (_sender_name(s)
-                or (str(s['id']) if s.get('id') is not None else None))
-    c = msg.get('forward_from_chat')
-    if isinstance(c, dict):
-        return (c.get('title') or c.get('first_name')
-                or c.get('username'))
+    author = msg.get('forward_from')
+    if isinstance(author, dict):
+        return (_sender_name(author)
+                or (str(author['id']) if author.get('id') is not None else None))
+    author = msg.get('forward_from_chat')
+    if isinstance(author, dict):
+        return (author.get('title') or author.get('first_name')
+                or author.get('username'))
     name = msg.get('forward_sender_name')
     return str(name) if name else None
 
@@ -204,14 +204,14 @@ def _agent_media(msg):
     else:
         for key in ('document', 'video', 'video_note', 'voice', 'audio',
                     'animation', 'sticker'):
-            v = msg.get(key)
-            if isinstance(v, dict):
+            value = msg.get(key)
+            if isinstance(value, dict):
                 media = key
-                file_id = v.get('file_id')
-                file_name = v.get('file_name')
+                file_id = value.get('file_id')
+                file_name = value.get('file_name')
                 if key == 'sticker':
-                    sticker_anim = bool(v.get('is_animated'))
-                    sticker_vid = bool(v.get('is_video'))
+                    sticker_anim = bool(value.get('is_animated'))
+                    sticker_vid = bool(value.get('is_video'))
                 break
     return media, file_name, file_id, sticker_anim, sticker_vid
 
@@ -237,9 +237,9 @@ def _agent_forward_fields(msg, update):
             update['forward_date'] = msg['forward_date']
         fo = msg.get('forward_origin')
         if isinstance(fo, dict) and fo.get('type') == 'channel':
-            c = fo.get('chat') or {}
-            if c.get('id') is not None:
-                update['forward_chat'] = _id_str(c['id'])
+            chat = fo.get('chat') or {}
+            if chat.get('id') is not None:
+                update['forward_chat'] = _id_str(chat['id'])
             if fo.get('message_id') is not None:
                 update['forward_mid'] = fo['message_id']
 
@@ -346,10 +346,10 @@ def _agent_msg(u, allow_out=False):
 
 def _svc_base(cid, title):
     """Основа строки служебного лога: чат + имя (если есть)."""
-    s = f'служебное: чат={cid}'
+    line = f'служебное: чат={cid}'
     if title:
-        s += f' имя={title!r}'
-    return s
+        line += f' имя={title!r}'
+    return line
 
 
 def _service_message(msg):

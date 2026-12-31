@@ -88,9 +88,9 @@ class MemoryStore:
 
     def purge(self):
         """Удалить все записи (uninstall): сколько удалено."""
-        n = len(self._data)
+        count = len(self._data)
         self._data.clear()
-        return n
+        return count
 
 
 class KeyringStore:
@@ -164,14 +164,14 @@ class KeyringStore:
         перечислять записи сервиса, незнакомые поля (будущие версии)
         остаются. Возвращает число удалённых записей."""
         mod = self._mod()   # SecretError, если пакета нет — на отчёт
-        n = 0
+        count = 0
         for name in FIELD_NAMES:
             try:
                 mod.delete_password(self.service, name)
-                n += 1
+                count += 1
             except Exception:
                 pass        # записи нет — норма
-        return n
+        return count
 
 
 # Кеш на процесс: все Config одного процесса видят одно хранилище

@@ -87,36 +87,36 @@ def user_to_dict(u):
     }
 
 
-def chat_to_dict(c):
+def chat_to_dict(chat):
     """chat_to_dict: Telethon-чат → dict в стиле Bot API."""
     _, _, _, types, _ = _telethon()
-    info = {'id': int(c.id)}
-    if isinstance(c, types.User):
-        info.update(type='private', first_name=c.first_name or '',
-                    last_name=c.last_name or '', username=c.username or '')
-    elif isinstance(c, types.Channel):
-        info.update(type='supergroup' if c.megagroup else 'channel',
-                    title=c.title or '')
-        if c.username:
-            info['username'] = c.username
-    elif isinstance(c, types.Chat):
-        info.update(type='group', title=c.title or '')
+    info = {'id': int(chat.id)}
+    if isinstance(chat, types.User):
+        info.update(type='private', first_name=chat.first_name or '',
+                    last_name=chat.last_name or '', username=chat.username or '')
+    elif isinstance(chat, types.Channel):
+        info.update(type='supergroup' if chat.megagroup else 'channel',
+                    title=chat.title or '')
+        if chat.username:
+            info['username'] = chat.username
+    elif isinstance(chat, types.Chat):
+        info.update(type='group', title=chat.title or '')
     else:  # ChatForbidden и прочее
-        info.update(type='unknown', title=getattr(c, 'title', None)
-                    or getattr(c, 'first_name', '') or '')
+        info.update(type='unknown', title=getattr(chat, 'title', None)
+                    or getattr(chat, 'first_name', '') or '')
     # п162 (решение владельца): признак фото — photo есть у User
     # (UserProfilePhoto), Channel и Chat (ChatPhoto); пустые варианты
     # (Empty-классы без photo_id) и None — без признака. Описание
     # (about) НЕ здесь: в базовых сущностях User/Channel/Chat поля
     # about нет (TL-схема) — отдельный запрос UserApi.get_chat_about.
-    photo = getattr(c, 'photo', None)
+    photo = getattr(chat, 'photo', None)
     if getattr(photo, 'photo_id', None):
         info['has_photo'] = True
     # п166: число участников — participants_count есть у Channel и
     # Chat (доп. запроса не нужно); у User/ChatForbidden поля нет —
     # ключа не будет (как member_count у Bot API getChat: только
     # супергруппы/каналы/группы)
-    pc = getattr(c, 'participants_count', None)
+    pc = getattr(chat, 'participants_count', None)
     if pc:
         info['member_count'] = pc
     return info
@@ -245,13 +245,13 @@ def _fwd_header_result(orig):
       поля None, честная пометка у вызывающего."""
     detail = {}
     for name in _FWD_HEADER_FIELDS:
-        v = getattr(orig, name, None)
-        if v is None:
+        value = getattr(orig, name, None)
+        if value is None:
             continue
         if name in _FWD_PEER_FIELDS:
-            detail[name] = f'{_fwd_peer_id(v)} ({type(v).__name__})'
+            detail[name] = f'{_fwd_peer_id(value)} ({type(value).__name__})'
         else:
-            detail[name] = str(v)
+            detail[name] = str(value)
     chat_out = mid_out = None
     sfp = getattr(orig, 'saved_from_peer', None)
     sfm = getattr(orig, 'saved_from_msg_id', None)

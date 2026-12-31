@@ -79,7 +79,7 @@ _SYNCHRONIZE = 0x00100000  # единственный бит, который н�
 
 def _sid(revision, authority, *subauthors):
     """Собрать байты SID для сравнения с ACE (identifier authority — 6 байт)."""
-    subs = b''.join(struct.pack('<I', s) for s in subauthors)
+    subs = b''.join(struct.pack('<I', subauth) for subauth in subauthors)
     return (bytes([revision, len(subauthors)])
             + authority.to_bytes(6, 'big') + subs)
 

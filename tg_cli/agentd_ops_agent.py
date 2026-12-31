@@ -316,7 +316,7 @@ class OpsAgentMixin:
                                 'error': 'операция — JSON-объект'})
                 continue
             name = str(o.get('op') or '')
-            params = {k: v for k, v in o.items() if k != 'op'}
+            params = {k: value for k, value in o.items() if k != 'op'}
             fn = getattr(self, 'op_' + name, None) if name in BATCH_OPS \
                 else None
             if fn is None:

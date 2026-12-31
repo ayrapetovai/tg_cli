@@ -83,9 +83,9 @@ def _json_safe(value):
         raise ValueError('bytes — вне JSON-конвенции сериализации '
                          '(метод: результат не JSON-нативен)')
     if isinstance(value, dict):
-        return {k: _json_safe(v) for k, v in value.items()}
+        return {k: _json_safe(item) for k, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_json_safe(v) for v in value]
+        return [_json_safe(item) for item in value]
     return value
 
 
