@@ -108,7 +108,7 @@ class SessionStore(CleanupMixin):
         # перестроения таблицы); строки до миграции получают DEFAULT
         # 'user' (как и раньше — роль не персистилась), с первого
         # хода роль сохраняется
-        cols = {r[1] for r in conn.execute('PRAGMA table_info(sessions)')}
+        cols = {row[1] for row in conn.execute('PRAGMA table_info(sessions)')}
         if 'role' not in cols:
             conn.execute(
                 "ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL "
@@ -267,11 +267,11 @@ class SessionStore(CleanupMixin):
             rows = conn.execute(
                 'SELECT chat_id FROM sessions '
                 'WHERE updated_at < ?', (cutoff,)).fetchall()
-            deleted.extend(r[0] for r in rows)
+            deleted.extend(row[0] for row in rows)
             if rows:
                 conn.executemany(
                     'DELETE FROM sessions WHERE chat_id = ?',
-                    [(r[0],) for r in rows])
+                    [(row[0],) for row in rows])
         if self._max_bytes > 0:
             deleted.extend(self._trim_to_limit(conn))
         commit_vacuum(conn, deleted)
@@ -292,7 +292,7 @@ class SessionStore(CleanupMixin):
             'SELECT chat_id, length(CAST(history AS BLOB)) '
             'FROM sessions ORDER BY updated_at ASC').fetchall()
         count = trim_plan(rows, self._max_bytes)
-        deleted = [r[0] for r in rows[:count]]
+        deleted = [row[0] for row in rows[:count]]
         if deleted:
             conn.executemany('DELETE FROM sessions WHERE chat_id = ?',
                              [(cid,) for cid in deleted])

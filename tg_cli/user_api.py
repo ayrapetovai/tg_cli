@@ -170,8 +170,8 @@ class UserApi(UserApiMessagesMixin, UserApiMediaMixin,
         try:
             base = Path(self._cfg.session_path)
             security.harden_dir(base.parent)
-            for p in base.parent.glob(base.name + '*'):
-                security.harden_file(p)
+            for entry in base.parent.glob(base.name + '*'):
+                security.harden_file(entry)
         except OSError:
             pass
 

@@ -70,9 +70,9 @@ class OpsAgentMixin:
                    'fails': self._counters.fails, 'last_error': self._counters.last_error,
                    'dropped': self._inbox.dropped,
                    'harness_dropped': self._inbox.harness_dropped,
-                   'queued': sum(1 for r in self._run.queue if not r.get('error')),
-                   'queued_failed': sum(1 for r in self._run.queue
-                                        if r.get('error'))}
+                   'queued': sum(1 for rec in self._run.queue if not rec.get('error')),
+                   'queued_failed': sum(1 for rec in self._run.queue
+                                        if rec.get('error'))}
             if self._run.filt_allow:
                 out['allow'] = sorted(self._run.filt_allow)
             if self._store.scheduler is not None:
@@ -119,8 +119,8 @@ class OpsAgentMixin:
                     'last_error': self._counters.last_error,
                     'inbox_count': len(self._inbox.inbox),
                     'inbox_bytes': self._inbox.inbox_bytes,
-                    'queued': sum(1 for r in self._run.queue
-                                  if not r.get('error'))}
+                    'queued': sum(1 for rec in self._run.queue
+                                  if not rec.get('error'))}
         try:
             me = self.api.get_me() or {}
             snap['token'] = {'ok': True, 'username': me.get('username'),
@@ -275,23 +275,23 @@ class OpsAgentMixin:
             inbox = list(self._inbox.inbox)
         total = 0
         matches = []
-        for r in inbox:
+        for rec in inbox:
             # п45: сравнение через str (как op_wait/op_sent) — строковый
             # chat/author из batch/сокет-клиента не даёт молчий ноль
-            if chat is not None and str(r.get('chat_id')) != str(chat):
+            if chat is not None and str(rec.get('chat_id')) != str(chat):
                 continue
-            if author is not None and (str(r.get('author_id'))
+            if author is not None and (str(rec.get('author_id'))
                                        != str(author)):
                 continue
-            if q not in (r.get('text') or '').lower():
+            if q not in (rec.get('text') or '').lower():
                 continue
             total += 1
             if len(matches) < limit:
-                matches.append({'message_id': r.get('message_id'),
-                                'chat_id': r.get('chat_id'),
-                                'date': r.get('date'),
-                                'author': r.get('author'),
-                                'text': (r.get('text') or '')[:120]})
+                matches.append({'message_id': rec.get('message_id'),
+                                'chat_id': rec.get('chat_id'),
+                                'date': rec.get('date'),
+                                'author': rec.get('author'),
+                                'text': (rec.get('text') or '')[:120]})
         return {'count': len(matches), 'total': total,
                 'matches': matches}
 
@@ -325,16 +325,16 @@ class OpsAgentMixin:
                                     f'операция недоступна в batch: {name}'})
                 continue
             try:
-                r = dict(fn(params))
-                r.setdefault('ok', True)
+                result = dict(fn(params))
+                result.setdefault('ok', True)
             except CommandError as e:
-                r = {'ok': False, 'error': str(e)}
+                result = {'ok': False, 'error': str(e)}
             except TelegramError as e:
-                r = {'ok': False, 'error': str(e)}
+                result = {'ok': False, 'error': str(e)}
             except Exception as e:   # сбой операции не роняет пачку
-                r = {'ok': False, 'error': f'{type(e).__name__}: {e}'}
-            r['op'] = name
-            results.append(r)
+                result = {'ok': False, 'error': f'{type(e).__name__}: {e}'}
+            result['op'] = name
+            results.append(result)
         return {'count': len(results), 'results': results}
 
     def op_poll(self, req):
@@ -492,7 +492,7 @@ class OpsAgentMixin:
             'pin',
             lambda: self.api.pin_chat_message(chat, mid,
                                               silent=bool(req.get('silent'))),
-            lambda u: u.pin_chat_message(chat, mid),
+            lambda client: client.pin_chat_message(chat, mid),
             chat=chat)
         return {'chat_id': chat, 'message_id': mid, 'account': account}
 
@@ -526,7 +526,7 @@ class OpsAgentMixin:
         _, account = self._bot_else_user(
             'unpin',
             lambda: self.api.unpin_chat_message(chat, mid),
-            lambda u: u.unpin_chat_message(chat, mid),
+            lambda client: client.unpin_chat_message(chat, mid),
             chat=chat)
         return {'chat_id': chat, 'message_id': mid, 'account': account}
 

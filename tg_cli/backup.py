@@ -99,9 +99,9 @@ def _log_rotations(d):
     """Ротации logs.jsonl.N, присутствующие на диске (N — цифры)."""
     out = []
     try:
-        for p in sorted(d.iterdir()):
-            if p.is_file() and _ROT_RE.match(p.name):
-                out.append((p.name, p))
+        for path in sorted(d.iterdir()):
+            if path.is_file() and _ROT_RE.match(path.name):
+                out.append((path.name, path))
     except OSError:
         pass
     return out
@@ -132,18 +132,18 @@ def _scalar_backup_files(cfg, td):
     прочие — как есть. Возврат (files, skipped)."""
     files = []
     skipped = []
-    for arc, p in _scalar_files(cfg):
-        if not p.is_file():
+    for arc, path in _scalar_files(cfg):
+        if not path.is_file():
             continue
         # Роль в архиве решает, а не basename: кастомный путь
         # harness.session — всё равно SQLite-роль
         if arc in _SQLITE_NAMES:
             try:
-                files.append((arc, _sqlite_copy(p, Path(td))))
+                files.append((arc, _sqlite_copy(path, Path(td))))
             except (sqlite3.Error, OSError) as e:
                 skipped.append({'file': arc, 'reason': str(e)})
         else:
-            files.append((arc, p))
+            files.append((arc, path))
     return files, skipped
 
 
@@ -154,12 +154,12 @@ def _snapshot_backup_files(d):
     snap = d / _SNAP_DIR
     if not snap.is_dir():
         return files
-    for p in sorted(snap.rglob('*')):
-        if not p.is_file():
+    for path in sorted(snap.rglob('*')):
+        if not path.is_file():
             continue
-        rel = p.relative_to(snap).as_posix()
+        rel = path.relative_to(snap).as_posix()
         try:
-            files.append((f'{_SNAP_DIR}/{rel}', p))
+            files.append((f'{_SNAP_DIR}/{rel}', path))
         except ValueError:      # теоретически: вне snap
             continue
     return files
@@ -196,9 +196,9 @@ def backup_data(cfg, dest):
             files.extend(_log_rotations(d))
             files.extend(_snapshot_backup_files(d))
             with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zf:
-                for arc, p in files:
+                for arc, path in files:
                     try:
-                        zf.write(p, arc)
+                        zf.write(path, arc)
                     except OSError as e:
                         # best effort: файл пропал между обходом и
                         # записью (чистка снимков) — пропускаем
@@ -251,10 +251,10 @@ def _target_path(cfg, d, name):
         attr = ('harness_session_path' if name == 'harness.session'
                 else 'harness_chat_history_path')
         try:
-            p = getattr(cfg, attr)
+            path = getattr(cfg, attr)
         except Exception:
-            p = None
-        return Path(p) if p else d / name
+            path = None
+        return Path(path) if path else d / name
     if name == 'logs.jsonl' or _ROT_RE.match(name):
         return d / name
     if name in ('mcp-config.jsonc', 'harness.mcp.json'):

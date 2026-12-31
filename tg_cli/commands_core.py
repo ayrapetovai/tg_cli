@@ -286,7 +286,7 @@ def tokenize(line):
         if os.name == 'nt':
             # posix=False сохраняет обратные слеши в путях C:\...
             tokens = shlex.split(line, posix=False)
-            return [_strip_quotes(t) for t in tokens if t and t.strip()]
+            return [_strip_quotes(token) for token in tokens if token and token.strip()]
         return shlex.split(line)
     except ValueError:
         return line.split()
@@ -297,7 +297,7 @@ def all_command_names():
     """Все имена команд и алиасы (в нижнем регистре, отсортированы)."""
     names = set(registry.commands)
     for cmd in registry.commands.values():
-        names.update(a.lower() for a in cmd.aliases)
+        names.update(alias.lower() for alias in cmd.aliases)
     return sorted(names)
 
 
@@ -340,11 +340,11 @@ def chat_completions(chats, prefix):
     в названии уже заменены на '_') или с началом chat_id. Пустой префикс —
     все знакомые чаты; при нескольких совпадениях показываются кандидаты.
     """
-    p = prefix.lstrip('"\'').lower()
+    prefix = prefix.lstrip('"\'').lower()
     out = []
     for cid, title in (chats or {}).items():
         disp = _chat_display_name(title, cid)
-        if disp.lower().startswith(p) or str(cid).startswith(p):
+        if disp.lower().startswith(prefix) or str(cid).startswith(prefix):
             out.append(f'{disp}/{cid}')
     return sorted(out)
 
@@ -392,11 +392,11 @@ def file_completions(files, prefix):
     учёта регистра; пробелы -> '_') или с началом file_id. Пустой префикс —
     все знакомые файлы; при нескольких совпадениях показываются кандидаты.
     """
-    p = prefix.lstrip('"\'').lower()
+    prefix = prefix.lstrip('"\'').lower()
     out = []
     for fid, hint in (files or {}).items():
         disp = _file_display_name(hint, fid)
-        if disp.lower().startswith(p) or str(fid).lower().startswith(p):
+        if disp.lower().startswith(prefix) or str(fid).lower().startswith(prefix):
             out.append(f'{disp}/{fid}')
     return sorted(out)
 

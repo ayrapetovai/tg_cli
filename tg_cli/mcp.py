@@ -169,9 +169,9 @@ class McpClient:
         proc = self._conn.proc
         for target, label in ((self._read_stdout, 'out'),
                               (self._read_stderr, 'err')):
-            t = threading.Thread(target=target, args=(proc,),
-                                 daemon=True, name=f'mcp-{self.name}-{label}')
-            t.start()
+            thread = threading.Thread(target=target, args=(proc,),
+                                      daemon=True, name=f'mcp-{self.name}-{label}')
+            thread.start()
         try:
             self._handshake()
             self._list_tools()
@@ -265,7 +265,7 @@ class McpClient:
                         f'mcp {self.name}: tools/list — неожиданный ответ')
                 batch = result.get('tools')
                 if isinstance(batch, list):
-                    tools.extend(t for t in batch if isinstance(t, dict))
+                    tools.extend(tool for tool in batch if isinstance(tool, dict))
                 cursor = result.get('nextCursor')
                 if not cursor:
                     break
@@ -460,10 +460,10 @@ def result_text(result):
     texts = []
     nontext = False
     if isinstance(blocks, list):
-        for b in blocks:
-            if (isinstance(b, dict) and b.get('type') == 'text'
-                    and isinstance(b.get('text'), str)):
-                texts.append(b['text'])
+        for block in blocks:
+            if (isinstance(block, dict) and block.get('type') == 'text'
+                    and isinstance(block.get('text'), str)):
+                texts.append(block['text'])
             else:
                 nontext = True
     else:
@@ -561,10 +561,10 @@ class McpManager:
             with self._reg.lock:
                 self._reg.states[name] = {'status': 'connecting', 'tools': 0,
                                       'attempts': 0, 'error': None}
-            t = threading.Thread(target=self._supervise, args=(name,),
-                                 daemon=True, name=f'mcp-{name}-sup')
-            self._conc.threads[name] = t
-            t.start()
+            thread = threading.Thread(target=self._supervise, args=(name,),
+                                      daemon=True, name=f'mcp-{name}-sup')
+            self._conc.threads[name] = thread
+            thread.start()
         self._sync()
 
     def stop_all(self):
@@ -572,10 +572,10 @@ class McpManager:
         сироты при дренаже; паттерн — как у shell-инструмента).
         Супервайзеры гасятся ПЕРВЫМИ: убитый сервер не восстёт."""
         self._conc.stop.set()
-        for t in self._conc.threads.values():
+        for thread in self._conc.threads.values():
             # супервайзер может висеть на handshake (до 10 с) —
             # даём ему дойти до проверки _stop и добить своего ребёнка
-            t.join(timeout=HANDSHAKE_TIMEOUT + STOP_GRACE)
+            thread.join(timeout=HANDSHAKE_TIMEOUT + STOP_GRACE)
         self._conc.threads.clear()
         with self._reg.lock:
             clients = list(self._reg.clients.values())
@@ -893,9 +893,9 @@ class McpManager:
             if not (isinstance(ts, (int, float)) and ts >= cutoff
                     and isinstance(tools, list)):
                 continue
-            tools = [t for t in tools if isinstance(t, dict)
-                     and isinstance(t.get('name'), str)
-                     and t['name'].strip()]
+            tools = [tool for tool in tools if isinstance(tool, dict)
+                     and isinstance(tool.get('name'), str)
+                     and tool['name'].strip()]
             if tools:
                 out[str(name)] = tools
         self._reg.retained = out

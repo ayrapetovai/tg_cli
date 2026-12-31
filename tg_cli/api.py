@@ -772,8 +772,8 @@ class MockApi(TelegramApi):
                 'chat': {'id': cid, 'type': 'private',
                          'first_name': f'Чат {cid}'},
                 'poll': {'question': params.get('question'),
-                         'options': [{'text': t, 'vote_count': 0}
-                                     for t in texts],
+                         'options': [{'text': text, 'vote_count': 0}
+                                     for text in texts],
                          'total_voter_count': 0,
                          'is_anonymous': True,
                          'type': params.get('type') or 'regular'}}

@@ -121,11 +121,11 @@ class SnapshotStore:
         нового файла (его ещё нет) — тоже None: откат = удаление,
         отдельного артефакта не нужно."""
         self._load()
-        p = Path(abs_path)
-        if not p.is_file():
+        path = Path(abs_path)
+        if not path.is_file():
             return None
         try:
-            size = p.stat().st_size
+            size = path.stat().st_size
         except OSError:
             return None
         if self.max_bytes is None or size > self.max_bytes:
@@ -133,13 +133,13 @@ class SnapshotStore:
         snap_id = uuid.uuid4().hex
         try:
             self.root.mkdir(parents=True, exist_ok=True)
-            with open(p, 'rb') as src, open(self._snap_path(snap_id),
-                                            'wb') as dst:
+            with open(path, 'rb') as src, open(self._snap_path(snap_id),
+                                               'wb') as dst:
                 dst.write(src.read())
         except OSError:
             return None
         key = self.key(abs_path)
-        entry = {'id': snap_id, 'name': os.path.basename(str(p)),
+        entry = {'id': snap_id, 'name': os.path.basename(str(path)),
                  'time': time.time(), 'size': size}
         entries = self._index.setdefault(key, [])
         entries.append(entry)

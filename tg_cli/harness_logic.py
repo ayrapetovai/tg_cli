@@ -121,8 +121,8 @@ def _agents_md_read(path, max_bytes):
     if hit is not None and hit[0] == stamp:
         return hit[1]
     try:
-        with open(path, 'rb') as f:
-            data = f.read(max_bytes + 1)
+        with open(path, 'rb') as file:
+            data = file.read(max_bytes + 1)
     except OSError:
         return None
     if len(data) > max_bytes:
@@ -836,7 +836,7 @@ def _render_level(msg, level):
         return _clip(content, _TRANSCRIPT_CLIP) if role == 'user' else ''
     tc = msg.get('tool_calls')
     if tc:
-        names = ', '.join(str(t.get('name')) for t in tc if t)
+        names = ', '.join(str(tool.get('name')) for tool in tc if tool)
         content = (content + ' ' if content else '') + f'[tools: {names}]'
     return content
 
@@ -865,16 +865,16 @@ def _transcript_pick(renders, levels, budget):
     """Выбор уровней сжатия: старые обмены — первыми, самый свежий
     сжимается но НЕ выбрасывается; levels правится на месте. Возврат
     итогового total. Перенос дословный из _shrink_transcript."""
-    total = sum(_transcript_size(r[0]) for r in renders)
+    total = sum(_transcript_size(render[0]) for render in renders)
     newest = len(renders) - 1
     for lv in range(1, _TRANSCRIPT_LEVELS):
-        for i, r in enumerate(renders):
+        for i, render in enumerate(renders):
             if total <= budget:
                 break
-            if i == newest and not r[lv]:
+            if i == newest and not render[lv]:
                 continue      # самый свежий — сжать, но не выбросить
-            total += (_transcript_size(r[lv])
-                      - _transcript_size(r[levels[i]]))
+            total += (_transcript_size(render[lv])
+                      - _transcript_size(render[levels[i]]))
             levels[i] = lv
     return total
 
@@ -891,14 +891,14 @@ def _shrink_transcript(msgs, room):
     if not exchanges:
         return None
     renders = [[
-        '\n'.join(f"[{msg.get('role')}] {t}".rstrip()
-                  for msg in ex for t in [_render_level(msg, lv)] if t)
+        '\n'.join(f"[{msg.get('role')}] {text}".rstrip()
+                  for msg in ex for text in [_render_level(msg, lv)] if text)
         for lv in range(_TRANSCRIPT_LEVELS)]
         for ex in exchanges]
     # Пустые уже на уровне 0 обмены отбрасываются (opencode:
     # .filter((renders) => renders[0])) — в счётчик пропущенных и в
     # длину пометки не попадают
-    renders = [r for r in renders if r[0]]
+    renders = [render for render in renders if render[0]]
     if not renders:
         return None
 
@@ -915,8 +915,8 @@ def _shrink_transcript(msgs, room):
     omitted = sum(1 for i, lv in enumerate(levels) if not renders[i][lv])
     note = f'[{omitted} older exchanges omitted]\n\n' if omitted else ''
     text = note + '\n\n'.join(
-        t for t in (renders[i][levels[i]] for i in range(len(renders)))
-        if t)
+        text for text in (renders[i][levels[i]] for i in range(len(renders)))
+        if text)
     return [{'role': 'user', 'content': text}]
 
 

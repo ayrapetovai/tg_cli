@@ -612,7 +612,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
 
     # ---- обработка апдейтов (главный поток) ------------------------------------
 
-    def _log_service_event(self, u):
+    def _log_service_event(self, update):
         """п102 (решение владельца 2026-12-25): служебные события
         жизни чата → журнал (до фильтра _agent_msg: служебные
         сообщения без контента он отсеивает молча). В inbox и
@@ -620,7 +620,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         журнал; поток дальше идёт как прежде (у служебного
         апдейта _agent_msg — None). Перенос дословный из
         _process_updates."""
-        svc = _service_event(u)
+        svc = _service_event(update)
         if svc is not None:
             if svc[0] == 'warning':
                 self.log.warning(svc[1])
@@ -778,11 +778,11 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         """
         new = 0
         chats_sync = []   # п184: (chat_id, title) — батч в реестр
-        for u in ups:
-            self._counters.offset = u.get('update_id', self._counters.offset or 0) + 1
+        for raw in ups:
+            self._counters.offset = raw.get('update_id', self._counters.offset or 0) + 1
             new += 1
             with self.lock:
-                self._counters.raw_ring.append(u)   # сырой апдейт — в кольцо (tail)
+                self._counters.raw_ring.append(raw)   # сырой апдейт — в кольцо (tail)
                 # п185.5: long-pull op bot_events — разбудить ждущих
                 # REPL (общий буфер self.cond = Condition(self.lock):
                 # notify под тем же RLock — append сериализован с
@@ -790,12 +790,12 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 self.cond.notify_all()
             # п102: служебные события жизни чата → журнал
             # (_log_service_event, перенос дословный)
-            self._log_service_event(u)
-            if u.get('callback_query'):
+            self._log_service_event(raw)
+            if raw.get('callback_query'):
                 # нажатие кнопки отвечаем всегда (даже если чат
                 # отфильтрован сессией) — иначе «крутилка» вечная
-                _answer_cb(self.api, u['callback_query'])
-            update = _agent_msg(u)
+                _answer_cb(self.api, raw['callback_query'])
+            update = _agent_msg(raw)
             if update is None:
                 continue   # не сообщение или своё эхо
             # п184: демон-писатель реестра чатов — собираем чат

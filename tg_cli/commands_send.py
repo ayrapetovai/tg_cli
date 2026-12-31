@@ -236,8 +236,8 @@ def cmd_userphoto(ctx, args, ui):
                            '(в user-режиме фото чата — через Telethon)')
     uid = resolve_chat_ref(ctx.config, args[0])
     data = ctx.api.get_user_profile_photos(uid)
-    photos = [p for group in (data.get('photos') or [])
-              for p in group if isinstance(p, dict)]
+    photos = [photo for group in (data.get('photos') or [])
+              for photo in group if isinstance(photo, dict)]
     if not photos:
         ui.warn(f'Фото профиля не найдены (или чат не личный): {uid}')
         return
@@ -248,11 +248,11 @@ def cmd_userphoto(ctx, args, ui):
     except Exception:
         pass
     store = ctx.config.runtime
-    for p in photos:
-        if p.get('file_id'):
-            size = f" {p.get('width', '?')}x{p.get('height', '?')}"
+    for photo in photos:
+        if photo.get('file_id'):
+            size = f" {photo.get('width', '?')}x{photo.get('height', '?')}"
             store.remember_file(
-                p['file_id'], p.get('file_unique_id'),
+                photo['file_id'], photo.get('file_unique_id'),
                 (f'фото профиля {name}' if name
                  else 'фото профиля').strip() + size)
     ui.success(f'Фото профиля: {len(photos)} шт — id в реестре файлов '
@@ -309,8 +309,8 @@ def cmd_updates(ctx, args, ui):
         return
     _remember_chats(ctx, updates)
     _remember_files(ctx, updates)
-    for u in updates:
-        ui.print(ui.render_update(u))
+    for update in updates:
+        ui.print(ui.render_update(update))
     ui.dim(f'— всего: {len(updates)}')
 
 
@@ -362,12 +362,12 @@ def cmd_watch(ctx, args, ui):
                     ui.dim('(сеть молчит, продолжаю...)')
                     continue
                 raise
-            for u in updates:
-                ui.print(ui.render_update(u))
+            for update in updates:
+                ui.print(ui.render_update(update))
                 # п191: конвенция курсора — «последний обработанный id»
                 # (без +1: фильтр кольца строгий >, прямой Bot API путь
                 # конвертирует адаптер _direct); без id не двигаем
-                uid = u.get('update_id')
+                uid = update.get('update_id')
                 if uid is not None:
                     offset = uid
                 count += 1
@@ -387,19 +387,19 @@ def cmd_watch(ctx, args, ui):
         ctx.config.set_last_offset(offset)
 
 
-def _fmt_member(u):
+def _fmt_member(user):
     """Одна строка участника: имя, @username, отметка бота, id."""
-    name = _sender_name(u)
+    name = _sender_name(user)
     parts = []
-    if u.get('username'):
-        parts.append('@' + str(u['username']))
-    if u.get('is_bot'):
+    if user.get('username'):
+        parts.append('@' + str(user['username']))
+    if user.get('is_bot'):
         parts.append('бот')
     if name is None:
         # без имени id используется как имя — в скобках не дублируем
-        name = f'id {u.get("id", "?")}'
-    elif u.get('id') is not None:
-        parts.append(f'id {u["id"]}')
+        name = f'id {user.get("id", "?")}'
+    elif user.get('id') is not None:
+        parts.append(f'id {user["id"]}')
     return '  ' + name + (' (' + ', '.join(parts) + ')' if parts else '')
 
 
@@ -449,8 +449,8 @@ def _members_report(api, chat, limit, ui, buf):
             ui.dim(f'Список участников из Telegram не получен: {e}')
     if shown:
         ui.print(f'Участники (показаны до {limit}):')
-        for u in shown:
-            ui.print(_fmt_member(u))
+        for user in shown:
+            ui.print(_fmt_member(user))
         try:
             total = api.get_chat_member_count(chat)
         except TelegramError:
@@ -497,11 +497,11 @@ def default_download_dir():
     """
     for getter in (_downloads_from_registry, _downloads_from_xdg):
         try:
-            p = getter()
+            path = getter()
         except (OSError, ImportError, ValueError):
-            p = None
-        if p is not None and p.is_dir():
-            return p
+            path = None
+        if path is not None and path.is_dir():
+            return path
     fallback = Path.home() / 'Downloads'
     return fallback if fallback.is_dir() else Path.home()
 
@@ -553,7 +553,7 @@ def cmd_voice(ctx, args, ui):
         model = args[1] if len(args) > 1 else None
         try:
             res = voice_mod.setup(ctx.config, model,
-                                  notify=lambda t: ui.dim('   ' + t))
+                                  notify=lambda msg: ui.dim('   ' + msg))
         except voice_mod.VoiceError as e:
             raise CommandError(str(e)) from None
         ui.success(f'Распознавание готово: модель «{res["model"]}» '
@@ -628,7 +628,7 @@ def cmd_tts(ctx, args, ui):
         voice = args[1] if len(args) > 1 else None
         try:
             res = tts_mod.setup(ctx.config, voice,
-                                notify=lambda t: ui.dim('   ' + t))
+                                notify=lambda msg: ui.dim('   ' + msg))
         except tts_mod.TtsError as e:
             raise CommandError(str(e)) from None
         ui.success(f'Синтез речи готов: голос «{res["voice"]}» '

@@ -47,7 +47,7 @@ SECRET_FIELDS = (
     ('websearch_api_key', 'harness.websearch_api_key', 'ключ websearch'),
 )
 
-FIELD_NAMES = tuple(f[0] for f in SECRET_FIELDS)
+FIELD_NAMES = tuple(field[0] for field in SECRET_FIELDS)
 
 # Поля, вводимые видимым prompt'ом (идентификаторы, не пароли):
 # набор вслепую неудобон, значения не секреты уровня пароля.

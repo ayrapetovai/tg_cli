@@ -62,11 +62,11 @@ class UI:
                     ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
                 k32.SetConsoleMode.argtypes = [ctypes.c_void_p,
                                                ctypes.c_uint32]
-                h = k32.GetStdHandle(-11)   # STD_OUTPUT_HANDLE
+                handle = k32.GetStdHandle(-11)   # STD_OUTPUT_HANDLE
                 mode = ctypes.c_uint32()
                 # 0x0004 = ENABLE_VIRTUAL_TERMINAL_PROCESSING
-                if h and k32.GetConsoleMode(h, ctypes.byref(mode)):
-                    k32.SetConsoleMode(h, mode.value | 0x0004)
+                if handle and k32.GetConsoleMode(handle, ctypes.byref(mode)):
+                    k32.SetConsoleMode(handle, mode.value | 0x0004)
             except Exception:
                 pass
         if force_color is None:
@@ -136,13 +136,13 @@ class UI:
 
     def table(self, headers, rows, max_width=64):
         """Простая таблица с выравниванием по ширине."""
-        headers = [str(h) for h in headers]
+        headers = [str(header) for header in headers]
         rows = [[str(cell) for cell in row] for row in rows]
         if not headers:
             for row in rows:
                 self.print('  '.join(row).rstrip())
             return
-        widths = [len(h) for h in headers]
+        widths = [len(header) for header in headers]
         for row in rows:
             for i, cell in enumerate(row[:len(headers)]):
                 widths[i] = max(widths[i], min(len(cell), max_width))
@@ -271,8 +271,8 @@ class UI:
         if msg.get('forward_from') or msg.get('forward_origin') or msg.get('forward_sender_name'):
             result = '[пересланное сообщение]'
         elif 'new_chat_members' in msg:
-            names = ', '.join(u.get('first_name', '?')
-                              for u in msg['new_chat_members'])
+            names = ', '.join(user.get('first_name', '?')
+                              for user in msg['new_chat_members'])
             result = f'[сервис] пришли: {names}'
         elif 'left_chat_member' in msg:
             result = '[сервис] вышел: ' + (msg['left_chat_member'] or {}).get('first_name', '?')
@@ -283,18 +283,21 @@ class UI:
             result = '[' + (keys[0] if keys else 'пусто') + ']'
         return result
 
-    def render_user(self, u):
+    def render_user(self, user):
         """render_user: пользователь → строки для вывода."""
+        last = user.get('last_name')
+        full_name = (user.get('first_name') or '') + (
+            ' ' + last if last else '')
         lines = [
-            f'ID:       {u.get("id")}',
-            f'Имя:      {(u.get("first_name") or "") + (" " + u["last_name"] if u.get("last_name") else "")}'.rstrip(),
-            f'Username: @{u.get("username")}' if u.get('username') else 'Username: —',
-            f'Бот:      {"да" if u.get("is_bot") else "нет"}',
+            f'ID:       {user.get("id")}',
+            f'Имя:      {full_name}'.rstrip(),
+            f'Username: @{user.get("username")}' if user.get('username') else 'Username: —',
+            f'Бот:      {"да" if user.get("is_bot") else "нет"}',
         ]
         extras = []
-        if u.get('can_join_groups') is not None:
-            extras.append(f'в groups: {"да" if u["can_join_groups"] else "нет"}')
-        if u.get('supports_inline_queries'):
+        if user.get('can_join_groups') is not None:
+            extras.append(f'в groups: {"да" if user["can_join_groups"] else "нет"}')
+        if user.get('supports_inline_queries'):
             extras.append('inline-режим: да')
         if extras:
             lines.append('Особое:   ' + ', '.join(extras))
@@ -323,11 +326,11 @@ class UI:
             lines.append('Фото:      есть (file_id: ' + str(fid) + ')')
         return '\n'.join(lines)
 
-    def render_file(self, f):
+    def render_file(self, file):
         """render_file: файл → строки для вывода."""
         lines = [
-            f'File ID:   {f.get("file_id")}',
-            f'Размер:    {f.get("file_size", "?")} байт',
-            f'Путь:      {f.get("file_path", "?")}',
+            f'File ID:   {file.get("file_id")}',
+            f'Размер:    {file.get("file_size", "?")} байт',
+            f'Путь:      {file.get("file_path", "?")}',
         ]
         return '\n'.join(lines)

@@ -158,15 +158,15 @@ def install_dependencies():
     req = REPO_DIR / 'requirements.txt'
     cmd = [sys.executable, '-m', 'pip', 'install', '-r', str(req)]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, check=False,
-                           encoding='utf-8', errors='replace', timeout=600)
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False,
+                                encoding='utf-8', errors='replace', timeout=600)
     except (OSError, subprocess.SubprocessError) as e:
         return False, f'pip не запускается: {e}'
-    if r.returncode != 0:
-        tail = [ln for ln in (r.stderr or r.stdout or '').splitlines()
+    if result.returncode != 0:
+        tail = [ln for ln in (result.stderr or result.stdout or '').splitlines()
                 if ln.strip()]
         return False, (('pip: ' + tail[-1]) if tail
-                       else f'pip: код выхода {r.returncode}')
+                       else f'pip: код выхода {result.returncode}')
     return True, 'установлены (pip install -r requirements.txt)'
 
 
@@ -282,15 +282,15 @@ def _offer_harness(cfg):
                 print('    должно быть целым положительным числом —'
                       ' введи ещё раз')
                 ctx = input('  размер контекста админа, токенов: ')
-        h = cfg.data.get('harness')
-        if not isinstance(h, dict):      # битая секция — новая
-            h = {}
-            cfg.data['harness'] = h
-        h['enabled'] = True
-        h['base_url'] = url.strip() or HARNESS_DEFAULTS['base_url']
+        harness = cfg.data.get('harness')
+        if not isinstance(harness, dict):      # битая секция — новая
+            harness = {}
+            cfg.data['harness'] = harness
+        harness['enabled'] = True
+        harness['base_url'] = url.strip() or HARNESS_DEFAULTS['base_url']
         if mdl.strip():
-            h['model'] = mdl.strip()
-        h['context_tokens_admin'] = (
+            harness['model'] = mdl.strip()
+        harness['context_tokens_admin'] = (
             int(ctx.strip()) if ctx.strip()
             else HARNESS_DEFAULTS['context_tokens_admin'])
         cfg.save()
@@ -510,7 +510,7 @@ def _offer_owner_id(cfg_path, ctx):
     uid = str(me['id'])
     who = me.get('first_name') or ''
     uname = me.get('username') or ''
-    tail = ' '.join(p for p in (who, f'(@{uname})' if uname else '') if p)
+    tail = ' '.join(part for part in (who, f'(@{uname})' if uname else '') if part)
     print(f'  Твой ID: {uid}' + (f' ({tail})' if tail else ''))
     _ask_write_owner_id(cfg_path, uid)
 
@@ -593,8 +593,8 @@ def check_repo(repo_dir):
     missing = []
     for name, want_dir in (('main.py', False), ('tg_cli', True),
                            (TEMPLATE_NAME, False)):
-        p = repo_dir / name
-        if (p.is_dir() if want_dir else p.is_file()):
+        path = repo_dir / name
+        if (path.is_dir() if want_dir else path.is_file()):
             continue
         missing.append(name)
     return missing
@@ -603,9 +603,9 @@ def check_repo(repo_dir):
 def load_template(repo_dir):
     """Шаблон конфига из репозитория (JSONC — п122). ValueError/
     OSError — на мусоре."""
-    p = repo_dir / TEMPLATE_NAME
+    path = repo_dir / TEMPLATE_NAME
     try:
-        raw = jsonc.loads(p.read_text(encoding='utf-8-sig'))
+        raw = jsonc.loads(path.read_text(encoding='utf-8-sig'))
     except jsonc.JsoncError as e:
         raise ValueError(f'{TEMPLATE_NAME} — битый JSONC: {e}') from None
     if not isinstance(raw, dict):
@@ -691,8 +691,8 @@ def _install_create_config(config_dir, repo_dir, dry_run):
             with open(repo_dir / TEMPLATE_NAME, encoding='utf-8-sig',
                       newline='') as src:
                 tpl_text = src.read()
-            with open(tmp, 'w', encoding='utf-8', newline='') as f:
-                f.write(tpl_text)
+            with open(tmp, 'w', encoding='utf-8', newline='') as file:
+                file.write(tpl_text)
             security.harden_file(tmp)
             tmp.replace(cfg_path)
             security.harden_file(cfg_path)
@@ -860,13 +860,13 @@ def main(argv=None):
     # Стабильный UTF-8 вывод в консолях Windows (как в cli.main)
     """Точка входа установщика: install|uninstall и их опции."""
     console.force_utf8_streams()
-    p = argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(
         prog='installer.py',
         description='Установщик tg-cli: install и uninstall '
                     '(см. README «Установка и удаление»)')
-    p.add_argument('--version', action='version',
-                   version=f'tg-cli {__version__}')
-    sub = p.add_subparsers(dest='cmd')
+    parser.add_argument('--version', action='version',
+                        version=f'tg-cli {__version__}')
+    sub = parser.add_subparsers(dest='cmd')
     sub.required = True
     install_parser = sub.add_parser('install',
                                     help='проверить компоненты и скопировать шаблон')
@@ -888,7 +888,7 @@ def main(argv=None):
                                   help='без подтверждения')
     uninstall_parser.add_argument('--dry-run', action='store_true',
                                   help='только показать план, без изменений')
-    ns = p.parse_args(argv)
+    ns = parser.parse_args(argv)
     config_dir = Path(ns.config_dir) if ns.config_dir else DEFAULT_CONFIG_DIR
     if ns.cmd == 'install':
         return do_install(config_dir, dry_run=ns.dry_run,

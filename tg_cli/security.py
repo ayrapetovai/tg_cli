@@ -69,8 +69,8 @@ def _check_posix(path):
 
 
 def _fix_posix(path):
-    p = Path(path)
-    os.chmod(path, DIR_MODE if p.is_dir() else FILE_MODE)
+    path_obj = Path(path)
+    os.chmod(path, DIR_MODE if path_obj.is_dir() else FILE_MODE)
 
 
 # --- Windows: проверка DACL через ctypes ----------------------------------------
@@ -234,14 +234,14 @@ def _fix_windows(path):
     user = _current_user()
     if not user:
         raise RuntimeError('не удалось определить текущего пользователя')
-    p = str(path)
+    path_str = str(path)
     flags = '(OI)(CI)' if Path(path).is_dir() else ''
     # SYSTEM по SID — независимо от языка ОС («SYSTEM»/«СИСТЕМА»)
-    _run_icacls(['icacls', p, '/grant:r',
+    _run_icacls(['icacls', path_str, '/grant:r',
                  f'{user}:{flags}F', f'*S-1-5-18:{flags}F'])
-    _run_icacls(['icacls', p, '/inheritance:r'])
+    _run_icacls(['icacls', path_str, '/inheritance:r'])
     for sid in sorted(RISKY_SIDS):
-        _run_icacls(['icacls', p, '/remove', '*' + _sid_str(sid)],
+        _run_icacls(['icacls', path_str, '/remove', '*' + _sid_str(sid)],
                     required=False)
 
 
@@ -295,9 +295,9 @@ def create_private_dir(path):
     icacls (наследование снимается, права только владельцу и SYSTEM).
     Уже существующие каталоги не трогаются — их проверит аудит на старте.
     """
-    p = Path(path)
+    dir_path = Path(path)
     missing = []
-    q = p
+    q = dir_path
     while True:
         try:
             q.stat()
@@ -308,7 +308,7 @@ def create_private_dir(path):
             if parent == q:
                 break
             q = parent
-    p.mkdir(parents=True, exist_ok=True)
+    dir_path.mkdir(parents=True, exist_ok=True)
     for d in reversed(missing):  # сверху вниз
         if os.name == 'nt':
             try:
@@ -320,7 +320,7 @@ def create_private_dir(path):
                 d.chmod(DIR_MODE)
             except OSError:
                 pass
-    return p
+    return dir_path
 
 
 def harden_new_db(path, fresh):
@@ -405,14 +405,14 @@ def audit_permissions(config, ui, prompt=input):
     """
     targets = sensitive_targets(config)
     problems = []
-    for t in targets:
-        problems.extend(check_permissions(t))
+    for target in targets:
+        problems.extend(check_permissions(target))
     if not problems:
         return True
 
     ui.warn('Чувствительные файлы/папки имеют слишком широкий доступ:')
-    for p in problems:
-        ui.print('  • ' + p)
+    for problem in problems:
+        ui.print('  • ' + problem)
     hint = _manual_hint()
 
     if not sys.stdin.isatty():
@@ -425,19 +425,19 @@ def audit_permissions(config, ui, prompt=input):
         answer = ''
     if answer in ('y', 'yes', 'д', 'да'):
         try:
-            for t in targets:
-                fix_permissions(t)
+            for target in targets:
+                fix_permissions(target)
         except Exception as e:
             ui.error(f'Не удалось исправить права: {e}')
             return False
         # контроль: после исправления проблем быть не должно
         left = []
-        for t in targets:
-            left.extend(check_permissions(t))
+        for target in targets:
+            left.extend(check_permissions(target))
         if left:
             ui.error('Права исправить не удалось, остаются проблемы:')
-            for p in left:
-                ui.print('  • ' + p)
+            for problem in left:
+                ui.print('  • ' + problem)
             ui.error(f'Почините вручную: {hint}')
             return False
         ui.success('Права исправлены: доступ только у владельца.')

@@ -183,8 +183,8 @@ class HarnessTurnMixin:
             return
         with self.lock:
             dq = self._turn._harness_steer.setdefault(cid, deque())
-            for r in reversed(records):
-                dq.appendleft(r)
+            for rec in reversed(records):
+                dq.appendleft(rec)
 
     def _harness_turn(self, cid, update):
         """Ход сообщения + steer-остаток (HARNESS.md «Steering»).
@@ -299,8 +299,8 @@ class HarnessTurnMixin:
                 sources.append(nd)
             else:
                 held.append(nxt)
-        for h in held:
-            self._turn._harness_q.put(h)
+        for rec in held:
+            self._turn._harness_q.put(rec)
         if len(sources) == 1:
             return update
         self.log.info('harness: слитно чат=%s сообщений=%s',
@@ -461,8 +461,8 @@ class HarnessTurnMixin:
             # рвалась бы (свежий контент выше свежего отчёта). Хук
             # зовётся ДО исполнения тулзов — доставочный тул в act
             # означает, что доставка будет сразу после этого вызова.
-            delivered = any(str(t or '') in _TURN_SUMMARY_DELIVERY
-                            for t in (act.get('tools') or ()))
+            delivered = any(str(name or '') in _TURN_SUMMARY_DELIVERY
+                            for name in (act.get('tools') or ()))
             if not line:
                 if delivered:
                     state['reopen'] = True
@@ -600,8 +600,8 @@ class HarnessTurnMixin:
         строки; заголовок даёт факт пачки + установку «одно
         непрерывное сообщение» для ссылок вида «это/то сообщение»).
         Перенос дословный из _harness_input_text."""
-        lines = [p for p in (self._harness_input_text(source)
-                             for source in srcs) if p]
+        lines = [text for text in (self._harness_input_text(source)
+                                   for source in srcs) if text]
         if not lines:
             return ''          # пачка без текста (всё медиа) — пусто
         if len(srcs) > 1:
@@ -737,7 +737,7 @@ class HarnessTurnMixin:
         done = threading.Event()
         threading.Thread(target=self._harness_typing, args=(cid, done),
                          daemon=True).start()
-        r = None
+        result = None
         # Steering (HARNESS.md «Steering»): колбэки steer-inbox для
         # границ шага хода (harness._loop). box — потреблённые записи
         # хода: при откате LLMError restore кладёт их обратно в голову
@@ -755,8 +755,8 @@ class HarnessTurnMixin:
             steer_box.extend(items)
             if steer_out is not None:
                 steer_out.extend(items)
-            parts = [t for t in (self._harness_input_text(x)
-                                 for x in items) if t]
+            parts = [text for text in (self._harness_input_text(x)
+                                       for x in items) if text]
             # несколько сообщений — одна user-строка (стиль п64)
             return ['\n'.join(parts)] if parts else []
 
@@ -775,7 +775,7 @@ class HarnessTurnMixin:
             # /status до сюда не доходит (п128: команду потребляет
             # демон до очереди харнеса); п156 R0914: verb/on_activity
             # — инлайн (одноиспользуемые)
-            r = self._core.harness.handle(
+            result = self._core.harness.handle(
                 cid, text,
                 opts=HandleOpts(is_admin=bool(update.get('admin')),
                                 author_id=update.get('author_id'),
@@ -790,7 +790,7 @@ class HarnessTurnMixin:
                             and getattr(self.cfg, 'harness_verbosity',
                                         'dialog') == 'verbose')
                         else None)))
-            answer = r.get('text') or ''
+            answer = result.get('text') or ''
         except LLMError as e:
             self.log.error('harness: ошибка модели чат=%s: %s', cid, e)
             answer = HARNESS_ERROR_TEXT
@@ -813,8 +813,8 @@ class HarnessTurnMixin:
         _harness_ask_slots(
             update.get('ask_slots')
             or ([update['ask_slot']] if update.get('ask_slot') else []),
-            answer, r)
-        self._harness_deliver(cid, update, r, answer, err)
+            answer, result)
+        self._harness_deliver(cid, update, result, answer, err)
 
     def _harness_turn_input(self, cid, update):
         """Текст хода + картинки: расшифровка/текст с контекстом ответа
@@ -877,7 +877,7 @@ class HarnessTurnMixin:
                       cid, update.get('message_id'), bool(update.get('admin')),
                       f' слитно={n_src}' if n_src else '')
 
-    def _harness_deliver(self, cid, update, r, answer, err):
+    def _harness_deliver(self, cid, update, result, answer, err):
         """Доставка финального текста в чат + лог итога хода. Пустой
         ответ — молча выход. Перенос дословный из _harness_answer."""
         if not answer:
@@ -886,15 +886,15 @@ class HarnessTurnMixin:
         # системные ответы (сбой модели, квитанция /wipe, потолок
         # токенов) доставляются всегда — модель их не видела и не
         # отправит тулом. Ход модели: если в последнем тул-раунде был
-        # успешный доставочный вызов (r['sent']), финальный текст
+        # успешный доставочный вызов (result['sent']), финальный текст
         # внутренний (единый канал, без дублей); иначе демон
         # доставляет финальный текст сам — п85: это обычный путь
         # админ-хода (просто текст), send остаётся для контроля
         # (другой чат, цитата, квитанция). У user-роли
         # тулов нет — их финал демон доставляет всегда.
         is_admin_turn = bool(update.get('admin'))
-        r_sent = bool((r or {}).get('sent'))
-        system_answer = err or (r or {}).get('system')
+        r_sent = bool((result or {}).get('sent'))
+        system_answer = err or (result or {}).get('system')
         if system_answer or not r_sent:
             self._send_answer(cid, answer)
             # доставка демоном в админском чате — наблюдаемое
@@ -909,11 +909,11 @@ class HarnessTurnMixin:
             # внутренний (единый канал, без дублей)
             mark = ' доставка=тул'
         # п71: токены — нетто (вал минус кэш-чтения), кэш отдельно
-        u = (r or {}).get('usage') or {}
-        cached = u.get('cached_tokens') or 0
-        net = max(0, (u.get('total_tokens') or 0) - cached)
+        usage = (result or {}).get('usage') or {}
+        cached = usage.get('cached_tokens') or 0
+        net = max(0, (usage.get('total_tokens') or 0) - cached)
         self.log.info('harness: ответ чат=%s длина=%s итераций=%s токенов=%s (кэш=%s)%s',
-                      cid, len(answer), (r or {}).get('iterations'),
+                      cid, len(answer), (result or {}).get('iterations'),
                       net, cached, mark)
 
     def _harness_typing(self, cid, done, cap=None):

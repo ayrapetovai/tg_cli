@@ -102,7 +102,7 @@ class _MemHistory:
         return self.dq[idx]
 
 
-def _buf_entry(ui, u, msg):
+def _buf_entry(ui, update, msg):
     """Запись буфера сессии chatting: строка + данные медиа + автор.
 
     kind — тип медиа сообщения ('doc' / 'photo') или None; file —
@@ -116,7 +116,7 @@ def _buf_entry(ui, u, msg):
     п189: date — время сообщения; info — детали для /info
     (_buf_info: ответ/пересылка/реакции/правка/...).
     """
-    line = ui.render_chat_message(u)
+    line = ui.render_chat_message(update)
     fid = name = None
     kind = None
     doc = msg.get('document')
@@ -244,11 +244,11 @@ def _inchat_chat(ctx, chat, ui):
     cid = info.get('id', chat)
     types = {'private': 'личный чат', 'group': 'группа',
              'supergroup': 'супергруппа', 'channel': 'канал'}
-    t = info.get('type')
+    chat_type = info.get('type')
     title = (info.get('title') or info.get('first_name') or '').strip()
     ui.print(f'Чат: {title or "(без названия)"}')
     ui.print(f'  ID:   {cid}')
-    ui.print(f'  Тип: {types.get(t, t or "неизвестен")}')
+    ui.print(f'  Тип: {types.get(chat_type, chat_type or "неизвестен")}')
     if info.get('username'):
         ui.print(f'  Username: @{info["username"]}')
 
@@ -406,7 +406,7 @@ def _chatting_unknown_cmd(word, amb, ui):
     if amb:
         ui.error(f'Неоднозначная команда "{shown}": '
                  'кандидаты: '
-                 + ', '.join('/' + a for a in amb))
+                 + ', '.join('/' + name for name in amb))
     else:
         ui.error(f'Неизвестная команда "{shown}" — '
                  'список команд: /help')
@@ -624,29 +624,29 @@ def _chatting_receiver_fallback(ses, flow):
         flow.stop.set()
 
 
-def _chatting_handle_update(ses, flow, out, u, learned):
+def _chatting_handle_update(ses, flow, out, update, learned):
     """Один апдейт приёмника: message_read — отметки «прочитано»
     (п185.2; в фолбэке канал молчит — отметки через read_notify);
     сообщение целевого чата — лента и буфер (п188: своё не-эхо
     этой сессии тоже показывается)."""
-    read = u.get('message_read')
+    read = update.get('message_read')
     if read:
         _chatting_on_read(read.get('chat_id'), read.get('max_id'),
                           ses, flow, out)
         return
-    msg = u.get('message') or u.get('edited_message')
+    msg = update.get('message') or update.get('edited_message')
     if not msg or str((msg.get('chat') or {}).get('id')) != str(ses.chat):
         return  # сообщения других чатов не показываем
-    learned.append(u)   # файл из целевого чата — в реестр
+    learned.append(update)   # файл из целевого чата — в реестр
     if _chatting_is_own(ses, msg):
         if _chatting_own_echo(out, ses, msg):
             return  # эхо отправки этой сессии — уже показано
         # своё с другого устройства/тулзы — в ленту и буфер (видит TAB — п187.2)
-        entry = _buf_entry(ses.ui, u, msg)
+        entry = _buf_entry(ses.ui, update, msg)
         entry['out'] = True
     else:
         flow.received[0] += 1
-        entry = _buf_entry(ses.ui, u, msg)   # история для /history
+        entry = _buf_entry(ses.ui, update, msg)   # история для /history
     flow.buf.append(entry)
     if entry['line']:
         flow.pending.put(entry['line'])
@@ -679,8 +679,8 @@ def _chatting_receiver(ses, flow, out):
             flow.pending.put(f'(ошибка updates: {e} — повторяю...)')
             flow.stop.wait(2)
             continue
-        for u in updates:
-            uid = u.get('update_id')
+        for update in updates:
+            uid = update.get('update_id')
             # п191 (решение владельца 2026-12-30, вариант A): единая
             # конвенция курсора — «последний обработанный id» (без +1):
             # фильтр кольца строгий (> after), последовательные id
@@ -698,7 +698,7 @@ def _chatting_receiver(ses, flow, out):
                 offset = uid
             if flow.stop.is_set():
                 break
-            _chatting_handle_update(ses, flow, out, u, learned)
+            _chatting_handle_update(ses, flow, out, update, learned)
         if learned:
             _remember_files(ses.ctx, learned)  # конфиг пишет только приёмник
             learned = []   # обработанные не переписывать каждый цикл
@@ -735,7 +735,7 @@ def _chatting_own_echo(out, ses, msg):
     with out.sent_lock:
         if mid is not None and mid in out.sent_msgs:
             return True
-        return any(m_chat == chat and t == txt for m_chat, t, _ in out.sending)
+        return any(m_chat == chat and m_text == txt for m_chat, m_text, _ in out.sending)
 
 
 def _chatting_send_text(ses, flow, out, line, text):

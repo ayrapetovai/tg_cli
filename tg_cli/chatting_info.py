@@ -44,10 +44,10 @@ def _buf_info(msg):
     if fdate:
         info['fwd_date'] = int(fdate)
     rl = []
-    for r in (msg.get('reactions') or []):
-        if isinstance(r, dict) and r.get('emoji'):
-            rl.append({'emoji': str(r['emoji']),
-                       'count': r.get('total_count', r.get('count'))})
+    for reaction in (msg.get('reactions') or []):
+        if isinstance(reaction, dict) and reaction.get('emoji'):
+            rl.append({'emoji': str(reaction['emoji']),
+                       'count': reaction.get('total_count', reaction.get('count'))})
     if rl:
         info['reactions'] = rl
     for key in ('edit_date', 'views', 'forwards'):

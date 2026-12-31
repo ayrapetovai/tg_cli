@@ -150,15 +150,15 @@ def _http_conn(url, timeout, api_key):
     headers = {'Content-Type': 'application/json'}
     if api_key:
         headers['Authorization'] = f'Bearer {api_key}'
-    u = urllib.parse.urlsplit(url)
-    host = u.hostname or ''
-    if u.scheme == 'https':
-        conn = http.client.HTTPSConnection(host, u.port, timeout=timeout)
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ''
+    if parsed.scheme == 'https':
+        conn = http.client.HTTPSConnection(host, parsed.port, timeout=timeout)
     else:
-        conn = http.client.HTTPConnection(host, u.port, timeout=timeout)
-    path = u.path or '/'
-    if u.query:
-        path += '?' + u.query
+        conn = http.client.HTTPConnection(host, parsed.port, timeout=timeout)
+    path = parsed.path or '/'
+    if parsed.query:
+        path += '?' + parsed.query
     return conn, headers, path
 
 
@@ -303,15 +303,15 @@ def _cached_tokens(usage):
 _TIMINGS_KEYS = ('prompt_n', 'prompt_ms', 'predicted_n', 'predicted_ms')
 
 
-def _timings_subset(t):
+def _timings_subset(timings):
     """Блок timings ответа провайдера → подмножество для скоростей
     (п161). Блока нет/мусор (другие провайдеры timings не шлют) —
     None; нечисловые поля отбрасываются."""
-    if not isinstance(t, dict):
+    if not isinstance(timings, dict):
         return None
     out = {}
     for k in _TIMINGS_KEYS:
-        value = t.get(k)
+        value = timings.get(k)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             out[k] = value
     return out or None
@@ -474,8 +474,8 @@ class LLMClient:
         msg = (choices[0] or {}).get('message') or {}
         text = msg.get('content')
         if isinstance(text, list):     # некоторые провайдеры: список частей
-            text = ''.join(p.get('text', '') for p in text
-                           if isinstance(p, dict))
+            text = ''.join(part.get('text', '') for part in text
+                           if isinstance(part, dict))
         if not isinstance(text, str) or not text.strip():
             text = None
         # tool_calls — _normalize_calls (перенос дословный)

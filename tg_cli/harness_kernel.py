@@ -42,5 +42,5 @@ def _resolve(path_str, workdir):
     if not path:
         raise ToolError('path: путь не задан')
     base = os.path.realpath(str(workdir or os.getcwd()))
-    p = path if os.path.isabs(path) else os.path.join(base, path)
-    return os.path.realpath(p)
+    full = path if os.path.isabs(path) else os.path.join(base, path)
+    return os.path.realpath(full)

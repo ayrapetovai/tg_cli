@@ -13,23 +13,23 @@ from .ui import UI
 
 def build_parser():
     """Построение argparse-парсера CLI (аргументы и режимы)."""
-    p = argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(
         prog='tg-cli',
         description='Консольный клиент Telegram (Bot API). '
                     'Без аргументов запускается интерактивный режим (REPL). '
                     'Команды см. через help.',
     )
-    p.add_argument('--demo', action='store_true',
-                   help='демо-режим: офлайн-симуляция API без токена')
-    p.add_argument('--user', action='store_true',
-                   help='стартовать в user-режиме (MTProto/Telethon)')
-    p.add_argument('--config', metavar='PATH',
-                   help='путь к файлу конфигурации')
-    p.add_argument('--no-color', action='store_true',
-                   help='отключить цвета в выводе')
-    p.add_argument('--version', action='version',
-                   version=f'tg-cli {__version__}')
-    return p
+    parser.add_argument('--demo', action='store_true',
+                        help='демо-режим: офлайн-симуляция API без токена')
+    parser.add_argument('--user', action='store_true',
+                        help='стартовать в user-режиме (MTProto/Telethon)')
+    parser.add_argument('--config', metavar='PATH',
+                        help='путь к файлу конфигурации')
+    parser.add_argument('--no-color', action='store_true',
+                        help='отключить цвета в выводе')
+    parser.add_argument('--version', action='version',
+                        version=f'tg-cli {__version__}')
+    return parser
 
 
 def main(argv=None):

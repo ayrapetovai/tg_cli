@@ -113,7 +113,7 @@ def _answer_cb(api, cq):
         pass
 
 
-def _agent_reaction(u):
+def _agent_reaction(update):
     """message_reaction → запись inbox (реакция на чужое сообщение).
 
     Приходит отдельным апдейтом (не message): кто (user; при анонимных
@@ -122,19 +122,19 @@ def _agent_reaction(u):
     сообщение (пустой — все снял); old_reaction — прежний.
     Поля типа: new_reaction/old_reaction (Bot API, единственное число).
     """
-    r = u.get('message_reaction') or {}
-    chat = r.get('chat') or {}
-    user = r.get('user') or {}
-    actor = r.get('actor_chat') or {}
-    emoji = [x.get('emoji') for x in (r.get('new_reaction') or [])
+    reaction = update.get('message_reaction') or {}
+    chat = reaction.get('chat') or {}
+    user = reaction.get('user') or {}
+    actor = reaction.get('actor_chat') or {}
+    emoji = [x.get('emoji') for x in (reaction.get('new_reaction') or [])
              if x.get('type') == 'emoji' and x.get('emoji')]
     return {
         'type': 'reaction',
         'chat_id': _id_str(chat.get('id')),
         'chat': (chat.get('title') or chat.get('first_name')
                  or chat.get('username')),
-        'message_id': r.get('message_id'),
-        'date': r.get('date'),
+        'message_id': reaction.get('message_id'),
+        'date': reaction.get('date'),
         'author': (_sender_name(user)
                    or (actor.get('title') or actor.get('first_name'))
                    or (str(user['id'])
@@ -158,13 +158,13 @@ def _forward_author(msg):
     """
     fo = msg.get('forward_origin')
     if isinstance(fo, dict):
-        t = fo.get('type')
-        if t == 'user':
+        origin_type = fo.get('type')
+        if origin_type == 'user':
             author = fo.get('sender_user') or {}
             return (_sender_name(author)
                     or (str(author['id']) if author.get('id') is not None
                         else None))
-        if t == 'chat':
+        if origin_type == 'chat':
             author = fo.get('sender_chat') or {}
             return (author.get('title') or author.get('first_name')
                     or author.get('username'))
@@ -244,7 +244,7 @@ def _agent_forward_fields(msg, update):
                 update['forward_mid'] = fo['message_id']
 
 
-def _agent_msg(u, allow_out=False):
+def _agent_msg(raw, allow_out=False):
     """Апдейт → словарь сообщения для машины (None — не сообщение/своё).
 
     Свои сообщения (out=True — эхо в user-режиме) отсеиваются: агенту
@@ -269,12 +269,12 @@ def _agent_msg(u, allow_out=False):
     Идентификаторы (chat_id/author_id) — строки: числа Telegram
     приводятся к строке на границе (решение владельца 2026-12-19).
     """
-    if u.get('message_reaction'):
-        return _agent_reaction(u)
-    cq = u.get('callback_query')
+    if raw.get('message_reaction'):
+        return _agent_reaction(raw)
+    cq = raw.get('callback_query')
     if cq:
         return _agent_callback(cq)
-    msg = _upd_msg(u)
+    msg = _upd_msg(raw)
     if not msg:
         return None
     if msg.get('out') and not allow_out:
@@ -317,7 +317,7 @@ def _agent_msg(u, allow_out=False):
         # проходит в запись — chat_history её не персит (условия
         # Telegram API 1.4); сообщение видно LLM для текущего хода
         update['ttl'] = msg['ttl']
-    if u.get('edited_message'):
+    if raw.get('edited_message'):
         # правка: помечаем, чтобы агент отличал исправление от нового
         # сообщения (тот же message_id); поле есть только у правок
         update['edited'] = True
@@ -418,7 +418,7 @@ def _svc_my_chat_member(cm):
     return 'info', base + f' событие=статус бота: {new_s}'
 
 
-def _service_event(u):
+def _service_event(update):
     """Служебный апдейт Bot API → ('info'|'warning', текст журнала)
     или None (не служебное событие).
 
@@ -431,16 +431,16 @@ def _service_event(u):
     иначе шум. «Чат удалён» отдельным типом не гарантировано —
     диагностика по ошибке отправки «chat not found» (_chat_not_found,
     пометка в журнале)."""
-    cm = u.get('my_chat_member')
+    cm = update.get('my_chat_member')
     if isinstance(cm, dict):
         return _svc_my_chat_member(cm)
-    msg = u.get('message')
+    msg = update.get('message')
     if isinstance(msg, dict):
         return _service_message(msg)
     return None
 
 
-def _chat_action_log(p, my_id=None):
+def _chat_action_log(payload, my_id=None):
     """ChatAction user-режима (user_api._on_chat_action → очередь
     дренажа) → ('info'|'warning', текст журнала) или None (событие не
     логируем: смена темы/фото, закрепление — не жизнь состава).
@@ -449,39 +449,39 @@ def _chat_action_log(p, my_id=None):
     с исходным): вышел/исключён — WARNING; Telethon не различает
     добровольный выход и исключение (UpdateChatParticipantDelete) —
     метка честная. Прочие участники — INFO."""
-    if not isinstance(p, dict):
+    if not isinstance(payload, dict):
         return None
-    cid = p.get('chat_id')
+    cid = payload.get('chat_id')
     if cid is None:
         return None
-    title = p.get('chat')
+    title = payload.get('chat')
     base = f'служебное (user): чат={cid}'
     if title:
         base += f' имя={title!r}'
-    uids = ', '.join(str(x) for x in (p.get('user_ids') or []))
+    uids = ', '.join(str(x) for x in (payload.get('user_ids') or []))
     mine = my_id is not None and str(my_id) in uids
-    return _chat_action_event(p, base, uids, mine)
+    return _chat_action_event(payload, base, uids, mine)
 
 
-def _chat_action_event(p, base, uids, mine):
+def _chat_action_event(payload, base, uids, mine):
     """Событие состава → строка журнала (created/kicked/left/
     joined-added) или None (событие не логируем). Перенос дословный
     из _chat_action_log (п153 R0911)."""
-    if p.get('created'):
+    if payload.get('created'):
         return 'info', base + ' событие=чат создан'
-    if p.get('kicked'):
+    if payload.get('kicked'):
         level = 'warning' if mine else 'info'
         text = (base + ' событие=аккаунт исключён из чата' if mine
                 else base + ' событие=участник исключён: ' + uids)
         return level, text
-    if p.get('left'):
+    if payload.get('left'):
         level = 'warning' if mine else 'info'
         text = ((base + ' событие=аккаунт покинул чат '
                  '(вышел или исключён — источник не различает)') if mine
                 else base + ' событие=участник вышел: ' + uids)
         return level, text
-    if p.get('joined') or p.get('added'):
-        how = 'пришёл сам' if p.get('joined') else 'добавлен'
+    if payload.get('joined') or payload.get('added'):
+        how = 'пришёл сам' if payload.get('joined') else 'добавлен'
         who = 'аккаунт' if mine else 'участник'
         return 'info', base + f' событие={who} {how}: ' + uids
     return None

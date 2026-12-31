@@ -78,7 +78,7 @@ class UserApiMessagesMixin:
         self._throttle()
         users = self._tl_call(lambda: list(self._rt.client.get_participants(
             entity, limit=int(limit))), retry_on_flood=True)
-        return [user_to_dict(u) for u in users]
+        return [user_to_dict(user) for user in users]
 
     def get_dialogs(self, limit=50):
         """Список диалогов аккаунта (dual-режим, §5.2 rev): Telethon
@@ -136,12 +136,12 @@ class UserApiMessagesMixin:
             users = list(getattr(res, 'users', None) or [])
             if limit > 0:
                 users = users[:limit]
-            return [{'id': int(u.id),
-                     'first_name': u.first_name or '',
-                     'last_name': u.last_name or '',
-                     'username': u.username or '',
-                     'phone': str(getattr(u, 'phone', None) or '')}
-                    for u in users]
+            return [{'id': int(user.id),
+                     'first_name': user.first_name or '',
+                     'last_name': user.last_name or '',
+                     'username': user.username or '',
+                     'phone': str(getattr(user, 'phone', None) or '')}
+                    for user in users]
 
         return self._tl_call(_gather, timeout=self._cfg.timeout * 4,
                              retry_on_flood=True)

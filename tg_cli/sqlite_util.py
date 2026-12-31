@@ -89,7 +89,7 @@ def trim_plan(rows, max_bytes):
     harness_session — п195 консолидировал дубль _trim_to_limit."""
     budget = (max_bytes - _CLEANUP_OVERHEAD
               - _CLEANUP_ROW_OVERHEAD * len(rows))
-    total = sum(r[1] for r in rows)
+    total = sum(row[1] for row in rows)
     count = 0
     for _, row_size in rows:      # от самой старой
         if total <= budget:

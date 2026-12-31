@@ -107,9 +107,9 @@ def _turn_summary_line(act):
             phrase = 'выполняю команды'
         else:
             phrase = None
-            for names, p in _TURN_SUMMARY_CATEGORIES:
+            for names, cat_phrase in _TURN_SUMMARY_CATEGORIES:
                 if name in names:
-                    phrase = p
+                    phrase = cat_phrase
                     break
             if phrase is None:
                 phrase = f'использую {name}'
@@ -454,7 +454,7 @@ class HarnessMixin:
             btns = req.get('buttons')
             if btns:
                 preview += ('\nКнопки: '
-                            + ', '.join(str(b) for b in btns))
+                            + ', '.join(str(button) for button in btns))
         elif op == 'send_media':
             chat = req.get('chat')
             section, preview = 'Медиа', self._media_preview(req)

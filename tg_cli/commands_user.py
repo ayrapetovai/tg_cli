@@ -314,7 +314,7 @@ def _user_login_cmd(ctx, args, ui):
     if not phone:
         raise CommandError('Телефон не введён')
 
-    api = _new_user_api(ctx, notify=lambda t: ui.dim(f'анти-flood: {t}'))
+    api = _new_user_api(ctx, notify=lambda msg: ui.dim(f'анти-flood: {msg}'))
 
     def prompt_code(sent):
         ui.info(f'Код отправлен ({getattr(sent, "type", "?")}). '
@@ -364,12 +364,12 @@ def _user_logout_cmd(ctx, ui):
     ctx._api = None
     session = ctx.config.path.parent / 'user.session'
     removed = False
-    for p in (session,
-              session.with_name(session.name + '-journal'),
-              session.with_name(session.name + '.session-journal')):
+    for path in (session,
+                 session.with_name(session.name + '-journal'),
+                 session.with_name(session.name + '.session-journal')):
         try:
-            if p.exists():
-                p.unlink()
+            if path.exists():
+                path.unlink()
                 removed = True
         except OSError:
             pass
@@ -432,9 +432,9 @@ def _user_throttle_cmd(ctx, args, ui):
 # обёрнуты лямбдой
 _USER_SUBS = {
     'api': _user_api_cmd,
-    'status': lambda ctx, a, u: _user_status_cmd(ctx, u),
+    'status': lambda ctx, args, ui: _user_status_cmd(ctx, ui),
     'login': _user_login_cmd,
-    'logout': lambda ctx, a, u: _user_logout_cmd(ctx, u),
+    'logout': lambda ctx, args, ui: _user_logout_cmd(ctx, ui),
     'throttle': _user_throttle_cmd,
 }
 

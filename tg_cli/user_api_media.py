@@ -228,15 +228,15 @@ class UserApiMediaMixin:
         сообщения самого апдейта (их .message — строка текста).
         None — в ответе не нашли (фолбэк — _poll_scan_msg_id)."""
         _, _, _, types, _ = _telethon()
-        for u in (getattr(resp, 'updates', None) or []):
-            msg = getattr(u, 'message', None)
+        for update in (getattr(resp, 'updates', None) or []):
+            msg = getattr(update, 'message', None)
             if msg is not None and not isinstance(msg, str):
                 mid = getattr(msg, 'id', None)
                 if mid:
                     return int(mid)
-            if isinstance(u, (types.UpdateShortMessage,
-                              types.UpdateShortChatMessage)):
-                mid = getattr(u, 'id', None)
+            if isinstance(update, (types.UpdateShortMessage,
+                                   types.UpdateShortChatMessage)):
+                mid = getattr(update, 'id', None)
                 if mid:
                     return int(mid)
         return None
@@ -308,8 +308,8 @@ class UserApiMediaMixin:
         # tmedia/tresults инлайн)
         answers = list(getattr(poll, 'answers', None) or [])
         out = {'question': _tl_text(getattr(poll, 'question', None)),
-               'options': [_tl_text(getattr(a, 'text', None))
-                           for a in answers],
+               'options': [_tl_text(getattr(answer, 'text', None))
+                           for answer in answers],
                'votes': None,
                'total_voters': None,
                'closed': bool(getattr(poll, 'closed', False)),
@@ -340,8 +340,8 @@ class UserApiMediaMixin:
                 target = msg
                 break
         if target is None:
-            for u in (getattr(resp, 'updates', None) or []):
-                msg = getattr(u, 'message', None)
+            for update in (getattr(resp, 'updates', None) or []):
+                msg = getattr(update, 'message', None)
                 if msg is not None and getattr(msg, 'id', None) == mid:
                     target = msg
                     break
@@ -373,8 +373,8 @@ class UserApiMediaMixin:
                 by_option[bytes(key or b'')] = int(
                     getattr(result, 'voters', 0) or 0)
             votes = []
-            for a in answers:
-                key = getattr(a, 'option', None)
+            for answer in answers:
+                key = getattr(answer, 'option', None)
                 if isinstance(key, str):
                     key = key.encode('utf-8', 'replace')
                 votes.append(by_option.get(bytes(key or b''), 0))

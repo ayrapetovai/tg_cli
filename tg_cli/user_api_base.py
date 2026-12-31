@@ -76,14 +76,14 @@ class _LoopThread:
 
 
 # ---- конвертеры Telethon → словари Bot API (для ui.render_*) -------------------
-def user_to_dict(u):
+def user_to_dict(user):
     """user_to_dict: Telethon-пользователь → dict в стиле Bot API."""
     return {
-        'id': int(u.id),
-        'first_name': u.first_name or '',
-        'last_name': u.last_name or '',
-        'username': u.username or '',
-        'is_bot': bool(getattr(u, 'bot', False)),
+        'id': int(user.id),
+        'first_name': user.first_name or '',
+        'last_name': user.last_name or '',
+        'username': user.username or '',
+        'is_bot': bool(getattr(user, 'bot', False)),
     }
 
 
@@ -305,8 +305,8 @@ def _message_media(msg, msg_info):
         msg_info['photo'] = [{'file_id': None}]
         return 'photo'
     if getattr(msg, 'document', None) is not None:
-        f = getattr(msg, 'file', None)
-        msg_info['document'] = {'file_name': getattr(f, 'name', '') or ''}
+        file = getattr(msg, 'file', None)
+        msg_info['document'] = {'file_name': getattr(file, 'name', '') or ''}
         return 'document'
     for attr in ('sticker', 'voice', 'video_note', 'video', 'audio',
                  'animation'):
@@ -328,8 +328,8 @@ def _reactions_to_list(reactions):
     счётчики есть только в messages.getReactions). Реакции без
     emoticon (кастом-эмодзи по document_id) — пропускаются."""
     out = []
-    for r in reactions or []:
-        emo = getattr(r, 'emoticon', None)
+    for reaction in reactions or []:
+        emo = getattr(reaction, 'emoticon', None)
         if emo:
             out.append({'emoji': str(emo)})
     return out

@@ -134,20 +134,20 @@ def _contact_score(contact, tokens, q):
     cid = str(contact.get('id') or '')
     q_digits = ''.join(ch for ch in q if ch.isdigit())
     score = 0
-    for t in tokens:
+    for token in tokens:
         best = 0
-        if t in (full, uname):
+        if token in (full, uname):
             best = 100
-        elif t in (first, last):
+        elif token in (first, last):
             best = 90
-        elif first.startswith(t) or last.startswith(t) \
-                or uname.startswith(t):
+        elif first.startswith(token) or last.startswith(token) \
+                or uname.startswith(token):
             best = 70
-        elif t in first or t in last or t in uname:
+        elif token in first or token in last or token in uname:
             best = 50
-        if len(t) >= 3 and phone and t in phone:
+        if len(token) >= 3 and phone and token in phone:
             best = max(best, 80)
-        if cid and t == cid:
+        if cid and token == cid:
             best = max(best, 60)
         score += best
     if q in full:
@@ -351,12 +351,12 @@ def _fmt_uptime(sec):
     «42м 7с» (п91: /status)."""
     sec = max(0, int(sec))
     days, rem = divmod(sec, 86400)
-    h, rem = divmod(rem, 3600)
+    hours, rem = divmod(rem, 3600)
     minutes, seconds = divmod(rem, 60)
     if days:
-        return f'{days}д {h}ч'
-    if h:
-        return f'{h}ч {minutes}м'
+        return f'{days}д {hours}ч'
+    if hours:
+        return f'{hours}ч {minutes}м'
     return f'{minutes}м {seconds}с'
 
 
@@ -585,7 +585,7 @@ def _harness_offer_common(daemon, cid_s, update, kind):
                         cid_s, kind, update.get('message_id'))
 
 
-def _harness_ask_slots(ask_slots, answer, r):
+def _harness_ask_slots(ask_slots, answer, result):
     """ask (п42): результат хода в слоты сокет-клиента (CLI).
     Перенос дословный из _harness_answer (п156 R0914; принцип п152
     батч 3 — чистый хелпер без self в agentd_util)."""
@@ -598,8 +598,8 @@ def _harness_ask_slots(ask_slots, answer, r):
         # by design, п42).
         slot['result'] = {
             'text': answer,
-            'iterations': (r or {}).get('iterations'),
-            'usage': (r or {}).get('usage')}
+            'iterations': (result or {}).get('iterations'),
+            'usage': (result or {}).get('usage')}
         slot['done'].set()
 
 

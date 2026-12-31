@@ -108,8 +108,8 @@ def setup(config, voice=None, notify=None):
 def _voice_files(d):
     """Скачанные голоса Piper: *.onnx-файлы в каталоге моделей
     (модели whisper лежат подкаталогами — их не трогаем)."""
-    return sorted(p for p in Path(d).iterdir()
-                  if p.is_file() and p.suffix == '.onnx')
+    return sorted(path for path in Path(d).iterdir()
+                  if path.is_file() and path.suffix == '.onnx')
 
 
 def remove(config, voice=None):
@@ -121,21 +121,21 @@ def remove(config, voice=None):
     {'removed': [...], 'freed': байт, 'dir': ...}.
     """
     d = models_dir(config)
-    targets = [p for p in _voice_files(d)
-               if voice is None or p.stem == str(voice)]
+    targets = [path for path in _voice_files(d)
+               if voice is None or path.stem == str(voice)]
     freed = 0
     removed = []
-    for p in targets:
+    for path in targets:
         # .onnx + парный ему .onnx.json (конфиг голоса)
-        for f in (p, p.with_suffix(p.suffix + '.json')):
-            if f.exists():
+        for file in (path, path.with_suffix(path.suffix + '.json')):
+            if file.exists():
                 try:
-                    freed += f.stat().st_size
-                    f.unlink()
+                    freed += file.stat().st_size
+                    file.unlink()
                 except OSError:
                     pass
-        removed.append(p.stem)
-        _VOICE_CACHE.pop(p.stem, None)
+        removed.append(path.stem)
+        _VOICE_CACHE.pop(path.stem, None)
     # удалённый голос был выбран в конфиге — сбрасываем выбор
     if voice is None or str(config.data.get('tts_voice') or '') in removed:
         config.data['tts_voice'] = None

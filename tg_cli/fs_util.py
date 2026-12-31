@@ -18,10 +18,10 @@ def dir_size(path):
     путь даёт 0.
     """
     total = 0
-    for p in Path(path).rglob('*'):
-        if p.is_file():
+    for entry in Path(path).rglob('*'):
+        if entry.is_file():
             try:
-                total += p.stat().st_size
+                total += entry.stat().st_size
             except OSError:
                 pass
     return total

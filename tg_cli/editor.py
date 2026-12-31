@@ -136,12 +136,12 @@ def _redraw(prompt, buffer, render):
     середине меняют строку без «стирание → перепечатка».
     """
     new = prompt + ''.join(buffer.buf)
-    p = 0
+    pos = 0
     lim = min(len(render.shown), len(new))
-    while p < lim and render.shown[p] == new[p]:
-        p += 1
-    _move_to(render, *_visual(render, p))             # курсор — в точку отличия
-    sys.stdout.write(new[p:])          # хвост поверх старого
+    while pos < lim and render.shown[pos] == new[pos]:
+        pos += 1
+    _move_to(render, *_visual(render, pos))             # курсор — в точку отличия
+    sys.stdout.write(new[pos:])          # хвост поверх старого
     sys.stdout.write('\x1b[J')         # остаток строки и всё ниже
     sys.stdout.flush()
     render.shown = new

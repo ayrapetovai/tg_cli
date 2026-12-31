@@ -564,9 +564,9 @@ class LifecycleMixin:
         # Счётчики токенов (п92, владелец 2026-12-22): сохранить при
         # выключении (помимо периодического _counter_tick) — иначе
         # расход с последнего сохранения терялся бы
-        h = getattr(self._core, 'harness', None)
-        if h is not None:
-            h.persist_usage()
+        harness = getattr(self._core, 'harness', None)
+        if harness is not None:
+            harness.persist_usage()
         # Offset апдейтов (п53 ч.2): сохранить при выключении (помимо
         # персиста на границе батча в _process_updates) — последний
         # батч гарантированно записан
@@ -731,8 +731,8 @@ class LifecycleMixin:
         (п108.2): синхронизация после тика с изменениями."""
         now = time.time()
         with self.lock:
-            todo = [r for r in self._run.queue
-                    if not r.get('error') and r.get('send_at', 0) <= now]
+            todo = [rec for rec in self._run.queue
+                    if not rec.get('error') and rec.get('send_at', 0) <= now]
         done = set()
         changed = False
         for rec in todo:
@@ -778,8 +778,8 @@ class LifecycleMixin:
         if done or changed:
             with self.lock:
                 if done:
-                    self._run.queue = [r for r in self._run.queue
-                                  if id(r) not in done]
+                    self._run.queue = [rec for rec in self._run.queue
+                                  if id(rec) not in done]
                 self._rt_save_queue()
 
     def _schedule_tick(self):
@@ -856,8 +856,8 @@ class LifecycleMixin:
         (дефолт 30; 0 — выключено). Помимо shutdown: жёсткое
         убийство демона теряет расход с последнего сохранения —
         решение владельца принято осознанно."""
-        h = getattr(self._core, 'harness', None)
-        if h is None or h._usage.usage_store is None:
+        harness = getattr(self._core, 'harness', None)
+        if harness is None or harness._usage.usage_store is None:
             return
         interval = self.cfg.harness_counter_update_interval * 60
         if interval <= 0:
@@ -866,7 +866,7 @@ class LifecycleMixin:
         if now - self._store._last_counter_save < interval:
             return
         self._store._last_counter_save = now
-        h.persist_usage()
+        harness.persist_usage()
 
     def _schedule_task(self, rec):
         """Задание-задача (п54 v2): событие → очередь харнеса чата.

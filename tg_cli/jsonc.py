@@ -178,10 +178,10 @@ class _P:
                 continue
             for k in range(self.line_of(cs),
                            self.line_of(min(ce - 1, self.n - 1)) + 1):
-                a = max(cs, self.line_starts[k])
-                b = min(ce, self._content_end(k))
-                if a < b:
-                    covered.setdefault(k, []).append((a, b))
+                start = max(cs, self.line_starts[k])
+                end = min(ce, self._content_end(k))
+                if start < end:
+                    covered.setdefault(k, []).append((start, end))
         for value in covered.values():
             value.sort()
         self._covered = covered
@@ -200,10 +200,10 @@ class _P:
         ls = self.line_starts[k]
         ce = self._content_end(k)
         pos = ls
-        for a, b in self._covered.get(k, []):
-            if a > pos and not all(ch in _WS for ch in self.s[pos:a]):
+        for start, end in self._covered.get(k, []):
+            if start > pos and not all(ch in _WS for ch in self.s[pos:start]):
                 return False
-            pos = max(pos, b)
+            pos = max(pos, end)
         return pos >= ce or all(ch in _WS for ch in self.s[pos:ce])
 
     def skip_ws(self):
@@ -265,8 +265,8 @@ class _P:
             o = self.parse_obj()
             return o.data, o, start
         if ch == '[':
-            a = self.parse_arr()
-            return a.data, a, start
+            arr = self.parse_arr()
+            return arr.data, arr, start
         if ch == '"':
             return self.parse_string(), None, start
         while self.i < self.n and self.s[self.i] not in _DELIMS:
@@ -353,9 +353,9 @@ class Document:
     set/add/delete (точечные) либо sync_text (дифф с desired).
     """
 
-    def __init__(self, text, p, root):
+    def __init__(self, text, parser, root):
         self._text = text
-        self._p = p
+        self._p = parser
         self._root = root
         self.data = root.data
         self._edits = []                  # (start, end, замена)
@@ -367,49 +367,49 @@ class Document:
         """Разобрать текст. JsoncError — битый JSONC (с номером строки)."""
         if not isinstance(text, str):
             raise JsoncError('текст — не строка')
-        p = _P(text)
-        p.skip_ws()
-        if p.i >= p.n or p.s[p.i] != '{':
-            p.err('конфиг — не JSON-объект (ожидалась «{»)')
-        root = p.parse_obj()
-        p.skip_ws()
-        if p.i != p.n:
-            p.err('мусор после объекта')
-        return cls(text, p, root)
+        parser = _P(text)
+        parser.skip_ws()
+        if parser.i >= parser.n or parser.s[parser.i] != '{':
+            parser.err('конфиг — не JSON-объект (ожидалась «{»)')
+        root = parser.parse_obj()
+        parser.skip_ws()
+        if parser.i != parser.n:
+            parser.err('мусор после объекта')
+        return cls(text, parser, root)
 
     # ---- пост-проход: привязка комментариев к членам ------------------------
     def _post(self):
-        p = self._p
+        parser = self._p
 
         def visit(obj):
             mems = obj.members
             for idx, member in enumerate(mems):
-                member._cm.key_line = p.line_of(member._span.key_start)
-                member._cm.indent = p.s[p.line_starts[member._cm.key_line]:member._span.key_start]
+                member._cm.key_line = parser.line_of(member._span.key_start)
+                member._cm.indent = parser.s[parser.line_starts[member._cm.key_line]:member._span.key_start]
                 ref_end = (member._span.comma_end if member._span.comma_end is not None
                            else member._span.value_end)
-                ref_line = p.line_of(min(ref_end, max(p.n - 1, 0)))
+                ref_line = parser.line_of(min(ref_end, max(parser.n - 1, 0)))
                 # inline-комментарий: после значения, той же строки
                 member._cm.inline = None
-                for comment in p.comments:
-                    if comment[0] > member._span.value_end and p.line_of(comment[0]) == ref_line:
+                for comment in parser.comments:
+                    if comment[0] > member._span.value_end and parser.line_of(comment[0]) == ref_line:
                         member._cm.inline = comment          # последний побеждает
                 # pre-комментарии: сплошные comment-only строки над ключом
                 k = member._cm.key_line - 1
                 first = member._cm.key_line
-                while k >= 0 and not p.blank(k) and p.comment_only(k):
+                while k >= 0 and not parser.blank(k) and parser.comment_only(k):
                     first = k
                     k -= 1
-                member._cm.region_start = p.line_starts[first]
+                member._cm.region_start = parser.line_starts[first]
                 # конец строки удаления: inline-комментария или значения/запятой
                 last_line = ref_line
                 if member._cm.inline is not None:
-                    last_line = p.line_of(
+                    last_line = parser.line_of(
                         min(max(member._cm.inline[1] - 1, member._cm.inline[0]),
-                            max(p.n - 1, 0)))
-                member._cm.region_end = (p.line_starts[last_line + 1]
-                                if last_line + 1 < len(p.line_starts)
-                                else p.n)
+                            max(parser.n - 1, 0)))
+                member._cm.region_end = (parser.line_starts[last_line + 1]
+                                if last_line + 1 < len(parser.line_starts)
+                                else parser.n)
                 if idx and member._cm.key_line == mems[idx - 1]._cm.key_line:
                     obj.shared_line = True
                 if isinstance(member.node, _Obj):
@@ -595,13 +595,13 @@ class Document:
             return self._text
         out = []
         pos = 0
-        for a, b, rep in sorted(self._edits):
-            if a < pos:
+        for start, end, rep in sorted(self._edits):
+            if start < pos:
                 raise JsoncError(
                     'внутренняя ошибка jsonc: перекрытие правок')
-            out.append(self._text[pos:a])
+            out.append(self._text[pos:start])
             out.append(rep)
-            pos = b
+            pos = end
         out.append(self._text[pos:])
         return ''.join(out)
 

@@ -258,8 +258,8 @@ def _chat_id_arg(args):
 
 
 def _looks_like_chat(token):
-    t = token.lstrip('-')
-    return t.isdigit() or token.startswith('@')
+    stripped = token.lstrip('-')
+    return stripped.isdigit() or token.startswith('@')
 
 
 def _chat_and_rest(ctx, args):
@@ -279,22 +279,22 @@ def _chat_and_rest(ctx, args):
 def _pop_flag(args, names):
     found = False
     rest = []
-    for a in args:
-        if a in names:
+    for arg in args:
+        if arg in names:
             found = True
         else:
-            rest.append(a)
+            rest.append(arg)
     return rest, found
 
 
-def _upd_msg(u):
+def _upd_msg(update):
     """Сообщение из апдейта (message/edited_message/channel_post) или {}.
 
     Единая точка разбора типа апдейта: все, кому нужно само сообщение
     (реестр чатов/файлов, агентный inbox), берут его отсюда.
     """
-    return (u.get('message') or u.get('edited_message')
-            or u.get('channel_post') or {})
+    return (update.get('message') or update.get('edited_message')
+            or update.get('channel_post') or {})
 
 
 def _sender_name(user):
@@ -306,8 +306,8 @@ def _sender_name(user):
 
 
 def _remember_chats(ctx, updates):
-    for u in updates:
-        msg = _upd_msg(u)
+    for update in updates:
+        msg = _upd_msg(update)
         chat = msg.get('chat') or {}
         if 'id' in chat:
             title = (chat.get('title') or chat.get('first_name')
@@ -331,8 +331,8 @@ def _remember_files(ctx, updates):
     (SQLite) пишет себя сам — config.save() не нужен.
     """
     store = ctx.config.runtime
-    for u in updates:
-        msg = _upd_msg(u)
+    for update in updates:
+        msg = _upd_msg(update)
         caption = (msg.get('caption') or '').strip()[:40]
         doc = msg.get('document')
         if isinstance(doc, dict) and doc.get('file_id'):
@@ -382,16 +382,16 @@ def _pop_opt(args, name, default=None):
     val, rest = default, []
     i = 0
     while i < len(args):
-        a = args[i]
-        if a == name and i + 1 < len(args):
+        arg = args[i]
+        if arg == name and i + 1 < len(args):
             val, i = args[i + 1], i + 2
             continue
-        if a.startswith(name + '='):
-            val, i = a.split('=', 1)[1], i + 1
+        if arg.startswith(name + '='):
+            val, i = arg.split('=', 1)[1], i + 1
             continue
-        if a == name:
+        if arg == name:
             raise CommandError(f'Для {name} нужно значение')
-        rest.append(a)
+        rest.append(arg)
         i += 1
     return rest, val
 
@@ -462,14 +462,14 @@ def _md_table_html(block, blocks):
     (сборка таблицы, п94)."""
     rows = [_md_table_cells(block[0])]
     rows.extend(_md_table_cells(x) for x in block[2:])
-    n_cols = max(len(r) for r in rows)
-    widths = [max(_md_cell_width(r[col], blocks) for r in rows if col < len(r))
+    n_cols = max(len(row) for row in rows)
+    widths = [max(_md_cell_width(row[col], blocks) for row in rows if col < len(row))
               for col in range(n_cols)]
     tbl = []
-    for k, r in enumerate(rows):
+    for k, row in enumerate(rows):
         cells = []
         for col in range(n_cols):
-            cell = r[col] if col < len(r) else ''
+            cell = row[col] if col < len(row) else ''
             cells.append(cell
                          + ' ' * max(widths[col] - _md_cell_width(cell, blocks),
                                      0))

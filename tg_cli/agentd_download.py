@@ -79,8 +79,8 @@ class DownloadMixin:
                 os.makedirs(parent, exist_ok=True)
             try:
                 if data is not None:
-                    with open(abs_path, 'wb') as f:
-                        f.write(data)
+                    with open(abs_path, 'wb') as file:
+                        file.write(data)
                 else:
                     if existed:
                         os.remove(abs_path)   # снимок уже снят
@@ -158,39 +158,39 @@ class DownloadMixin:
         по name из метки вложения) либо цель ответа."""
         cur = getattr(self._turn_ctx, '_harness_msg', None) or {}
         recs = cur.get('sources') or ([cur] if cur else [])
-        media_recs = [r for r in recs if r.get('media')]
+        media_recs = [rec for rec in recs if rec.get('media')]
         if not media_recs:
             return self._download_reply_target(cur)
         name_req = str(req.get('name') or '').strip()
         if len(media_recs) > 1:
-            names = [_download_media_name(r) for r in media_recs]
+            names = [_download_media_name(rec) for rec in media_recs]
             if not name_req:
                 raise CommandError('в сообщении несколько файлов — '
                                    'укажи name: ' + ', '.join(names))
-            picked = [r for r, name in zip(media_recs, names)
+            picked = [rec for rec, name in zip(media_recs, names)
                       if name == name_req]
             if not picked:
                 raise CommandError(f'нет файла «{name_req}» — доступны: '
                                    + ', '.join(names))
             media_recs = picked
-        r = media_recs[0]
-        return self._download_rec_spec(r, 'текущее сообщение', turn=True)
+        rec = media_recs[0]
+        return self._download_rec_spec(rec, 'текущее сообщение', turn=True)
 
-    def _download_rec_spec(self, r, src, turn=False):
+    def _download_rec_spec(self, rec, src, turn=False):
         """spec из записи inbox/хода: чат, номер, file_id, имя. Для
         записей хода (turn) — байты из памяти _harness_media (п58.2:
         картинка уже скачана для vision — второй раза не качаем)."""
-        name = _download_media_name(r)
+        name = _download_media_name(rec)
         reuse = None
         if turn:
             for media in (getattr(self._turn_ctx, '_harness_media', None)
                           or ()):
                 if (media.get('name') == name
-                        and media.get('message_id') == r.get('message_id')):
+                        and media.get('message_id') == rec.get('message_id')):
                     reuse = media.get('data')
                     break
-        return {'chat': r.get('chat_id'), 'mid': r.get('message_id'),
-                'file_id': r.get('file_id'), 'name': name,
+        return {'chat': rec.get('chat_id'), 'mid': rec.get('message_id'),
+                'file_id': rec.get('file_id'), 'name': name,
                 'src': f'{src} ({name})' if name else src,
                 'reuse': reuse}
 

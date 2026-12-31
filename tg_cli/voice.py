@@ -92,8 +92,8 @@ def _http_json(url):
     """Малый GET (JSON): метаданные (список файлов) — короткий запрос,
     таймаут."""
     req = urllib.request.Request(url, headers={'User-Agent': 'tg-cli'})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
-        return json.loads(r.read().decode('utf-8'))
+    with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+        return json.loads(resp.read().decode('utf-8'))
 
 
 def _repo_files(repo):
@@ -120,11 +120,11 @@ def _verify_sha256(dest, sha256, desc):
     нуля). Перенос дословный из _http_download."""
     if not sha256:
         return
-    h = hashlib.sha256()
-    with open(dest, 'rb') as f:
-        for block in iter(lambda: f.read(1 << 20), b''):
-            h.update(block)
-    if h.hexdigest() != sha256:
+    hasher = hashlib.sha256()
+    with open(dest, 'rb') as file:
+        for block in iter(lambda: file.read(1 << 20), b''):
+            hasher.update(block)
+    if hasher.hexdigest() != sha256:
         dest.unlink(missing_ok=True)
         raise VoiceError(f'{desc}: контрольная сумма не совпала — '
                          'файл удалён, запусти voice setup повторно')
@@ -177,9 +177,9 @@ def _http_download(url, dest, size, opts=None):
             url, headers={'Range': f'bytes={pos}-{min(pos + _CHUNK, size) - 1}',
                           'User-Agent': 'tg-cli'})
         try:
-            with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
-                data = r.read()
-                full = getattr(r, 'status', 206) == 200
+            with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+                data = resp.read()
+                full = getattr(resp, 'status', 206) == 200
         except Exception as e:         # noqa: BLE001 — сеть/зависание/HTTP
             fails += 1
             if fails > _RETRIES:
@@ -200,8 +200,8 @@ def _http_download(url, dest, size, opts=None):
         fails = 0
         # 200 (Range проигнорирован) — перезапись (п156 R0914: mode
         # инлайн)
-        with open(dest, 'wb' if full else 'ab') as f:
-            f.write(data)
+        with open(dest, 'wb' if full else 'ab') as file:
+            file.write(data)
         pos = len(data) if full else pos + len(data)
         # Прогресс — только для многочанковых файлов (иначе шум)
         if size and opts.notify and size >= _CHUNK:
@@ -229,17 +229,17 @@ def _ensure_model_files(config, model, notify=None):
         raise VoiceError(f'репозиторий {repo}: не найдено файлов модели '
                          f'({", ".join(MODEL_FILES)})')
     d = models_dir(config) / model
-    for f in files:
-        dest = d / f['path']
-        if dest.is_file() and dest.stat().st_size == f['size']:
+    for file in files:
+        dest = d / file['path']
+        if dest.is_file() and dest.stat().st_size == file['size']:
             continue                   # уже на месте — пропуск
         if notify:
-            notify(f'{f["path"]}: скачиваю ({_human(f["size"])})...')
+            notify(f'{file["path"]}: скачиваю ({_human(file["size"])})...')
         d.mkdir(parents=True, exist_ok=True)
-        _http_download(f'{HF_API}/{repo}/resolve/main/{f["path"]}',
-                       dest, f['size'],
-                       opts=DownloadOpts(sha256=f.get('sha256'),
-                                         notify=notify, desc=f['path']))
+        _http_download(f'{HF_API}/{repo}/resolve/main/{file["path"]}',
+                       dest, file['size'],
+                       opts=DownloadOpts(sha256=file.get('sha256'),
+                                         notify=notify, desc=file['path']))
     return d
 
 
@@ -298,7 +298,7 @@ def _model_dirs(config):
     """Подкаталоги models_dir — скачанные модели: <models>/<m>/ (п131)
     и старая раскладка HF-кэша (models--org--repo)."""
     d = models_dir(config)
-    return [p for p in d.iterdir() if p.is_dir()]
+    return [path for path in d.iterdir() if path.is_dir()]
 
 
 def remove(config, model=None, notify=None):
@@ -311,14 +311,14 @@ def remove(config, model=None, notify=None):
     """
     import shutil
     model = str(model) if model else None
-    targets = [p for p in _model_dirs(config)
-               if model is None or p.name.endswith(model)]
+    targets = [path for path in _model_dirs(config)
+               if model is None or path.name.endswith(model)]
     freed = 0
     removed = []
-    for p in targets:
-        freed += dir_size(p)
-        shutil.rmtree(p, ignore_errors=True)
-        removed.append(p.name)
+    for path in targets:
+        freed += dir_size(path)
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(path.name)
     _WM_CACHE.clear()          # сбросить кэш загруженных моделей процесса
     marker_path(config, _MARKER).unlink(missing_ok=True)   # снимаем маркер установки
     return {'removed': removed, 'freed': freed,
@@ -369,8 +369,8 @@ def transcribe(config, path, model=None):
     if not model_installed(config, model):
         raise VoiceError('Модель распознавания не установлена — выполни '
                          'один раз: voice setup [модель]')
-    p = Path(path)
-    if not p.exists():
+    audio_path = Path(path)
+    if not audio_path.exists():
         raise VoiceError(f'Файл не найден: {path}')
     # п133 (решение владельца 2026-12-26): язык — явный; small на
     # коротких фразах путает языки (русская речь → польская). Не задан
@@ -381,7 +381,7 @@ def transcribe(config, path, model=None):
     lang = str(lang).strip().lower() or None
     try:
         wm, model = _model(config, model)
-        audio = _decode_audio(p)
+        audio = _decode_audio(audio_path)
         segments, info = wm.transcribe(audio, language=lang)
         text = ' '.join(segment.text.strip() for segment in segments).strip()
     except VoiceError:

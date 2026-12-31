@@ -191,7 +191,7 @@ def _schedule_add_spec(args2):
     # флага расписания (позиция не важна: до или после пары)
     is_task = '--task' in args2
     if is_task:
-        args2 = [t for t in args2 if t != '--task']
+        args2 = [arg for arg in args2 if arg != '--task']
     in_spec = at_spec = every_spec = None
     # Флаг в КОНЦЕ хвоста — _schedule_flag (перенос дословный)
     flag = _schedule_flag(args2)

@@ -365,13 +365,13 @@ def _tavily_search(query, max_results, api_key):
     if not isinstance(data, dict):
         raise ToolError('Tavily: неожиданный формат ответа')
     results = []
-    for r in data.get('results') or []:
-        if not isinstance(r, dict):
+    for result in data.get('results') or []:
+        if not isinstance(result, dict):
             continue
         results.append({
-            'title': str(r.get('title') or ''),
-            'url': str(r.get('url') or ''),
-            'snippet': str(r.get('content') or '')[:WEB_SEARCH_SNIPPET_LIMIT],
+            'title': str(result.get('title') or ''),
+            'url': str(result.get('url') or ''),
+            'snippet': str(result.get('content') or '')[:WEB_SEARCH_SNIPPET_LIMIT],
         })
     return results
 

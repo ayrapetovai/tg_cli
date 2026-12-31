@@ -11228,7 +11228,7 @@ lifecycle 906), искусственные слияния толкают мод�
 долга: 4 сообщения → 1 (п200, C0302×3) → 0 (п201). Полная
 регрессия 91/91 зелёная. Версия 1.48.367 → 1.48.368.
 
-## п202 — технический долг: переименование односложных имён переменных (аудит категории 2) (2026-12-31; зафиксировано решением владельца, открыто)
+## п202 — технический долг: переименование односложных имён переменных (аудит категории 2) (2026-12-31; реализовано v1.48.369–1.48.377, батчи 0–5 по плану п202.1, закрыто)
 
 Вопрос владельца (2026-12-31): есть ли в коде односложные имена
 переменных, по которым тяжело понять назначение. AST-скан всего
@@ -11287,8 +11287,10 @@ lifecycle 906), искусственные слияния толкают мод�
 ключевые аргументы; переименование — по семействам, с регрессией
 между батчами.
 
-Статус: открыто — фиксация долга решением владельца; реализация
-переименования — отдельная задача по явной команде владельца.
+Статус: закрыто — долг зафиксирован решением владельца 2026-12-31;
+реализация выполнена батчами 0–5 по плану п202.1 (v1.48.369–
+1.48.377): все 16 имён реестра переименованы, остаточных привязок
+категории 2 — 0 (скан по tg_cli + installer + main).
 
 ## п202.1 — План выполнения п202: инструмент, батчи, протокол безопасности и классификация «переименовать vs разделить» (2026-12-31; план — решения владельца приняты, старт пилота по команде)
 
@@ -11648,3 +11650,129 @@ pylint 53 файлов 10.00/10, 0 сообщений (E501 нет — длин�
 в строки не легли); полная регрессия 91/91 зелёная; остаточных
 привязок v/n/s/c — 0 (скан по tg_cli + installer + main). Демон
 (v1.48.368) не тронут; перезапуск/пуш — по команде владельца.
+
+Батч 5 — выполнен (2026-12-31, v1.48.377): p/r/u/t/a/f/h +
+остаточные b → по смыслам (248 привязок, 54 файла). Объём: план
+батча 5 называл только p/r/u/t/a/f/h, но аудит зарегистрировал
+b=17, а батч 3 покрыл лишь editor.py (9) — решение владельца
+(2026-12-31): остаточные 8 b (пары seq/other и start/end, basalt,
+line_bytes, block, button) включить в батч 5. Итого: скан 240
+привязок p/r/u/t/a/f/h + 8 b (реестр аудита для этих имён —
+237 + 17).
+
+165 комбинаций (file-wide + per-function). Порядок значим для пар
+с mix-целями одного старого имени: per-function ДО file-wide
+(agentd_updates: u→raw в _agent_msg, затем u→update file-wide —
+иначе _agent_msg не дошёл бы до своей цели). Цели (семантический
+разбор каждой привязки):
+- p → path (пути/файлы — масса), parser (cli build_parser,
+  installer main, jsonc-парсеры), prefix (completions
+  commands_core — rebind параметра), cat_phrase (agentd_harness
+  _turn_summary_line — `phrase` занята), pos (editor _redraw),
+  photo (cmd_userphoto), prompts (config_mixins harness_prompts),
+  full (harness_kernel _resolve — `path` занята), part
+  (harness_llm _normalize, installer _offer_owner_id), candidate
+  (harness_proc _resolve_ps_spawn), proc (kill_live_procs),
+  path_obj/path_str (security _fix_posix/_fix_windows — параметр
+  path читается после привязки — rebind запрещён), dir_path
+  (create_private_dir), entry (logging_setup/_collect_legacy,
+  fs_util dir_size, user_api _harden_session_files — path занят),
+  audio_path (voice transcribe — path читается на L374 после
+  привязки), legacy (logging_setup _migrate_legacy), payload
+  (agentd_updates _chat_action_log/_event), problem (security
+  audit_permissions), text (agentd_harness_turn
+  _input_text_batch);
+- r → result (результат harness.handle/engines/installer/
+  op_batch/доставки), rec (записи демона/БД), row (строки
+  SQLite/chathistory/md-таблиц), reaction (реакции), resp
+  (voice urlopen), idx (индекс ряда ops_send _poll_rows), render
+  (рендер транскрипта harness_logic);
+- u → update (апдейты демона), raw (СЫРОЙ апдейт при уже связанном
+  сконвертированном `update`: agentd _process_updates,
+  agentd_updates _agent_msg, agentd_user_drain ×3), usage (расход
+  токенов), user (пользователь), client (UserApi-клиент в
+  lambda/user_call), ui (модуль ui), parsed (urlsplit harness_llm
+  _http_conn);
+- t → thread (потоки threading), text (тексты), arg (аргументы
+  команд/CLI), name (имена тулзов/хука/команды), chat_type (тип
+  чатов chats), key (имя ключа в ошибках _hist_*), stripped
+  (обрезанная строка _looks_like_chat), target (цель аудита
+  прав), tool (тул MCP/уровень рендера), timings (тайминги
+  _timings_subset), origin_type (источник пересылки), token
+  (токен контакта _contact_score), temp (температура), m_text
+  (маркер-кортеж _chatting_own_echo — конвенция m_chat батча 4),
+  msg (notify-lambda commands_send/commands_user), src (sort-key
+  _collect_legacy_sources — кортеж (N, путь));
+- a → arg (аргументы), key (ключи _hist_*), alias (алиасы
+  команд), name (имя неизвестной команды), author/author_id
+  (автор), seq/other (chathistory _branches_overlap — пара a/b
+  согласованно), start/end (jsonc — интервалы покрытия/правок,
+  пара a/b согласованно), arr (jsonc-массив), args (lambda),
+  answer (ответ user_api_media);
+- f → file (хендлы open() — масса), field (поле secrets_store),
+  filt (фильтр logging_setup — `filter` builtin запрещён W0622),
+  interval (интервал счётчика config_mixins);
+- h → harness (harness-объект), handle (хендлы процесса/job:
+  harness_proc _assign_to_job, ui __init__ — конвенция совпала с
+  параметром _close_job, области разделены), handler (logging-
+  хендлер), hasher (sha256 voice — `hash` builtin запрещён
+  W0622), header (заголовки таблицы ui), hours (часы аптайма),
+  rec (записи в очереди объединения _merge_burst);
+- b → button (кнопки опроса _confirm_preview), basalt (словарь
+  basalt ops_main), line_bytes (байты строки _read_file), block
+  (блок контента mcp result_text), end/other — покрыты парами
+  start/end и seq/other.
+
+Коллизии: scope-aware пред-чек — 0 проблем (основные 162
+комбинации; 3, найденные остаточным сканом уже после основного
+применения — agentd_harness b→button, harness_proc h→handle и
+f→file — проверены колл-чеком ренеймера: h→handle, «handle» уже
+был параметром _close_job — та же смысл-область (хендл), функция
+иная, коллизий нет). 6 верифицированных кейсов: rebind параметра
+commands_core p→prefix ×2 (prefix не читается после привязки —
+верифицировано);
+scope-разделение comprehension/generator ×3 (agentd_lifecycle
+_queue_tick rec, harness_logic _shrink_transcript text,
+agentd_harness_turn _harness_answer/_steer_drain text — области
+Python 3 разделены, pylint W0621 на паттерне не ругается);
+agentd_updates u→update (артефакт порядка применения: _agent_msg
+до file-wide не доходит — raw применён beforehand).
+
+Перевыравнивание continuations (шаг 2 протокола, находка пилота):
+23 строки-продолжения в 12 файлах — идентификатор на строке P
+стал длиннее, якорь (открывающая скобка) сдвинулся вправо,
+продолжения сдвинуты на delta (realign_b5: сверка отступа с
+флагом + контроль лимита 120). Все 27 флагов строгой
+tokenize-проверки (23 уникальных) — ИСТИННЫЕ (в отличие от 2
+ложных батча 4 — атрибут jsonc .s). После перевыравнивания:
+0 рассогласований.
+
+C0301 от ренейма (шаг 3 протокола): ui.py render_user — строка
+«Имя:» выросла 119→128 симв (u→user ×3); извлечены переменные
+last/full_name перед списком (поведенчески нейтрально: get в
+truthy-ветке эквивалентна индексу). Едининый случай за батч.
+
+Устаревшие ссылки в докстрингах/комментариях — 3 исправлены в
+батче: agentd_harness_turn (r['sent'] → result['sent']),
+agentd_ops_data (_chats_opts: Возврат (q, t, …) →
+(q, chat_type, …)), harness_tools (_iter_text_lines:
+«f.read()+splitlines()» → «file.read()+splitlines()» — хендл
+переименован на file). Остальные 45 кандидатов детектора — ложные
+(префикс f-строк f', can't, Δt, regex-примеры (a+)+, HTML-теги
+<b>, \r-escape, n/a, английские артикли).
+
+Структурные стражи проверены до применения: test_editor.py
+читает исходник только на паттерн _move_to(render, *_visual( —
+p→pos в _redraw его не задевает; test_user_chat_action считает
+определения методов — не затронут. Вызовы функций с
+переименовываемыми параметрами — позиционные (проверено grep до
+применения).
+
+Остаточный скан: p/r/u/t/a/f/h — 0, b — 0 (tg_cli + installer +
+main). Дифф почти симметричный: 712+/709− (+3 — извлечение
+переменных render_user); CRLF/BOM сохранены. pylint по всему
+проекту (tg_cli + installer + main) 10.00/10, 0 сообщений;
+полная регрессия 91/91 зелёная. План п202.1 выполнен ПОЛНОСТЬЮ —
+все 16 имён реестра аудита переименованы (батчи 0–5). п202
+закрыт. Демон (v1.48.368) не тронут; перезапуск/пуш — по команде
+владельца.

@@ -113,8 +113,8 @@ class SendOpsMixin:
         out = []
         i = 0
         base, extra = divmod(count, rows)
-        for r in range(rows):
-            size = base + (1 if r < extra else 0)
+        for idx in range(rows):
+            size = base + (1 if idx < extra else 0)
             out.append([{'text': l, 'callback_data': l}
                         for l in labels[i:i + size]])
             i += size
@@ -172,7 +172,7 @@ class SendOpsMixin:
                 lambda: self.api.send_message(chat, text, **kwargs),
                 # UserApi: parse_mode 'HTML' маппится, лишние kwargs
                 # (reply_markup и пр.) поглощаются — без кнопок
-                lambda u: u.send_message(chat, text, **kwargs),
+                lambda client: client.send_message(chat, text, **kwargs),
                 chat=chat)
         self._mark_sent()
         self._log_sent(chat, msg, req['text'], 'send',
@@ -343,13 +343,13 @@ class SendOpsMixin:
                     return self.api.copy_message(frm, to, mid)
                 return self.api.forward_message(frm, to, mid)
 
-            def user_call(u):
+            def user_call(client):
                 # п172: фолбэк на аккаунт — назначение переводится
                 # в контур аккаунта (_account_dst): личка бота с
                 # владельцем для аккаунта — не этот id (self-чат)
-                return u.forward_message(frm,
-                                         self._account_dst(to, 'forward'),
-                                         mid)
+                return client.forward_message(frm,
+                                              self._account_dst(to, 'forward'),
+                                              mid)
 
             resp, account = self._bot_else_user('forward', bot_call,
                                                 user_call, chat=to)
@@ -403,12 +403,12 @@ class SendOpsMixin:
             return getattr(self.api, 'send_' + kind)(chat, src, caption,
                                                      reply_id, silent)
 
-        def user_call(u):
+        def user_call(client):
             if kind in ('sticker', 'video_note'):
-                return getattr(u, 'send_' + kind)(chat, src, reply_id,
-                                                  silent)
-            return getattr(u, 'send_' + kind)(chat, src, caption,
-                                              reply_id, silent)
+                return getattr(client, 'send_' + kind)(chat, src, reply_id,
+                                                       silent)
+            return getattr(client, 'send_' + kind)(chat, src, caption,
+                                                   reply_id, silent)
 
         if route == 'user':
             uapi = self._user_send_api('send_media', chat)

@@ -20,12 +20,12 @@ def drain_log_actions(demon, items):
     зеркале. Свой аккаунт покинул чат — WARNING (владелец должен
     узнать, почему чат молчит). Перенос дословный из
     _user_drain_once."""
-    for u in items:
-        if isinstance(u, dict) and u.get('chat_action') is not None:
+    for raw in items:
+        if isinstance(raw, dict) and raw.get('chat_action') is not None:
             with demon.lock:
                 uid = (getattr(demon._user, '_user_info', None)
                        or {}).get('id')
-            rec = _chat_action_log(u['chat_action'], uid)
+            rec = _chat_action_log(raw['chat_action'], uid)
             if rec is not None:
                 if rec[0] == 'warning':
                     demon.log.warning(rec[1])
@@ -40,13 +40,13 @@ def drain_mirror_items(demon, items, ch):
     with demon.lock:
         uid = (getattr(demon._user, '_user_info', None)
                or {}).get('id')
-    for u in items:
-        if not isinstance(u, dict):
+    for raw in items:
+        if not isinstance(raw, dict):
             continue
-        if 'chat_action' in u:
+        if 'chat_action' in raw:
             continue   # п102: служебное — только журнал
         try:
-            update = _agent_msg(u, allow_out=True)
+            update = _agent_msg(raw, allow_out=True)
         except Exception:
             continue
         if update is None or update.get('ttl'):
@@ -91,10 +91,10 @@ def drain_deletions(demon, items, ch):
         uid = (getattr(demon._user, '_user_info', None)
                or {}).get('id')
     total = 0
-    for u in items:
-        if not isinstance(u, dict):
+    for raw in items:
+        if not isinstance(raw, dict):
             continue
-        ev = u.get('message_deleted')
+        ev = raw.get('message_deleted')
         if not isinstance(ev, dict):
             continue
         cid = ev.get('chat_id')

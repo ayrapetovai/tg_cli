@@ -152,8 +152,8 @@ def _send_kwargs(ctx, args, allow_in=False):
     поля parse_mode/reply_markup); delay — строка --in (забирается
     только при allow_in, иначе None).
     """
-    if not allow_in and any(a == '--in' or a.startswith('--in=')
-                            for a in args):
+    if not allow_in and any(arg == '--in' or arg.startswith('--in=')
+                            for arg in args):
         raise CommandError('--in принимает только send-later '
                            '(отложенная отправка)')
     args, silent = _pop_flag(args, ('--silent',))

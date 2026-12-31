@@ -120,8 +120,8 @@ class OpsDataMixin:
                 'send_poll',
                 lambda: self.api.send_poll(chat, question, options,
                                            cfg, ext),
-                lambda u: u.send_poll(chat, question, options, cfg,
-                                      ext),
+                lambda client: client.send_poll(chat, question, options, cfg,
+                                                ext),
                 chat=chat)
         self._mark_sent()
         self._log_sent(chat, msg, f'[опрос] {question}', 'poll',
@@ -185,11 +185,11 @@ class OpsDataMixin:
                 return self.api.edit_message_caption(chat, mid, text,
                                                      **cap_kwargs)
 
-        def user_call(u):
+        def user_call(client):
             try:
-                return u.edit_message_text(chat, mid, text, **kwargs)
+                return client.edit_message_text(chat, mid, text, **kwargs)
             except UserApiError:
-                return u.edit_message_caption(chat, mid, text, **kwargs)
+                return client.edit_message_caption(chat, mid, text, **kwargs)
 
         msg, account = self._bot_else_user('edit', bot_call, user_call,
                                            chat=chat)
@@ -208,7 +208,7 @@ class OpsDataMixin:
         _, account = self._bot_else_user(
             'delete',
             lambda: self.api.delete_message(chat, mid),
-            lambda u: u.delete_message(chat, mid),
+            lambda client: client.delete_message(chat, mid),
             chat=chat)
         # Метка в истории чата (решение владельца 2026-12-19, пункт 5):
         # удаление БОТОМ помечается deleted_at — запись ФИЗИЧЕСКИ не
@@ -229,7 +229,7 @@ class OpsDataMixin:
         _, account = self._bot_else_user(
             'react',
             lambda: self.api.set_message_reaction(chat, mid, emoji),
-            lambda u: u.set_message_reaction(chat, mid, emoji),
+            lambda client: client.set_message_reaction(chat, mid, emoji),
             chat=chat)
         # Аудит (запрос владельца 2026-12-22): до этого в logs.jsonl
         # попадала только фолбэк-маршрутизация — успешная реакция
@@ -324,9 +324,9 @@ class OpsDataMixin:
     def op_strangers(self, req):
         """op_strangers: список незнакомцев (под локом)."""
         with self.lock:
-            return {'strangers': [{'author_id': a, 'name': e['name'],
+            return {'strangers': [{'author_id': author_id, 'name': e['name'],
                                    'first_seen': e['first_seen']}
-                                  for a, e in self._guards.strangers.items()],
+                                  for author_id, e in self._guards.strangers.items()],
                     'allowed': sorted(self._guards.stranger_ok)}
 
     def _chats_opts(self, req):
@@ -335,14 +335,14 @@ class OpsDataMixin:
         type — CHATS_TYPES; unread_only; sort — CHATS_SORTS; limit —
         1..200 (0/отсутствует — без потолка). Неизвестные type/sort —
         CommandError с перечнем допустимых (конвенция op_sent
-        origin). Возврат: (q, t, sort, limit, unread_only)."""
+        origin). Возврат: (q, chat_type, sort, limit, unread_only)."""
         q = req.get('query')
         q = str(q).strip().lower() if q is not None else ''
-        t = req.get('type')
-        t = str(t) if t is not None else None
-        if t is not None and t not in CHATS_TYPES:
+        chat_type = req.get('type')
+        chat_type = str(chat_type) if chat_type is not None else None
+        if chat_type is not None and chat_type not in CHATS_TYPES:
             raise CommandError(
-                f'chats: неизвестный type: {t!r} (допустимы: '
+                f'chats: неизвестный type: {chat_type!r} (допустимы: '
                 + ', '.join(sorted(CHATS_TYPES)) + ')')
         sort = str(req.get('sort') or 'title')
         if sort not in CHATS_SORTS:
@@ -355,7 +355,7 @@ class OpsDataMixin:
             raise CommandError('chats: limit — целое число') from None
         if limit and not 1 <= limit <= 200:
             raise CommandError('chats: limit — в пределах 1..200')
-        return q, t, sort, limit, bool(req.get('unread_only'))
+        return q, chat_type, sort, limit, bool(req.get('unread_only'))
 
     def _chats_collect(self):
         """Собрать единый словарь по chat_id (п163): chat_id/title/
@@ -455,7 +455,7 @@ class OpsDataMixin:
         _chats_collect, сортировка — _chats_sort_key. Синк реестра
         (п184): собранные чаты пишутся в runtime.db.chats
         (демон-писатель — общая с REPL таблица: chats/Tab/резолв)."""
-        q, t, sort, limit, unread_only = self._chats_opts(req)
+        q, chat_type, sort, limit, unread_only = self._chats_opts(req)
         collected = self._chats_collect()
         # п184: демон-писатель — весь собранный список (бот-стор +
         # диалоги аккаунта) в реестр до фильтрации
@@ -467,7 +467,7 @@ class OpsDataMixin:
                           or q in str(e.get('username') or '').lower()
                           or q in str(e['chat_id'])):
                 continue
-            if t is not None and e.get('type') != t:
+            if chat_type is not None and e.get('type') != chat_type:
                 continue
             if unread_only and not e['unread']:
                 continue
@@ -614,9 +614,9 @@ class OpsDataMixin:
             log = list(self._store.sent_log)
         if chat is not None:
             cs = str(chat)
-            log = [r for r in log if str(r.get('chat_id')) == cs]
+            log = [rec for rec in log if str(rec.get('chat_id')) == cs]
         if origin is not None:
-            log = [r for r in log if r.get('origin') == origin]
+            log = [rec for rec in log if rec.get('origin') == origin]
         tail = log[-limit:]
         return {'count': len(tail), 'messages': list(reversed(tail))}
 

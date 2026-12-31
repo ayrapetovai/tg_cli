@@ -62,16 +62,16 @@ def _abs_dest(method, args, kwargs):
     if idx is None:
         return args, kwargs
     if len(args) > idx and isinstance(args[idx], (str, Path)):
-        p = Path(str(args[idx]))
-        if not p.is_absolute():
+        path = Path(str(args[idx]))
+        if not path.is_absolute():
             args = list(args)
-            args[idx] = str(p.resolve())
+            args[idx] = str(path.resolve())
     elif ('dest_dir' in kwargs
           and isinstance(kwargs['dest_dir'], (str, Path))):
-        p = Path(str(kwargs['dest_dir']))
-        if not p.is_absolute():
+        path = Path(str(kwargs['dest_dir']))
+        if not path.is_absolute():
             kwargs = dict(kwargs)
-            kwargs['dest_dir'] = str(p.resolve())
+            kwargs['dest_dir'] = str(path.resolve())
     return args, kwargs
 
 # Поток событий (п185.2): клиентский таймаут вызова user_events —

@@ -215,9 +215,9 @@ HARNESS_DEFAULTS = {
 }
 
 
-def _harness_enabled(h):
+def _harness_enabled(harness):
     """harness.enabled: bool или строка ('true'/'1'/'yes'/'on' — истина)."""
-    value = h.get('enabled', False)
+    value = harness.get('enabled', False)
     if isinstance(value, str):
         return value.strip().lower() in ('true', '1', 'yes', 'on')
     return bool(value)
@@ -230,10 +230,10 @@ def _harness_temperature_ok(value):
     if isinstance(value, bool):
         return False
     try:
-        t = float(value)
+        temp = float(value)
     except (TypeError, ValueError):
         return False
-    return 0.0 <= t <= 2.0
+    return 0.0 <= temp <= 2.0
 
 
 def _harness_reasoning_effort(value):
@@ -390,22 +390,22 @@ class ConfigHarnessBehaviorMixin:
         if isinstance(value, bool):
             return float(HARNESS_DEFAULTS['counter_update_interval'])
         try:
-            f = float(value)
+            interval = float(value)
         except (TypeError, ValueError):
             return float(HARNESS_DEFAULTS['counter_update_interval'])
-        if f != f or f in (float('inf'), float('-inf')) or f < 0:  # pylint: disable=comparison-with-itself
+        if interval != interval or interval in (float('inf'), float('-inf')) or interval < 0:  # pylint: disable=comparison-with-itself
             return float(HARNESS_DEFAULTS['counter_update_interval'])
-        return f
+        return interval
 
     @property
     def harness_prompts(self):
         """Override системных промптов: {'admin': ..., 'user': ...};
         None для роли — дефолт в коде."""
         value = self.harness.get('prompts')
-        p = value if isinstance(value, dict) else {}
+        prompts = value if isinstance(value, dict) else {}
         out = {}
         for role in ('admin', 'user'):
-            prompt = str(p.get(role) or '').strip()
+            prompt = str(prompts.get(role) or '').strip()
             out[role] = prompt or None
         return out
 
@@ -534,10 +534,10 @@ class ConfigHarnessDataMixin:
         value = str(self.harness.get('session_path') or '').strip()
         if not value:
             return None
-        p = Path(value)
-        if not p.is_absolute():
-            p = Path(self.path).parent / p
-        return str(p)
+        path = Path(value)
+        if not path.is_absolute():
+            path = Path(self.path).parent / path
+        return str(path)
 
     @property
     def harness_chat_history_limit(self):
@@ -560,10 +560,10 @@ class ConfigHarnessDataMixin:
         value = str(self.harness.get('chat_history_path') or '').strip()
         if not value:
             return None
-        p = Path(value)
-        if not p.is_absolute():
-            p = Path(self.path).parent / p
-        return str(p)
+        path = Path(value)
+        if not path.is_absolute():
+            path = Path(self.path).parent / path
+        return str(path)
 
     @property
     def harness_restart_drain_timeout(self):

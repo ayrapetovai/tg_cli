@@ -43,12 +43,12 @@ def pip_install(pip_name, notify=None, error=RuntimeError):
     с хвостом вывода pip)."""
     if notify:
         notify(f'ставлю {pip_name} (pip, один раз)...')
-    r = subprocess.run(
+    result = subprocess.run(
         [sys.executable, '-m', 'pip', 'install', pip_name],
         capture_output=True, text=True, check=False,
         creationflags=_NO_WINDOW)
-    if r.returncode != 0:
-        tail = (r.stderr or r.stdout or '')[-300:]
+    if result.returncode != 0:
+        tail = (result.stderr or result.stdout or '')[-300:]
         raise error(f'pip install {pip_name} не удался: {tail}')
 
 

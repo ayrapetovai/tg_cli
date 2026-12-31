@@ -73,12 +73,12 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         contexts = {}
         max_pct = 0.0
         for cid in self._core.harness.sessions.chats():
-            u = self._core.harness.context_usage(cid)
-            if u is None:
+            usage = self._core.harness.context_usage(cid)
+            if usage is None:
                 continue
-            contexts[str(cid)] = u
-            if u['pct'] > max_pct:
-                max_pct = u['pct']
+            contexts[str(cid)] = usage
+            if usage['pct'] > max_pct:
+                max_pct = usage['pct']
         out['contexts'] = contexts
         out['context_max_pct'] = max_pct
         return out
@@ -137,19 +137,19 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         """Харнес-секция сводки /status: модель/сессии, токены,
         скорости, контекст, проба модели. Перенос дословный из
         _status_summary (п156 R0914)."""
-        h = self._core.harness
-        svc = h._usage.service_usage
+        harness = self._core.harness
+        svc = harness._usage.service_usage
         svc_cached = svc.get('cached_tokens') or 0
         svc_net = max(0, (svc.get('total_tokens') or 0) - svc_cached)
         lines = [f'Харнес: {self.cfg.harness_model}, '
-                 f'сессий: {len(h.sessions.chats())}']
-        if h._usage.budget is not None:
-            lines.append(f'Токены сегодня: {_fmt_tokens(h._usage.budget.total_today())} '
-                         f'(кэш {_fmt_tokens(h._usage.budget.cached_today())}), '
+                 f'сессий: {len(harness.sessions.chats())}']
+        if harness._usage.budget is not None:
+            lines.append(f'Токены сегодня: {_fmt_tokens(harness._usage.budget.total_today())} '
+                         f'(кэш {_fmt_tokens(harness._usage.budget.cached_today())}), '
                          f'служебные: {_fmt_tokens(svc_net)} (кэш {_fmt_tokens(svc_cached)})')
         # п161: окно скоростей — tg/pp (терминология llama.cpp:
         # text generation / prompt processing), т/с
-        gen, read_s, speed_n = h._usage.speed.summary()
+        gen, read_s, speed_n = harness._usage.speed.summary()
         if speed_n:
             lines.append(f'Скорость: tg {gen} т/с, pp {read_s} т/с '
                          f'(вызовов {speed_n})')
@@ -157,17 +157,17 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
             lines.append('Скорость: нет данных')
         # заполненность контекста: этот чат + максимум по сессиям
         max_pct = 0.0
-        for chat in h.sessions.chats():
-            cu = h.context_usage(chat)
+        for chat in harness.sessions.chats():
+            cu = harness.context_usage(chat)
             if cu is not None and cu['pct'] > max_pct:
                 max_pct = cu['pct']
-        u = h.context_usage(f'{cid}:{author_id}'
-                            if author_id is not None else cid)
-        if u is None:
-            u = h.context_usage(cid)
-        if u is not None:
-            lines.append(f'Контекст: этот чат {u["pct"]}% '
-                         f'({_fmt_tokens(u["est"])}/{_fmt_tokens(u["window"])}), '
+        usage = harness.context_usage(f'{cid}:{author_id}'
+                                      if author_id is not None else cid)
+        if usage is None:
+            usage = harness.context_usage(cid)
+        if usage is not None:
+            lines.append(f'Контекст: этот чат {usage["pct"]}% '
+                         f'({_fmt_tokens(usage["est"])}/{_fmt_tokens(usage["window"])}), '
                          f'макс {max_pct}%')
         elif max_pct:
             lines.append(f'Контекст: макс {max_pct}%')
@@ -217,11 +217,11 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         parts = [(model_item.get('status') or {}).get('value') or 'доступна']
         if model_item.get('asleep'):
             parts.append('asleep')
-        b = model_item.get('basalt') or {}
-        if b.get('gpus') is not None:
-            parts.append(f'GPU {b["gpus"]}')
-        if b.get('slots') is not None:
-            parts.append(f'слоты {b["slots"]}')
+        basalt = model_item.get('basalt') or {}
+        if basalt.get('gpus') is not None:
+            parts.append(f'GPU {basalt["gpus"]}')
+        if basalt.get('slots') is not None:
+            parts.append(f'слоты {basalt["slots"]}')
         ctx = model_item.get('context_length') or (model_item.get('meta') or {}).get('n_ctx')
         if ctx:
             parts.append(f'ctx {_fmt_tokens(ctx)}')
@@ -562,16 +562,16 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         except UserApiError as e:
             raise CommandError(f'chat_history: {e}') from None
         q = str(filt.query).lower() if filt.query else None
-        a = str(filt.author).lower() if filt.author else None
+        author = str(filt.author).lower() if filt.author else None
         rows = []
         for msg in msgs:
             text = str(msg.get('text') or '')
             if q and q not in text.lower():
                 continue
-            if a:
+            if author:
                 who = str(msg.get('author') or '').lower()
                 aid = str(msg.get('author_id') or '')
-                if a not in who and a != aid:
+                if author not in who and author != aid:
                     continue
             try:
                 date = float(msg.get('date') or 0)

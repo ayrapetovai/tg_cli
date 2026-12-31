@@ -74,7 +74,7 @@ def _resolve_ps_spawn():
     только из _shell_spawn (результат кешируется там же)."""
     pwsh = shutil.which('pwsh')
     if not pwsh:
-        pwsh = next((p for p in _PS_KNOWN_PATHS if os.path.exists(p)),
+        pwsh = next((candidate for candidate in _PS_KNOWN_PATHS if os.path.exists(candidate)),
                     None)
     if pwsh:
         return (pwsh, ['-NoProfile', '-Command'], _PS_UTF8_PREFIX)
@@ -205,8 +205,8 @@ def _shell_preview(output):
         return output, None
     fd, path = tempfile.mkstemp(prefix='tgcli_shell_', suffix='.txt')
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
-            f.write(output)
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as file:
+            file.write(output)
     except OSError as e:
         raise ToolError(f'не удалось сохранить полный вывод: {e}') from e
     preview = '\n'.join(lines[:SHELL_PREVIEW_LINES])
@@ -374,16 +374,16 @@ def _assign_to_job(job, pid):
         k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int,
                                   ctypes.c_uint32]
         # PROCESS_TERMINATE | PROCESS_SET_QUOTA
-        h = k.OpenProcess(0x0001 | 0x0100, False, int(pid))
-        if not h:
+        handle = k.OpenProcess(0x0001 | 0x0100, False, int(pid))
+        if not handle:
             return False
         try:
             k.AssignProcessToJobObject.restype = ctypes.c_int
             k.AssignProcessToJobObject.argtypes = [ctypes.c_void_p,
                                                    ctypes.c_void_p]
-            return bool(k.AssignProcessToJobObject(job, h))
+            return bool(k.AssignProcessToJobObject(job, handle))
         finally:
-            _close_job(h)
+            _close_job(handle)
     except Exception:
         return False
 
@@ -443,10 +443,10 @@ def kill_live_procs():
     with _LIVE_LOCK:
         procs = list(_LIVE_PROCS)
     killed = 0
-    for p in procs:
+    for proc in procs:
         try:
-            if p.poll() is None:
-                _kill_tree(p)
+            if proc.poll() is None:
+                _kill_tree(proc)
                 killed += 1
         except OSError:
             pass

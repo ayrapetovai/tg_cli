@@ -133,8 +133,8 @@ def _read_text(abs_path):
     """Файл как текст (utf-8; переводы строк сохраняются дословно);
     бинарный — ToolError."""
     try:
-        with open(abs_path, 'r', encoding='utf-8', newline='') as f:
-            return f.read()
+        with open(abs_path, 'r', encoding='utf-8', newline='') as file:
+            return file.read()
     except UnicodeDecodeError as e:
         raise ToolError('файл не является текстом (бинарный)') from e
     except OSError as e:
@@ -175,12 +175,12 @@ def view_image_file(arguments, workdir):
     (харнес превратит в строку для модели). Читает не более потолок+1
     байта — огромный файл в память не тянем ради отказа."""
     raw = str((arguments or {}).get('path') or '').strip()
-    p = _resolve(raw, workdir)
-    if not os.path.isfile(p):
+    path = _resolve(raw, workdir)
+    if not os.path.isfile(path):
         raise ToolError(f'файл не найден: {raw}')
     try:
-        with open(p, 'rb') as f:
-            data = f.read(VIEW_IMAGE_MAX_BYTES + 1)
+        with open(path, 'rb') as file:
+            data = file.read(VIEW_IMAGE_MAX_BYTES + 1)
     except OSError as e:
         raise ToolError(f'не удалось прочитать файл: {e}') from e
     if len(data) > VIEW_IMAGE_MAX_BYTES:
@@ -191,7 +191,7 @@ def view_image_file(arguments, workdir):
     if mime is None:
         raise ToolError(f'{raw}: не поддерживаемое изображение '
                         '(png/jpeg/gif/webp — по сигнатуре байт)')
-    name = os.path.basename(p)
+    name = os.path.basename(path)
     return {'image': {'name': name, 'mime': mime,
                       'url': f'data:{mime};base64,{base64.b64encode(data).decode("ascii")}'},
             'text': (f'Показал себе изображение {name} ({mime}, '
@@ -224,11 +224,11 @@ def _read_file(abs_path, offset, limit, line_limit=0):
     size = 0
     for i in range(offset - 1, end):
         line = f'{i + 1}: {_clip_line(lines[i], line_limit)}'
-        b = len(line.encode('utf-8')) + 1     # +1 — перевод строки
-        if out and size + b > MAX_READ_BYTES:
+        line_bytes = len(line.encode('utf-8')) + 1     # +1 — перевод строки
+        if out and size + line_bytes > MAX_READ_BYTES:
             break
         out.append(line)
-        size += b
+        size += line_bytes
     shown = len(out)
     result = '\n'.join(out)
     if offset - 1 + shown < total:
@@ -299,8 +299,8 @@ def write_file(arguments, workdir, store=None):
         parent = os.path.dirname(abs_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        with open(abs_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(content)
+        with open(abs_path, 'w', encoding='utf-8', newline='') as file:
+            file.write(content)
     except OSError as e:
         raise ToolError(f'не удалось записать файл: {e}') from e
     word = 'Wrote' if existed else 'Created'
@@ -368,8 +368,8 @@ def _edit_write(abs_path, updated):
     """Запись отредактированного файла (перенос дословный из
     edit_file, п156 R0914)."""
     try:
-        with open(abs_path, 'w', encoding='utf-8', newline='') as f:
-            f.write(updated)
+        with open(abs_path, 'w', encoding='utf-8', newline='') as file:
+            file.write(updated)
     except OSError as e:
         raise ToolError(f'не удалось записать файл: {e}') from e
 
@@ -526,7 +526,7 @@ def _line_window(line, pos):
 
 def _iter_text_lines(abs_path):
     """Построчное чтение файла (п55.5): ленивый итератор вместо
-    f.read()+splitlines() — в памяти одна строка, а не весь файл
+    file.read()+splitlines() — в памяти одна строка, а не весь файл
     (grep раньше читал каждый файл целиком через _read_text без
     потолка размера). Бинарный/нечитаемый — ToolError (вызов
     пропускает файл). Границы строк — универсальные переводы
@@ -534,8 +534,8 @@ def _iter_text_lines(abs_path):
     (\\x0b, \\u2028 и т.п.) границей больше не считаются — номера
     строк реальные."""
     try:
-        with open(abs_path, 'r', encoding='utf-8') as f:
-            for i, line in enumerate(f, 1):
+        with open(abs_path, 'r', encoding='utf-8') as file:
+            for i, line in enumerate(file, 1):
                 yield i, line.rstrip('\n')
     except UnicodeDecodeError as e:
         raise ToolError('файл не является текстом (бинарный)') from e

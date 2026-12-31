@@ -51,8 +51,8 @@ def _harness_param(cfg, key, default, cast):
     """Числовой параметр harness-секции: cfg может быть не Config
     (duck-typing make_store/make_scheduler); нет секции/не dict/мусор —
     default."""
-    h = cfg.harness if hasattr(cfg, 'harness') else {}
-    value = h.get(key, default) if isinstance(h, dict) else default
+    harness = cfg.harness if hasattr(cfg, 'harness') else {}
+    value = harness.get(key, default) if isinstance(harness, dict) else default
     try:
         return cast(value)
     except (TypeError, ValueError):
@@ -320,8 +320,8 @@ class ConfigCoreMixin:
             # PowerShell); newline='': CRLF/LF сохраняются как есть
             # (п122: хирургическая запись работает со спанами исходного
             # текста). Формат — JSONC (комментарии // и /* */, п122)
-            with open(self.path, encoding='utf-8-sig', newline='') as f:
-                loaded = jsonc.loads(f.read())
+            with open(self.path, encoding='utf-8-sig', newline='') as file:
+                loaded = jsonc.loads(file.read())
             if isinstance(loaded, dict):
                 # фильтр схемы: неизвестные ключи (в т.ч. легаси
                 # рантайм-данных files/chats/last_offset) — игнорируются
@@ -346,8 +346,8 @@ class ConfigCoreMixin:
         if self.path.is_file():
             try:
                 with open(self.path, encoding='utf-8-sig',
-                          newline='') as f:
-                    raw = f.read()
+                          newline='') as file:
+                    raw = file.read()
                 new_text, _added, _removed = jsonc.sync_text(raw,
                                                              self.data)
             except (OSError, ValueError):
@@ -355,11 +355,11 @@ class ConfigCoreMixin:
         if raw is not None and new_text is not None and new_text == raw:
             return    # нет изменений — файл не трогаем
         tmp = self.path.with_name(self.path.name + '.tmp')
-        with open(tmp, 'w', encoding='utf-8', newline='') as f:
+        with open(tmp, 'w', encoding='utf-8', newline='') as file:
             if new_text is not None:
-                f.write(new_text)
+                file.write(new_text)
             else:
-                json.dump(self.data, f, ensure_ascii=False, indent=2)
+                json.dump(self.data, file, ensure_ascii=False, indent=2)
         security.harden_file(tmp)
         tmp.replace(self.path)
         security.harden_file(self.path)

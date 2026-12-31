@@ -80,8 +80,8 @@ class _SecretMaskFilter(logging.Filter):
             if args:
                 if isinstance(args, tuple):
                     record.args = tuple(
-                        mask_secret_line(a) if isinstance(a, str) else a
-                        for a in args)
+                        mask_secret_line(arg) if isinstance(arg, str) else arg
+                        for arg in args)
                 elif isinstance(args, dict):
                     record.args = {
                         k: mask_secret_line(value) if isinstance(value, str) else value
@@ -144,26 +144,26 @@ def setup_logging(config):
     файла): логирование не должно ронять клиент."""
     log = logging.getLogger(LOGGER_NAME)
     log.propagate = False
-    for h in list(log.handlers):        # повторный setup не дублирует
-        log.removeHandler(h)
+    for handler in list(log.handlers):        # повторный setup не дублирует
+        log.removeHandler(handler)
         try:
-            h.close()
+            handler.close()
         except Exception:
             pass
     # Фильтр маскировки — без дублей при повторном setup (п103 п. в)
-    log.filters = [f for f in log.filters
-                   if not isinstance(f, _SecretMaskFilter)]
+    log.filters = [filt for filt in log.filters
+                   if not isinstance(filt, _SecretMaskFilter)]
     log.addFilter(_SecretMaskFilter())
     log.setLevel(logging.INFO)
     try:
         path = Path(config.path).parent / LOG_FILENAME
         security.create_private_dir(path.parent)
         _migrate_legacy(path)
-        h = RotatingFileHandler(
+        handler = RotatingFileHandler(
             path, maxBytes=int(config.log_max_mb * 1024 * 1024),
             backupCount=config.log_backups, encoding='utf-8')
-        h.setFormatter(JsonLineFormatter())
-        log.addHandler(h)
+        handler.setFormatter(JsonLineFormatter())
+        log.addHandler(handler)
         try:
             security.harden_file(path)
         except OSError:
@@ -184,23 +184,23 @@ def _collect_legacy_sources(path):
     N — номер ротации (journal.log = 0). Хронологический порядок:
     убывание N (самый старый первым). Перенос из _migrate_legacy."""
     sources = []
-    for p in path.parent.iterdir():
-        if not p.is_file():
+    for entry in path.parent.iterdir():
+        if not entry.is_file():
             continue
-        match = _LEGACY_FILE_RE.fullmatch(p.name)
+        match = _LEGACY_FILE_RE.fullmatch(entry.name)
         if match:
-            sources.append((int(match.group(1)) if match.group(1) else 0, p))
+            sources.append((int(match.group(1)) if match.group(1) else 0, entry))
     # .N: больше N — старее; journal.log (0) — самый свежий.
     # Хронологический порядок: убывание N, затем journal.log
-    sources.sort(key=lambda t: t[0], reverse=True)
+    sources.sort(key=lambda src: src[0], reverse=True)
     return sources
 
 
 def _legacy_jsonl_lines(sources):
     """Строки JSONL из старых журналов (перенос из _migrate_legacy)."""
     lines = []
-    for _, p in sources:
-        for ts_raw, level, msg in _parse_legacy_file(p):
+    for _, path in sources:
+        for ts_raw, level, msg in _parse_legacy_file(path):
             lines.append(_legacy_json(ts_raw, level, msg))
     return lines
 
@@ -230,12 +230,12 @@ def _migrate_legacy(path):
             existing += '\n'    # обрезанная последняя строка — не склеим
         content = '\n'.join(lines) + '\n' + existing
         tmp = path.parent / (path.name + '.tmp')
-        with open(tmp, 'w', encoding='utf-8') as f:
-            f.write(content)
+        with open(tmp, 'w', encoding='utf-8') as filt:
+            filt.write(content)
         try:
             count = 0
-            with open(tmp, encoding='utf-8') as f:
-                for l in f:
+            with open(tmp, encoding='utf-8') as filt:
+                for l in filt:
                     json.loads(l)
                     count += 1
         except Exception:
@@ -245,21 +245,21 @@ def _migrate_legacy(path):
             tmp.unlink(missing_ok=True)
             return
         tmp.replace(path)          # атомарная перезапись (Windows-safe)
-        for _, p in sources:
-            p.unlink()
+        for _, legacy in sources:
+            legacy.unlink()
     except Exception:
         pass
 
 
-def _parse_legacy_file(p):
+def _parse_legacy_file(path):
     """Старый журнал → список записей (ts_raw, level, msg).
     Многострочные записи (превью команд/шаблоны): строки без
     стартового паттерна дописываются к предыдущей записи через \\n.
     Мусор до первой записи — отдельная запись с ts=None."""
     recs = []
     orphans = []
-    for line in p.read_text(encoding='utf-8',
-                            errors='replace').splitlines():
+    for line in path.read_text(encoding='utf-8',
+                               errors='replace').splitlines():
         match = _LEGACY_RECORD_RE.match(line)
         if match:
             recs.append([match.group(1), match.group(2), match.group(3)])

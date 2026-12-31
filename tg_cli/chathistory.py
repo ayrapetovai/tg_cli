@@ -127,11 +127,11 @@ def _regex_guarded(fn):
         except Exception as e:      # наружу как есть (честно)
             box['error'] = e
 
-    t = threading.Thread(target=run, daemon=True,
-                         name='chathistory-regex')
-    t.start()
-    t.join(REGEX_TIMEOUT_SEC)
-    if t.is_alive():
+    thread = threading.Thread(target=run, daemon=True,
+                              name='chathistory-regex')
+    thread.start()
+    thread.join(REGEX_TIMEOUT_SEC)
+    if thread.is_alive():
         raise RegexTimeout(
             f'regex: поиск занят больше {REGEX_TIMEOUT_SEC:g} с — '
             'паттерн слишком сложный')
@@ -271,13 +271,13 @@ def _branches_overlap(branches):
             seqs.append(None)       # пустая ветка (ε)
         else:
             seqs.append(_leading_literals(nl))
-    for i, a in enumerate(seqs):
-        for b in seqs[i + 1:]:
-            if a is None or b is None:
+    for i, seq in enumerate(seqs):
+        for other in seqs[i + 1:]:
+            if seq is None or other is None:
                 return True         # ε-ветка — неоднозначность
-            if not a or not b:
+            if not seq or not other:
                 continue            # не-литеральное начало — нет данных
-            shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+            shorter, longer = (seq, other) if len(seq) <= len(other) else (other, seq)
             if longer[:len(shorter)] == shorter:
                 return True
     return False
@@ -825,7 +825,7 @@ class ChatHistoryStore(CleanupMixin):
         warning: фильтр по reply_to видит только новые записи
         (конвейер жив). Индекс не нужен: БД личная, малая."""
         try:
-            cols = [r[1] for r in conn.execute(
+            cols = [row[1] for row in conn.execute(
                 'PRAGMA table_info(chat_history)').fetchall()]
             if 'reply_to' in cols:
                 return
@@ -884,5 +884,5 @@ class ChatHistoryStore(CleanupMixin):
         count = trim_plan(rows, self._max_bytes)
         if count:
             conn.executemany('DELETE FROM chat_history WHERE id = ?',
-                             [(r[0],) for r in rows[:count]])
+                             [(row[0],) for row in rows[:count]])
         return count

@@ -434,9 +434,9 @@ class Harness:
         итерациями (тулы исполнены), текущий вызов LLM не
         прерывается."""
         if steer_drain is not None:
-            for t in steer_drain():
+            for text in steer_drain():
                 session.history.append({'role': 'user',
-                                        'content': t})
+                                        'content': text})
 
     def _note_activity(self, activity, on_activity, resp, calls):
         """п118/п118.1: итерация с тулзами — в активность хода
