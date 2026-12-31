@@ -868,26 +868,26 @@ def main(argv=None):
                    version=f'tg-cli {__version__}')
     sub = p.add_subparsers(dest='cmd')
     sub.required = True
-    pi = sub.add_parser('install',
-                        help='проверить компоненты и скопировать шаблон')
-    pi.add_argument('--config-dir', metavar='PATH', default=None,
-                    help=f'каталог конфига (дефолт: {DEFAULT_CONFIG_DIR})')
-    pi.add_argument('--dry-run', action='store_true',
-                    help='только показать план, без изменений')
-    pi.add_argument('--no-auth', action='store_true',
-                    help='не спрашивать про первичную аутентификацию '
-                         'после ввода секретов (login / user login)')
-    pu = sub.add_parser('uninstall',
-                        help='удалить runtime-файлы и __pycache__')
-    pu.add_argument('--config-dir', metavar='PATH', default=None,
-                    help=f'каталог конфига (дефолт: {DEFAULT_CONFIG_DIR})')
-    pu.add_argument('--repo-dir', metavar='PATH', default=str(REPO_DIR),
-                    help='каталог репозитория (чистка __pycache__; '
-                         'дефолт: место расположения установщика)')
-    pu.add_argument('--yes', '-y', action='store_true',
-                    help='без подтверждения')
-    pu.add_argument('--dry-run', action='store_true',
-                    help='только показать план, без изменений')
+    install_parser = sub.add_parser('install',
+                                    help='проверить компоненты и скопировать шаблон')
+    install_parser.add_argument('--config-dir', metavar='PATH', default=None,
+                                help=f'каталог конфига (дефолт: {DEFAULT_CONFIG_DIR})')
+    install_parser.add_argument('--dry-run', action='store_true',
+                                help='только показать план, без изменений')
+    install_parser.add_argument('--no-auth', action='store_true',
+                                help='не спрашивать про первичную аутентификацию '
+                                     'после ввода секретов (login / user login)')
+    uninstall_parser = sub.add_parser('uninstall',
+                                      help='удалить runtime-файлы и __pycache__')
+    uninstall_parser.add_argument('--config-dir', metavar='PATH', default=None,
+                                  help=f'каталог конфига (дефолт: {DEFAULT_CONFIG_DIR})')
+    uninstall_parser.add_argument('--repo-dir', metavar='PATH', default=str(REPO_DIR),
+                                  help='каталог репозитория (чистка __pycache__; '
+                                       'дефолт: место расположения установщика)')
+    uninstall_parser.add_argument('--yes', '-y', action='store_true',
+                                  help='без подтверждения')
+    uninstall_parser.add_argument('--dry-run', action='store_true',
+                                  help='только показать план, без изменений')
     ns = p.parse_args(argv)
     config_dir = Path(ns.config_dir) if ns.config_dir else DEFAULT_CONFIG_DIR
     if ns.cmd == 'install':
