@@ -29,16 +29,16 @@ from .agentd_util import _agent_image_info
 from .commands import CommandError
 
 
-def _download_media_name(d):
+def _download_media_name(update):
     """Отображаемое имя вложения записи: file_name, либо имя картинки
     (п58: фото/документ-картинка/статичный стикер), либо тип медиа."""
-    fn = d.get('file_name')
+    fn = update.get('file_name')
     if fn:
         return str(fn)
-    info = _agent_image_info(d)
+    info = _agent_image_info(update)
     if info:
         return info[0]
-    return str(d.get('media') or 'файл')
+    return str(update.get('media') or 'файл')
 
 
 class DownloadMixin:
@@ -140,17 +140,17 @@ class DownloadMixin:
         except (TypeError, ValueError):
             raise CommandError(
                 'download: message_id — целое число') from None
-        d = self._harness_inbox_record(cid, mid)
-        if d is not None and not d.get('media'):
+        update = self._harness_inbox_record(cid, mid)
+        if update is not None and not update.get('media'):
             raise CommandError(f'сообщение {mid} — в нём нет файла, '
                                'скачивать нечего')
-        file_id = d.get('file_id') if d else None
+        file_id = update.get('file_id') if update else None
         if file_id is None:
             # запись могла быть вытеснена из inbox — индекс памяти
             file_id = self._counters.media_index.get(f'{cid}:{mid}')
-        return {'chat': (d or {}).get('chat_id', cid), 'mid': mid,
+        return {'chat': (update or {}).get('chat_id', cid), 'mid': mid,
                 'file_id': file_id,
-                'name': _download_media_name(d) if d else None,
+                'name': _download_media_name(update) if update else None,
                 'src': src}
 
     def _download_turn_or_reply(self, req):
@@ -205,14 +205,14 @@ class DownloadMixin:
                                '(export_records/chat_history) или '
                                'chat+message_id (другой чат)')
         cid = getattr(self._turn_ctx, '_harness_chat', None)
-        d = self._harness_inbox_record(cid, rt)
-        if d is None:
+        update = self._harness_inbox_record(cid, rt)
+        if update is None:
             raise CommandError(f'ответ на #{rt}: сообщение не найдено '
                                'в inbox — скачивать нечего')
-        if not d.get('media'):
+        if not update.get('media'):
             raise CommandError(f'ответ на #{rt}: в том сообщении нет '
                                'файла')
-        return self._download_rec_spec(d, f'ответ на #{rt}')
+        return self._download_rec_spec(update, f'ответ на #{rt}')
 
     # ---- скачивание (маршрутизация) -----------------------------------------
 

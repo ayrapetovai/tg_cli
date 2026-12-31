@@ -216,7 +216,7 @@ def _agent_media(m):
     return media, file_name, file_id, sticker_anim, sticker_vid
 
 
-def _agent_forward_fields(m, d):
+def _agent_forward_fields(m, update):
     """Метка пересылки и источник в записи d (перенос дословный из
     _agent_msg; п65, решение владельца 2026-12-19 — только пункт 1):
     forwarded/forward_author/forward_date/forward_chat/forward_mid.
@@ -229,19 +229,19 @@ def _agent_forward_fields(m, d):
             or m.get('forward_from_chat')
             or m.get('forward_sender_name')
             or m.get('forward_date') is not None):
-        d['forwarded'] = True
+        update['forwarded'] = True
         fa = _forward_author(m)
         if fa is not None:
-            d['forward_author'] = fa
+            update['forward_author'] = fa
         if m.get('forward_date') is not None:
-            d['forward_date'] = m['forward_date']
+            update['forward_date'] = m['forward_date']
         fo = m.get('forward_origin')
         if isinstance(fo, dict) and fo.get('type') == 'channel':
             c = fo.get('chat') or {}
             if c.get('id') is not None:
-                d['forward_chat'] = _id_str(c['id'])
+                update['forward_chat'] = _id_str(c['id'])
             if fo.get('message_id') is not None:
-                d['forward_mid'] = fo['message_id']
+                update['forward_mid'] = fo['message_id']
 
 
 def _agent_msg(u, allow_out=False):
@@ -290,7 +290,7 @@ def _agent_msg(u, allow_out=False):
     if not (m.get('text') or m.get('caption')) and media is None:
         return None
     rt = m.get('reply_to_message') or {}
-    d = {
+    update = {
         'chat_id': _id_str(chat.get('id')),
         'chat': (chat.get('title') or chat.get('first_name')
                  or chat.get('username')),
@@ -310,29 +310,29 @@ def _agent_msg(u, allow_out=False):
         # Формат стикера для решения _agent_image_info (решение
         # владельца 2026-12-23): статичный — картинка vision,
         # анимированный/видео — нет
-        d['sticker_animated'] = sticker_anim
-        d['sticker_video'] = sticker_vid
+        update['sticker_animated'] = sticker_anim
+        update['sticker_video'] = sticker_vid
     if m.get('ttl'):
         # Самоуничтожающийся таймер (user-режим, п73.2): метка
         # проходит в запись — chat_history её не персит (условия
         # Telegram API 1.4); сообщение видно LLM для текущего хода
-        d['ttl'] = m['ttl']
+        update['ttl'] = m['ttl']
     if u.get('edited_message'):
         # правка: помечаем, чтобы агент отличал исправление от нового
         # сообщения (тот же message_id); поле есть только у правок
-        d['edited'] = True
-        d['edit_date'] = m.get('edit_date')
+        update['edited'] = True
+        update['edit_date'] = m.get('edit_date')
     if m.get('out'):
         # исходящее (allow_out — дренаж user-очереди): маркер как у
         # записи отправки (_chathistory_record_out) — честная форма
         # записи («моё исходящее», автор — владелец)
-        d['out'] = True
+        update['out'] = True
     # Пересылка (п65, решение владельца 2026-12-19 — только пункт 1):
     # факт пересылки и источник — в полях записи (inbox →
     # export_records); текст пересланного сообщения НЕ трогаем —
     # подачу для модели не меняем
-    _agent_forward_fields(m, d)
-    return d
+    _agent_forward_fields(m, update)
+    return update
 
 
 # п102 (решение владельца 2026-12-25): служебные события жизни чата →

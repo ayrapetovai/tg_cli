@@ -350,11 +350,11 @@ def _fmt_uptime(sec):
     """Аптайм в секундах — по-человечески: «2д 3ч» / «5ч 12м» /
     «42м 7с» (п91: /status)."""
     sec = max(0, int(sec))
-    d, rem = divmod(sec, 86400)
+    days, rem = divmod(sec, 86400)
     h, rem = divmod(rem, 3600)
     m, s = divmod(rem, 60)
-    if d:
-        return f'{d}д {h}ч'
+    if days:
+        return f'{days}д {h}ч'
     if h:
         return f'{h}ч {m}м'
     return f'{m}м {s}с'
@@ -499,7 +499,7 @@ def _chat_not_found(e):
     return 'chat not found' in str(e).lower()
 
 
-def _agent_voice_transcript(ctx, d):
+def _agent_voice_transcript(ctx, update):
     """Голосовое сообщение → {'text': ...} либо {'error': ...} (None — не голос).
 
     Авто-разбор включён только после явной установки модели (voice
@@ -522,12 +522,12 @@ def _agent_voice_transcript(ctx, d):
         api = getattr(ctx, 'bot_api', None) or ctx.api
         with tempfile.TemporaryDirectory(prefix='tgcli_voice_') as tdir:
             if hasattr(api, 'download_message'):      # user-режим (MTProto)
-                if d.get('chat_id') is None or d.get('message_id') is None:
+                if update.get('chat_id') is None or update.get('message_id') is None:
                     return None
-                path, _info = api.download_message(d['chat_id'],
-                                                   d['message_id'], tdir)
-            elif d.get('file_id'):                    # bot: по file_id
-                path, _info = api.download_file(d['file_id'], tdir)
+                path, _info = api.download_message(update['chat_id'],
+                                                   update['message_id'], tdir)
+            elif update.get('file_id'):                    # bot: по file_id
+                path, _info = api.download_file(update['file_id'], tdir)
             else:
                 return None
             res = voice_mod.transcribe(ctx.config, path)
@@ -536,7 +536,7 @@ def _agent_voice_transcript(ctx, d):
         return {'error': f'{type(e).__name__}: {e}'}
 
 
-def _agent_image_info(d):
+def _agent_image_info(update):
     """Картинка сообщения для vision (п58): (имя, расширение) либо
     None. media 'photo' — файл отдаёт Telegram (сжатый JPEG; имя
     условное, file_name у фото нет); документ — только с расширением
@@ -544,11 +544,11 @@ def _agent_image_info(d):
     стикер — только статичный (.webp): анимированный (.tgs Lottie) и
     видео — не картинка (решение владельца 2026-12-23).
     """
-    media = d.get('media')
+    media = update.get('media')
     if media == 'photo':
-        return (d.get('file_name') or 'photo.jpg'), '.jpg'
+        return (update.get('file_name') or 'photo.jpg'), '.jpg'
     if media == 'document':
-        fn = str(d.get('file_name') or '')
+        fn = str(update.get('file_name') or '')
         ext = os.path.splitext(fn)[1].lower()
         if ext in HARNESS_VISION_EXTS:
             return fn, ext
@@ -556,12 +556,12 @@ def _agent_image_info(d):
         # Статичный стикер (.webp) — картинка; анимированный (.tgs) и
         # видео модели как изображение не отправим (флаги в записи —
         # из _agent_msg)
-        if not d.get('sticker_animated') and not d.get('sticker_video'):
+        if not update.get('sticker_animated') and not update.get('sticker_video'):
             return 'sticker.webp', '.webp'
     return None
 
 
-def _harness_offer_common(daemon, cid_s, d, kind):
+def _harness_offer_common(daemon, cid_s, update, kind):
     """Общий guard предложения сообщения харнесу (п152 батч 3, дедуп
     R0801 — решение владельца 2026-12-27, прецедент батча 2):
     _harness_offer (agentd.py) и _voice_harness_offer
@@ -575,14 +575,14 @@ def _harness_offer_common(daemon, cid_s, d, kind):
     """
     if daemon._core.harness is None:
         return
-    if daemon._group_addressed(d):
-        daemon._harness_enqueue(cid_s, d)
+    if daemon._group_addressed(update):
+        daemon._harness_enqueue(cid_s, update)
     else:
         # п68: групповое сообщение не адресовано боту — ход
         # не запускается (запись inbox остаётся — аудит)
         daemon.log.info('harness: чат=%s %sсообщение=%s не '
                         'адресовано боту — пропуск',
-                        cid_s, kind, d.get('message_id'))
+                        cid_s, kind, update.get('message_id'))
 
 
 def _harness_ask_slots(ask_slots, answer, r):

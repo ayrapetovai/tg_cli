@@ -5,7 +5,7 @@ agentd_harness_turn.py; модуль перешагнул 1000 строк пос
 разделение по прецеденту п152). Вызовы — из HarnessTurnMixin."""
 
 
-def forward_marker(d):
+def forward_marker(update):
     """Маркер пересылки для модели (запрос владельца 2026-12-22):
     «[переслано: ...]». С источником — «[переслано: оригинал —
     чат C, сообщение #M, от <имя>]» (forward_chat/forward_mid — из
@@ -14,20 +14,20 @@ def forward_marker(d):
     зеркала, автор ОРИГИНАЛА); без источника — честное
     «[переслано: источник оригинала не определён]» — модель не
     спутает копию с оригиналом."""
-    if not d.get('forwarded'):
+    if not update.get('forwarded'):
         return ''
-    if (d.get('forward_chat') is not None
-            and d.get('forward_mid') is not None):
-        src = (f'[переслано: оригинал — чат {d["forward_chat"]}, '
-               f'сообщение #{d["forward_mid"]}')
-        author = d.get('forward_author')
+    if (update.get('forward_chat') is not None
+            and update.get('forward_mid') is not None):
+        src = (f'[переслано: оригинал — чат {update["forward_chat"]}, '
+               f'сообщение #{update["forward_mid"]}')
+        author = update.get('forward_author')
         if author:
             src += f', от {author}'
         return src + '] '
     return '[переслано: источник оригинала не определён] '
 
 
-def author_tag(d):
+def author_tag(update):
     """Автор в маркере сообщения (п101, слой идентичности —
     решение владельца 2026-12-22): в ГРУППОВЫХ чатах модель
     должна видеть, чьи слова — команды даёт только владелец
@@ -36,12 +36,12 @@ def author_tag(d):
     author_id — из Telegram (подделать нельзя); имя —
     отображаемое имя записи (_agent_msg); когда имя совпало с
     id (фолбэк _agent_msg) — только id без кавычек."""
-    if d.get('chat_type') not in ('group', 'supergroup'):
+    if update.get('chat_type') not in ('group', 'supergroup'):
         return ''
-    aid = d.get('author_id')
+    aid = update.get('author_id')
     aid_s = str(aid) if aid is not None else None
-    name = d.get('author')
-    owner = ', владелец' if d.get('admin') else ''
+    name = update.get('author')
+    owner = ', владелец' if update.get('admin') else ''
     if aid_s and name and name != aid_s:
         return f' — автор «{name}» ({aid_s}{owner})'
     if aid_s:
@@ -51,7 +51,7 @@ def author_tag(d):
     return ' — автор неизвестен'
 
 
-def media_label(d):
+def media_label(update):
     """Метка медиа без текста («[видео: IMG_1885.mp4]») — для
     пересланных медиа-сообщений: модель должна видеть, что за
     сообщение (запрос владельца 2026-12-22); п168 — метка также
@@ -59,7 +59,7 @@ def media_label(d):
     download). Ключи — как в записи (Bot API); метки русские
     (как _REPLY_TYPE_LABELS, п63); неизвестный тип — сырое
     значение."""
-    media = d.get('media')
+    media = update.get('media')
     if not media:
         return ''
     labels = {'photo': 'изображение', 'document': 'документ',
@@ -68,17 +68,17 @@ def media_label(d):
               'animation': 'анимация', 'video': 'видео',
               'sticker': 'стикер'}
     label = labels.get(media, media)
-    name = d.get('file_name')
+    name = update.get('file_name')
     return f'[{label}: {name}]' if name else f'[{label}]'
 
 
-def reaction_text(d):
+def reaction_text(update):
     """п110 (решение владельца 2026-12-25): реакция — строка для
     модели (кто на какое сообщение какую реакцию поставил);
     перенос дословный из _harness_input_text."""
-    mid = d.get('message_id')
-    who = d.get('author')
-    aid = d.get('author_id')
+    mid = update.get('message_id')
+    who = update.get('author')
+    aid = update.get('author_id')
     if who and aid:
         who_s = f'«{who}» ({aid})'
     elif who:
@@ -88,7 +88,7 @@ def reaction_text(d):
     else:
         who_s = '?'
     head = f'[сообщение #{mid}: ' if mid is not None else '['
-    emo = (d.get('reaction') or '').strip()
+    emo = (update.get('reaction') or '').strip()
     if emo:
         return f'{head}реакция от {who_s} — {emo}]'
     return f'{head}{who_s} убрал реакцию]'

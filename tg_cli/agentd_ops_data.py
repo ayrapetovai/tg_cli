@@ -582,8 +582,8 @@ class OpsDataMixin:
         """op_export_records: выгрузка записей истории чата."""
         chat = str(req.get('chat'))
         with self.lock:
-            recs = [d for d in self._inbox.inbox
-                    if str(d.get('chat_id')) == chat]
+            recs = [update for update in self._inbox.inbox
+                    if str(update.get('chat_id')) == chat]
         return {'records': recs}
 
     def op_sent(self, req):

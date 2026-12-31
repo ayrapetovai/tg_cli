@@ -46,10 +46,10 @@ def drain_mirror_items(demon, items, ch):
         if 'chat_action' in u:
             continue   # п102: служебное — только журнал
         try:
-            d = _agent_msg(u, allow_out=True)
+            update = _agent_msg(u, allow_out=True)
         except Exception:
             continue
-        if d is None or d.get('ttl'):
+        if update is None or update.get('ttl'):
             continue
         # п171: self-peer (id чата == id владельца) — «Избранное»
         # (Saved Messages): под синтетическим SAVED_MESSAGES_CHAT_ID,
@@ -58,18 +58,18 @@ def drain_mirror_items(demon, items, ch):
         # дедуп-проверка ниже должна видеть тот же ключ, что и
         # запись, поэтому замена до has().
         if (uid is not None
-                and str(d.get('chat_id')) == str(uid)):
-            d['chat_id'] = str(SAVED_MESSAGES_CHAT_ID)
+                and str(update.get('chat_id')) == str(uid)):
+            update['chat_id'] = str(SAVED_MESSAGES_CHAT_ID)
         # исходящее (телефон владельца): отправка самого
         # демона уже записана (_chathistory_record_out) —
         # зеркальная запись того же сообщения была бы
         # дублем; правки пишем всегда (аудит, как у входящих)
-        if (d.get('out') and not d.get('edited')
-                and ch.has(d.get('chat_id'),
-                           d.get('message_id'))):
+        if (update.get('out') and not update.get('edited')
+                and ch.has(update.get('chat_id'),
+                           update.get('message_id'))):
             continue
-        d['account'] = 'user'
-        ch.record(d)
+        update['account'] = 'user'
+        ch.record(update)
 
 
 def drain_deletions(demon, items, ch):

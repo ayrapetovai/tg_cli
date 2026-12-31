@@ -627,7 +627,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             else:
                 self.log.info(svc[1])
 
-    def _update_filtered(self, aid_s, d):
+    def _update_filtered(self, aid_s, update):
         """Пре-фильтры: бан за промпт-хаки, белый список (ТОЛЬКО
         АВТОРЫ), лимит спама (п20). Перенос дословный из
         _process_updates. True — сообщение отброшено (continue в
@@ -656,10 +656,10 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                     with self.lock:
                         if aid_s not in self._guards.strangers:
                             self._guards.strangers[aid_s] = {
-                                'name': d.get('author'),
+                                'name': update.get('author'),
                                 'first_seen': time.time()}
                             self.log.info('незнакомец: author=%s имя=%r',
-                                          aid_s, d.get('author'))
+                                          aid_s, update.get('author'))
                             # Реестр (п108.2): незнакомец
                             # переживает рестарт
                             self._rt_save_strangers()
@@ -683,20 +683,20 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 return True
         return False
 
-    def _index_media(self, cid_s, d):
+    def _index_media(self, cid_s, update):
         """Индекс медиа для agent download: file_id запоминается для
         сообщения (запись inbox могла уже быть прочитана poll/wait —
         файл по требованию всё равно доступен). Перенос дословный из
         _process_updates."""
-        if (d.get('file_id') and cid_s is not None
-                and d.get('message_id') is not None):
+        if (update.get('file_id') and cid_s is not None
+                and update.get('message_id') is not None):
             with self.lock:
                 if len(self._counters.media_index) >= MEDIA_INDEX_CAP:
                     self._counters.media_index.pop(next(iter(self._counters.media_index)))
                 self._counters.media_index[
-                    f'{cid_s}:{d["message_id"]}'] = d['file_id']
+                    f'{cid_s}:{update["message_id"]}'] = update['file_id']
 
-    def _consume_commands(self, cid_s, d):
+    def _consume_commands(self, cid_s, update):
         """Стоп-слово/подтверждение (п95) + собственные команды
         демона (п128). Перенос дословный из _process_updates.
         Возврат: (consumed, stop_hit) — consumed: команда п95/п128
@@ -710,25 +710,25 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         # следующего poll/wait
         consumed = False          # п95: /ok /cancel / кнопка задачи
         stop_hit = None           # п157: стоп-слово — ход не заводится
-        if d['admin']:
-            stop_hit = self._check_interrupt(d)
-            consumed = self._confirm_resolve(d)
-        elif d.get('chat_type') == 'private':
+        if update['admin']:
+            stop_hit = self._check_interrupt(update)
+            consumed = self._confirm_resolve(update)
+        elif update.get('chat_type') == 'private':
             # /stop пользователя (решение владельца 2026-12-22):
             # в личном чате стоп-слово работает у любого — только
             # жёсткое прерывание, chat-scoped (рвёт ход СВОЕГО
             # чата); soft-флаг (квитанция poll/wait) — только
             # админ. В группах — только админ (как раньше)
-            stop_hit = self._check_interrupt(d, soft=False)
+            stop_hit = self._check_interrupt(update, soft=False)
         if not consumed:
             # п128: собственные команды демона (реестр
             # DAEMON_COMMANDS) — квитанции без LLM: потребляются
             # ДО inbox/харнеса, работают при ЛЮБОМ состоянии
             # харнеса (аудит — chat_history пишется ниже)
-            consumed = self._daemon_native_command(cid_s, d)
+            consumed = self._daemon_native_command(cid_s, update)
         return consumed, stop_hit
 
-    def _poll_kbd_drop(self, d, consumed):
+    def _poll_kbd_drop(self, update, consumed):
         """п119: опрос отвечен — гасим клавиатуру (best-effort,
         до записи в inbox: ответ дальше обрабатывается как
         обычно — отдельным ходом). Триггеры: нажатие кнопки
@@ -740,13 +740,13 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
         «вопрос→ответ», голые ответы без цитаты — норма).
         Перенос дословный из _process_updates."""
         if not consumed:
-            if d.get('type') == 'callback':
-                self._drop_poll_kbd(d.get('chat_id'),
-                                    d.get('message_id'))
-            elif not str(d.get('text') or '').startswith('/'):
-                self._drop_poll_chat_kbd(d.get('chat_id'))
+            if update.get('type') == 'callback':
+                self._drop_poll_kbd(update.get('chat_id'),
+                                    update.get('message_id'))
+            elif not str(update.get('text') or '').startswith('/'):
+                self._drop_poll_chat_kbd(update.get('chat_id'))
 
-    def _record_inbox(self, d, line_b, room):
+    def _record_inbox(self, update, line_b, room):
         """Запись в inbox под жёстким потолком (перепроверка под
         lock). Перенос дословный из _process_updates."""
         if room:
@@ -754,7 +754,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 if not self._room(line_b):
                     self._inbox.dropped += 1
                 else:
-                    self._inbox.inbox.append(d)
+                    self._inbox.inbox.append(update)
                     self._inbox.inbox_bytes += line_b
                     self._inbox.received += 1
                     self.cond.notify_all()
@@ -762,14 +762,14 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             with self.lock:
                 self._inbox.dropped += 1
 
-    def _harness_offer(self, cid_s, d):
+    def _harness_offer(self, cid_s, update):
         """Харнес получает сообщение независимо от ёмкости inbox:
         inbox — аудит, харнес — ответ. Выключен — harness None,
         поведение демона как раньше. Перенос дословный из
         _process_updates."""
         # п152 (батч 3, дедуп R0801 — решение владельца 2026-12-27,
         # прецедент батча 2): общий guard — agentd_util
-        _harness_offer_common(self, cid_s, d, '')
+        _harness_offer_common(self, cid_s, update, '')
 
     def _process_updates(self, ups):
         """Апдейты → inbox (белый список, баны, незнакомцы, маркер admin).
@@ -795,27 +795,27 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 # нажатие кнопки отвечаем всегда (даже если чат
                 # отфильтрован сессией) — иначе «крутилка» вечная
                 _answer_cb(self.api, u['callback_query'])
-            d = _agent_msg(u)
-            if d is None:
+            update = _agent_msg(u)
+            if update is None:
                 continue   # не сообщение или своё эхо
             # п184: демон-писатель реестра чатов — собираем чат
             # апдейта (зеркало REPL _remember_chats: до фильтров —
             # все чаты апдейтов); запись батчем ПОСЛЕ цикла (SQLite
             # не замедляет окно кольцо→inbox); chat_id None —
             # пропускает хелпер
-            chats_sync.append((d.get('chat_id'), d.get('chat')))
-            cid_s = (str(d['chat_id'])
-                     if d.get('chat_id') is not None else None)
-            aid_s = (str(d['author_id'])
-                     if d.get('author_id') is not None else None)
+            chats_sync.append((update.get('chat_id'), update.get('chat')))
+            cid_s = (str(update['chat_id'])
+                     if update.get('chat_id') is not None else None)
+            aid_s = (str(update['author_id'])
+                     if update.get('author_id') is not None else None)
             # Пре-фильтры: бан за промпт-хаки, белый список (ТОЛЬКО
             # АВТОРЫ), лимит спама — _update_filtered (перенос
             # дословный); True — сообщение отброшено
-            if self._update_filtered(aid_s, d):
+            if self._update_filtered(aid_s, update):
                 continue
             # Индекс медиа для agent download — _index_media
             # (перенос дословный)
-            self._index_media(cid_s, d)
+            self._index_media(cid_s, update)
             # Жёсткий потолок inbox (count + МБ): достигли — не
             # записываем в inbox (старые сохраняются); счётчик — в
             # agent status (dropped). Проверка ДО транскрипции: если
@@ -825,7 +825,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # inbox (постоянный аудит; HARNESS.md «Персистентная
             # история чата») — при выключенной истории поведение как
             # раньше
-            line_b = len(json.dumps(d, ensure_ascii=False).encode('utf-8')) + 1
+            line_b = len(json.dumps(update, ensure_ascii=False).encode('utf-8')) + 1
             room = self._room(line_b)
             if not room and self._store._chathistory is None:
                 with self.lock:
@@ -834,7 +834,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # Администраторы: машинно-проверяемый маркер автора —
             # author_id приходит из Telegram (в тексте подделать нельзя);
             # LLM исполняет команды только по admin:true
-            d['admin'] = aid_s is not None and aid_s == self._run.owner_id
+            update['admin'] = aid_s is not None and aid_s == self._run.owner_id
             # Источник пересылки (запрос владельца 2026-12-22): Bot
             # API для user-пересылок чат/номер оригинала не отдаёт —
             # демон добирает их из user-сессии (MTProto видит полный
@@ -842,15 +842,15 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # (react и пр.) шли на оригинал, а не на копию в чате.
             # Не удалось — честная пометка forward_source (модель не
             # спутает копию с оригиналом)
-            if d.get('forwarded') and 'forward_mid' not in d:
-                self._resolve_forward_source(d)
+            if update.get('forwarded') and 'forward_mid' not in update:
+                self._resolve_forward_source(update)
             # Стоп-слово/подтверждение (п95) + собственные команды
             # демона (п128) — _consume_commands (перенос дословный)
-            consumed, stop_hit = self._consume_commands(cid_s, d)
+            consumed, stop_hit = self._consume_commands(cid_s, update)
             # п119: опрос отвечен — гасим клавиатуру (_poll_kbd_drop,
             # перенос дословный)
-            self._poll_kbd_drop(d, consumed)
-            if d.get('media') == 'voice':
+            self._poll_kbd_drop(update, consumed)
+            if update.get('media') == 'voice':
                 # п55.4 (решение владельца 2026-12-26): распознавание —
                 # в voice-воркере, НЕ в главном цикле: скачивание +
                 # whisper (секунды, на длинном голосовом — десятки) не
@@ -859,7 +859,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 # FIFO сохраняет порядок голосовых. consumed для
                 # голосового всегда False (нет текста/кнопок —
                 # _check_interrupt/_confirm_resolve — no-op)
-                self._core._voice_q.put((cid_s, d, line_b, room))
+                self._core._voice_q.put((cid_s, update, line_b, room))
                 continue
             # История чата (HARNESS.md «Персистентная история чата»,
             # решение владельца 2026-12-19): постоянный аудит всех
@@ -871,8 +871,8 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # Исключение (п73.2, условия Telegram API 1.4): ttl-
             # сообщения не персистим — локальная копия не должна
             # переживать удаление на сервере (в памяти/ходе видны)
-            if self._store._chathistory is not None and not d.get('ttl'):
-                self._store._chathistory.record(d)
+            if self._store._chathistory is not None and not update.get('ttl'):
+                self._store._chathistory.record(update)
             if consumed:
                 # п95: команда поглощена механизмом подтверждения —
                 # в inbox не кладём и ход не запускаем (в истории
@@ -880,7 +880,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 continue
             # Запись в inbox под жёстким потолком — _record_inbox
             # (перенос дословный)
-            self._record_inbox(d, line_b, room)
+            self._record_inbox(update, line_b, room)
             # Харнес получает сообщение независимо от ёмкости inbox —
             # _harness_offer (перенос дословный). Исключение п157
             # (решение владельца 2026-12-27): сообщение со стоп-
@@ -888,7 +888,7 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             # (аудит), модель не вызывается: /stop = тишина +
             # квитанция «⏹ Ход прерван…» прерванного хода
             if stop_hit is None:
-                self._harness_offer(cid_s, d)
+                self._harness_offer(cid_s, update)
         if new > 0:
             # п53 ч.2: граница батча — offset консистентен (весь батч
             # обработан), сохраняем: крэш между батчами не оставит

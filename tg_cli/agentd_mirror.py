@@ -23,7 +23,7 @@ from .agentd_util import BOT_MIRROR_ID_BASE
 _MIRROR_SEQ = count(1)
 
 
-def mirror_bot_out(d, rec, full, *, extra=None):
+def mirror_bot_out(daemon, rec, full, *, extra=None):
     """Исходящее бота → синтетический апдейт в raw_ring демона d
     (форма — апдейт Bot API: out: True + маркер bot_send — метка
     «Бот:» в ленте; origin='edit' — edited_message; медиа — маркер
@@ -31,8 +31,8 @@ def mirror_bot_out(d, rec, full, *, extra=None):
     пропуск; голый демон тестов (без кольца/cond) — пропуск."""
     if rec.get('account') == 'user':
         return
-    counters = getattr(d, '_counters', None)
-    cond = getattr(d, 'cond', None)
+    counters = getattr(daemon, '_counters', None)
+    cond = getattr(daemon, 'cond', None)
     if counters is None or cond is None:
         return
     full = str(full or '')
@@ -53,11 +53,11 @@ def mirror_bot_out(d, rec, full, *, extra=None):
         m['text'] = full
     if extra is not None and extra.reply_to is not None:
         m['reply_to_message'] = {'message_id': extra.reply_to}
-    me = getattr(getattr(d, '_core', None), '_bot_me', None) or {}
+    me = getattr(getattr(daemon, '_core', None), '_bot_me', None) or {}
     if me.get('id') is not None:
         m['from'] = {'id': me['id'], 'is_bot': True,
                      'first_name': me.get('first_name') or ''}
-    with d.lock:
+    with daemon.lock:
         counters.raw_ring.append(
             {'update_id': BOT_MIRROR_ID_BASE + next(_MIRROR_SEQ),
              'date': m['date'],

@@ -611,12 +611,12 @@ class LifecycleMixin:
                       self._inbox.received, self._inbox.dropped, self._inbox.harness_dropped,
                       len(self._guards.strangers))
 
-    def _resolve_forward_source(self, d):
+    def _resolve_forward_source(self, update):
         """Источник пересылки — тело в agentd_forward
         .resolve_forward_source (п200, C0302; демон аргументом —
         паттерн п190). Обёртка сохранена: _process_updates
         (agentd.py) и тесты (test_agentd 29b) зовут через self."""
-        return resolve_forward_source(self, d)
+        return resolve_forward_source(self, update)
 
     def _room(self, line_b):
         """Есть ли место в inbox для нового сообщения (жёсткий потолок).

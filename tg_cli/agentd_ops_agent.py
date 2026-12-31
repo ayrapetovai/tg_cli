@@ -558,13 +558,13 @@ class OpsAgentMixin:
         pinned = data.get('pinned_message')
         if not isinstance(pinned, dict):
             return {'chat_id': chat, 'pinned': None}
-        d = _agent_msg({'update_id': 0, 'message': pinned}) or {}
+        update = _agent_msg({'update_id': 0, 'message': pinned}) or {}
         return {'chat_id': chat,
                 'pinned': {'message_id': pinned.get('message_id'),
                            'date': pinned.get('date'),
-                           'text': (d.get('text') or '')[:500],
-                           'media': d.get('media'),
-                           'author': d.get('author')}}
+                           'text': (update.get('text') or '')[:500],
+                           'media': update.get('media'),
+                           'author': update.get('author')}}
 
     def op_chat_info(self, req):
         """Информация о чате (п162): бот getChat — полный объект

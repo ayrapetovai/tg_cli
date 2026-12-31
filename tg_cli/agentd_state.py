@@ -174,21 +174,21 @@ class _Ui:
         self.tk = {'last_fire': 0.0, 'since': None}
 
 
-def _init_state(d):
+def _init_state(daemon):
     """Создать 12 холдеров состояния демона (п154 R0902). Вызывается в
     начале AgentDaemon.__init__ (после ctx/cfg/api) и в тестовых стабах
     (AgentDaemon.__new__). Дефолты холдеров — дословно из старых
     класс-атрибутов и _init_*-методов; конкретные значения ставит
     __init__/_init_* через self._<холдер>.<поле>."""
-    d._run = _Run()
-    d._user = _User()
-    d._user_events = _UserEvents()
-    d._inbox = _Inbox()
-    d._counters = _Counters()
-    d._guards = _Guards()
-    d._restart = _Restart()
-    d._turn = _Turn()
-    d._turn_ctx = _TurnCtx()
-    d._core = _Core()
-    d._store = _Store()
-    d._ui = _Ui()
+    daemon._run = _Run()
+    daemon._user = _User()
+    daemon._user_events = _UserEvents()
+    daemon._inbox = _Inbox()
+    daemon._counters = _Counters()
+    daemon._guards = _Guards()
+    daemon._restart = _Restart()
+    daemon._turn = _Turn()
+    daemon._turn_ctx = _TurnCtx()
+    daemon._core = _Core()
+    daemon._store = _Store()
+    daemon._ui = _Ui()

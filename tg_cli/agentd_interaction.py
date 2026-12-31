@@ -65,7 +65,7 @@ class SentExtra:
 class InteractionMixin:
     """Миксин AgentDaemon: методы работают с состоянием демона через self."""
 
-    def _voice_apply_result(self, d):
+    def _voice_apply_result(self, update):
         """Применение результата распознавания к записи + причина
         квитанции п129 (любая ошибка или тишина вместо речи).
         Перенос дословный из _voice_transcript_loop. Возврат
@@ -74,35 +74,35 @@ class InteractionMixin:
         # тесты патчат agentd._agent_voice_transcript.
         from . import agentd
         _agent_voice_transcript = agentd._agent_voice_transcript
-        res = _agent_voice_transcript(self.ctx, d)
+        res = _agent_voice_transcript(self.ctx, update)
         receipt = None            # п129: причина квитанции (None — тихо)
         if res:
             if res.get('text'):
-                d['transcript'] = res['text']
+                update['transcript'] = res['text']
             if res.get('error'):
-                d['transcript_error'] = res['error']
+                update['transcript_error'] = res['error']
                 receipt = res['error']         # п129: любая ошибка
             elif not res.get('text'):
                 receipt = 'речь не услышана'   # п129: тишина вместо речи
         return receipt
 
-    def _voice_harness_offer(self, cid_s, d):
+    def _voice_harness_offer(self, cid_s, update):
         """Хвост голосового → очередь харнеса (ход стартует
         независимо от ёмкости inbox; п68: групповое не адресовано
         боту — хода нет). Перенос дословный из
         _voice_transcript_loop."""
         # п152 (батч 3, дедуп R0801 — решение владельца 2026-12-27,
         # прецедент батча 2): общий guard — agentd_util
-        _harness_offer_common(self, cid_s, d, 'голосовое ')
+        _harness_offer_common(self, cid_s, update, 'голосовое ')
 
-    def _voice_receipt(self, cid_s, d, receipt):
+    def _voice_receipt(self, cid_s, update, receipt):
         """п129: квитанция демона — исход виден отправителю
         всегда (групповой чат не адресован боту — тишина,
         как без хода харнеса). Перенос дословный из
         _voice_transcript_loop."""
-        if receipt is None or not self._group_addressed(d):
+        if receipt is None or not self._group_addressed(update):
             return
-        mid = d.get('message_id')
+        mid = update.get('message_id')
         head = (f'🎤 Голосовое сообщение #{mid} не распознано'
                 if mid is not None
                 else '🎤 Голосовое сообщение не распознано')
@@ -119,13 +119,13 @@ class InteractionMixin:
         lost = 0
         while True:
             try:
-                cid_s, d, _line_b, _room = self._core._voice_q.get_nowait()
+                cid_s, update, _line_b, _room = self._core._voice_q.get_nowait()
             except queue.Empty:
                 break
             lost += 1
             self.log.warning('voice: распознавание пропущено — демон '
                              'остановлен чат=%s сообщение=%s',
-                             cid_s, d.get('message_id'))
+                             cid_s, update.get('message_id'))
         if lost:
             self.log.warning('voice: потеряно записей: %s — демон '
                              'остановлен', lost)
@@ -156,8 +156,8 @@ class InteractionMixin:
                 item = self._core._voice_q.get(timeout=0.5)
             except queue.Empty:
                 continue
-            cid_s, d, line_b, room = item
-            receipt = self._voice_apply_result(d)
+            cid_s, update, line_b, room = item
+            receipt = self._voice_apply_result(update)
             # Хвост — как хвост главного цикла для обычных сообщений:
             # история (постоянный аудит, независимо от ёмкости inbox;
             # ttl не персистим, п73.2), inbox (ёмкость перепроверяется
@@ -165,18 +165,18 @@ class InteractionMixin:
             # счётчиком), очередь харнеса (ход стартует независимо от
             # ёмкости inbox; п68: групповое не адресовано боту — хода
             # нет) — перенос дословный в хелперы
-            if self._store._chathistory is not None and not d.get('ttl'):
-                self._store._chathistory.record(d)
-            self._record_inbox(d, line_b, room)
-            self._voice_harness_offer(cid_s, d)
+            if self._store._chathistory is not None and not update.get('ttl'):
+                self._store._chathistory.record(update)
+            self._record_inbox(update, line_b, room)
+            self._voice_harness_offer(cid_s, update)
             # п129: квитанция демона — исход виден отправителю всегда
-            self._voice_receipt(cid_s, d, receipt)
+            self._voice_receipt(cid_s, update, receipt)
         # Демон остановлен: остаток очереди не теряем молча
         self._voice_drain_lost()
 
     # ---- прерывание размышления агента ----------------------------------------
 
-    def _check_interrupt(self, d, soft=True):
+    def _check_interrupt(self, update, soft=True):
         """Стоп-слово: флаг прерывания (решение владельца,
         2026-12-17) + жёсткое прерывание хода харнеса (п50, решение
         владельца 2026-12-21).
@@ -210,15 +210,15 @@ class InteractionMixin:
         словом НЕ заводит ход харнеса (запись inbox — аудит,
         модель не вызывается): /stop = тишина + квитанция
         «⏹ Ход прерван…» прерванного хода."""
-        text = (d.get('text') or '').strip().lower()
+        text = (update.get('text') or '').strip().lower()
         if not text:
             return None
         hit = next((w for w in STOP_COMMANDS if text.startswith(w)), None)
         if hit is None:
             return None
         info = {'word': hit, 'at': time.time(),
-                'chat_id': d.get('chat_id'),
-                'message_id': d.get('message_id')}
+                'chat_id': update.get('chat_id'),
+                'message_id': update.get('message_id')}
         with self.lock:
             if soft:
                 self._ui.interrupt = True
@@ -243,7 +243,7 @@ class InteractionMixin:
             self.log.info('interrupt: жёсткое прерывание хода чат=%s '
                           'shell-процессов убито=%s', cid_i, n_kill)
         self.log.info('interrupt: слово=%r author_id=%s message_id=%s',
-                      hit, d.get('author_id'), d.get('message_id'))
+                      hit, update.get('author_id'), update.get('message_id'))
         return hit
 
     def _harness_interrupted(self):
@@ -374,7 +374,7 @@ class InteractionMixin:
                       kind, chat, result)
         return result
 
-    def _confirm_resolve(self, d):
+    def _confirm_resolve(self, update):
         """Резолв задачи на подтверждение (поток опроса; вызывается
         для сообщений админа). True — сообщение/нажатие поглощено
         механизмом (в inbox не кладётся и ход не запускает).
@@ -387,14 +387,14 @@ class InteractionMixin:
         подтверждения гасятся (запрос владельца 2026-12-22: после
         нажатия обе исчезают); просроченное нажатие — гасит по
         id из самого колбэка."""
-        data = str(d.get('data') or '')
+        data = str(update.get('data') or '')
         if data:
             if not data.startswith(CONFIRM_PREFIX):
                 return False            # чужая кнопка — как прежде
             with self.lock:
                 task = self._ui._confirm
                 if task is None:
-                    drop = (d.get('chat_id'), d.get('message_id'))
+                    drop = (update.get('chat_id'), update.get('message_id'))
                 else:
                     task['result'] = ('ok' if data == CONFIRM_OK_DATA
                                       else 'cancel')
@@ -402,7 +402,7 @@ class InteractionMixin:
                     drop = (task.get('msg_chat'), task.get('msg_id'))
             self._drop_confirm_kbd(*drop)
             return True
-        text = (d.get('text') or '').strip().lower()
+        text = (update.get('text') or '').strip().lower()
         if text not in ('/ok', '/cancel'):
             return False
         with self.lock:
@@ -415,27 +415,27 @@ class InteractionMixin:
         self._drop_confirm_kbd(*drop)
         return True
 
-    def _daemon_command_entry(self, d):
+    def _daemon_command_entry(self, update):
         """Гейт собственной команды демона: обычное сообщение
         (текст «/»), наличие в реестре DAEMON_COMMANDS, гейт admin
         по реестру, гейт адресации в группе. Перенос дословный из
         _daemon_native_command (п153 R0911). Возвращает (text, entry)
         или None — не команда, обычный текст."""
-        if d.get('type'):
+        if update.get('type'):
             return None            # нажатие/реакция — не команда
-        text = str(d.get('text') or '').strip()
+        text = str(update.get('text') or '').strip()
         if not text.startswith('/'):
             return None
         entry = DAEMON_COMMANDS.get(text)
         if entry is None:
             return None
-        if entry.get('admin_only') and not d.get('admin'):
+        if entry.get('admin_only') and not update.get('admin'):
             return None            # не-админу — обычный текст
-        if not self._group_addressed(d):
+        if not self._group_addressed(update):
             return None            # группа не адресована боту — как раньше
         return text, entry
 
-    def _daemon_native_command(self, cid, d):
+    def _daemon_native_command(self, cid, update):
         """Диспетчер собственных команд демона (реестр
         DAEMON_COMMANDS, п128): команды-квитанции без LLM — работают
         при ЛЮБОМ состоянии харнеса (до п128 /status жил в
@@ -456,7 +456,7 @@ class InteractionMixin:
         блокировать опрос (принцип п55.4 — голосовые). Возвращает
         consumed: True — команда поглощена (в inbox не кладётся,
         харнес не получает; аудит — chat_history в _process_updates)."""
-        got = self._daemon_command_entry(d)
+        got = self._daemon_command_entry(update)
         if got is None:
             return False
         text, entry = got
@@ -470,7 +470,7 @@ class InteractionMixin:
 
         def _run():
             try:
-                answer = handler(cid, d)
+                answer = handler(cid, update)
             except Exception as e:
                 self.log.error('п128: команда %s чат=%s сбой: %s',
                                text, cid, e)
@@ -481,14 +481,14 @@ class InteractionMixin:
         threading.Thread(target=_run, daemon=True).start()
         return True
 
-    def _daemon_cmd_status(self, cid, d):
+    def _daemon_cmd_status(self, cid, update):
         """п128: /status — сводка демона + проба модели (при
         включённом харнесе; при выключенном — «Харнес: выключен»,
         без пробы). Раньше — ветка харнес-хода (п91); теперь
         демон-level. Роль сессии командой больше не ставится: её
         ставят обычные ходы (решение владельца 2026-12-26 — полный
         перенос на демон-level)."""
-        return self._status_summary(cid, d.get('author_id'))
+        return self._status_summary(cid, update.get('author_id'))
 
     def _drop_confirm_kbd(self, chat_id, message_id):
         """Снять кнопки подтверждения (запрос владельца
@@ -661,7 +661,7 @@ class InteractionMixin:
             author_id, author = self._user_identity()
         if author_id is None and author is None:
             author_id, author = self._bot_identity()
-        d = {'chat_id': str(chat) if chat is not None else None,
+        update = {'chat_id': str(chat) if chat is not None else None,
              'message_id': msg.get('message_id'),
              'author_id': str(author_id) if author_id is not None else None,
              'author': author,
@@ -670,14 +670,14 @@ class InteractionMixin:
              'out': True,
              'origin': origin}
         if account == 'user':
-            d['account'] = 'user'
+            update['account'] = 'user'
         if origin == 'edit':
-            d['edited'] = True
+            update['edited'] = True
         if reply_to is not None:
-            d['reply_to'] = reply_to
+            update['reply_to'] = reply_to
         if media:
-            d['media'] = media
-        self._store._chathistory.record(d)
+            update['media'] = media
+        self._store._chathistory.record(update)
 
     def op_restart(self, req):
         """Перезапуск без гонки (фаза 16).
@@ -816,14 +816,14 @@ class InteractionMixin:
         text = (RESTART_CONT_MARK
                 + f'Демон перезапущен (pid {old} → {os.getpid()}), '
                   'продолжай работу.')
-        d = {'text': text,
+        update = {'text': text,
              'admin': True,
              'author_id': aid,          # псевдо-автор (прецедент п54)
              'message_id': None,
              'date': time.time()}
         if chat_type:
-            d['chat_type'] = chat_type  # групповой ключ → сессия хода
-        self._turn._harness_q.put((cid, d))
+            update['chat_type'] = chat_type  # групповой ключ → сессия хода
+        self._turn._harness_q.put((cid, update))
         self.log.info('п104′: продолжение инжектнуто — очередь харнеса '
                       'чат=%s', chat)
 

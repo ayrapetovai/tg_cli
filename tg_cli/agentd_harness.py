@@ -756,16 +756,16 @@ class HarnessMixin:
             return None
         cid_s = str(cid)
         with self.lock:
-            for d in reversed(self._inbox.inbox):
-                if (str(d.get('chat_id')) == cid_s
-                        and d.get('message_id') == mid):
-                    return d
+            for update in reversed(self._inbox.inbox):
+                if (str(update.get('chat_id')) == cid_s
+                        and update.get('message_id') == mid):
+                    return update
         return None
 
     @staticmethod
-    def _turn_records(d):
+    def _turn_records(update):
         """Записи хода: слитая пачка (sources, п64) либо сама запись."""
-        return d.get('sources') or [d]
+        return update.get('sources') or [update]
 
     def _harness_mark_read(self, records):
         """Курсор «прочитано» (inbox) вперёд по обработанным записям
@@ -832,7 +832,7 @@ class HarnessMixin:
                 or str(me.get('username') or '').strip())
         return me.get('id'), (name or None)
 
-    def _group_addressed(self, d):
+    def _group_addressed(self, update):
         """Групповой чат — харнес только на сообщения, адресованные
         боту: текст начинается с имени бота (п68, решение владельца
         2026-12-19). Личный чат — всегда True (гейт не применяется).
@@ -840,14 +840,14 @@ class HarnessMixin:
         поведение (True). Имя — токен: после префикса не должен идти
         символ имени («@botпроверка» — не адресация, это другой
         username)."""
-        if d.get('chat_type') not in ('group', 'supergroup'):
+        if update.get('chat_type') not in ('group', 'supergroup'):
             return True
         if not self.cfg.harness_group_address_only:
             return True
         names = self._bot_names()
         if not names:
             return True
-        text = str(d.get('text') or '').strip().lower()
+        text = str(update.get('text') or '').strip().lower()
         if not text:
             return False
         for n in names:
