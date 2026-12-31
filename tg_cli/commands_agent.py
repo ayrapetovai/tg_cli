@@ -342,6 +342,21 @@ def _agent_poll(ctx, args, ui):
     _agent_out(out)
 
 
+def _timeout_arg(tmo, default, upper):
+    """Опция --timeout: число в (0, upper]; None — default (п204,
+    батч A.2 — общий бойтлейп agent wait/ask)."""
+    if tmo is None:
+        return default
+    try:
+        timeout = float(tmo)
+    except ValueError:
+        raise CommandError(
+            f'--timeout должен быть числом: {tmo!r}') from None
+    if not 0 < timeout <= upper:
+        raise CommandError(f'--timeout должен быть от 0 до {upper:g} секунд')
+    return timeout
+
+
 def _agent_wait(ctx, args, ui):
     """agent wait [--timeout 60] [--chat ID] [--typing]: ждать новых.
 
@@ -363,15 +378,7 @@ def _agent_wait(ctx, args, ui):
     if args:
         raise CommandError('У wait нет позиционных аргументов '
                            '(см. help agent)')
-    timeout = 60.0
-    if tmo is not None:
-        try:
-            timeout = float(tmo)
-        except ValueError:
-            raise CommandError(
-                f'--timeout должен быть числом: {tmo!r}') from None
-        if not 0 < timeout <= 3600:
-            raise CommandError('--timeout должен быть от 0 до 3600 секунд')
+    timeout = _timeout_arg(tmo, 60.0, 3600)
     # Сокет живёт дольше, чем ждёт демон (у демона свой дедлайн)
     resp = agentd.client_call(ctx.config, 'wait',
                               {'timeout': timeout, 'chat': chat,
@@ -418,16 +425,8 @@ def _agent_ask(ctx, args, ui):
     text = ' '.join(rest)
     if not text.strip():
         raise CommandError('Пустой текст ask-запроса')
-    timeout = agentd.ASK_TIMEOUT_DEFAULT
-    if tmo is not None:
-        try:
-            timeout = float(tmo)
-        except ValueError:
-            raise CommandError(
-                f'--timeout должен быть числом: {tmo!r}') from None
-        if not 0 < timeout <= agentd.ASK_TIMEOUT_MAX:
-            raise CommandError('--timeout должен быть от 0 до '
-                               f'{agentd.ASK_TIMEOUT_MAX:g} секунд')
+    timeout = _timeout_arg(tmo, agentd.ASK_TIMEOUT_DEFAULT,
+                           agentd.ASK_TIMEOUT_MAX)
     resp = agentd.client_call(ctx.config, 'ask',
                               {'chat': chat, 'text': text,
                                'timeout': timeout},

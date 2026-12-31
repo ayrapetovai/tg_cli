@@ -438,6 +438,26 @@ def _not_found_msg(job_id, name):
     return f'задание {target!r} не найдено'
 
 
+def _set_schedule(job, when, interval_sec, recur, now):
+    """Поля расписания в задании (kind + when/interval_sec/recur) —
+    общий бойтлейп add/reschedule (п204, батч A.2); валидация —
+    _check_schedule до вызова."""
+    if when is not None:
+        job['kind'] = 'once'
+        job['when'] = float(when)
+    elif interval_sec is not None:
+        job['kind'] = 'interval'
+        job['interval_sec'] = interval_sec
+        job['when'] = now + interval_sec    # первое срабатывание
+    else:
+        # якорный повтор (п55 ч.1 п.5): первое срабатывание —
+        # ближайшее по расписанию, дальше tick перепланирует от
+        # расписания (не от now)
+        job['kind'] = 'recurring'
+        job['recur'] = recur
+        job['when'] = next_recur_time(recur, now)
+
+
 class Scheduler:
     """Хранилище расписаний: таблица schedule в реестре runtime.db
     рядом с конфигом (п108.2), переживает рестарт. Операции:
@@ -535,20 +555,7 @@ class Scheduler:
                'type': type, 'created': now, 'status': 'active'}
         if name:
             job['name'] = name
-        if when is not None:
-            job['kind'] = 'once'
-            job['when'] = float(when)
-        elif interval_sec is not None:
-            job['kind'] = 'interval'
-            job['interval_sec'] = interval_sec
-            job['when'] = now + interval_sec    # первое срабатывание
-        else:
-            # якорный повтор (п55 ч.1 п.5): первое срабатывание —
-            # ближайшее по расписанию, дальше tick перепланирует от
-            # расписания (не от now)
-            job['kind'] = 'recurring'
-            job['recur'] = recur
-            job['when'] = next_recur_time(recur, now)
+        _set_schedule(job, when, interval_sec, recur, now)
         self._jobs[job['id']] = job
         self._store_put(job)
         return dict(job)
@@ -632,19 +639,7 @@ class Scheduler:
         # расписание — полная картина, старые поля стираются
         for k in ('when', 'interval_sec', 'recur'):
             job.pop(k, None)
-        if when is not None:
-            job['kind'] = 'once'
-            job['when'] = float(when)
-        elif interval_sec is not None:
-            job['kind'] = 'interval'
-            job['interval_sec'] = interval_sec
-            job['when'] = now + interval_sec    # первое срабатывание
-        else:
-            # якорный повтор: первое срабатывание — ближайшее по
-            # расписанию (как в add)
-            job['kind'] = 'recurring'
-            job['recur'] = recur
-            job['when'] = next_recur_time(recur, now)
+        _set_schedule(job, when, interval_sec, recur, now)
         self._store_put(job)
         return dict(job)
 

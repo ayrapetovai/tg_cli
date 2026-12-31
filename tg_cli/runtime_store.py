@@ -176,6 +176,60 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         if self._path:
             self._maybe_cleanup(force=True)   # стартап: чистим сразу
 
+    # ---- бойтлейпы таблиц (п204, батч A.2) ------------------------------------
+
+    def _registry_rows(self, sql, label):
+        """{key: value} из таблицы реестра (общий бойтлейп get_files/
+        get_chats); ошибка — warning: {}."""
+        out = {}
+        if not self._path:
+            return out
+        try:
+            with sql_conn(self._connect) as conn:
+                for row in conn.execute(sql):
+                    out[row[0]] = row[1]
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: %s не прочитаны: %s', label, e)
+        return out
+
+    def _meta_int(self, key):
+        """Целое из meta по ключу (общий бойтлейп get_last_offset/
+        get_agentd_offset); нет файла/ошибка/мусор — None."""
+        if not self._path or not os.path.exists(self._path):
+            return None
+        try:
+            with sql_conn(self._connect) as conn:
+                row = conn.execute(
+                    'SELECT value FROM meta WHERE key = ?',
+                    (key,)).fetchone()
+        except (sqlite3.Error, OSError):
+            return None
+        if not row:
+            return None
+        try:
+            return int(row[0])
+        except (TypeError, ValueError):
+            return None
+
+    def _meta_set(self, key, value):
+        """Целое в meta по ключу (общий бойтлейп set_last_offset/
+        set_agentd_offset); мусор — warning."""
+        if not self._path:
+            return
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            _log.warning('runtime: %s не сохранён — мусор: %r', key, value)
+            return
+        try:
+            with sql_conn(self._connect) as conn:
+                conn.execute(
+                    'INSERT OR REPLACE INTO meta (key, value) '
+                    'VALUES (?, ?)', (key, str(value)))
+                conn.commit()
+        except (sqlite3.Error, OSError) as e:
+            _log.warning('runtime: %s не сохранён: %s', key, e)
+
     # ---- файлы ----------------------------------------------------------------
 
     def remember_file(self, file_id, file_unique_id=None, hint=''):
@@ -211,17 +265,8 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
         """{file_id: подсказка} в порядке реестра (старые первыми —
         rowid; next(reversed(...)) — последний знакомый файл).
         Ошибка — {}."""
-        out = {}
-        if not self._path:
-            return out
-        try:
-            with sql_conn(self._connect) as conn:
-                for fid, hint in conn.execute(
-                        'SELECT file_id, hint FROM files ORDER BY rowid'):
-                    out[fid] = hint
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('runtime: файлы не прочитаны: %s', e)
-        return out
+        return self._registry_rows(
+            'SELECT file_id, hint FROM files ORDER BY rowid', 'файлы')
 
     # ---- чаты -----------------------------------------------------------------
 
@@ -249,56 +294,19 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
 
     def get_chats(self):
         """{chat_id: название} в порядке реестра. Ошибка — {}."""
-        out = {}
-        if not self._path:
-            return out
-        try:
-            with sql_conn(self._connect) as conn:
-                for cid, title in conn.execute(
-                        'SELECT chat_id, title FROM chats ORDER BY rowid'):
-                    out[cid] = title
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('runtime: чаты не прочитаны: %s', e)
-        return out
+        return self._registry_rows(
+            'SELECT chat_id, title FROM chats ORDER BY rowid', 'чаты')
 
     # ---- last_offset -----------------------------------------------------------
 
     def get_last_offset(self):
         """Offset поллинга getUpdates (watch). 0 — не задан/мусор."""
-        if not self._path or not os.path.exists(self._path):
-            return 0
-        try:
-            with sql_conn(self._connect) as conn:
-                row = conn.execute(
-                    "SELECT value FROM meta WHERE key = 'last_offset'"
-                ).fetchone()
-        except (sqlite3.Error, OSError):
-            return 0
-        if not row:
-            return 0
-        try:
-            return int(row[0])
-        except (TypeError, ValueError):
-            return 0
+        value = self._meta_int('last_offset')
+        return value if value is not None else 0
 
     def set_last_offset(self, value):
         """Сохранить offset поллинга (реестр — п108). Мусор — warning."""
-        if not self._path:
-            return
-        try:
-            value = int(value)
-        except (TypeError, ValueError):
-            _log.warning('runtime: last_offset не сохранён — мусор: %r',
-                         value)
-            return
-        try:
-            with sql_conn(self._connect) as conn:
-                conn.execute(
-                    'INSERT OR REPLACE INTO meta (key, value) '
-                    "VALUES ('last_offset', ?)", (str(value),))
-                conn.commit()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('runtime: last_offset не сохранён: %s', e)
+        self._meta_set('last_offset', value)
 
     # ---- offset апдейтов демона (п53 ч.2 → реестр; решение
     # владельца 2026-12-25: файл agentd.offset.json упразднён) ----
@@ -306,42 +314,13 @@ class RuntimeErrorStore(CleanupMixin, JobsMixin,
     def get_agentd_offset(self):
         """Offset апдейтов getUpdates демона. 0 — не задан/мусор
         (чтение не создаёт файл, прецедент: last_offset)."""
-        if not self._path or not os.path.exists(self._path):
-            return 0
-        try:
-            with sql_conn(self._connect) as conn:
-                row = conn.execute(
-                    "SELECT value FROM meta WHERE key = 'agentd_offset'"
-                ).fetchone()
-        except (sqlite3.Error, OSError):
-            return 0
-        if not row:
-            return 0
-        try:
-            off = int(row[0])
-        except (TypeError, ValueError):
-            return 0
-        return off if off >= 0 else 0
+        value = self._meta_int('agentd_offset')
+        return value if value is not None and value >= 0 else 0
 
     def set_agentd_offset(self, value):
         """Сохранить offset апдейтов демона (писатель — демон:
         граница батча + выключение, п53 ч.2). Мусор — warning."""
-        if not self._path:
-            return
-        try:
-            value = int(value)
-        except (TypeError, ValueError):
-            _log.warning('runtime: agentd_offset не сохранён — мусор: %r',
-                         value)
-            return
-        try:
-            with sql_conn(self._connect) as conn:
-                conn.execute(
-                    'INSERT OR REPLACE INTO meta (key, value) '
-                    "VALUES ('agentd_offset', ?)", (str(value),))
-                conn.commit()
-        except (sqlite3.Error, OSError) as e:
-            _log.warning('runtime: agentd_offset не сохранён: %s', e)
+        self._meta_set('agentd_offset', value)
 
     # ---- счётчики токенов Harness (п92 → реестр; решение владельца
     # 2026-12-25: файл harness.usage.json упразднён) -------------------------------

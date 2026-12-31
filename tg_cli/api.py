@@ -182,19 +182,24 @@ class ApiTransportMixin:
         """getFile: метаданные файла по file_id."""
         return self.call('getFile', file_id=file_id)
 
-    def download_file(self, file_id, dest_dir='.'):
-        """getFile + скачивание по file_path. Возвращает (Path, info)."""
+    def _file_bytes(self, file_id):
+        """getFile + скачивание по file_path: (bytes, info) — общий
+        бойтлейп download_file/fetch_file (п204, батч A.2)."""
         info = self.get_file(file_id)
         url = f"{API_BASE}/file/bot{self.token}/{info['file_path']}"
         req = urllib.request.Request(url)
         req.add_header('User-Agent', USER_AGENT)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout * 2) as resp:
-                content = resp.read()
+                return resp.read(), info
         except urllib.error.HTTPError as e:
             raise TelegramError(f'Не удалось скачать файл: HTTP {e.code}') from None
         except urllib.error.URLError as e:
             raise TelegramError(f'Ошибка сети: {e.reason}') from None
+
+    def download_file(self, file_id, dest_dir='.'):
+        """getFile + скачивание по file_path. Возвращает (Path, info)."""
+        content, info = self._file_bytes(file_id)
         dest = Path(dest_dir) / Path(info['file_path']).name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(content)
@@ -210,17 +215,7 @@ class ApiTransportMixin:
         когда файл на диске нужен (agent download, транскрипция
         голосовых — движку нужен путь). Ошибки — TelegramError, как у
         download_file."""
-        info = self.get_file(file_id)
-        url = f"{API_BASE}/file/bot{self.token}/{info['file_path']}"
-        req = urllib.request.Request(url)
-        req.add_header('User-Agent', USER_AGENT)
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout * 2) as resp:
-                return resp.read()
-        except urllib.error.HTTPError as e:
-            raise TelegramError(f'Не удалось скачать файл: HTTP {e.code}') from None
-        except urllib.error.URLError as e:
-            raise TelegramError(f'Ошибка сети: {e.reason}') from None
+        return self._file_bytes(file_id)[0]
 
 
 class ApiSendMixin:

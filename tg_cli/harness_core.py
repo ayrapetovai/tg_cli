@@ -497,12 +497,8 @@ class Harness:
                 # (инцидент 2026-12-18: длинный ход переполнял окно
                 # посреди хода — проверка была только между ходами;
                 # картинки хода п58/п62 — в оценке запроса)
-                self.maybe_compact(
-                    session, sys_text=sys_text,
-                    opts=CompactOpts(tools=loop.tools,
-                                     chat_key=loop.chat_key,
-                                     images=loop.images,
-                                     tool_imgs=tool_imgs))
+                self.maybe_compact(session, sys_text=sys_text,
+                                   opts=self._compact_opts(loop, tool_imgs))
                 try:
                     resp = self._complete_checked(
                         _turn_msgs(session.history, sys_text,
@@ -515,12 +511,8 @@ class Harness:
                     # компактифицировали — ПОВТОРИЛИ запрос один раз;
                     # второй отказ — честная ошибка. Инцидент 2026-12-18
                     # был петлёй падений; ретрай разрывает её внутри хода.
-                    self.maybe_compact(
-                        session, sys_text=sys_text,
-                        opts=CompactOpts(tools=loop.tools, force=True,
-                                         chat_key=loop.chat_key,
-                                         images=loop.images,
-                                         tool_imgs=tool_imgs))
+                    self.maybe_compact(session, sys_text=sys_text,
+                                       opts=self._compact_opts(loop, tool_imgs, True))
                     resp = self._complete_checked(
                         _turn_msgs(session.history, sys_text,
                                    loop.img_msg, loop.images, tool_imgs),
@@ -582,12 +574,8 @@ class Harness:
                     # Компактификация историю подменит — следующий
                     # вызов LLM соберётся из новой (_turn_msgs);
                     # tool_imgs живут в цикле — картинки не теряются.
-                    self.maybe_compact(
-                        session, sys_text=sys_text,
-                        opts=CompactOpts(tools=loop.tools,
-                                         chat_key=loop.chat_key,
-                                         images=loop.images,
-                                         tool_imgs=tool_imgs))
+                    self.maybe_compact(session, sys_text=sys_text,
+                                       opts=self._compact_opts(loop, tool_imgs))
                 if iterations == max(1, self._llm.max_iters - 3):
                     # доводка: остаток виден модели заранее (один раз);
                     # порог — за 3 итерации до лимита
@@ -726,6 +714,13 @@ class Harness:
         # pct без деления; потолок компактификации при этом max(1, …)
         pct = round(est * 100.0 / win, 1) if win > 0 else 0.0
         return {'est': est, 'window': win, 'pct': pct}
+
+    def _compact_opts(self, loop, tool_imgs, force=False):
+        """CompactOpts хода (п204, батч A.2 — общий конструктор трёх
+        сайтов maybe_compact в цикле хода)."""
+        return CompactOpts(tools=loop.tools, force=force,
+                           chat_key=loop.chat_key, images=loop.images,
+                           tool_imgs=tool_imgs)
 
     def maybe_compact(self, session, sys_text='', opts=None):
         """Проверка бюджета контекста: оценка запроса целиком; достигнут
