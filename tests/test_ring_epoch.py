@@ -21,7 +21,8 @@ _bot_events_get возвращает (updates, epoch): кольцо — эпох
 ответа, user-атрибут api, прямой/demo — None; предикат
 _ring_epoch_changed и хелпер учёта эпохи _ring_epoch_update;
 приёмник chatting — смена эпохи: сброс курсоров (offset/mirror_seen)
-в ноль и переспрос; watch — сброс offset."""
+в ноль и переспрос; watch — старт с offset=None (п211: конфигный
+last_offset не читается) и сброс при смене эпохи (п210)."""
 import logging
 import os
 import queue
@@ -308,9 +309,11 @@ assert any('ответ-после-перезапуска' in line
 print('5. п210 OK: приёмник — смена эпохи: сброс курсоров в ноль и '
       'переспрос; оба ответа в ленте')
 
-# 6. watch: перезапуск демона (смена эпохи) — offset сбрасывается в
-# ноль (сохранённый offset принадлежит старому кольцу); 3-й опрос —
-# KeyboardInterrupt (остановка), сохранённый offset — None
+# 6. watch (п210+п211): старт с offset=None (конфигный last_offset=99 —
+# принадлежит мёртвому кольцу, на старт не влияет); первый опрос
+# двигает курсор (событие update_id 7); смена эпохи (перезапуск) —
+# offset сбрасывается в ноль; 3-й опрос — KeyboardInterrupt
+# (остановка), сохранённый offset — None
 class _UiWatch:
     """UI-стаб watch: журнал строк."""
 
@@ -338,6 +341,9 @@ class _UiWatch:
     def success(self, text):
         self._add('success', text)
 
+    def render_update(self, update):
+        return f'upd {update.get("update_id")}'
+
 
 poll_state6 = {'n': 0}
 poll_offsets6 = []          # offset каждого опроса (аргумент fn)
@@ -345,15 +351,17 @@ saved_offsets6 = []         # вызовы set_last_offset
 
 
 def _mk_get6(ctx_unused):
-    """Фейковая замена _bot_events_get в commands_send: две эпохи,
-    3-й опрос — выход из лупа."""
+    """Фейковая замена _bot_events_get в commands_send: 1-й опрос —
+    событие (курсор становится ненулевым), 2-й — смена эпохи
+    (перезапуск демона), 3-й — выход из лупа."""
 
     def _fn(offset=None, timeout=0, limit=100, socket_timeout=None,
             mirror_offset=None):
         poll_offsets6.append(offset)
         poll_state6['n'] += 1
         if poll_state6['n'] == 1:
-            return [], 1.0                          # эпоха старая
+            # эпоха старая: событие двигает курсор (update_id 7)
+            return [{'update_id': 7, 'message': {'text': 'm'}}], 1.0
         if poll_state6['n'] == 2:
             return [], 2.0                          # смена — перезапуск
         raise KeyboardInterrupt                     # offset должен быть None
@@ -361,9 +369,10 @@ def _mk_get6(ctx_unused):
     return _fn
 
 
+# п211: runtime — заглушка для _remember_files (в событии нет медиа)
 ctx6 = SimpleNamespace(demo=False, backend='bot',
                        config=SimpleNamespace(
-                           last_offset=5,
+                           last_offset=99, runtime=SimpleNamespace(),
                            set_last_offset=saved_offsets6.append))
 ui6 = _UiWatch()
 _orig_get6 = commands_send_mod._bot_events_get
@@ -372,9 +381,12 @@ try:
     cmd_watch(ctx6, [], ui6)
 finally:
     commands_send_mod._bot_events_get = _orig_get6
-assert poll_offsets6 == [5, 5, None], poll_offsets6  # сброс после смены эпохи
-assert saved_offsets6 == [None], saved_offsets6
-print('6. п210 OK: watch — смена эпохи: offset сброшен в ноль, '
-      'сохранённый offset — None')
+# старт — None (не 99 из конфига); 2-й опрос — с двигавшимся
+# курсором (7); 3-й после смены эпохи — None (сброс). Сохранения:
+# после 1-го опроса — 7 (п191), при остановке — None (сброс)
+assert poll_offsets6 == [None, 7, None], poll_offsets6
+assert saved_offsets6 == [7, None], saved_offsets6
+print('6. п210+п211 OK: watch — старт с offset=None (конфиг не читает); '
+      'смена эпохи: offset сброшен в ноль, сохранённый offset — None')
 
 print('п210 ВСЕ ПРОВЕРКИ ЗЕЛЁНЫЕ')
