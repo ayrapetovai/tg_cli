@@ -726,10 +726,6 @@ class Config(ConfigCoreMixin,
             # (None — ru, пустая строка — авто-определение)
             'voice_model': None,
             'voice_language': None,
-            # Устройство разбора голоса (п212): GPU/GPUX/CPU/CPUX,
-            # регистр не важен (X — номер устройства); устройства нет
-            # в системе — запуск на доступном; не задан — CPU
-            'voice_regognition_device': None,
             # Лимиты историй (≤0 — соответствующий лимит выключен):
             'history_max_mb': 100,        # история REPL (chatting), МБ
             'history_max_messages': 10000,  # ... сообщений
