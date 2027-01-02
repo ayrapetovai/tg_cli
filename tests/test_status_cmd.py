@@ -17,7 +17,8 @@ admin (не-админу — обычный текст); строгое совп
 «/status» — не команда (у callback text — текст исходного
 сообщения); регистр важен, хвостовые пробелы — strip. п161: строка
 «Скорость» сводки — окно питается таймингами ходов (без них —
-«нет данных»).
+«нет данных»). п213: номер GPU в пробе модели — из gpu_ids basalt
+(gpus — счётчик карт, не номер).
 
 Проба модели — фейковый OpenAI-сервер (GET /v1/models в стиле
 basalt) на эфемерном порту.
@@ -216,8 +217,9 @@ check('п161: скорость — без таймингов «нет данны
       'Скорость: нет данных' in text)
 check('п91: контекст — этот чат и максимум',
       'Контекст: этот чат' in text and 'макс' in text)
-check('п91: проба модели — loaded/GPU/слоты/ctx (п197: ctx — K)',
-      'loaded, GPU 1, слоты 2, ctx 256K' in text)
+check('п91: проба модели — loaded/GPU/слоты/ctx (п197: ctx — K; '
+      'п213: без gpu_ids — счётчик «GPU×1»)',
+      'loaded, GPU×1, слоты 2, ctx 256K' in text)
 check('п91: LLM не вызывался', d._core.harness._llm.client.calls == 1)
 check('п91: история сессии не засорена',
       len(d._core.harness.sessions.get('100').history) == 2)
@@ -295,6 +297,25 @@ check('п198: хелпер токенов — форматы K/M',
       and _fmt_tokens(10000000) == '10M'
       and _fmt_tokens(10000001) == '10M'
       and _fmt_tokens(13500000) == '14M')
+
+# 8c. п213: номер GPU в строке статуса модели — из gpu_ids basalt;
+#     gpus — счётчик карт (квитанция печатала счётчик как номер —
+#     расхождение с nvidia-smi)
+MODE['body'] = {'object': 'list', 'data': [{
+    'id': 'm', 'status': {'value': 'loaded'}, 'asleep': False,
+    'context_length': 256192,
+    'basalt': {'gpus': 2, 'gpu_ids': [0, 1], 'slots': 2}}]}
+check('п213: gpu_ids [0, 1] — «GPU 0,1»',
+      'GPU 0,1' in d._model_status_line())
+MODE['body']['data'][0]['basalt'] = {'gpus': 1, 'gpu_ids': [0], 'slots': 2}
+_line = d._model_status_line()
+check('п213: gpu_ids [0] — «GPU 0», не счётчик',
+      'GPU 0' in _line and 'GPU×' not in _line)
+MODE['body']['data'][0]['basalt'] = {'gpus': 1, 'slots': 2}
+_line = d._model_status_line()
+check('п213: без gpu_ids — счётчик «GPU×1» (не «GPU 1»)',
+      'GPU×1' in _line and 'GPU 1' not in _line)
+MODE['body'] = MODEL_INFO
 
 # ---- п128: демон-level обработка (реестр DAEMON_COMMANDS) -------------------
 

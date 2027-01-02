@@ -33,6 +33,20 @@ from .agentd_util import (STATUS_MODEL_PROBE_SEC, _USER_STATE_RU,
                           _bot_cannot, _fmt_tokens, _fmt_uptime)
 
 
+def _basalt_parts(basalt):
+    """Строки GPU/слоты для пробы модели в /status (п213): номер
+    карты — из gpu_ids; gpus — счётчик карт, не номер (квитанция
+    печатала счётчик как номер — расхождение с nvidia-smi)."""
+    out = []
+    gpu_ids = basalt.get('gpu_ids')
+    if isinstance(gpu_ids, list) and gpu_ids:
+        out.append('GPU ' + ','.join(str(g) for g in gpu_ids))
+    elif basalt.get('gpus') is not None:
+        out.append(f'GPU×{basalt["gpus"]}')
+    if basalt.get('slots') is not None:
+        out.append(f'слоты {basalt["slots"]}')
+    return out
+
 
 class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
     """Миксин AgentDaemon: методы работают с состоянием демона через self."""
@@ -187,8 +201,9 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         """Живая проба статуса модели для /status (п91): GET
         {base_url}/models — стандартный метод OpenAI API (список
         моделей). Сервер basalt (на базе llama.cpp) отдаёт развёрнутую
-        статистику: status/asleep/gpus/slots/context_length —
-        показываем что есть; таймаут/ошибка — честная «недоступна».
+        статистику: status/asleep/gpus/gpu_ids/slots/context_length —
+        показываем что есть (п213: номер карты — из gpu_ids; gpus —
+        счётчик карт, не номер); таймаут/ошибка — честная «недоступна».
         Возвращает строку без префикса «Модель: »."""
         base = (self.cfg.harness_base_url or '').rstrip('/')
         if not base:
@@ -217,11 +232,7 @@ class OpsMixin(OpsAgentMixin, OpsDataMixin, SendOpsMixin, UserOpsMixin):
         parts = [(model_item.get('status') or {}).get('value') or 'доступна']
         if model_item.get('asleep'):
             parts.append('asleep')
-        basalt = model_item.get('basalt') or {}
-        if basalt.get('gpus') is not None:
-            parts.append(f'GPU {basalt["gpus"]}')
-        if basalt.get('slots') is not None:
-            parts.append(f'слоты {basalt["slots"]}')
+        parts.extend(_basalt_parts(model_item.get('basalt') or {}))
         ctx = model_item.get('context_length') or (model_item.get('meta') or {}).get('n_ctx')
         if ctx:
             parts.append(f'ctx {_fmt_tokens(ctx)}')
