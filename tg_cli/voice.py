@@ -11,10 +11,15 @@
 Язык распознавания — явный (п133): voice_language из конфига
 (по умолчанию 'ru' — small на коротких фразах путает языки);
 пустая строка — авто-определение.
+Устройство разбора — voice_regognition_device из конфига (п212):
+GPU/GPUX/CPU/CPUX (X — номер устройства), регистр не важен;
+устройства нет в системе — запуск на доступном; не задан — CPU.
 """
 
 import hashlib
 import json
+import logging
+import re
 import time
 import urllib.request
 from pathlib import Path
@@ -27,6 +32,8 @@ ENGINE_PIP = 'faster-whisper'
 DEFAULT_MODEL = 'small'
 DEFAULT_LANGUAGE = 'ru'   # язык по умолчанию (п133); '' в конфиге — авто
 _MARKER = 'installed.json'   # маркер успешного setup в models_dir
+
+_log = logging.getLogger('tg_cli.voice')
 
 # Закачка модели (п131): API-список файлов HF (tree/main) + resolve-URL
 HF_API = 'https://huggingface.co'
@@ -243,30 +250,105 @@ def _ensure_model_files(config, model, notify=None):
     return d
 
 
-# Кэш загруженных моделей: {имя_модели: WhisperModel} — сессия не грузит
-# модель на каждое сообщение (загрузка из кэша — секунды, не минуты)
+# Кэш загруженных моделей: {(модель, устройство, индекс): WhisperModel} —
+# сессия не грузит модель на каждое сообщение (загрузка из кэша —
+# секунды, не минуты)
 _WM_CACHE = {}
+
+# Устройство разбора голоса (п212): регистронезависимый разбор значения
+# voice_regognition_device — GPU/GPUX/CPU/CPUX (X — номер устройства;
+# у CPU индекс не значим)
+_DEVICE_SPEC = re.compile(r'(GPU|CPU)(\d+)?', re.IGNORECASE)
+
+
+def _parse_device_spec(value):
+    """Значение voice_regognition_device → ('gpu'|'cpu', индекс|None);
+    None — значение не распознано."""
+    if value is None:
+        return None
+    match = _DEVICE_SPEC.fullmatch(str(value).strip())
+    if not match:
+        return None
+    index = match.group(2)
+    return match.group(1).lower(), int(index) if index else None
+
+
+def _cuda_device_count():
+    """Число CUDA-устройств, видимых процессу (ctranslate2); 0 — CUDA
+    нет или движок не отвечает."""
+    try:
+        import ctranslate2
+        return int(ctranslate2.get_cuda_device_count())
+    except Exception:            # noqa: BLE001 — нет CUDA-стена/движка
+        return 0
+
+
+def _resolve_device(config, announce=True):
+    """(device, device_index, compute_type) — где грузить модель (п212).
+
+    Ключ voice_regognition_device (решение владельца 2027-01-02):
+    GPU/GPUX/CPU/CPUX, регистр не важен, X — номер устройства;
+    устройства нет в системе — запуск на том, что есть: GPU без
+    индекса — первое доступное (0), GPUN при N вне диапазона — тоже
+    0, CUDA нет вовсе — CPU. Ключ не задан/пустой/не распознан — CPU
+    (дефолт — прежнее поведение). announce=False — без warning-логов
+    (повторный резолв на пути фолбэка)."""
+    raw = config.data.get('voice_regognition_device')
+    if raw is None or not str(raw).strip():
+        return 'cpu', None, 'int8'
+    spec = _parse_device_spec(raw)
+    if spec is None:
+        if announce:
+            _log.warning('voice_regognition_device: значение «%s» не '
+                         'распознано — разбор голоса на CPU', raw)
+        return 'cpu', None, 'int8'
+    kind, index = spec
+    if kind == 'cpu':
+        return 'cpu', None, 'int8'      # CPUN: индекс у CPU не значим
+    count = _cuda_device_count()
+    if count <= 0:
+        if announce:
+            _log.warning('CUDA-устройств нет — модель разбора голоса '
+                         'грузится на CPU')
+        return 'cpu', None, 'int8'
+    if index is None:
+        index = 0                      # GPU без номера — первое доступное
+    elif index >= count:
+        if announce:
+            _log.warning('GPU%d нет в системе (доступно %d) — GPU 0',
+                         index, count)
+        index = 0
+    return 'cuda', index, 'float16'
+
+
+def _load(config, model, device, device_index, compute_type):
+    """WhisperModel на заданном устройстве (п212). Источник загрузки
+    (п131): каталог <models>/<m> (собственный загрузчик — voice setup)
+    приоритетнее; каталога нет — прежний путь (huggingface_hub через
+    faster-whisper с download_root — старые установки)."""
+    from faster_whisper import WhisperModel
+    models = models_dir(config)
+    local = models / model
+    kwargs = {'device': device, 'compute_type': compute_type}
+    if device == 'cuda':
+        kwargs['device_index'] = device_index
+    if (local / 'config.json').is_file():
+        return WhisperModel(str(local), **kwargs)
+    return WhisperModel(model, download_root=str(models), **kwargs)
 
 
 def _model(config, model=None):
     """(WhisperModel, имя модели) — из кэша или с загрузкой.
 
-    Источник загрузки (п131): каталог <models>/<m> (собственный
-    загрузчик — voice setup) приоритетнее; каталога нет — прежний
-    путь (huggingface_hub через faster-whisper с download_root —
-    старые установки)."""
+    Устройство — voice_regognition_device из конфига (п212); ключ
+    кэша — (модель, устройство, индекс)."""
     model = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
-    wm = _WM_CACHE.get(model)
+    device, device_index, compute_type = _resolve_device(config)
+    key = (model, device, device_index)
+    wm = _WM_CACHE.get(key)
     if wm is None:
-        from faster_whisper import WhisperModel
-        local = models_dir(config) / model
-        if (local / 'config.json').is_file():
-            wm = WhisperModel(str(local), device='cpu',
-                              compute_type='int8')
-        else:
-            wm = WhisperModel(model, device='cpu', compute_type='int8',
-                              download_root=str(models_dir(config)))
-        _WM_CACHE[model] = wm
+        wm = _load(config, model, device, device_index, compute_type)
+        _WM_CACHE[key] = wm
     return wm, model
 
 
@@ -361,7 +443,9 @@ def transcribe(config, path, model=None):
     в память грузится один раз (кэш процесса _WM_CACHE). Аудио
     декодируется самим (_decode_audio). Язык — явный (п133):
     voice_language из конфига (по умолчанию 'ru'); пустая строка —
-    авто-определение (language=None, старое поведение).
+    авто-определение (language=None, старое поведение). Устройство —
+    voice_regognition_device (п212); сбой CUDA «в бою» при живом
+    устройстве — один повтор на CPU (решение владельца 2027-01-02).
     """
     if not engine_installed():
         raise VoiceError('Движок распознавания не установлен — '
@@ -379,6 +463,7 @@ def transcribe(config, path, model=None):
     if lang is None:
         lang = DEFAULT_LANGUAGE
     lang = str(lang).strip().lower() or None
+    model = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
     try:
         wm, model = _model(config, model)
         audio = _decode_audio(audio_path)
@@ -387,8 +472,24 @@ def transcribe(config, path, model=None):
     except VoiceError:
         raise
     except Exception as e:            # noqa: BLE001 — движок/аудио
-        raise VoiceError(
-            f'распознавание не удалось: {type(e).__name__}: {e}') from None
+        if _resolve_device(config, announce=False)[0] != 'cuda':
+            raise VoiceError(
+                f'распознавание не удалось: {type(e).__name__}: {e}') from None
+        # п212 (решение владельца 2027-01-02): устройство есть, но CUDA
+        # в бою сломалась (нет cuDNN и т.п.) — один повтор на CPU.
+        _log.warning('разбор голоса на GPU сломался (%s: %s) — повтор на CPU',
+                     type(e).__name__, e)
+        try:
+            wm = _load(config, model, 'cpu', None, 'int8')
+            _WM_CACHE[(model, 'cpu', None)] = wm
+            audio = _decode_audio(audio_path)
+            segments, info = wm.transcribe(audio, language=lang)
+            text = ' '.join(segment.text.strip() for segment in segments).strip()
+        except VoiceError:
+            raise
+        except Exception as err:        # noqa: BLE001 — движок/аудио
+            raise VoiceError(
+                f'распознавание не удалось: {type(err).__name__}: {err}') from None
     return {'text': text,
             'language': getattr(info, 'language', None),
             'model': model}
