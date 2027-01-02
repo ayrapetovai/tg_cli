@@ -24,7 +24,8 @@ from .agentd_tools import HARNESS_TOOL_SCHEMAS
 from .agentd_util import (AGENT_TYPING_CAP, AGENT_TYPING_REFRESH,
                           ALLOWED_UPDATES, RAW_RING,
                           RESTART_HANDSHAKE_GRACE, SCHED_TASK_MARK,
-                          SCHED_TEXT_MARK, SENT_LOG_CAP, _chat_not_found,
+                          SCHED_TEXT_MARK, SENT_LOG_CAP,
+                          VOICE_DRAIN_TIMEOUT_SEC, _chat_not_found,
                           _sched_late_note)
 from .api import TelegramError
 from .commands import CommandError, _agent_out
@@ -380,6 +381,17 @@ class LifecycleMixin:
         # поток (стартует в run()): распознавание голосовых — вне
         # главного цикла опроса; очередь живёт столько же, сколько демон
         self._core._voice_q = queue.Queue()
+        # п214 (решение владельца 2027-01-02): состояние voice-конвейера
+        # для стопа и offset-клэмпа: pending — FIFO update_id
+        # неразобранных голосовых (поставка — _process_updates под
+        # lock, освобождение — воркер в finally); _persist_offset
+        # удерживает offset на голове pending (повторная доставка на
+        # рестарте вместо потери); in-flight — (chat_id, message_id)
+        # предмета в обработке (честный журнал, если дренаж стопа не
+        # уложился в таймаут); поток — хендл для join с таймаутом
+        self._core._voice_pending = []
+        self._core._voice_inflight = None
+        self._core._voice_thread = None
         # Счётчики токенов (п92 → реестр: meta harness_usage в
         # runtime.db): момент последнего периодического сохранения
         # (первый тик — через интервал)
@@ -482,9 +494,11 @@ class LifecycleMixin:
         # Voice-воркер (п55.4, решение владельца 2026-12-26): стартует
         # всегда — хвост (история/inbox) полезен и при выключенном
         # харнесe; распознавание происходит в воркере (главный цикл
-        # опроса не блокируется)
-        threading.Thread(target=self._voice_transcript_loop,
-                         daemon=True).start()
+        # опроса не блокируется). п214: хендл потока сохраняется —
+        # стоп дренирует воркер в пределах таймаута (shutdown)
+        self._core._voice_thread = threading.Thread(
+            target=self._voice_transcript_loop, daemon=True)
+        self._core._voice_thread.start()
         if self._user._user_state == 'connecting':
             # Dual-режим (USER_ASISTANCE.md §9): user-клиент в фоне —
             # сеть не блокирует запуск бота
@@ -561,6 +575,27 @@ class LifecycleMixin:
         reason = reason or getattr(self._restart, '_stop_reason', '') \
             or 'причина не указана'
         self.stop_event.set()
+        # п214 (решение владельца 2027-01-02): ограниченный дренаж
+        # voice-воркера — стоп не убивает распознавание в полёте:
+        # воркер дорабатывает текущий предмет в пределах таймаута
+        # (хвост цел: история/inbox/очередь харнеса/квитанция п129).
+        # Живой кейс 2027-01-02: голосовое застряло у воркера, offset
+        # ушёл дальше него, перезапуск убил процесс посреди предмета —
+        # потеря без следа. Не уложился в таймаут — честный warning
+        # (in-flight + остаток очереди через _voice_drain_lost);
+        # offset голосового удерживается (_persist_offset клэмплит по
+        # pending) — на рестарте приедет повторной доставкой. До
+        # _persist_offset — клэмп видит итоговое состояние pending
+        vt = getattr(self._core, '_voice_thread', None)
+        if vt is not None:
+            vt.join(timeout=VOICE_DRAIN_TIMEOUT_SEC)
+            if vt.is_alive():
+                _cid, _mid = (getattr(self._core, '_voice_inflight',
+                                      None) or (None, None))
+                self.log.warning('voice: обработка не уложилась в %d с — '
+                                 'демон остановлен чат=%s сообщение=%s',
+                                 VOICE_DRAIN_TIMEOUT_SEC, _cid, _mid)
+            self._voice_drain_lost()
         # Счётчики токенов (п92, владелец 2026-12-22): сохранить при
         # выключении (помимо периодического _counter_tick) — иначе
         # расход с последнего сохранения терялся бы

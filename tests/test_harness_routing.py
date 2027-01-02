@@ -345,6 +345,9 @@ class _FakeHistory10:
     def search(self, filt, extra=None, limit=50):
         return self.rows
 
+    def has(self, chat_id, message_id):
+        return False  # п214-дедуп: апдейт — новый, не повторная доставка
+
 
 d10, api10 = make_daemon(harness_on=False)
 api10u = _FakeUserApi10()

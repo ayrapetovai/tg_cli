@@ -52,6 +52,10 @@ class _Daemon(agentd.AgentDaemon):
         self.log = logging.getLogger('test_voice_receipt')
         self.stop_event = threading.Event()
         self._core._voice_q = queue.Queue()
+        # п214: состояние voice-конвейера — как у демона
+        # (_init_harness_fields): pending/in-flight
+        self._core._voice_pending = []
+        self._core._voice_inflight = None
         self.lock = threading.Lock()
         # Condition НА self.lock — как у демона (notify_all внутри
         # with self.lock требует общий lock)
@@ -94,7 +98,10 @@ def _case(res, harness=True, addressed=True):
     orig = agentd._agent_voice_transcript
     agentd._agent_voice_transcript = lambda ctx, dd: res
     try:
-        d._core._voice_q.put(('111', _voice_update(7), 50, True))
+        # п214: update_id (707) в pending — как при постановке через
+        # _process_updates; воркер обязан освободить его в finally
+        d._core._voice_pending.append(707)
+        d._core._voice_q.put(('111', _voice_update(7), 50, True, 707))
         t = threading.Thread(
             target=agentd.AgentDaemon._voice_transcript_loop,
             args=(d,), daemon=True)
@@ -109,6 +116,10 @@ def _case(res, harness=True, addressed=True):
         d.stop_event.set()
         t.join(timeout=5)
         assert not t.is_alive()
+        # п214: после разбора pending/in-flight очищены (иначе
+        # offset залип бы на этом голосовом)
+        assert d._core._voice_pending == [], d._core._voice_pending
+        assert d._core._voice_inflight is None, d._core._voice_inflight
     finally:
         agentd._agent_voice_transcript = orig
     return d
@@ -165,8 +176,60 @@ assert d.sent == [], d.sent
 rec = d._inbox.inbox[0]
 assert 'transcript' not in rec and 'transcript_error' not in rec, rec
 
+# 8. п214 (решение владельца 2027-01-02): сбой обработки предмета не
+# убивает воркер — warning в журнал, следующий предмет обрабатывается
+# (иначе один сбой молча убивал бы всю очередь — живой кейс:
+# перезапуск убивал воркер посреди предмета)
+d = _Daemon()
+_recs8 = []
+
+
+class _Cap8(logging.Handler):
+    def emit(self, record):
+        _recs8.append(record.getMessage())
+
+
+_cap8 = _Cap8()
+d.log.addHandler(_cap8)
+orig = agentd._agent_voice_transcript
+
+
+def _flaky8(ctx, dd):
+    if dd.get('message_id') == 7:
+        raise RuntimeError('сбой движка')
+    return {'text': 'второе'}
+
+
+agentd._agent_voice_transcript = _flaky8
+try:
+    d._core._voice_pending.extend([707, 708])
+    d._core._voice_q.put(('111', _voice_update(7), 50, True, 707))
+    d._core._voice_q.put(('111', _voice_update(8), 50, True, 708))
+    t = threading.Thread(
+        target=agentd.AgentDaemon._voice_transcript_loop,
+        args=(d,), daemon=True)
+    t.start()
+    deadline = time.time() + 5.0
+    while time.time() < deadline and not d._inbox.inbox:
+        time.sleep(0.02)
+    assert d._inbox.inbox, 'воркер не обработал второй предмет'
+    rec = d._inbox.inbox[0]
+    assert rec.get('message_id') == 8 and rec.get('transcript') == 'второе', rec
+    d.stop_event.set()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert any('сбой обработки' in m and 'сообщение=7' in m
+               for m in _recs8), _recs8
+    assert d._core._voice_pending == [] and d._core._voice_inflight is None
+finally:
+    d.log.removeHandler(_cap8)
+    agentd._agent_voice_transcript = orig
+
 print('п129 OK: нераспознанное голосовое — квитанция демона в чат '
       '(любая ошибка или «речь не услышана»), без LLM, при любом '
       'состоянии харнеса; хвост (история/inbox/очередь) не тронут; '
       'группа не адресована боту — тишина; дедупликации нет')
+print('п214 OK: воркер жив после сбоя предмета (warning в журнал, '
+      'следующий обрабатывается); pending/in-flight очищаются после '
+      'разбора')
 print('ВСЕ ПРОВЕРКИ ПРОШЛИ')

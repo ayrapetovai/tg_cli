@@ -24,6 +24,7 @@ os.environ['TG_CLI_SECRETS_MEMORY'] = '1'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tg_cli import agentd
+from tg_cli import agentd_lifecycle   # п214: VOICE_DRAIN_TIMEOUT_SEC (патч в блоке 42)
 from tg_cli import security
 from tg_cli import user_api
 from tg_cli.agentd_util import BOT_MIRROR_ID_BASE
@@ -2825,6 +2826,13 @@ class _Hist36:
     def record(self, d):
         self.records36.append(d)
 
+    def has(self, chat_id, message_id):
+        """п214: дедуп повторной доставки — есть ли запись (чат,
+        сообщение); нормализация как у ChatHistoryStore.has."""
+        return any(str(r.get('chat_id')) == str(chat_id)
+                   and r.get('message_id') == message_id
+                   for r in self.records36)
+
 
 class _Proc36(agentd.AgentDaemon):
     """Минимальный демон секции 36 (чистая память): атрибуты для
@@ -2851,6 +2859,10 @@ class _Proc36(agentd.AgentDaemon):
         self._store._chathistory = None
         self.stop_event = threading.Event()
         self._core._voice_q = queue36.Queue()
+        # п214: состояние voice-конвейера — как у демона
+        # (_init_harness_fields): pending/in-flight
+        self._core._voice_pending = []
+        self._core._voice_inflight = None
         self.ctx = None            # патч транскрипции ctx игнорирует
         self._inbox.inbox = []
         self._inbox.inbox_bytes = 0
@@ -2995,8 +3007,9 @@ _cap36 = _Cap36()
 d36.log.addHandler(_cap36)
 try:
     d36.stop_event.set()          # демон уже остановлен
+    # п214: 5-й элемент предмета очереди — update_id (pending)
     d36._core._voice_q.put(('111', {'message_id': 9, 'chat_id': '111'},
-                      50, True))
+                      50, True, 309))
     t36 = _run_worker36(d36)
     t36.join(timeout=5)
     assert not t36.is_alive()
@@ -3274,6 +3287,144 @@ print('41. п184 OK: демон — писатель реестра чатов: 
       'бот-стор + диалоги (пустой заголовок → str(id), self-peer → '
       '«0»), _process_updates запоминает чат апдейта; стаб без cfg — '
       'не падает')
+
+# 42. п214 (решение владельца 2027-01-02): голосовое на стопе не
+#      теряется молча: offset удерживается на нераспознанном
+#      голосовом (клэмп по pending — _persist_offset), повторная
+#      доставка дедупится историей (_process_updates), стоп дренирует
+#      воркер в пределах VOICE_DRAIN_TIMEOUT_SEC (shutdown). Сбой
+#      предмета в воркере — test_voice_receipt.py блок 8.
+def _voice_update42(uid, mid):
+    return {'update_id': uid, 'message': {
+        'message_id': mid, 'date': int(time.time()),
+        'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+        # владелец — спам-проверка не проходится, admin-флаг True
+        'from': {'id': 42, 'first_name': 'Босс'},
+        'voice': {'file_id': 'fid42', 'duration': 5}}}
+
+
+def _text_update42(uid, mid, edited=False):
+    msg = {'message_id': mid, 'date': int(time.time()),
+           'chat': {'id': 111, 'type': 'private', 'first_name': 'Алиса'},
+           'from': {'id': 42, 'first_name': 'Босс'},
+           'text': 'привет'}
+    if edited:
+        msg['edit_date'] = int(time.time())
+        return {'update_id': uid, 'edited_message': msg}
+    return {'update_id': uid, 'message': msg}
+
+
+# а. клэмп: pending [150], offset 200 — в реестр уходит 150
+#    (getUpdates на рестарте перевыдаст это голосовое)
+d42, st42 = make_off('p214_a')
+d42._counters.offset = 200
+d42._core._voice_pending = [150]
+d42._persist_offset()
+assert st42.get_agentd_offset() == 150, st42.get_agentd_offset()
+# б. освобождение: pending пуст — сохраняется полный offset
+d42._core._voice_pending = []
+d42._persist_offset()
+assert st42.get_agentd_offset() == 200
+_sh34.rmtree(TMP / 'p214_a')
+
+# в. голосовое через _process_updates: update_id в pending, предмет
+#    очереди — 5-элементный, на границе батча offset удержан
+d42c, st42c = make_off('p214_c')
+d42c._process_updates([_voice_update42(200, 50)])
+assert d42c._core._voice_pending == [200], d42c._core._voice_pending
+_q42 = d42c._core._voice_q.get_nowait()
+assert _q42[4] == 200, f'5-й элемент предмета — не update_id: {_q42}'
+assert st42c.get_agentd_offset() == 200, \
+    f'offset ушёл дальше голосового: {st42c.get_agentd_offset()}'  # не 201
+_sh34.rmtree(TMP / 'p214_c')
+
+# г. дедуп повторной доставки: сообщение уже в истории (хвост прошёл)
+#    — пропуск; правка — всегда проходит (прецедент user-дренажа п171)
+d42d = _Proc36()
+_ch42 = _Hist36()
+_ch42.records36.append({'chat_id': '111', 'message_id': 5})
+d42d._store._chathistory = _ch42
+d42d._process_updates([_text_update42(40, 5)])
+assert d42d._inbox.inbox == [], 'повторная доставка не пропущена'
+d42d._process_updates([_text_update42(41, 5, edited=True)])
+assert len(d42d._inbox.inbox) == 1, d42d._inbox.inbox
+assert d42d._inbox.inbox[0].get('edited') is True, d42d._inbox.inbox
+
+# д. стоп дренирует воркер: предмет уложился в таймаут — хвост цел
+#    (транскрипт → inbox), offset сохранён полностью
+_orig_tr42 = agentd._agent_voice_transcript
+_orig_to42 = agentd_lifecycle.VOICE_DRAIN_TIMEOUT_SEC
+
+
+def _drain_case42(name, uid, mid, sleep_s, timeout_s):
+    """Один прогон дренажа: голосовое uid/mid, фейковый разбор sleep_s,
+    таймаут дренажа timeout_s. Возврат: (демон, стор, поток воркера,
+    список записей журнала)."""
+    def _fake42(ctx, dd):
+        time.sleep(sleep_s)
+        return {'text': 'разбор'}
+    agentd._agent_voice_transcript = _fake42
+    agentd_lifecycle.VOICE_DRAIN_TIMEOUT_SEC = timeout_s
+    d42e, st42e = make_off(name)
+    d42e._process_updates([_voice_update42(uid, mid)])
+    d42e._core._voice_thread = threading.Thread(
+        target=agentd.AgentDaemon._voice_transcript_loop,
+        args=(d42e,), daemon=True)
+    d42e._core._voice_thread.start()
+    # Ждём, пока воркер возьмёт предмет (in-flight — маркер)
+    for _ in range(100):
+        if d42e._core._voice_inflight:
+            break
+        time.sleep(0.02)
+    assert d42e._core._voice_inflight, 'воркер не взял предмет'
+    d42e.shutdown(reason='п214: тест дренажа')
+    return d42e, st42e, d42e._core._voice_thread
+
+
+_recs42 = []
+
+import logging as _log42   # noqa: E402 — как _sh34/_log36: импорт у места
+
+
+class _Cap42(_log42.Handler):
+    def emit(self, record):
+        _recs42.append(record.getMessage())
+
+
+_log42_42 = agentd._get_log()
+_cap42 = _Cap42()
+_log42_42.addHandler(_cap42)
+try:
+    d42e, st42e, t42e = _drain_case42('p214_d', 300, 60, 0.3, 5)
+    assert not t42e.is_alive(), 'воркер не доработал предмет'
+    assert d42e._inbox.inbox, 'хвост не выполнен (транскрипт потерян)'
+    assert d42e._inbox.inbox[0].get('transcript') == 'разбор', \
+        d42e._inbox.inbox[0]
+    # pending освобождён — offset сохранён полностью (301, не 300)
+    assert st42e.get_agentd_offset() == 301, st42e.get_agentd_offset()
+    _sh34.rmtree(TMP / 'p214_d')
+
+    # е. не уложился в таймаут — честный warning (in-flight) +
+    #    offset удержан на голосовом (на рестарте приедет снова)
+    _recs42.clear()
+    d42f, st42f, t42f = _drain_case42('p214_e', 400, 70, 2.0, 1)
+    assert any('не уложилась' in m and 'сообщение=70' in m
+               for m in _recs42), _recs42
+    assert st42f.get_agentd_offset() == 400, \
+        f'offset не удержан: {st42f.get_agentd_offset()}'
+    _sh34.rmtree(TMP / 'p214_e')
+    t42f.join(timeout=5)   # дожить за тестом (daemon-поток с разбором)
+finally:
+    _log42_42.removeHandler(_cap42)
+    agentd._agent_voice_transcript = _orig_tr42
+    agentd_lifecycle.VOICE_DRAIN_TIMEOUT_SEC = _orig_to42
+
+print('42. п214 OK: голосовое на стопе не теряется молча: offset '
+      'удерживается на нераспознанном голосовом (клэмп по pending — '
+      'освобождение после разбора), повторная доставка дедупится '
+      'историей (правка — всегда проходит), стоп дренирует воркер в '
+      'пределах таймаута (хвост цел) или честно пишет in-flight + '
+      'удерживает offset')
 
 files = sorted(p.name for p in TMP.iterdir())
 print('16. чистота OK; файлы каталога:', files)

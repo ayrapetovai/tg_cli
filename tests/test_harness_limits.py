@@ -215,9 +215,16 @@ check('демон: админ сверх потолка — обычный от�
 # 9b. п84 регресс (п69-инцидент 2026-12-19, чат 716828753): user-роль
 # (автор 777) — тула send нет → страховка доставляет финал всегда
 # (ответ не теряется); квитанция потолка — системная, всегда
+# Свой файл истории (п214-дедуп): блок 9 выше пишет в дефолтный
+# chat_history.db исходящие записи фейкового API (id 1..3) — общая
+# БД заставила бы дедуп повторной доставки принять входящие id блока
+# 9b за дубли; в бою id Telegram уникальны в чате, коллизия —
+# артефакт фейкового API
 cfg_data2 = {'token': 'x', 'owner_id': '888',
              'harness': {'enabled': True, 'api_key': 'k', 'model': 'm',
-                         'token_cap_per_day': 10}}
+                         'token_cap_per_day': 10,
+                         'chat_history_path':
+                             str(TMP / 'chat_history_ins.db')}}
 p2 = TMP / 'cfg_user_insurance.json'
 p2.write_text(json.dumps(cfg_data2, ensure_ascii=False), encoding='utf-8')
 api2 = FakeAPI()

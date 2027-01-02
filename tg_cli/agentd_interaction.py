@@ -1,11 +1,13 @@
-"""Взаимодействие демона с чатами: голосовые квитанции, прерывание/
-подтверждения, команды демона, журнал исходящих, рестарт; стоп-слово и
-реестр команд демона определены здесь (реэкспорт из agentd.py сохранён).
+"""Взаимодействие демона с чатами: прерывание/подтверждения, команды
+демона, журнал исходящих, рестарт; стоп-слово и реестр команд демона
+определены здесь (реэкспорт из agentd.py сохранён). Семство
+voice-воркера (квитанции п129, распознавание п55.4/п214) — в
+agentd_voice.py (модульные функции с демоном аргументом; п214,
+C0302/R0901; паттерн п200 — обёртки _voice_* здесь).
 Методы используют состояние демона через self."""
 
 import json
 import os
-import queue
 import threading
 import time
 
@@ -17,7 +19,10 @@ from .agentd_util import (CONFIRM_CANCEL_DATA, CONFIRM_OK_DATA,
                           RESTART_CONT_ENV, RESTART_CONT_MARK,
                           RESTART_PORT_MARGIN, RESTART_REPORT_ENV,
                           RESTART_WAIT_ENV, SENT_TEXT_CAP,
-                          _confirm_note, _harness_offer_common)
+                          _confirm_note)
+from .agentd_voice import (voice_apply_result, voice_drain_lost,
+                           voice_harness_offer, voice_receipt,
+                           voice_transcript_loop)
 from .api import TelegramError
 from .commands import (BOT_ADMIN_CHAT_COMMANDS, BOT_ADMIN_COMMANDS,
                        CommandError)
@@ -63,116 +68,39 @@ class SentExtra:
 
 
 class InteractionMixin:
-    """Миксин AgentDaemon: методы работают с состоянием демона через self."""
+    """Миксин AgentDaemon: методы работают с состоянием демона через
+    self.
+
+    Семство voice-воркера (_voice_* — п55.4/п129/п214): тела —
+    модульные функции agentd_voice.py с демоном аргументом (п214,
+    C0302/R0901; паттерн п200 — обёртки сохранены: run()/shutdown
+    и тесты зовут через self; внутри модуля — прямые вызовы
+    функций без обёрток)."""
+
+    # ---- voice-воркер (п55.4/п129/п214): обёртки — тела в agentd_voice.py ----
 
     def _voice_apply_result(self, update):
-        """Применение результата распознавания к записи + причина
-        квитанции п129 (любая ошибка или тишина вместо речи).
-        Перенос дословный из _voice_transcript_loop. Возврат
-        receipt (None — тихо)."""
-        # п152 (батч 3, паттерн п55.1): ленивое чтение фасада —
-        # тесты патчат agentd._agent_voice_transcript.
-        from . import agentd
-        _agent_voice_transcript = agentd._agent_voice_transcript
-        res = _agent_voice_transcript(self.ctx, update)
-        receipt = None            # п129: причина квитанции (None — тихо)
-        if res:
-            if res.get('text'):
-                update['transcript'] = res['text']
-            if res.get('error'):
-                update['transcript_error'] = res['error']
-                receipt = res['error']         # п129: любая ошибка
-            elif not res.get('text'):
-                receipt = 'речь не услышана'   # п129: тишина вместо речи
-        return receipt
+        """Применение результата распознавания (тело — agentd_voice.
+        voice_apply_result)."""
+        return voice_apply_result(self, update)
 
     def _voice_harness_offer(self, cid_s, update):
-        """Хвост голосового → очередь харнеса (ход стартует
-        независимо от ёмкости inbox; п68: групповое не адресовано
-        боту — хода нет). Перенос дословный из
-        _voice_transcript_loop."""
-        # п152 (батч 3, дедуп R0801 — решение владельца 2026-12-27,
-        # прецедент батча 2): общий guard — agentd_util
-        _harness_offer_common(self, cid_s, update, 'голосовое ')
+        """Хвост голосового → очередь харнеса (тело — agentd_voice.
+        voice_harness_offer)."""
+        return voice_harness_offer(self, cid_s, update)
 
     def _voice_receipt(self, cid_s, update, receipt):
-        """п129: квитанция демона — исход виден отправителю
-        всегда (групповой чат не адресован боту — тишина,
-        как без хода харнеса). Перенос дословный из
-        _voice_transcript_loop."""
-        if receipt is None or not self._group_addressed(update):
-            return
-        mid = update.get('message_id')
-        head = (f'🎤 Голосовое сообщение #{mid} не распознано'
-                if mid is not None
-                else '🎤 Голосовое сообщение не распознано')
-        self.log.info('voice: чат=%s сообщение=%s — %s — '
-                      'квитанция отправителю',
-                      cid_s, mid, receipt)
-        self._send_answer(cid_s, f'{head}: {receipt}')
+        """п129: квитанция демона (тело — agentd_voice.voice_receipt)."""
+        return voice_receipt(self, cid_s, update, receipt)
 
     def _voice_drain_lost(self):
-        """Демон остановлен: остаток очереди не теряем молча —
-        каждая запись помечается в журнале (политика как у
-        переполнения inbox). Перенос дословный из
-        _voice_transcript_loop."""
-        lost = 0
-        while True:
-            try:
-                cid_s, update, _line_b, _room = self._core._voice_q.get_nowait()
-            except queue.Empty:
-                break
-            lost += 1
-            self.log.warning('voice: распознавание пропущено — демон '
-                             'остановлен чат=%s сообщение=%s',
-                             cid_s, update.get('message_id'))
-        if lost:
-            self.log.warning('voice: потеряно записей: %s — демон '
-                             'остановлен', lost)
+        """Остаток очереди на стопе (тело — agentd_voice.
+        voice_drain_lost)."""
+        return voice_drain_lost(self)
 
     def _voice_transcript_loop(self):
-        """Voice-воркер (п55.4, решение владельца 2026-12-26):
-        распознавание голосового + хвост записи (история → inbox →
-        очередь харнеса).
-
-        Один воркер = FIFO: два голосовых подряд распознаются и
-        ставятся в очередь в порядке arrival (поток на сообщение
-        порядок сломал бы). Главный цикл опроса распознаванием не
-        блокируется. Демон остановлен: остаток очереди не теряется
-        молча — каждая запись помечается в журнале (политика как у
-        переполнения inbox); распознаваемое в этот момент —
-        дорабатывает хвост.
-
-        п129 (решение владельца 2026-12-26): нераспознанное
-        голосовое — квитанция демона в чат (любая ошибка
-        распознавания или тишина вместо речи): отправитель всегда
-        знает исход; без LLM, при ЛЮБОМ состоянии харнеса
-        (прецедент п128). Доставка — после хвоста (аудит не ждёт
-        сети), в потоке воркера (принцип п55.4), штатной
-        _send_answer (ретраи + очередь отложенной); групповой чат —
-        гейт адресации; дедупликации нет — по одной на сообщение."""
-        while not self.stop_event.is_set():
-            try:
-                item = self._core._voice_q.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            cid_s, update, line_b, room = item
-            receipt = self._voice_apply_result(update)
-            # Хвост — как хвост главного цикла для обычных сообщений:
-            # история (постоянный аудит, независимо от ёмкости inbox;
-            # ttl не персистим, п73.2), inbox (ёмкость перепроверяется
-            # под lock — гонка harmless: запись отбрасывается со
-            # счётчиком), очередь харнеса (ход стартует независимо от
-            # ёмкости inbox; п68: групповое не адресовано боту — хода
-            # нет) — перенос дословный в хелперы
-            if self._store._chathistory is not None and not update.get('ttl'):
-                self._store._chathistory.record(update)
-            self._record_inbox(update, line_b, room)
-            self._voice_harness_offer(cid_s, update)
-            # п129: квитанция демона — исход виден отправителю всегда
-            self._voice_receipt(cid_s, update, receipt)
-        # Демон остановлен: остаток очереди не теряем молча
-        self._voice_drain_lost()
+        """Voice-воркер (тело — agentd_voice.voice_transcript_loop)."""
+        return voice_transcript_loop(self)
 
     # ---- прерывание размышления агента ----------------------------------------
 

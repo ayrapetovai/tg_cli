@@ -9,10 +9,13 @@ _harness_offer_common, п152 батч 3). Реэкспорт из agentd.py со
 agentd.X работает как прежде."""
 
 import json
+import logging
 import os
 import tempfile
 
 from . import scheduler as scheduler_mod
+
+_log = logging.getLogger('tg_cli.agentd_util')
 
 # Кольцо СЫРЫХ апдейтов для диагностики (agent tail): что Telegram
 # прислал на самом деле — до фильтров демона (белый список, баны).
@@ -58,6 +61,21 @@ BOT_MIRROR_ID_BASE = 10 ** 15
 # file_id. Ограничен (вытеснение старых): индекс — служебный, а не
 # хранилище; сам файл качается по требованию.
 MEDIA_INDEX_CAP = 500
+
+# Ограниченный дренаж voice-воркера при остановке (п214, решение
+# владельца 2027-01-02): стоп не убивает распознавание в полёте —
+# воркер дорабатывает текущий предмет в пределах таймаута (хвост
+# цел: история/inbox/очередь харнеса/квитанция п129). Живой кейс
+# 2027-01-02: голосовое получено, offset ушёл дальше него, воркер
+# застрял на разборе — перезапуск убил процесс посреди предмета:
+# ни записи, ни хода, ни квитанции, ни строки в журнале. Не
+# уложился в таймаут — честный warning (in-flight + остаток
+# очереди); offset голосового удержан (_persist_offset) —
+# повторная доставка на рестарте. Потолок выбран так: короткие
+# клипы (модель уже в кэше) укладываются с запасом; длинный разбор
+# на CPU может не уложиться — тогда голосовое переживёт рестарт
+# повторной доставкой, а не потерей молча.
+VOICE_DRAIN_TIMEOUT_SEC = 60
 
 # Журнал исходящих (п43): кольцо в ОЗУ — диагностика доставки (инцидент
 # с планировщиком: модель не могла подтвердить, что сообщение доехало
@@ -509,6 +527,8 @@ def _agent_voice_transcript(ctx, update):
     в поле transcript_error записи inbox.
     """
     from . import voice as voice_mod
+    _cid = update.get('chat_id')
+    _mid = update.get('message_id')
     try:
         if not voice_mod.engine_installed():
             return {'error': 'движок распознавания не установлен — '
@@ -520,6 +540,10 @@ def _agent_voice_transcript(ctx, update):
         # SimpleNamespace-фикстуры без bot_api); голосовые в inbox —
         # из бот-потока, качаются по file_id
         api = getattr(ctx, 'bot_api', None) or ctx.api
+        # п214: журнал фаз — форензика «где застрял» (живой кейс
+        # 2027-01-02: по журналу не различить скачивание и разбор)
+        _log.info('voice: чат=%s сообщение=%s — скачивание файла',
+                  _cid, _mid)
         with tempfile.TemporaryDirectory(prefix='tgcli_voice_') as tdir:
             if hasattr(api, 'download_message'):      # user-режим (MTProto)
                 if update.get('chat_id') is None or update.get('message_id') is None:
@@ -530,10 +554,130 @@ def _agent_voice_transcript(ctx, update):
                 path, _info = api.download_file(update['file_id'], tdir)
             else:
                 return None
+            _log.info('voice: чат=%s сообщение=%s — файл скачан (%d байт)',
+                      _cid, _mid, os.path.getsize(path))
             res = voice_mod.transcribe(ctx.config, path)
             return {'text': res.get('text') or None}
     except Exception as e:      # noqa: BLE001 — сбой движка/сети: сессия живёт
         return {'error': f'{type(e).__name__}: {e}'}
+
+
+def _voice_queue_put(daemon, item):
+    """Голосовое → очередь voice-воркера (п55.4): журнал постановки +
+    update_id в pending (п214, решение владельца 2027-01-02: пока
+    голосовое не разобрано, offset демона удерживается на нём —
+    _persist_offset клэмплит по голове pending; освобождение —
+    воркер в finally). item — предмет очереди в формате воркера:
+    (chat_id, update, line_b, room, update_id). Демон — аргументом
+    (паттерн _harness_offer_common)."""
+    cid_s, update = item[0], item[1]
+    daemon.log.info('voice: чат=%s сообщение=%s — в очереди на '
+                    'распознавание', cid_s, update.get('message_id'))
+    upd_id = item[4]
+    if upd_id is not None:
+        with daemon.lock:
+            daemon._core._voice_pending.append(upd_id)
+    daemon._core._voice_q.put(item)
+
+
+def _redelivery_skip(daemon, update):
+    """п214 (решение владельца 2027-01-02): дедуп повторной доставки —
+    True, если сообщение УЖЕ в истории: его хвост дошёл до конца
+    (история/inbox/харнес), запись и ход заново были бы дублями
+    (пропуск — журнал). Живой кейс: offset удерживается на
+    нераспознанном голосовом (_persist_offset) — на рестарте
+    getUpdates перевыдаёт его и всё, что после; сообщения после
+    голоса хвост уже прошли. Голосовое без записи в истории (хвост
+    не прошёл) — False: обрабатывается как обычно (выздоровление
+    потерянного). Правки не участвуют (пропуск всегда — аудит,
+    прецедент user-дренажа п171: дубль-строки правок легальны).
+    Нажатия кнопок (type=callback) и реакции (type=reaction) — тоже
+    вне дедупа: их message_id указывает на ИСХОДНОЕ сообщение,
+    которое в истории уже есть легально (например, опрос,
+    отправленный самим демоном), — дедуп по нему гасил бы живое
+    нажатие; нажатие/реакция — событие, а не повторная доставка.
+    chathistory None (харнес выключен) — False: писать некуда и
+    харнес не зовётся; сбой has() — False внутри хранилища (потеря
+    записи хуже дубля)."""
+    ch = daemon._store._chathistory
+    if (ch is None or update.get('edited')
+            or update.get('type') in ('callback', 'reaction')):
+        return False
+    if ch.has(update.get('chat_id'), update.get('message_id')):
+        daemon.log.info('демон: повторная доставка — сообщение %s '
+                        '(чат %s) уже в истории, пропуск',
+                        update.get('message_id'), update.get('chat_id'))
+        return True
+    return False
+
+
+def load_offset(daemon):
+    """Восстановить offset из реестра (п53 ч.2; runtime.db — решение
+    владельца 2026-12-25): нет снимка/битый/отрицательный — 0
+    (чистый старт: getUpdates без offset вернёт неподтверждённые
+    апдейты сервера). Тело — agentd_util (п214, C0302; паттерн п200:
+    обёртка _load_offset в agentd.py сохранена — вызов через self)."""
+    off = daemon.cfg.runtime.get_agentd_offset()
+    if off > 0:
+        daemon.log.info('демон: offset восстановлен: %d (реестр '
+                        'runtime.db)', off)
+    return off
+
+
+def persist_offset(daemon):
+    """Записать offset в реестр (п53 ч.2; runtime.db — решение
+    владельца 2026-12-25): best-effort — сбой записи не роняет
+    конвейер (реестр предупреждает внутри). offset=0 — не пишем
+    (пока нечего персистить). Первая запись за жизнь демона —
+    info-строка в журнал (владелец 2026-12-22); последующие молчат.
+    Вызывается на границе батча (_process_updates) и при выключении
+    (shutdown). Тело — agentd_util (п214, C0302; паттерн п200:
+    обёртка _persist_offset в agentd.py сохранена — вызов через
+    self).
+
+    п214 (решение владельца 2027-01-02): offset НЕ уходит дальше
+    нераспознанного голосового — пока pending непуст, сохраняемое
+    значение удерживается на голове списка (её update_id:
+    getUpdates на рестарте перевыдаст его, дедуп по истории
+    пропускает остальное). До п214 краш персистил offset дальше
+    голосового, поставленного в очередь: процесс, умерший у
+    воркера посреди предмета, терял его безвозвратно (Telegram
+    не перевыдаёт). Удержание — пока воркер разберёт предмет
+    (освобождение pending — в finally воркера)."""
+    # getattr: голые демоны тестов (__new__ без __init__) —
+    # паттерн _confirm_cancel
+    off = getattr(daemon._counters, 'offset', 0)
+    if not off:
+        return
+    store = getattr(getattr(daemon, 'cfg', None), 'runtime', None)
+    if store is None:
+        return
+    # п214: клэмп — голова pending (FIFO) и есть самое старое
+    # нераспознанное голосовое. getattr: голые демоны тестов —
+    # поля может не быть
+    _pending = getattr(daemon._core, '_voice_pending', None) or []
+    with daemon.lock:
+        floor = _pending[0] if _pending else None
+    hold = getattr(daemon._counters, '_offset_hold_logged', False)
+    if floor is not None and floor < off:
+        off = floor
+        if not hold:
+            daemon._counters._offset_hold_logged = True
+            daemon.log.warning('демон: offset удержан на %d — '
+                               'голосовое не распознано (на рестарте '
+                               'приедет повторной доставкой)', floor)
+    elif hold:
+        daemon._counters._offset_hold_logged = False
+        daemon.log.info('демон: голосовое разобрано — offset '
+                        'освобождён: %d', off)
+    store.set_agentd_offset(off)
+    # Наблюдаемость (владелец 2026-12-22): первая запись за жизнь
+    # демона — info; дальше молчим (каждая пачка — спам). getattr:
+    # голые демоны тестов (__new__) — флаг может отсутствовать
+    if not getattr(daemon._counters, '_offset_logged', False):
+        daemon._counters._offset_logged = True
+        daemon.log.info('демон: offset сохранён: %d (реестр '
+                        'runtime.db)', off)
 
 
 def _agent_image_info(update):

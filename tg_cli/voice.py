@@ -344,6 +344,10 @@ def _model(config, model=None):
     кэша — (модель, устройство, индекс)."""
     model = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
     device, device_index, compute_type = _resolve_device(config)
+    # п214: журнал фаз разбора — где и чем грузится модель (форензика
+    # «где застрял»: живой кейс 2027-01-02)
+    _log.info('разбор голоса: модель=%s устройство=%s%s', model, device,
+              f' индекс {device_index}' if device_index is not None else '')
     key = (model, device, device_index)
     wm = _WM_CACHE.get(key)
     if wm is None:
@@ -464,6 +468,7 @@ def transcribe(config, path, model=None):
         lang = DEFAULT_LANGUAGE
     lang = str(lang).strip().lower() or None
     model = model or str(config.data.get('voice_model') or DEFAULT_MODEL)
+    _t0 = time.time()   # п214: время разбора — журнал завершения
     try:
         wm, model = _model(config, model)
         audio = _decode_audio(audio_path)
@@ -490,6 +495,9 @@ def transcribe(config, path, model=None):
         except Exception as err:        # noqa: BLE001 — движок/аудио
             raise VoiceError(
                 f'распознавание не удалось: {type(err).__name__}: {err}') from None
+    # п214: журнал завершения — сколько заняло и что вышло (форензика)
+    _log.info('разбор голоса завершён: %.1f с, %d симв.',
+              time.time() - _t0, len(text))
     return {'text': text,
             'language': getattr(info, 'language', None),
             'model': model}

@@ -269,6 +269,9 @@ class SpyStore:
     def record(self, d):
         self.records.append(d)
 
+    def has(self, chat_id, message_id):
+        return False  # п214-дедуп: апдейты — новые, не повторная доставка
+
 
 class FakeAPI:
     def send_message(self, chat, text, **kw):

@@ -83,11 +83,13 @@ from .agentd_util import (AGENT_BACKOFF_BASE, AGENT_BACKOFF_CAP,
                           SCHED_TASK_MARK,
                           SCHED_TEXT_MARK, SENT_LOG_CAP, SENT_ORIGINS,
                           SENT_TEXT_CAP, USER_LOGIN_RETRY_SEC,
-                          USER_UPDATES_DRAIN_SEC, _agent_image_info,
+                          USER_UPDATES_DRAIN_SEC, load_offset,
+                          persist_offset, _agent_image_info,
                           _agent_voice_transcript, _bot_cannot,
                           _chat_not_found, _fmt_uptime,
                           _harness_offer_common, _msg_plural,
-                          _rank_contacts)
+                          _rank_contacts, _redelivery_skip,
+                          _voice_queue_put)
 from .agentd_tools import (HARNESS_TOOL_NAMES, HARNESS_TOOL_OP_ALIAS,
                            HARNESS_TOOL_SCHEMAS)
 
@@ -583,41 +585,20 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
             slept += step
 
     # ---- offset апдейтов: персист (п53 ч.2) ----------------------------------
+    # Тела — agentd_util (load_offset/persist_offset; п214, C0302 —
+    # паттерн п200: обёртки сохранены — _init_offset/_process_updates/
+    # shutdown и тесты зовут через self)
 
     def _load_offset(self):
-        """Восстановить offset из реестра (п53 ч.2; runtime.db —
-        решение владельца 2026-12-25): нет снимка/битый/отрицательный
-        — 0 (чистый старт: getUpdates без offset вернёт
-        неподтверждённые апдейты сервера)."""
-        off = self.cfg.runtime.get_agentd_offset()
-        if off > 0:
-            self.log.info('демон: offset восстановлен: %d (реестр '
-                          'runtime.db)', off)
-        return off
+        """Восстановить offset из реестра (тело — agentd_util.
+        load_offset)."""
+        return load_offset(self)
 
     def _persist_offset(self):
-        """Записать offset в реестр (п53 ч.2; runtime.db — решение
-        владельца 2026-12-25): best-effort — сбой записи не роняет
-        конвейер (реестр предупреждает внутри). offset=0 — не пишем
-        (пока нечего персистить). Первая запись за жизнь демона —
-        info-строка в журнал (владелец 2026-12-22); последующие
-        молчат. Вызывается на границе батча (_process_updates) и при
-        выключении (shutdown)."""
-        # getattr: голые демоны тестов (__new__ без __init__) —
-        # паттерн _confirm_cancel
-        if not getattr(self._counters, 'offset', 0):
-            return
-        store = getattr(getattr(self, 'cfg', None), 'runtime', None)
-        if store is None:
-            return
-        store.set_agentd_offset(self._counters.offset)
-        # Наблюдаемость (владелец 2026-12-22): первая запись за жизнь
-        # демона — info; дальше молчим (каждая пачка — спам). getattr:
-        # голые демоны тестов (__new__) — флаг может отсутствовать
-        if not getattr(self._counters, '_offset_logged', False):
-            self._counters._offset_logged = True
-            self.log.info('демон: offset сохранён: %d (реестр '
-                          'runtime.db)', self._counters.offset)
+        """Записать offset в реестр (тело — agentd_util.
+        persist_offset; п214: клэмп по нераспознанным голосовым —
+        внутри)."""
+        persist_offset(self)
 
     # ---- обработка апдейтов (главный поток) ------------------------------------
 
@@ -805,8 +786,15 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 # отфильтрован сессией) — иначе «крутилка» вечная
                 _answer_cb(self.api, raw['callback_query'])
             update = _agent_msg(raw)
-            if update is None:
-                continue   # не сообщение или своё эхо
+            # п214 (решение владельца 2027-01-02): дедуп повторной
+            # доставки к ветке «не сообщение»: offset удерживается на
+            # нераспознанном голосовом (_persist_offset), на рестарте
+            # getUpdates перевыдаёт его и всё, что после — сообщение,
+            # которое ЕСТЬ в истории, хвост уже прошло, заново не
+            # обрабатываем (_redelivery_skip: механика и прецеденты —
+            # внутри; пропуск — журнал)
+            if update is None or _redelivery_skip(self, update):
+                continue   # не сообщение/своё эхо; повторная доставка
             # п184: демон-писатель реестра чатов — собираем чат
             # апдейта (зеркало REPL _remember_chats: до фильтров —
             # все чаты апдейтов); запись батчем ПОСЛЕ цикла (SQLite
@@ -871,7 +859,13 @@ class AgentDaemon(LifecycleMixin, InteractionMixin, HarnessMixin, HarnessTurnMix
                 # FIFO сохраняет порядок голосовых. consumed для
                 # голосового всегда False (нет текста/кнопок —
                 # _check_interrupt/_confirm_resolve — no-op)
-                self._core._voice_q.put((cid_s, update, line_b, room))
+                # п214: постановка в очередь — update_id в pending
+                # (пока голосовое не разобрано, offset удерживается
+                # на нём — _persist_offset); журнал постановки —
+                # форензика «дошёл ли до воркера» (живой кейс
+                # 2027-01-02)
+                _voice_queue_put(self, (cid_s, update, line_b, room,
+                                        raw.get('update_id')))
                 continue
             # История чата (HARNESS.md «Персистентная история чата»,
             # решение владельца 2026-12-19): постоянный аудит всех
